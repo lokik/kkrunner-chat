@@ -1,9 +1,6 @@
 """Durable persistent job management after client GUI restart."""
-from ._helpers import use_test_client
 
 from dataclasses import replace
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,7 +9,7 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends import BackendConfig
-from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
+from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.runs import ActiveRunDeletionError
 from kkrunner.execution import ExecutionStatus
@@ -29,38 +26,22 @@ def stored(manager, directory, *, state=RunState.UNKNOWN, backend="kkrunner"):
     )
 
 
-def test_cancel_unknown_preserves_running_reply(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", [RunState.RUNNING, RunState.CANCELLED])
+def test_cancel_unknown_preserves_native_reply_without_client(tmp_path, monkeypatch, state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path)
     seen = []
-    client = SimpleNamespace(
-        backend=SimpleNamespace(supports={BackendCapability.CANCEL}),
-        acknowledge_submission_async=AsyncMock(return_value=False),
-        acknowledge_async=AsyncMock(return_value=False),
-        cancel_async=AsyncMock(side_effect=lambda attachment: seen.append(attachment) or ExecutionStatus(
-            RunState.RUNNING,
-        )),
-    )
-    monkeypatch.setattr(manager, "client_for", lambda _record: client)
+
+    async def invoke(target, operation, identity):
+        seen.append((target, operation.method, identity))
+        return {"state": state.value, "return_code": None}
+
+    monkeypatch.setattr(LocalTarget, "call", invoke)
+    monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
     latest = manager.cancel(record.id)
-    assert seen[0].backend_id == "opaque-42"
-    assert latest.state == RunState.RUNNING
-    assert manager.store.get(record.id).state == RunState.RUNNING
-
-
-def test_cancel_unknown_accepts_confirmed_terminal_reply(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = stored(manager, tmp_path)
-    monkeypatch.setattr(manager, "client_for", lambda _record: SimpleNamespace(
-        backend=SimpleNamespace(supports={BackendCapability.CANCEL}),
-        acknowledge_submission_async=AsyncMock(return_value=False),
-        acknowledge_async=AsyncMock(return_value=False),
-        cancel_async=AsyncMock(return_value=ExecutionStatus(
-            RunState.CANCELLED,
-        )),
-    ))
-    assert manager.cancel(record.id).state == RunState.CANCELLED
-    assert manager.store.get(record.id).state == RunState.CANCELLED
+    assert seen == [(record.execution.target, "cancel", "opaque-42")]
+    assert latest.state == state
+    assert manager.store.get(record.id).state == state
 
 
 def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, monkeypatch):
@@ -68,7 +49,6 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient("kkrunner")
-    use_test_client(manager, client)
     record = stored(manager, tmp_path)
     operations = []
 
@@ -95,14 +75,9 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
 def test_cancellation_connection_error_preserves_unknown(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path)
-    async def unavailable(_attachment):
+    async def unavailable(target, operation, identity):
         raise ConnectionError("ssh unavailable")
-    monkeypatch.setattr(manager, "client_for", lambda _record: SimpleNamespace(
-        backend=SimpleNamespace(supports={BackendCapability.CANCEL}),
-        acknowledge_submission_async=AsyncMock(return_value=False),
-        acknowledge_async=AsyncMock(return_value=False),
-        cancel_async=unavailable,
-    ))
+    monkeypatch.setattr(LocalTarget, "call", unavailable)
     with pytest.raises(ConnectionError, match="ssh unavailable"):
         manager.cancel(record.id)
     assert manager.store.get(record.id) == record
@@ -114,8 +89,9 @@ def test_cancel_after_native_exit_does_not_contact_backend(tmp_path, monkeypatch
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path, state=RunState.FINISHED)
     record = manager.store.update(record, lambda current: replace(current, file_state=file_state))
-    monkeypatch.setattr(manager, "client_for",
-                        lambda _: pytest.fail("Native execution has already ended"))
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Native execution has already ended")
+    monkeypatch.setattr(LocalTarget, "call", unexpected)
     assert manager.cancel(record.id) == record
     assert manager.store.get(record.id) == record
 
