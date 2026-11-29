@@ -162,7 +162,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
             ) else "skipped"
             if matches and not collected:
                 # There were output files, but all were explicitly excluded.
-                files = files.with_file_availability(path, state)
+                files = files.with_artifact_availabilities({path: (state, None)})
                 continue
         else:
             exists = os.path.isdir(path) if entry.kind == "directory" else os.path.isfile(path)
@@ -170,7 +170,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         message = None
         if state == "skipped" and kind == "output" and require_outputs and not entry.optional:
             state, message = "failed", f"Required output file is missing: {path}"
-        files = files.with_file_availability(path, state, message)
+        files = files.with_artifact_availabilities({path: (state, message)})
     return files
 
 
