@@ -144,7 +144,7 @@ class SshTarget(Target):
             return ""
         if self._compression_mode is None:
             common = set(archive_compressions()).intersection(
-                await self.call_function(archive_compressions),
+                await self.call(Operation.standalone(archive_compressions)),
             )
             requested = ("zstd", "gz") if self.compression == "auto" else (self.compression,)
             for name in requested:
@@ -190,10 +190,6 @@ class SshTarget(Target):
             [(source.name, destination.name)],
             source_directory=source.parent, destination_directory=destination.parent,
         )
-
-    async def call_function(self, function, *args, **kwargs):
-        """Invoke a portable shared function through the common operation path."""
-        return await self.call(Operation.standalone(function), *args, **kwargs)
 
     async def get_file(self, source, destination, *, verify=None, overwrite=True):
         source = os.fspath(source)
@@ -246,9 +242,8 @@ class SshTarget(Target):
         return Path(destination)
 
     async def query_files(self, sources, *, root=None, digest=False):
-        # Identical portable implementation for raw SSH and agent-backed SSH.
-        results = await self.call_function(
-            query_files,
+        results = await self.call(
+            Operation.standalone(query_files),
             [os.fsdecode(path) for path in _sources(sources)],
             root=None if root is None else os.fsdecode(root),
             digest=digest,

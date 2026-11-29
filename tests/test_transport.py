@@ -698,8 +698,9 @@ def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expe
     monkeypatch.setattr(module, "archive_compressions", local_probe)
 
     class Target(_LoopbackSshTransport):
-        async def call_function(self, function, *args, **kwargs):
-            queries.append(function)
+        async def call(self, operation, *args, **kwargs):
+            assert operation.function is local_probe
+            queries.append(operation.function)
             return remote
 
     target = Target()
@@ -717,7 +718,8 @@ def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch):
     monkeypatch.setattr(module, "archive_compressions", lambda: ["gz", "zstd"])
 
     class Target(_LoopbackSshTransport):
-        async def call_function(self, function, *args, **kwargs):
+        async def call(self, operation, *args, **kwargs):
+            assert operation.function is module.archive_compressions
             return ["gz"]
 
     with pytest.raises(ValueError, match="zstd.*not supported"):
