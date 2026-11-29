@@ -67,9 +67,9 @@ class Run:
         self._process_result = process_result
         self.callback = callback
         self.result = None
-        # Only launch facts outside Job's responsibility need local storage.
-        # Ordinary execution facts live in Job or the authoritative record.
-        self._launch_status = None
+        # A failed client launch may never have reached Job or the store.
+        # Ordinary submission and execution facts belong to those owners.
+        self._launch_failure = None
         self._file_state = RunFileState.NEW if record is None else record.file_state
         self._file_failure_phase = None
         self._file_message = None
@@ -222,8 +222,8 @@ class Run:
             or (self._settled and record.file_state != RunFileState.NEW)
         ):
             return record
-        if self._launch_status is not None and (self._settled or self._job.state == RunState.NEW):
-            return self._launch_status
+        if self._launch_failure is not None:
+            return self._launch_failure
         if record is not None and record.state != RunState.NEW and not self._job.state.is_terminal:
             return record
         return self._job
@@ -557,8 +557,6 @@ class Run:
             if manager is not None:
                 self._record = manager._begin_submission_owned(self._record)
                 self._monitor_record = self._record
-            else:
-                self._launch_status = RunStatus(RunState.SUBMITTING)
             self._file_state = RunFileState.WAITING
             submitted = True
 
@@ -571,7 +569,6 @@ class Run:
                         failure_phase=self._job.failure_phase,
                     )
                     self._monitor_record = self._record
-                self._launch_status = None
                 self._started = True
                 if manager is not None:
                     await manager._acknowledge_submission_async(self._record, client=self.client)
@@ -618,7 +615,7 @@ class Run:
                         if cleanup_error is not None:
                             raise cleanup_error
                     else:
-                        self._launch_status = RunStatus(state, message=message, failure_phase=phase)
+                        self._launch_failure = RunStatus(state, message=message, failure_phase=phase)
                         self._release_resources(suppress_errors=True)
                 else:
                     # Missing acceptance is a recoverable submission, not a
@@ -628,7 +625,7 @@ class Run:
                     # Cleanup errors after a confirmed native exit must not
                     # replace the known calculation outcome.
                     if not reserved:
-                        self._launch_status = (None if self._job.state.is_terminal
+                        self._launch_failure = (None if self._job.state.is_terminal
                                                else RunStatus(state, message=str(exc)))
                     self._release_resources(preserve=True, suppress_errors=True)
                     if manager is not None and reserved:
@@ -814,7 +811,7 @@ class Run:
                 not self.state.is_terminal or self._job.status().output_pending
             ):
                 self._job.refresh_status()
-                self._launch_status = None
+                self._launch_failure = None
             return self.state
 
     def stop_observation(self):
