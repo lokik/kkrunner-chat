@@ -75,7 +75,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
 
     async def status(*runs):
         queries.extend(run.backend_id for run in runs)
-        return tuple(RunStatus(RunState.RUNNING, backend_id=run.execution.backend_id) for run in runs)
+        return tuple(RunStatus(RunState.RUNNING, backend_id=run.backend_id) for run in runs)
 
     monkeypatch.setattr(client, "status_async", status)
     assert manager.refresh()[0].state == RunState.RUNNING
