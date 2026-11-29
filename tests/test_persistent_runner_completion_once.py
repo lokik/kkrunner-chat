@@ -28,7 +28,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
         async def acknowledge(execution):
             acknowledgements.append(execution.backend_id)
 
-        async def acknowledge_submission(record):
+        async def acknowledge_submission(key, execution):
             pass
 
         client.acknowledge_async = acknowledge

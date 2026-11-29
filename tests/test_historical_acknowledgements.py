@@ -78,7 +78,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     )
     acknowledged = []
     queries = []
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda record: acknowledged.append(record.id)))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: acknowledged.append(key)))
 
     async def status(*runs):
         queries.extend(run.backend_id for run in runs)
@@ -130,9 +130,10 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     ))
     acknowledged = []
 
-    async def acknowledge(run):
-        assert manager.store.get(run.id).execution.backend_id == "recovered-job"
-        acknowledged.append(run.id)
+    async def acknowledge(key, execution):
+        assert execution.backend_id == "recovered-job"
+        assert manager.store.get(record.id).execution == execution
+        acknowledged.append(key)
 
     async def status(*runs):
         raise OSError("disconnected before status")
@@ -207,7 +208,7 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
     with pytest.raises(ValueError, match="different transport or backend"):
         client.recover_submission("submission", record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.acknowledge_submission(record)
+        client.acknowledge_submission("submission", record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
         client.acknowledge(record.execution)
 
