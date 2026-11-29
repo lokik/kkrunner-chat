@@ -792,9 +792,7 @@ class Run:
             if self.manager is not None:
                 self._record = self.manager.refresh((self._record,))[0]
                 return self.state
-            if self.backend_id is not None and (
-                not self.state.is_terminal or self._job.status().output_pending
-            ):
+            if self.backend_id is not None:
                 self._job.refresh_status()
             return self.state
 
