@@ -178,3 +178,22 @@ def test_full_history_still_detects_duplicate_active_and_archived_id(tmp_path):
         store.update(running, lambda current: archived)
     assert path.read_bytes() == original
     assert store.get(running.id) == running
+
+
+def test_history_orders_combined_active_and_archived_records_within_day(tmp_path):
+    store = RunStore(tmp_path / "runs")
+    records = [
+        store.save(_record(store, tmp_path, name, state, f"2025-01-02T{hour:02d}:00:00+00:00"))
+        for name, state, hour in (
+            ("late", RunState.RUNNING, 17),
+            ("middle", RunState.FINISHED, 12),
+            ("early", RunState.RUNNING, 8),
+            ("first", RunState.FINISHED, 6),
+        )
+    ]
+    late, middle, early, first = records
+    assert store.runs() == (first, early, middle, late)
+    assert store.runs(newest=True, limit=3) == (late, middle, early)
+    assert store.runs(active=True) == (early, late)
+    assert store.runs(active=True, newest=True, limit=1) == (late,)
+    assert store.runs(active=False, newest=True) == (middle, first)

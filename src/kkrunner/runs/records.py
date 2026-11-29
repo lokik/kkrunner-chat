@@ -438,7 +438,7 @@ class RunStore:
                 if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.name) and path.is_dir()]
         return tuple(sorted(days, key=lambda path: path.name, reverse=newest))
 
-    def _records_in_directory(self, directory, *, newest, on_error=None):
+    def _records_in_directory(self, directory, *, on_error=None):
         records = []
         for path in directory.glob("*.json"):
             try:
@@ -451,7 +451,7 @@ class RunStore:
                 if on_error is None:
                     raise
                 on_error(exc)
-        return sorted(records, key=lambda record: record.created_at, reverse=newest)
+        return records
 
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
         """List run history.
@@ -470,17 +470,20 @@ class RunStore:
             self._ensure_layout()
         with self._lock:
             if active is True:
-                records = tuple(record for record in self._records_in_directory(
-                    self._active_directory, newest=newest, on_error=on_error,
-                ) if record.is_active)
-                return records[:limit]
+                records = sorted(
+                    (record for record in self._records_in_directory(
+                        self._active_directory, on_error=on_error,
+                    ) if record.is_active),
+                    key=lambda record: record.created_at, reverse=newest,
+                )
+                return tuple(records[:limit])
 
             # Terminal entries can remain in active/ after an interrupted move.
             # Merge both namespaces by creation date, retaining the existing
             # limit optimization for dated history.
             by_day = {}
             for record in self._records_in_directory(
-                self._active_directory, newest=newest, on_error=on_error,
+                self._active_directory, on_error=on_error,
             ):
                 by_day.setdefault(self._bucket(record.created_at), []).append(record)
             days = {day.name: day for day in self._day_directories(newest=newest)}
@@ -490,7 +493,7 @@ class RunStore:
                 entries = {record.id: record for record in by_day.get(name, ())}
                 if name in days:
                     for record in self._records_in_directory(
-                        days[name], newest=newest, on_error=on_error,
+                        days[name], on_error=on_error,
                     ):
                         if record.id not in entries:
                             entries[record.id] = record
