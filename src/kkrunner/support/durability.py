@@ -163,6 +163,23 @@ def durable_write_json(path, data, *, mode=None, directory_fsync="strict", overw
     )
 
 
+def durable_unlink(path, *, missing_ok=False):
+    """Remove a file and synchronize the directory containing its name.
+
+    Return False only for an already missing file when missing_ok is set.
+    A failed directory barrier propagates even after successful removal.
+    """
+    path = Path(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        if missing_ok:
+            return False
+        raise
+    fsync_directory(path.parent)
+    return True
+
+
 def sync_file(path):
     """Synchronize one existing file and the directory entry naming it."""
     path = Path(path)

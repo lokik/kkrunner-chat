@@ -20,7 +20,7 @@ from kkrunner.execution import FailurePhase, RunFileState, RunState
 from kkrunner.runs.metadata import freeze_metadata
 from kkrunner.runs.model import ExecutionMetadata
 from kkrunner.support.durability import (
-    durable_mkdir, durable_replace, durable_write_json, durable_write_text, fsync_directory,
+    durable_mkdir, durable_replace, durable_unlink, durable_write_json, durable_write_text,
 )
 from kkrunner.support.file_locks import FileLock
 
@@ -409,8 +409,7 @@ class RunStore:
             path = self._path_for_id(run_id, check_history=True)
             record = replace(self._decode(path), store=self)
             validate_forget(record, run, force=force)
-            path.unlink()
-            fsync_directory(path.parent)
+            durable_unlink(path)
             return record
 
     def get(self, run_id):

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.execution import FailurePhase, RunState
-from kkrunner.support.durability import durable_mkdir, durable_write_json, fsync_directory
+from kkrunner.support.durability import durable_mkdir, durable_unlink, durable_write_json
 
 _RECEIPT = re.compile(r"[0-9a-f]{32}\Z")
 
@@ -57,13 +57,7 @@ def recover_submission(run_id):
 
 
 def acknowledge_submission(run_id):
-    path = _submission_ticket(run_id)
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return False
-    fsync_directory(path.parent)
-    return True
+    return durable_unlink(_submission_ticket(run_id), missing_ok=True)
 
 
 def publish_outcome(receipt_id, state, return_code, failure_phase=None, *, error=None, file_error=None):
@@ -108,10 +102,4 @@ def read_outcome(receipt_id):
 
 def acknowledge_outcome(receipt_id):
     """Delete only after the client has durably committed its own run state."""
-    path = _path(receipt_id)
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return False
-    fsync_directory(path.parent)
-    return True
+    return durable_unlink(_path(receipt_id), missing_ok=True)
