@@ -34,9 +34,6 @@ class FileAccess:
         if run.execution.target != self.target:
             raise ValueError("Run belongs to a different transport")
 
-    def collect_ended_files(self, run, status, *, on_resolved=None):
-        return _run_sync(self.collect_ended_files_async(run, status, on_resolved=on_resolved))
-
     async def collect_ended_files_async(self, run, status, *, on_resolved=None):
         """Return (manifest, error) after finalizing an ended run's files.
 
