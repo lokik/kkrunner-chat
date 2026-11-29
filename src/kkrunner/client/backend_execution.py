@@ -19,6 +19,17 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
+async def cancel_native(backend, target, backend_id):
+    """Cancel a saved native identity without constructing a live execution binding."""
+    if backend_id is None or BackendCapability.CANCEL not in backend.supports:
+        raise UnsupportedCapability("No independent cancellation is available for this execution")
+    try:
+        facts = await target.call(Operation.for_backend(type(backend), "cancel"), backend_id)
+    except NotImplementedError as exc:
+        raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
+    return decode_job_status(facts)
+
+
 class _Execution:
     def __init__(self, backend, transport, *, backend_id=None, submission_key=None):
         self.backend = backend
@@ -124,13 +135,7 @@ class _Execution:
 
     async def cancel(self):
         """Cancel an independently addressable job through its native identity."""
-        if self.backend_id is None or BackendCapability.CANCEL not in self.backend.supports:
-            raise UnsupportedCapability("No independent cancellation is available for this execution")
-        try:
-            facts = await self.target.call(self._operation("cancel"), self.backend_id)
-        except NotImplementedError as exc:
-            raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
-        return decode_job_status(facts)
+        return await cancel_native(self.backend, self.target, self.backend_id)
 
     async def close(self):
         call, self._call = self._call, None

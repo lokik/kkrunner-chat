@@ -168,3 +168,19 @@ def test_restart_manager_cancels_saved_direct_job(tmp_path):
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+
+def test_client_cancels_saved_direct_identity_without_live_session(tmp_path):
+    child = _start_child()
+    try:
+        client = ExecutionClient(DirectBackend(), target=LocalTarget())
+        record = RunManager(RunStore(tmp_path / "runs")).new_record(
+            directory=tmp_path, target=client.target, backend=client.backend_config,
+        )
+        execution = record.execution.submitted(_identity(child.pid))
+        outcome = client.cancel(execution)
+        assert outcome.state in (RunState.RUNNING, RunState.CANCELLED)
+        child.wait(timeout=4)
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
