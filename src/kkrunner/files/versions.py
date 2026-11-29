@@ -142,13 +142,12 @@ class FileVersion:
         if self.path != other.path or self.kind != other.kind:
             return False
         if self.digest is not None or other.digest is not None:
-            return self.digest is not None and other.digest is not None and self.digest == other.digest
+            return self.digest == other.digest
         return self.fingerprint == other.fingerprint
 
     def __hash__(self) -> int:
-        if self.digest is not None:
-            return hash((self.path, self.kind, self.digest))
-        return hash((self.path, self.kind, self.fingerprint))
+        identity = self.digest if self.digest is not None else self.fingerprint
+        return hash((self.path, self.kind, identity))
 
     def current(self) -> "FileVersion":
         """Return the current disk version, reusing an unchanged file fingerprint."""

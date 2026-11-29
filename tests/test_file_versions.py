@@ -31,6 +31,7 @@ def test_version_tracks_content_through_metadata_replacement_rewrite_and_removal
     replacement.write_bytes(original_content)
     os.replace(replacement, path)
     assert version.current() == version
+    assert len({version, version.current()}) == 1
     assert version.state() is FileState.CURRENT
 
     # A same-size rewrite remains distinguishable even if mtime is restored.
@@ -55,6 +56,11 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
 
     assert version.digest is None
     assert version.available is False
+    content_version = FileVersion.capture(path)
+    assert version.fingerprint == content_version.fingerprint
+    assert version != content_version
+    assert content_version != version
+    assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
 
 
 def test_metadata_only_capture_cannot_validate_directory_as_regular_file(tmp_path):
