@@ -110,6 +110,13 @@ class ExecutionOutcome:
     return_code: Optional[int] = None
     state: RunState = RunState.UNKNOWN
 
+    @classmethod
+    def from_files(cls, files, status):
+        """Project the named files and native execution facts."""
+        output, error = files.stream_paths()
+        return cls(input_file=files.input_file, output_file=output, error_file=error,
+                   return_code=status.return_code, state=status.state)
+
 
 class ExecutionResources:
     """Application resources with idempotent close() transferred to a Run.

@@ -322,7 +322,7 @@ class Run:
                 elif record.file_state == RunFileState.POSTPROCESSED:
                     self._pending_exception = ProcessingPending("Another observer processed this Run")
                 else:
-                    self.result = self.manager._result_outcome(record)
+                    self.result = captured_outcome(record.files, record)
                 return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
@@ -340,14 +340,7 @@ class Run:
                         raise
                     self._exception = exc
                 status = self._publish_execution()
-            files = self._file_session.files
-            outcome = ExecutionOutcome(
-                input_file=files.input_file,
-                output_file=files.output_file,
-                error_file=None if files.stderr is None else files.stderr.local_path,
-                return_code=status.return_code, state=status.state,
-            )
-            self.result = outcome
+            self.result = ExecutionOutcome.from_files(self._file_session.files, status)
             if not status.state.is_terminal:
                 if self._exception is not None:
                     self.result = None
@@ -389,7 +382,7 @@ class Run:
             if state == RunFileState.COLLECTING:
                 raise RuntimeError("Successful file collection did not capture its artifacts")
             if state == RunFileState.DONE:
-                self.result = captured_outcome(self._file_session.files, outcome)
+                self.result = captured_outcome(self._file_session.files, status)
                 self._file_state = state
                 return
             self._set_file_state(RunFileState.READY, files=self._file_session.files)
@@ -401,17 +394,16 @@ class Run:
                 if self.manager is not None:
                     self._record = await self.manager._begin_processing_async(self._record)
                     self._file_state = self._record.file_state
-                    self.result = self.manager._process_outcome(
-                        self._record, self._process_result, outcome=outcome,
-                    )
+                    self.result = self.manager._process_outcome(self._record, self._process_result)
                 else:
                     self._file_state = RunFileState.POSTPROCESSING
-                    self.result = self._process_result(captured_outcome(self._file_session.files, outcome))
+                    self.result = self._process_result(captured_outcome(self._file_session.files, status))
             except ProcessingPending as exc:
                 self._pending_exception = exc
                 self.result = None
                 return
             except BaseException as exc:
+                self.result = None
                 self._fail_files(FailurePhase.POSTPROCESSING, exc)
                 return
             self._file_state = RunFileState.POSTPROCESSED
