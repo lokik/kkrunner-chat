@@ -168,10 +168,13 @@ class DirectExecution(_Execution):
     async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
         request = self._submission_request(request)
         try:
-            prepared = await self.target.call(self._operation("prepare_mpi"), request)
-            if prepared["warning"] is not None:
-                warnings.warn(prepared["warning"], MpiNotFoundWarning, stacklevel=2)
-            request = prepared["request"]
+            use_stdin = True
+            if request.get("mpi_argv") is not None:
+                prepared = await self.target.call(self._operation("prepare_mpi"), request)
+                if prepared["warning"] is not None:
+                    warnings.warn(prepared["warning"], MpiNotFoundWarning, stacklevel=2)
+                request = prepared["request"]
+                use_stdin = prepared["use_stdin"]
             # Attached Direct streams retain their native session semantics.
             # Detached processes write files; tail only on explicit request.
             output = (
@@ -182,7 +185,7 @@ class DirectExecution(_Execution):
             facts = await self._open_call(
                 "stream", request, on_output, output=output,
                 local_io=None if self._local_io is None else partial(
-                    self._local_io, self._detached, use_stdin=prepared["use_stdin"],
+                    self._local_io, self._detached, use_stdin=use_stdin,
                 ),
             )
         except BaseException as exc:
