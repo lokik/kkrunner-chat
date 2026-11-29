@@ -148,6 +148,12 @@ def test_mailbox_receipt_survives_until_client_ack(tmp_path, monkeypatch):
     assert not outcome.exists()
 
 
+def test_psij_agent_acknowledgements_do_not_require_backend_operations():
+    remote_id = encode_handle({"kind": "psij", "executor_name": "slurm", "native_id": "42"})
+    assert remote_service.acknowledge_remote(remote_id) == {"acknowledged": False}
+    assert remote_service.acknowledge_submission("psij", "submission") == {"acknowledged": False}
+
+
 def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch):
     _, remote_id, outcome = _process_handle(tmp_path)
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: False)

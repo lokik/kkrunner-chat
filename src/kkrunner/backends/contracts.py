@@ -18,7 +18,7 @@ from typing import (
 if TYPE_CHECKING:
     from typing_extensions import Unpack
     from kkrunner.backends.support.messages import (
-        AcknowledgeReply, ExecutionRequest, FollowOptions, ObservationReply, RecoveryReply, RecoveryRequest,
+        ExecutionRequest, FollowOptions, ObservationReply, RecoveryReply, RecoveryRequest,
         StatusReply, SubmissionReply, PreparedExecution, ExecutionReply,
     )
 
@@ -259,12 +259,6 @@ class ManagedOperations(Protocol):
     ) -> RecoveryReply: ...
 
     @staticmethod
-    def acknowledge(job_ref: str) -> AcknowledgeReply: ...
-
-    @staticmethod
-    def acknowledge_submission(submission_key: str) -> AcknowledgeReply: ...
-
-    @staticmethod
     async def follow(
         job_ref: str, stdout: Union[ByteSink, AsyncByteSink], stderr: Union[ByteSink, AsyncByteSink], **options: Unpack[FollowOptions],
     ) -> ObservationReply: ...
@@ -278,7 +272,8 @@ class Backend:
     Every backend implements ``stream(subject, **options)``. Session-bound
     backends receive an execution request and return authoritative status. Durable
     backends receive a job reference and return authoritative terminal facts;
-    they also declare submit, status, cancel, recover and acknowledgement.
+    they also declare submit, status, cancel and recover. Only backends with
+    ACKNOWLEDGE expose receipt acknowledgement operations.
     Short operations are synchronous and exchange JSON-compatible values.
     ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its
     sinks; cancelling it releases observation without cancelling execution.
