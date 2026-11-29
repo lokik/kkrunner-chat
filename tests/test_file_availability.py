@@ -18,6 +18,39 @@ def _prepare_outputs(outputs=(), *, protected_paths=(), protected_patterns=(), s
 from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest
 
 
+def test_cleanup_without_output_paths_does_not_inspect_protected_files(tmp_path, monkeypatch):
+    import glob
+    import os
+
+    protected = tmp_path / "input.dat"
+    protected.write_text("input")
+    realpath = os.path.realpath
+    stat = os.stat
+    expand = glob.glob
+
+    def unexpected(path, *args, **kwargs):
+        if os.fspath(path) == str(protected):
+            pytest.fail("No output path to compare against this input")
+        return realpath(path, *args, **kwargs)
+
+    def unexpected_stat(path, *args, **kwargs):
+        if not isinstance(path, int) and os.fspath(path) == str(protected):
+            pytest.fail("No output path to compare against this input")
+        return stat(path, *args, **kwargs)
+
+    def unexpected_glob(path, *args, **kwargs):
+        if path == str(tmp_path / "*.cache"):
+            pytest.fail("No output path to compare against this cache pattern")
+        return expand(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "realpath", unexpected)
+        patch.setattr(os, "stat", unexpected_stat)
+        patch.setattr(glob, "glob", unexpected_glob)
+        _prepare_outputs(protected_paths=(protected,), protected_patterns=(tmp_path / "*.cache",))
+    assert protected.read_text() == "input"
+
+
 def test_discovers_outputs_and_caches_with_independent_pattern_children(tmp_path):
     (tmp_path / "out-a.dat").write_bytes(b"a")
     (tmp_path / "cache-a.pot").write_bytes(b"old")

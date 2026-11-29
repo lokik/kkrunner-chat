@@ -32,6 +32,9 @@ def prepare_target_outputs(request):
     if "input_files" in request or "cache_files" in request:
         raise ValueError("Target cleanup requires protected_files and protected_patterns")
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
+    patterns = request.get("output_files", ())
+    if not streams and not patterns:
+        return
     protected_candidates = [path for path in (request.get("stdin"), request.get("input_file")) if path]
     protected_candidates.extend(request.get("protected_files", ()))
     for pattern in dict.fromkeys(request.get("protected_patterns", ())):
@@ -77,7 +80,6 @@ def prepare_target_outputs(request):
             return False
         return (info.st_dev, info.st_ino) in protected_inodes
 
-    patterns = request.get("output_files", ())
     directory_outputs = set(request.get("output_directories", ()))
     execution_dir = os.path.normpath(request.get("directory") or os.getcwd())
     for path in streams:
