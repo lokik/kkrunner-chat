@@ -375,10 +375,10 @@ class RunStore:
             latest = self._decode(previous_path)
             validate_record_identity(latest, record)
             updated = updater(latest)
-            validate_update(latest, updated)
             if updated is latest:
                 self._finish_move(previous_path, self._path(latest))
                 return latest
+            validate_update(latest, updated)
             return self._write_unlocked(updated, previous_path=previous_path)
 
     def reassign_project(

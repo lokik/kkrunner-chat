@@ -157,6 +157,11 @@ def test_store_contract(store, tmp_path):
         with pytest.raises(TypeError, match="force must be a bool"):
             store.forget(reference, force=1)
     assert store.get(first.id) == first
+    latest = store.update(first, lambda current: replace(current, message="new observation"))
+    # A no-op updater receives the authoritative snapshot even if its caller
+    # holds an older observation of the same run.
+    assert store.update(first, lambda current: current) == latest
+    assert store.get(first.id) == latest
     lock = store.observation_lock(first)
     assert lock.acquire(blocking=False)
     try:

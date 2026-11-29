@@ -63,9 +63,9 @@ class MemoryRunStore:
             latest = self.get(record.id)
             validate_record_identity(latest, record)
             updated = updater(latest)
-            validate_update(latest, updated)
             if updated is latest:
                 return latest
+            validate_update(latest, updated)
             return self._write(updated)
 
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
