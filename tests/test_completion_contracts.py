@@ -1,3 +1,5 @@
+from ._helpers import use_test_client
+
 from subprocess import CalledProcessError
 
 from unittest.mock import AsyncMock
@@ -41,7 +43,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
         calls.append(execution.backend_id)
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
@@ -81,7 +83,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
         return True
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
@@ -123,7 +125,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     acknowledgements = []
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda execution: acknowledgements.append(execution.backend_id)))
-    manager.register_client(client)
+    use_test_client(manager, client)
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
@@ -417,7 +419,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    manager.register_client(client)
+    use_test_client(manager, client)
     entry = FileEntry(str(path), str(source))
     manifest = FileManifest(
         inputs=(entry,) if historical_input else (),
@@ -465,7 +467,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
 def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="b" * 32,
@@ -494,7 +496,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
 def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     calls = []
 
     async def acknowledge(execution):

@@ -19,7 +19,6 @@ class ProjectRunManager(RunManager):
         self,
         store=None,
         *,
-        client_pool=None,
         submitting_grace=60.0,
         conflict_stores=(),
         project_repository=None,
@@ -36,7 +35,6 @@ class ProjectRunManager(RunManager):
             self._project_id = current.id
         super().__init__(
             self.projects.run_store,
-            client_pool=client_pool,
             submitting_grace=submitting_grace,
             conflict_stores=conflict_stores,
         )
@@ -72,7 +70,6 @@ class ProjectRunManager(RunManager):
                 raise ValueError("Cannot replace the project of a project-bound execution manager")
             return self
         return type(self)(
-            client_pool=self.client_pool,
             submitting_grace=self.submitting_grace,
             conflict_stores=self.conflict_stores,
             project_repository=self.projects,

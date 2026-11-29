@@ -187,7 +187,7 @@ clock change that reverses entirely between sampled reads can evade detection.
 | --- | --- |
 | `kkrunner.runs` | Run contracts, execution identity, immutable metadata, durable records, reservations and processing lifecycle. |
 | `kkrunner.backends` | Flat direct/supervised/PSI-J functional implementations, common process/MPI support, and backend contracts. |
-| `kkrunner.client` | ExecutionClient, backend composition, client pools, targets, Job and FileSession. |
+| `kkrunner.client` | ExecutionClient, backend composition, targets, Job and FileSession. |
 | `kkrunner.remote` | Stateless target protocol service and framed stream delivery; no client execution facade. |
 | `kkrunner.projects` | Project repository, project-bound manager and explicit project-manager resolution. |
 | `kkrunner.files` | TaskFile, manifests, transfer policy, pathname declarations, captured versions and artifact availability. |
@@ -399,7 +399,6 @@ authorizes a duplicate submission.
 | Managed output delivery and SSH follower cleanup | `targets.follow` |
 | Immutable connection settings, calls and file transport | `targets.LocalTarget`, `targets.SshTarget` |
 | Persistence and end-to-end completion | `RunManager`, `Run`, `RunStore` |
-| Reuse of configured clients | `ClientPool` |
 
 The backend contract and pure identity/status/recovery values live in
 `backends.contracts`. Client Job/composition protocols and attachment contexts

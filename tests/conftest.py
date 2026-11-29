@@ -1,19 +1,15 @@
-"""Keep process-local client pools isolated between tests."""
+"""Keep process-local SSH sessions isolated between tests."""
 
 import pytest
 
-from kkrunner.client import pool
 from kkrunner.targets.implementations.ssh.sessions import _close_all
 
 
 @pytest.fixture(autouse=True)
-def isolated_default_client_pool():
-    previous = pool._DEFAULT_CLIENT_POOL
-    pool._DEFAULT_CLIENT_POOL = pool.ClientPool()
+def isolated_ssh_sessions():
     try:
         yield
     finally:
-        pool._DEFAULT_CLIENT_POOL = previous
         _close_all()
 
 

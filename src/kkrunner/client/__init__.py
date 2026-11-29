@@ -1,18 +1,16 @@
-"""Client-side execution composition and endpoint caching."""
+"""Client-side execution composition."""
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kkrunner.client.execution_client import ExecutionClient
     from kkrunner.client.file_access import FileAccess
-    from kkrunner.client.pool import ClientPool, default_client_pool
     from kkrunner.client.staging import StagingSpec
     from kkrunner.targets import LocalTarget, SshTarget, Target
 
 __all__ = [
     "ExecutionClient", "FileAccess", "StagingSpec",
-    "ClientPool", "LocalTarget",
-    "SshTarget", "Target", "default_client_pool",
+    "LocalTarget", "SshTarget", "Target",
 ]
 
 
@@ -23,9 +21,6 @@ def __getattr__(name):
         from .file_access import FileAccess as value
     elif name == "StagingSpec":
         from .staging import StagingSpec as value
-    elif name in ("ClientPool", "default_client_pool"):
-        from . import pool
-        value = getattr(pool, name)
     elif name in ("LocalTarget", "SshTarget", "Target"):
         from kkrunner import targets
         value = getattr(targets, name)

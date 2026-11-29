@@ -1,3 +1,5 @@
+from ._helpers import use_test_client
+
 from kkrunner import RunFileState
 """Refreshing live runs must not contact backends for historical receipts."""
 
@@ -14,13 +16,12 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobRef, RecoveryResult
 from kkrunner.runs import RunStatus
 from kkrunner.client import ExecutionClient
-from kkrunner.client.pool import ClientPool
 from kkrunner.runs.manager import RunManager
 
 
 def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatch):
     store = RunStore(tmp_path / "runs")
-    manager = RunManager(store, client_pool=ClientPool())
+    manager = RunManager(store)
     client = ExecutionClient(SupervisedBackend)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
@@ -34,8 +35,8 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
                                 file_state=RunFileState.DONE)
 
     # Reopening history must not trigger any acknowledgement.
-    manager = RunManager(store, client_pool=ClientPool())
-    manager.register_client(client)
+    manager = RunManager(store)
+    use_test_client(manager, client)
     acknowledged = []
     loops = []
 
@@ -68,9 +69,9 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 
 
 def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
+    manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="a" * 32,
@@ -122,7 +123,7 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
 def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
@@ -147,10 +148,10 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
 
 def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, monkeypatch):
     manager = RunManager(
-        RunStore(tmp_path / "runs"), client_pool=ClientPool(), submitting_grace=0,
+        RunStore(tmp_path / "runs"), submitting_grace=0,
     )
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="a" * 32,
@@ -179,11 +180,11 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
 def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkeypatch):
     from kkrunner.targets import SshTarget
 
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
+    manager = RunManager(RunStore(tmp_path / "runs"))
 
     def running(host):
         client = ExecutionClient(SupervisedBackend, target=SshTarget(host))
-        manager.register_client(client)
+        use_test_client(manager, client)
         record = manager.store.save(manager.new_record(
             directory=tmp_path, remote_directory="/work",
             target=client.target, backend=client.backend_config,

@@ -158,7 +158,6 @@ class Run:
 
             job, file_session = client.create_run_parts(spec, submission_key=submission_key)
             record = replace(record, files=file_session.files)
-            manager.register_client(client)
 
         job.configure_detached(detached)
         if output_listener is not None:

@@ -1,5 +1,7 @@
 """Behavioral contracts introduced by the extraction, without application imports."""
 
+from ._helpers import use_test_client
+
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, StagingSpec
 import json
@@ -238,11 +240,10 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
 def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypatch):
     from kkrunner.runs import RunStatus
     from kkrunner.backends import DirectBackend
-    from kkrunner.client.pool import ClientPool
 
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
+    manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(DirectBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     output = tmp_path / "stdout.txt"
     output.write_text("42")
     record = manager.store.save(manager.new_record(

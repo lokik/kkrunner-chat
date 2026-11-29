@@ -1,5 +1,7 @@
 """The execution outcome and client file lifecycle are independent."""
 
+from ._helpers import use_test_client
+
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -494,7 +496,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     target = SshTarget("cluster") if remote else LocalTarget()
     manager = RunManager(MemoryRunStore())
     client = ExecutionClient(SupervisedBackend, target=target)
-    manager.register_client(client)
+    use_test_client(manager, client)
     output = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work" if remote else None,

@@ -292,17 +292,16 @@ def test_pool_removed_after_failed_session_start(loopback, monkeypatch):
     asyncio.run(run())
 
 
-def test_evicting_client_does_not_close_shared_target_sessions(monkeypatch):
+def test_independent_clients_share_target_sessions(monkeypatch):
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.client.pool import ClientPool
+    from kkrunner.client import ExecutionClient
     from kkrunner.targets import SshTarget
 
     monkeypatch.setattr(SshTarget, "_command", staticmethod(LoopbackTransport._command))
-    pool = ClientPool()
     target = SshTarget("loopback-client-cache", python_command=(sys.executable,))
     equivalent = SshTarget("loopback-client-cache", python_command=(sys.executable,))
-    first = pool.for_config(target, BackendConfig("direct"))
-    second = pool.for_config(equivalent, BackendConfig("kkrunner"))
+    first = ExecutionClient.from_config(target, BackendConfig("direct"))
+    second = ExecutionClient.from_config(equivalent, BackendConfig("kkrunner"))
 
     async def pid(client):
         return await client.target.call(Operation.standalone(_remote_pid))
@@ -310,12 +309,11 @@ def test_evicting_client_does_not_close_shared_target_sessions(monkeypatch):
     try:
         initial = asyncio.run(pid(first))
         assert asyncio.run(pid(second)) == initial
-        assert pool.discard((target, first.backend_config)) is first
-        assert asyncio.run(pid(second)) == initial
-        pool.clear()
-        assert asyncio.run(pid(second)) == initial
+        del first
+        third = ExecutionClient.from_config(equivalent, BackendConfig("direct"))
+        assert asyncio.run(pid(third)) == initial
         target.close()
-        # Explicit target shutdown, unlike cache eviction, retires the worker.
+        # Explicit target shutdown retires the shared worker.
         assert asyncio.run(pid(second)) != initial
     finally:
         equivalent.close()

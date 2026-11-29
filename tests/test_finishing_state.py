@@ -1,5 +1,7 @@
 """Execution status projection and observable client postprocessing."""
 
+from ._helpers import use_test_client
+
 import sys
 from threading import Event
 
@@ -10,7 +12,6 @@ from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.runs import FailurePhase, RunStatus
-from kkrunner.client.pool import ClientPool
 from kkrunner.runs.run import Run
 from kkrunner.runs.manager import RunManager
 
@@ -45,8 +46,8 @@ class _Executor(ExecutionClient):
 
 
 def _record(tmp_path, executor, state=RunState.RUNNING):
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
-    manager.register_client(executor)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, executor)
     record = manager.store.save(manager.new_record(
         directory=str(tmp_path),
         target=executor.target,

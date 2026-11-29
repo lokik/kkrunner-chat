@@ -12,11 +12,7 @@ from uuid import uuid4
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition, UnsupportedCapability
-from kkrunner.client.pool import default_client_pool
-from kkrunner.targets import (
-    LocalTarget,
-    require_persistable_target,
-)
+from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
@@ -82,12 +78,11 @@ class RunManager:
                 RunManager._fallback = RunManager(RunStore())
             return RunManager._fallback
 
-    def __init__(self, store=None, *, client_pool=None, submitting_grace=60.0, conflict_stores=()):
+    def __init__(self, store=None, *, submitting_grace=60.0, conflict_stores=()):
         if submitting_grace < 0:
             raise ValueError("submitting_grace must be non-negative")
         self.store = store
         self.conflict_stores = tuple(conflict_stores)
-        self.client_pool = client_pool if client_pool is not None else default_client_pool()
         self._files = RunFiles(store=self.store)
         self.submitting_grace = float(submitting_grace)
 
@@ -116,13 +111,9 @@ class RunManager:
         return tuple(record for store in self._reservation_stores()
                      for record in store.runs())
 
-    def register_client(self, client):
-        key = (require_persistable_target(client.target), client.backend_config)
-        self.client_pool.get(key, lambda: client)
-        return key
-
     def client_for(self, record):
-        return self.client_pool.for_config(record.execution.target, record.execution.backend)
+        from kkrunner.client.execution_client import ExecutionClient
+        return ExecutionClient.from_config(record.execution.target, record.execution.backend)
 
     def input_file_is_current(self, run):
         """Whether the local primary input matches its captured version."""
@@ -1049,10 +1040,11 @@ class RunManager:
                 continue
             if record.state.is_terminal and not record.is_active:
                 continue
-            client = self.client_for(record)
-            groups.setdefault(client, []).append(record)
+            config = (record.execution.target, record.execution.backend)
+            groups.setdefault(config, []).append(record)
 
-        for client, group in groups.items():
+        for group in groups.values():
+            client = self.client_for(group[0])
             if BackendCapability.STATUS not in client.backend.supports:
                 for record in group:
                     current[self._record_key(record)] = self._commit(
@@ -1157,7 +1149,6 @@ class RunManager:
                 record.execution, record.files,
                 output_listener=output_listener,
             )
-            self.register_client(client)
             attached = Run(
                 job, files, client=client, manager=self, record=record,
                 process_result=process_result, callback=callback, owned_resources=owned_resources,
