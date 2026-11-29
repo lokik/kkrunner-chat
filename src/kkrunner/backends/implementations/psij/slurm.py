@@ -86,16 +86,6 @@ def _slurm_current_matches(run_id):
     return tuple(matches)
 
 
-def _slurm_accounting_stores_comments():
-    output = _scheduler_output(("scontrol", "show", "config"))
-    for line in output.splitlines():
-        name, separator, value = line.partition("=")
-        if separator and name.strip() == "AccountingStoreFlags":
-            flags = {flag.strip().lower() for flag in value.split(",")}
-            return "job_comment" in flags
-    return False
-
-
 def _slurm_time(value):
     parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is not None:
@@ -205,9 +195,11 @@ def recover(run_id, directory, *, submitted_at=None):
                 "stderr": details.get("StdErr"),
             }
 
-    if submitted_at is None or not _slurm_accounting_stores_comments():
+    if submitted_at is None:
         # A submission can still become visible in squeue later.
         return None
+    # A matching persisted comment is positive evidence even if the current
+    # scheduler configuration no longer stores new job comments.
     accounting = _slurm_accounting_matches(run_id, submitted_at)
     if len(accounting) > 1:
         raise RuntimeError(f"Multiple Slurm accounting records carry KKRunner run id {run_id!r}")
