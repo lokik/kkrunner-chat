@@ -9,7 +9,6 @@ from dataclasses import asdict
 from pathlib import Path
 
 from kkrunner.targets.contracts import Operation, RunningCommand
-from kkrunner.files.snapshots import snapshot_destination
 
 
 class Target:
@@ -117,11 +116,7 @@ class Target:
 
     async def snapshot_file(self, source, *, destination=None):
         """Read a changing file, bypassing the stable-result download contract."""
-        if destination is None:
-            return await self.read_file(source)
-        with snapshot_destination(destination) as out:
-            out.write(await self.read_file(source))
-        return Path(destination)
+        raise NotImplementedError
 
     async def file_digest(self, path):
         """Return the SHA-256 digest of a regular file, or None."""
