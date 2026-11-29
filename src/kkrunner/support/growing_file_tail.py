@@ -196,13 +196,14 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, active):
+async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, active, result=None):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
     import inspect
 
-    result = None
-    limits = None
+    if inspect.isawaitable(result):
+        result = await result
+    limits = sizes() if result is not None and active() else None
     while active():
         copied = False
         for kind, data in read(limits) if active() else ():
@@ -283,7 +284,7 @@ async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interv
     return await follow_file_output(
         lambda limits: read_output_chunks(paths, offsets, sources, max_sizes=limits),
         lambda: output_sizes(paths, sources), offsets, on_chunk, terminal, wait,
-        active=active,
+        active=active, result=terminal() if wakeup.done() else None,
     )
 
 
@@ -298,7 +299,8 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     stays stopped until another explicit follow request. Already-open file
     descriptors are retained across pauses; no reading or watching takes
     place while unsubscribed. The completion
-    coroutine owns the backend's native wait; this operation owns its task.
+    awaitable owns the backend's native wait (or already contains its result);
+    this operation owns the wait.
     A Direct execution can also provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
@@ -308,7 +310,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     if reader is None:
         reader = follow_polled_files
 
-    waiting = asyncio.create_task(completion)
+    waiting = asyncio.ensure_future(completion)
     controls = tail = stop = None
     drained = False
     output_error = None
@@ -418,12 +420,13 @@ async def replay_named_output(facts, stdout, stderr, *, stdout_path, stderr_path
     This operation reads only the named streams; it never queries a backend.
     Return the caller's already known terminal facts unchanged.
     """
-    async def completion():
-        return facts
+    import asyncio
 
+    completion = asyncio.get_running_loop().create_future()
+    completion.set_result(facts)
     return await controlled_named_files(
         {"out": stdout_path, "err": stderr_path},
         {"out": stdout, "err": stderr},
         {"out": stdout_offset, "err": stderr_offset},
-        completion(), poll_interval, output=output, control=control,
+        completion, poll_interval, output=output, control=control,
     )
