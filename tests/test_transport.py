@@ -1152,3 +1152,16 @@ def test_relative_file_pairs_mixed_root_path_types():
     with pytest.raises(ValueError):
         relative_file_pairs([(source / "same.dat", "/outside/data.dat")],
                             source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
+
+
+@pytest.mark.parametrize("method, arguments", [("status", ()), ("follow", (None, None))])
+def test_installed_backend_calls_propagate_native_errors_through_ssh(method, arguments):
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.targets.contracts import Operation
+
+    operation = Operation.for_backend(SupervisedBackend, method)
+    # Both synchronous status and asynchronous follow reject this handle.
+    # The latter must be awaited by the remote JSON bootstrap rather than
+    # serialized as a coroutine.
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        asyncio.run(_LoopbackSshTransport().call(operation, "!", *arguments))
