@@ -43,8 +43,9 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
     assert manager.store.get(run.id).files.input.write
 
 
-def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
+@pytest.mark.parametrize("tracked", [False, True])
+def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, tracked):
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     client = ExecutionClient()
     spec = ExecutionSpec(
         (sys.executable, "-c", "pass"), directory=tmp_path, output_file="out",
@@ -54,18 +55,22 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path):
     def preprocess():
         raise ValueError("invalid input")
 
-    run = client.create_run(spec, tracked=manager, preprocess=preprocess)
+    run = client.create_run(spec, tracked=manager if tracked else False, preprocess=preprocess)
     with pytest.raises(ValueError, match="invalid input"):
         run.run()
     assert run.backend_id is None
     assert run.state == RunState.NEW
-    record = manager.store.get(run.id)
-    assert record.file_state == RunFileState.FAILED
-    assert record.file_failure_phase == FailurePhase.PREPROCESSING
-    assert record.files.captured_at is None
-    assert record.files.stdout.availability_state == "skipped"
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.file_message == "invalid input"
+    if tracked:
+        record = manager.store.get(run.id)
+        assert record.file_state == RunFileState.FAILED
+        assert record.file_failure_phase == FailurePhase.PREPROCESSING
+        assert record.files.captured_at is None
+        assert record.files.stdout.availability_state == "skipped"
     assert not (tmp_path / "out").exists()
-    replacement = client.create_run(replace(spec, input_files=()), tracked=manager)
+    replacement = client.create_run(replace(spec, input_files=()), tracked=manager if tracked else False)
     replacement.run()
     assert replacement.state == RunState.FINISHED
 
