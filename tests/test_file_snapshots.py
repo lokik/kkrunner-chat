@@ -455,3 +455,23 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
     ))
     with pytest.raises(ValueError, match="outside source root"):
         FileAccess(run.execution.target).snapshot_file(run, "result.dat")
+
+
+def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
+    from kkrunner.files.paths import directory_entry_path
+    from kkrunner.targets.contracts import Operation
+
+    root = tmp_path.resolve()
+    real = root / "real"
+    real.mkdir()
+    parent = root / "alias"
+    parent.symlink_to(real, target_is_directory=True)
+    target = real / "target"
+    target.write_text("data")
+    for name, referent in (("existing", target), ("broken", real / "missing")):
+        (real / name).symlink_to(referent)
+        path = str(parent / name)
+        assert directory_entry_path(path) == str(real / name)
+        assert asyncio.run(_LoopbackSshTransport().call(
+            Operation.standalone(directory_entry_path), path,
+        )) == str(real / name)

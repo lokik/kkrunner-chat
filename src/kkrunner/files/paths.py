@@ -7,6 +7,8 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path, PurePath
 
+from kkrunner.support.decorators import portable
+
 
 
 def file_path(value, directory=None, *, required=False):
@@ -99,6 +101,15 @@ def path_matches(path, pattern, *, include_hidden=False, prefix=False):
     if "**" in parts:
         match = lru_cache(None)(match)
     return match(0, 0)
+
+
+@portable
+def directory_entry_path(path):
+    """Resolve parent aliases without following the final directory entry."""
+    import os
+
+    path = os.path.abspath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
 def local_path_identities(path):

@@ -13,16 +13,17 @@ from datetime import datetime, timezone
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.manifest import CacheEntry, FileEntry
 from kkrunner.support.durability import fsync_directory, sync_file_data
-from kkrunner.files.paths import expand_local_candidates
-from kkrunner.support.decorators import portable
+from kkrunner.files.paths import directory_entry_path, expand_local_candidates
+from kkrunner.support.decorators import depends_on, portable
 
 
 @portable
+@depends_on(directory_entry_path)
 def prepare_target_outputs(request):
     """Protect target inputs and caches, then clear stale declared outputs.
 
     Standalone target-side operation with the same rules for direct-local and
-    direct-SSH execution. No kkrunner imports or external helper functions.
+    direct-SSH execution. The portable path helper is sent with the operation.
     """
     import glob
     import os
@@ -39,11 +40,6 @@ def prepare_target_outputs(request):
     protected_candidates.extend(request.get("protected_files", ()))
     for pattern in dict.fromkeys(request.get("protected_patterns", ())):
         protected_candidates.extend(glob.glob(pattern, recursive=True))
-    def directory_entry(path):
-        # Resolve parent aliases but retain the name of the directory entry.
-        path = os.path.abspath(path)
-        return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
-
     def contains(directory, path):
         return path == directory or path.startswith(directory.rstrip(os.sep) + os.sep)
 
@@ -52,7 +48,7 @@ def prepare_target_outputs(request):
     protected_directories = set()
     for candidate in dict.fromkeys(protected_candidates):
         real = os.path.realpath(candidate)
-        protected.update((real, directory_entry(candidate)))
+        protected.update((real, directory_entry_path(candidate)))
         try:
             info = os.stat(candidate)
         except FileNotFoundError:
@@ -66,7 +62,7 @@ def prepare_target_outputs(request):
             return False
         real = os.path.realpath(path)
         # Also protect the directory entry itself if it is a symlink.
-        entry = directory_entry(path)
+        entry = directory_entry_path(path)
         if real in protected or entry in protected:
             return True
         if any(contains(root, name)
