@@ -109,13 +109,11 @@ def local_path_identities(path):
 
 def declaration_matches(path, declaration, *, pattern=False, directory=False, include_hidden=False):
     """Test a concrete pathname against a file, directory tree or glob."""
-    path, declaration = os.path.normpath(path), os.path.normpath(declaration)
-    if directory:
-        # Directory declarations are literal, including hidden descendants.
-        return path == declaration or PurePath(declaration) in PurePath(path).parents
-    if pattern:
+    if pattern and not directory:
         return path_matches(path, declaration, include_hidden=include_hidden)
-    return path == declaration
+    path, declaration = os.path.normpath(path), os.path.normpath(declaration)
+    # Directory declarations are literal, including hidden descendants.
+    return path == declaration or (directory and PurePath(declaration) in PurePath(path).parents)
 
 
 def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
@@ -129,12 +127,11 @@ def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
             return True
         a, b = PurePath(first), PurePath(second)
         return a in b.parents or b in a.parents
-    if first_directory:
-        return (path_matches(first, second, include_hidden=True, prefix=True) if second_magic
-                else declaration_matches(second, first, directory=True))
-    if second_directory:
-        return (path_matches(second, first, include_hidden=True, prefix=True) if first_magic
-                else declaration_matches(first, second, directory=True))
+    if first_directory or second_directory:
+        root, other, wildcard = ((first, second, second_magic) if first_directory
+                                 else (second, first, first_magic))
+        return (path_matches(root, other, include_hidden=True, prefix=True) if wildcard
+                else declaration_matches(other, root, directory=True))
     if not first_magic and not second_magic:
         return first == second
     if not first_magic:
