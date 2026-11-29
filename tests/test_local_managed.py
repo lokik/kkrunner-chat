@@ -229,7 +229,8 @@ def test_untracked_supervised_run_retains_backend_outcome_without_submission_tic
         [sys.executable, "-c", "print(42)"], backend="kkrunner",
         directory=tmp_path, output_file="untracked.out",
     )
-    assert job.id is None
+    assert job.id == job.record.id
+    assert job.record.store is None
     assert job.wait().return_code == 0
     assert not list((state / "remote-submissions").glob("*.json"))
     assert SupervisedBackend.status(job.backend_id)["return_code"] == 0

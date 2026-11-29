@@ -478,10 +478,13 @@ def test_untracked_preprocessing_does_not_create_run_history(tmp_path):
         directory=tmp_path, input_files=(FileSpec("input.txt", write=True),), output_file=output,
     )
     run = ExecutionClient().create_run(spec, preprocess=lambda: source.write_text("prepared"))
-    assert run.record is None
+    assert run.record.store is None
     assert run.run().return_code == 0
     assert output.read_text().strip() == "prepared"
-    assert run.record is None
+    assert run.record.store is None
+    assert run.record.file_state == RunFileState.DONE
+    assert run.record.state == RunState.FINISHED
+    assert run.record.files == run.files
 
 
 def test_save_only_reservation_does_not_synchronize_files(tmp_path, monkeypatch):
@@ -517,3 +520,57 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
         assert records == (saved,)
         assert len(disk.runs()) == 1
     assert tuple(record.id for record in manager.file_reference_records()) == (saved.id,)
+
+
+def test_untracked_completion_keeps_one_record_without_registering(tmp_path, monkeypatch):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.base import ExecutionResources
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Untracked execution must not access any store")
+
+    monkeypatch.setattr(MemoryRunStore, "save", unexpected)
+    monkeypatch.setattr(RunStore, "save", unexpected)
+    monkeypatch.setattr(RunManager, "get_default", unexpected)
+    seen = []
+
+    def preprocess():
+        assert run.record.file_state == run.file_state == RunFileState.PREPROCESSING
+        assert run.record.store is None
+
+    def process(outcome):
+        assert run.record.file_state == run.file_state == RunFileState.POSTPROCESSING
+        return outcome.return_code
+
+    class Resource:
+        def close(self):
+            assert run.record.file_state == RunFileState.POSTPROCESSING
+            seen.append(run.record.id)
+
+    run = ExecutionClient().create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        preprocess=preprocess, process_result=process,
+        owned_resources=ExecutionResources(Resource()),
+    )
+    identity = run.id
+    assert run.run() == 0
+    assert seen == [identity]
+    assert run.record.id == identity
+    assert run.record.store is None
+    assert run.record.state == RunState.FINISHED
+    assert run.record.file_state == RunFileState.POSTPROCESSED
+
+
+def test_rejected_tracked_submission_remains_a_local_record(tmp_path):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
+    existing = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec)))
+    run = ExecutionClient().create_run(spec, tracked=manager)
+    with manager.store.observation_lock(existing):
+        with pytest.raises(DuplicateSubmissionError):
+            run.run()
+    assert run.record.store is None
+    assert run.record.state == RunState.NEW
+    assert run.record.file_state == RunFileState.FAILED
+    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert manager.store.runs() == (existing,)

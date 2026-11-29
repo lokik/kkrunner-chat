@@ -66,7 +66,7 @@ class ExecutionClient:
             tracked=tracked, detached=detached, project_id=project_id, process_result=process_result,
             output_listener=output_listener,
         )
-        if runner.record is None and BackendCapability.ACKNOWLEDGE in self.backend.supports:
+        if runner.manager is None and BackendCapability.ACKNOWLEDGE in self.backend.supports:
             return _run_sync(self._run_one_shot(runner))
         return runner.run()
 

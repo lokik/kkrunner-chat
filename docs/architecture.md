@@ -31,7 +31,7 @@ versions. `input_file` identifies the main input for tracking and transfer;
 Read/write conflicts derive exclusively from the manifest; task names
 have no locking meaning. Clients must declare every read/write/cache footprint.
 
-RunRecord owns persistent run identity, backend identity, manifest, namespaced
+RunRecord owns run identity, backend identity, manifest, namespaced
 JSON metadata, native and file state, and `processing_required`.
 Metadata is recursively immutable and cannot change through RunStore.update.
 RunStore.save creates a new record with a unique ID; all subsequent changes
@@ -82,7 +82,7 @@ published independently. Live completion and recovery use the same file
 progression rules.
 
 Backend facts and durable submission/outcome receipts are not a second run
-record. RunRecord remains the authority for tracked completion. A tracked
+record. RunRecord remains the authority for file completion, with or without a store. A tracked
 client acknowledges the terminal receipt after recording file progress that
 allows it to resume without that receipt. Untracked convenience calls that
 return only the result acknowledge it after file finalization. Explicit Run

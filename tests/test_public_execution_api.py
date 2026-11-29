@@ -33,7 +33,7 @@ def test_reusable_client_and_named_streams(tmp_path, capsys):
     assert capsys.readouterr().out == ""
     run = client.create_run([sys.executable, "-c", "pass"])
     assert run.client is client
-    assert run.record is None
+    assert run.record.store is None
     assert run.run().return_code == 0
 
 
@@ -78,7 +78,7 @@ def test_create_without_explicit_client():
     assert run.spec.argv == (sys.executable,)
     assert isinstance(run.client.target, LocalTarget)
     assert run.client.backend.implementation is DirectBackend
-    assert run.record is None
+    assert run.record.store is None
     run.close()
 
 
@@ -108,7 +108,8 @@ def test_tracking_is_opt_in_independent_of_backend_and_detachment(backend, detac
     ]
     for job in jobs:
         try:
-            assert (job.id is not None) is tracked
+            assert job.id == job.record.id
+            assert job.record.store is None
             assert (job.manager is manager) is tracked
             assert job.detached is detached
         finally:
@@ -168,9 +169,18 @@ def test_factory_output_listener(tmp_path):
     assert "".join(text for text, kind in received if kind == "out") == "42\n"
 
 
-def test_untracked_cannot_request_record_metadata():
-    with pytest.raises(ValueError, match="Record metadata"):
-        Run.create("program", tracked=False, metadata={"test": {"name": "example"}})
+def test_untracked_record_metadata_does_not_require_tracking():
+    run = Run.create("program", tracked=False, run_id="standalone",
+                     metadata={"test": {"name": "example"}})
+    try:
+        assert run.id == "standalone"
+        assert run.record.metadata["test"]["name"] == "example"
+        assert run.record.store is None
+        assert run.manager is None
+    finally:
+        run.close()
+    with pytest.raises(ValueError, match="Project membership"):
+        Run.create("program", project_id="project")
 
 
 def test_removed_entry_points_are_not_aliases():
@@ -573,3 +583,24 @@ def test_submission_publishes_identity_without_changing_prepared_manifest(tmp_pa
         assert after.files == before.files
     finally:
         run.close()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, memory):
+    class CustomTarget(LocalTarget):
+        pass
+
+    target = CustomTarget()
+    client = ExecutionClient(target=target)
+    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path)
+    run = client.create_run(spec)
+    assert run.record.execution.target is target
+    assert run.record.store is None
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    with pytest.raises(TypeError, match="Persistent runs require"):
+        store.save(run.record)
+    with pytest.raises(TypeError, match="Persistent runs require"):
+        client.create_run(spec, tracked=RunManager(store))
+    assert run.run().return_code == 0
+    assert not store.runs()
+    assert run.record.store is None

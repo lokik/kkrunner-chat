@@ -6,79 +6,24 @@ import os
 from subprocess import SubprocessError
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
-from datetime import datetime, timezone
-from uuid import uuid4
 from threading import RLock
 
-from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
-from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
-from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.processing import ProcessingPending, collection_fields, collect_result_files, process_captured_outcome
-from kkrunner.runs.records import RunRecord
+from kkrunner.runs.records import RunRecord, _now, _changed_record, _native_changes, record_file_progress
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
 _RESERVATION_LOCK = RLock()
-
-
-def _now():
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _changed_record(record, **changes):
-    if all(getattr(record, key) == value for key, value in changes.items()):
-        return record
-    return replace(record, updated_at=_now(), **changes)
-
-
-def _native_changes(record, latest, status, *, backend_id=None):
-    """Merge a possibly stale observation, independently of file ownership."""
-    changes = {}
-    if backend_id is not None:
-        # Keep the authoritative binding (including its resolved directory)
-        # when this observation merely repeats the accepted identity.
-        if (latest.execution.backend_id == backend_id
-                and record.execution.backend_id in (None, backend_id)):
-            changes["execution"] = latest.execution
-        else:
-            changes["execution"] = record.execution.submitted(backend_id)
-    requested = status.state
-    if not requested.is_terminal and (
-        latest.execution.backend_id != record.execution.backend_id
-        or ExecutionStatus.from_record(latest) != ExecutionStatus.from_record(record)
-        or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
-            and requested in (RunState.NEW, RunState.SUBMITTING))
-    ):
-        return changes
-
-    if latest.state.is_terminal:
-        native, code = merge_terminal_outcome(
-            latest.state, latest.return_code, requested, status.return_code,
-        )
-    else:
-        # A scheduler may legitimately requeue a running calculation.
-        native = requested
-        code = latest.return_code if status.return_code is None else status.return_code
-    changes.update(state=native, return_code=code)
-    if native == requested:
-        refined = (not latest.state.is_terminal or native != latest.state
-                   or (latest.return_code is None and status.return_code is not None))
-        if refined or latest.message is None:
-            changes["message"] = status.message
-        if refined:
-            changes["failure_phase"] = status.failure_phase
-        if native == RunState.CANCELLED:
-            changes["failure_phase"] = None
-    return changes
 
 
 class DuplicateSubmissionError(RuntimeError):
@@ -177,82 +122,19 @@ class RunManager:
             record = resolve_record(run, store)
             return await run_files.retrieve_result_files(record, reserve=reserve)
 
-    def new_record(
-        self,
-        *,
-        directory,
-        target=None,
-        backend=None,
-        remote_directory=None,
-        files=None,
-        run_id=None,
-        project_id=None,
-        metadata=None,
-        processing_required=False,
-        submission_key=None,
-        detached=False,
-    ):
-        now = _now()
-        local = os.path.abspath(os.fspath(directory))
-        return RunRecord(
-            id=run_id or uuid4().hex,
-            state=RunState.NEW,
-            file_state=RunFileState.NEW,
-            created_at=now,
-            updated_at=now,
-            metadata={} if metadata is None else metadata,
-            processing_required=processing_required,
-            execution=ExecutionMetadata(
-                LocalTarget() if target is None else target,
-                WorkingDirectory(local, remote_directory),
-                submission_key=submission_key,
-                backend=backend or BackendConfig(),
-            ),
-            files=files if files is not None else FileManifest(),
-            project_id=project_id,
-            detached=detached,
-            store=self.store,
+    def new_record(self, **kwargs):
+        """Build a prospective tracked record without registering it."""
+        from kkrunner.targets import require_persistable_target
+
+        record = RunRecord.new(**kwargs)
+        require_persistable_target(record.execution.target)
+        return replace(record, store=self.store)
+
+    def _record_files_owned(self, record, **changes):
+        """Save file progress under the caller's observation lock."""
+        return self._store_for(record).update(
+            record, lambda latest: record_file_progress(record, latest, **changes),
         )
-
-    def _record_files_owned(
-        self, record, *, files=None, file_state=None,
-        file_failure_phase=None, file_message=None,
-    ):
-        """Save file progress under the caller's observation lock.
-
-        Native observers can update the same record; only this owner changes
-        the file phase and manifest. A phase update includes its diagnostics;
-        a manifest-only update leaves both the phase and its diagnostics alone.
-        """
-        def save(latest):
-            changes = {}
-            if files is not None:
-                changes["files"] = latest.files.merge_result(files)
-            if file_state is not None:
-                changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
-                               file_message=file_message)
-                if latest.is_active and file_state.is_terminal:
-                    changes["finished_at"] = _now()
-            return _changed_record(latest, **changes)
-
-        return self._store_for(record).update(record, save)
-
-    def _finish_files_owned(self, record, *, files, file_state,
-                            file_failure_phase, file_message, status=None):
-        """Publish the owner's already merged manifest after resource cleanup.
-
-        A failed submission also publishes its native outcome in this same
-        transaction. Ordinary file completion leaves native facts untouched.
-        """
-        def finish(latest):
-            changes = {} if status is None else _native_changes(record, latest, status)
-            return _changed_record(
-                latest, **changes, files=files, file_state=file_state,
-                file_failure_phase=file_failure_phase, file_message=file_message,
-                finished_at=_now(),
-            )
-
-        return self._store_for(record).update(record, finish)
 
     @staticmethod
     def _needs_submission_recovery(record):
@@ -407,6 +289,8 @@ class RunManager:
             return run_coro_sync(self.reserve_async(
                 record, preprocessing=preprocessing, recover_conflicts=True,
             ))
+        from kkrunner.targets import require_persistable_target
+        require_persistable_target(record.execution.target)
         if self._store_for(record).lock_key != self.store.lock_key:
             raise ValueError("Cannot reserve a record owned by another store")
         record = replace(record, store=self.store)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from kkrunner.targets import Target, require_persistable_target, target_from_dict
+from kkrunner.targets import Target, target_from_dict
 from kkrunner.backends.config import BackendConfig
 
 
@@ -46,7 +46,8 @@ class ExecutionMetadata:
             object.__setattr__(self, "target", target_from_dict(self.target))
         if isinstance(self.directory, dict):
             object.__setattr__(self, "directory", WorkingDirectory(**self.directory))
-        require_persistable_target(self.target)
+        if not isinstance(self.target, Target):
+            raise TypeError("ExecutionMetadata.target must be a Target")
         if isinstance(self.backend, dict):
             object.__setattr__(self, "backend", BackendConfig(**self.backend))
         if not isinstance(self.backend, BackendConfig):
