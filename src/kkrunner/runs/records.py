@@ -251,7 +251,7 @@ class RunStore:
         return self.directory / ".locks" / f"{run_id}.lock"
 
     def _path_for_id(self, run_id, *, check_history=False):
-        validate_run_id(run_id)
+        """Locate a validated identity under its per-ID lock."""
         filename = f"{run_id}.json"
         active = self._active_directory / filename
         active_exists = active.is_file()
@@ -432,12 +432,12 @@ class RunStore:
         return self._read_record(run_id)
 
     def _read_record(self, run_id, *, check_history=False):
-        validate_run_id(run_id)
+        lock_path = self._run_lock_path(run_id)
         if not self.directory.is_dir():
             raise FileNotFoundError(run_id)
         # A record may move between namespaces during a lifecycle update.
         # Reuse the per-ID lock so lookup and read see one location.
-        with self._lock, FileLock(self._run_lock_path(run_id)):
+        with self._lock, FileLock(lock_path):
             return self._decode(self._path_for_id(run_id, check_history=check_history))
 
     def _day_directories(self):
