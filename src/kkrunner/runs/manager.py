@@ -128,9 +128,9 @@ class RunManager:
         """Build a prospective tracked record without registering it."""
         from kkrunner.targets import require_persistable_target
 
-        record = RunRecord.new(**kwargs)
+        record = RunRecord.new(store=self.store, **kwargs)
         require_persistable_target(record.execution.target)
-        return replace(record, store=self.store)
+        return record
 
     def _record_files_owned(self, record, **changes):
         """Save file progress under the caller's observation lock."""

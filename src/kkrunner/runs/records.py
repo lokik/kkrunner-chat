@@ -145,6 +145,7 @@ class RunRecord:
         processing_required=False,
         submission_key=None,
         detached=False,
+        store=None,
     ):
         from kkrunner.backends.config import BackendConfig
         from kkrunner.targets import LocalTarget
@@ -168,6 +169,7 @@ class RunRecord:
             files=files if files is not None else FileManifest(),
             project_id=project_id,
             detached=detached,
+            store=store,
         )
 
     def update(self, updater):
