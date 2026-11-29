@@ -299,7 +299,7 @@ class FileManifest:
         """Exclude input/cache namespaces and uncollected outputs from output globs."""
         from kkrunner.files.paths import declaration_matches, local_path_identities
 
-        candidates = (path,) if remote else local_path_identities(path)
+        candidates = None
         entries = (
             *self.input_entries, *(cache.file for cache in self.caches),
             *(entry for entry in self.outputs if not entry.collect),
@@ -308,6 +308,8 @@ class FileManifest:
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
                 continue
+            if candidates is None:
+                candidates = (path,) if remote else local_path_identities(path)
             identities = (declared,) if remote else local_path_identities(declared)
             pattern = self.is_pattern(entry)
             if any(declaration_matches(candidate, identity, pattern=pattern,
