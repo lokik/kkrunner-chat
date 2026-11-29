@@ -149,7 +149,7 @@ def test_file_finalization_owns_pending_artifact_failures(tmp_path):
     session = run._file_session
     (tmp_path / "authoritative.out").unlink()
     with pytest.raises(FileNotFoundError, match="was not created"):
-        session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
     assert session.files.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 
@@ -228,7 +228,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
         pytest.fail("A failed launch must not synchronize result files")
 
     monkeypatch.setattr(session, "_synchronize", unexpected_transfer)
-    final = session.finalize(RunStatus(RunState.FAILED, return_code=127, failure_phase=phase))
+    final = asyncio.run(session.finalize_async(RunStatus(RunState.FAILED, return_code=127, failure_phase=phase)))
     assert final.captured_at is None
     assert not final.output_versions
     assert not final.cache_versions

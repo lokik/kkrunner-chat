@@ -1179,7 +1179,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         assert error is None
     else:
         session = FileSession.from_attachment(target, record.execution, record.files)
-        finalized = session.finalize(status)
+        finalized = asyncio.run(session.finalize_async(status))
 
     assert finalized == files
     assert output.read_text() == "original result"

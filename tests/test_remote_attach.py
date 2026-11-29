@@ -1,3 +1,4 @@
+import asyncio
 import sys
 import time
 from pathlib import Path
@@ -237,7 +238,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
     assert part_files.working_directory == run.execution.directory
     from kkrunner.backends.contracts import SubmissionNotStarted
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
-        part_files.prepare_submission()
+        asyncio.run(part_files.prepare_submission_async())
     assert part_files.files == run.files
     assert part_files.observation()["stream_offsets"]["out"] == 0
     part_files.close()

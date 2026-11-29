@@ -256,7 +256,7 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         for name in ("input[1]", "cache[1]"):
             assert (remote / name / "data.dat").read_text() == name
         cache = session.files.caches[0]
@@ -307,7 +307,7 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         request = session.prepare_job()
         assert not missing.exists()
         assert str(missing) in request["protected_files"]

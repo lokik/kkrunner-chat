@@ -323,7 +323,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     )
     session = ExecutionClient().file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         request = session.prepare_job()
         assert request["input_file"] == str(main)
         assert not request["protected_patterns"]

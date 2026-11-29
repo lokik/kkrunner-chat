@@ -1,5 +1,6 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+import asyncio
 from dataclasses import asdict
 from pathlib import Path
 
@@ -56,7 +57,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         cache_files=(local / "cache",), staging=staging,
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
-    session.prepare_submission()
+    asyncio.run(session.prepare_submission_async())
     request = session.prepare_job()
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
@@ -72,7 +73,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "cache").write_text("cache")
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
-    files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+    files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
     assert files.shared_filesystem
     assert not files.failed_artifacts
     assert {version.path.name for version in files.output_versions} == {
@@ -90,7 +91,7 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
     session.close()
 
 
@@ -100,10 +101,10 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
         staging=StagingSpec(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
-    session.prepare_submission()
+    asyncio.run(session.prepare_submission_async())
     session.prepare_job()
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
-        session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
 
 
 def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monkeypatch):
@@ -212,7 +213,7 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         assert tuple(version.path for version in session.files.input_versions) == (original,)
         assert session.files.input_versions[0].is_current()
         assert later.exists()

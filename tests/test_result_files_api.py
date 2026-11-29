@@ -1,5 +1,6 @@
 """Public result-file terminology and client ownership."""
 
+import asyncio
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
 from kkrunner.files import FileManifest, FileState
@@ -80,7 +81,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
             output_file=output, cache_files=(cache,),
         )
         part_files = ExecutionClient(DirectBackend).file_session(spec)
-        part_files.prepare_submission()
+        asyncio.run(part_files.prepare_submission_async())
         before = part_files.files
         assert source.read_text() == "launch input"
         assert before.input_version(source).digest == file_digest(source)
@@ -91,7 +92,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     (tau / "mesh").write_text("different mesh")
     output.write_text("run output")
     cache.write_text("new cache")
-    result = part_files.finalize(RunStatus(RunState.FINISHED, return_code=0))
+    result = asyncio.run(part_files.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
     assert result.input_versions == before.input_versions
     assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
     assert result.output_versions[0].is_current()

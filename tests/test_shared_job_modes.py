@@ -1,5 +1,6 @@
 """Shared Job lifecycle across local and remote targets."""
 
+import asyncio
 import sys
 
 import pytest
@@ -34,7 +35,7 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted, FailurePhase
     spec = ExecutionSpec(("this-command-does-not-exist-kkrunner",), directory=str(tmp_path))
     part_job, part_files = ExecutionClient(DirectBackend).create_run_parts(spec)
-    part_files.prepare_submission()
+    asyncio.run(part_files.prepare_submission_async())
     part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
     job = part_job
     with pytest.raises(SubmissionNotStarted):

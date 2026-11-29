@@ -21,7 +21,6 @@ from kkrunner.files.queries import directory_digest, local_file_signature
 from kkrunner.files.streams import OutputStreams
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
-from kkrunner.support.async_utils import run_coro_sync as _run_sync
 from kkrunner.targets.contracts import Operation
 
 
@@ -734,9 +733,6 @@ class FileSession:
                 self._files = manifest
         return self.working_directory, self._files
 
-    def prepare_submission(self):
-        return _run_sync(self.prepare_submission_async())
-
     async def prepare_submission_async(self):
         """Stage files before backend submit; persistent Run records the manifest."""
         if self.spec is None:
@@ -851,10 +847,6 @@ class FileSession:
         except Exception as exc:
             self._files = self._files.fail_pending_artifacts(str(exc))
             raise
-
-    def finalize(self, status, *, on_resolved=None):
-        """Synchronously finalize using the same file authority as SSH recovery."""
-        return _run_sync(self.finalize_async(status, on_resolved=on_resolved))
 
     def close(self):
         """Release owned streams once, even if cleanup itself raises."""

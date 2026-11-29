@@ -1,5 +1,6 @@
 """Direct local streams, cancellation and immutable declarations."""
 
+import asyncio
 import os
 import signal
 import sys
@@ -109,7 +110,7 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     )
     client = ExecutionClient(DirectBackend)
     part_job, part_files = client.create_run_parts(spec)
-    part_files.prepare_submission()
+    asyncio.run(part_files.prepare_submission_async())
     part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
     try:
         assert part_job.run().return_code == 0

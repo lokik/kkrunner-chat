@@ -131,7 +131,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     target_input = _expose_shared_input(remote, "input.txt", b"already on target")
     target_cache = _expose_shared_input(remote, "cache.dat", b"old cache")
     part_job, part_files = client.create_run_parts(spec)
-    part_files.prepare_submission()
+    asyncio.run(part_files.prepare_submission_async())
     version = part_files.files.input_version(local / "input.txt")
     assert version.digest == file_digest(target_input)
     assert not version.is_current()
@@ -139,7 +139,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
 
     target_input.write_bytes(b"changed after launch")
     target_cache.write_bytes(b"new cache")
-    manifest = part_files.finalize(RunStatus(RunState.FINISHED, return_code=None))
+    manifest = asyncio.run(part_files.finalize_async(RunStatus(RunState.FINISHED, return_code=None)))
     assert manifest.input_version(local / "input.txt") == version
     assert len(manifest.cache_versions) == 1
     assert manifest.cache_versions[0].path == local / "cache.dat"
@@ -183,7 +183,7 @@ def test_remote_input_file_and_stdin_staged_only_once(tmp_path):
     runner = executor.create_run(spec, tracked=False)
 
     try:
-        runner._file_session.prepare_submission()
+        asyncio.run(runner._file_session.prepare_submission_async())
         request = runner._file_session.prepare_job()
         target = remote_root / "calculation" / "input.txt"
         assert request["input_file"] == str(target)
@@ -636,7 +636,7 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
     runner = _executor().create_run(spec, tracked=False)
     if preflight:
         with pytest.raises(SubmissionNotStarted, match="Local input file"):
-            runner._file_session.prepare_submission()
+            asyncio.run(runner._file_session.prepare_submission_async())
         # File preparation alone does not submit or mutate Run state.
         assert runner.state == RunState.NEW
         assert runner.failure_phase is None
@@ -674,7 +674,7 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
     # Submission now belongs to the selected backend, not ExecutionClient.
     monkeypatch.setattr(SupervisedBackend, "submit_and_follow", staticmethod(fail_after_preparation))
     if preflight:
-        runner._file_session.prepare_submission()
+        asyncio.run(runner._file_session.prepare_submission_async())
     with pytest.raises(OSError, match="backend submission uncertain"):
         runner.submit()
     assert runner.failure_phase is None
@@ -817,7 +817,7 @@ def test_existence_based_staging_only_hashes_final_target_inputs(tmp_path, monke
     monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
     session = client.file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         expected_uploads = set(names if policy == FileSyncPolicy.ALWAYS else names[2:])
         assert set(target.uploads) == expected_uploads
         hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
@@ -857,7 +857,7 @@ def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch)
     )
     session = client.file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         for name in ("exact.dat", "part-1.dat", "part-2.dat"):
             (local / name).write_text("old")
             (remote / name).write_text("new " + name)
@@ -866,7 +866,7 @@ def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch)
             pytest.fail("ALWAYS output staging must not compare local contents")
 
         monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
-        files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
         assert {version.path.name for version in files.output_versions} == {
             "exact.dat", "part-1.dat", "part-2.dat",
         }
@@ -902,10 +902,10 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
         directory, manifest = asyncio.run(session.submission_footprint_async())
         assert directory.target == str(remote)
         assert manifest.mapping.remote_root == str(remote)
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         (remote / "result-one.dat").write_text("result")
         (remote / "cache-one.dat").write_text("cache")
-        files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
         assert (local / "result-one.dat").read_text() == "result"
         assert (local / "cache-one.dat").read_text() == "cache"
         assert {version.path.name for version in files.output_versions} == {"result-one.dat"}
