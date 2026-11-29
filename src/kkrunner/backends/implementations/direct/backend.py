@@ -24,7 +24,6 @@ class DirectBackend(Backend):
 
     name = "direct"
     prepare_mpi = staticmethod(prepare_mpi)
-    prepare_target_outputs = staticmethod(prepare_target_outputs)
 
     _supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
@@ -150,7 +149,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -398,6 +397,7 @@ class DirectBackend(Backend):
                         await wait_native()
 
         try:
+            prepare_target_outputs(request)
             code = await execute()
         except Exception as exc:
             if identity is not None and detached:
