@@ -685,7 +685,7 @@ def test_single_ssh_upload_accepts_explicit_symlink_source(tmp_path):
     (["gz", "zstd"], ["gz"], "gz"),
 ])
 def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expected):
-    from kkrunner.targets.implementations.ssh import transport as module
+    from kkrunner.targets.implementations.ssh import target as module
 
     probes = []
     queries = []
@@ -711,7 +711,7 @@ def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expe
 
 
 def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch):
-    from kkrunner.targets.implementations.ssh import transport as module
+    from kkrunner.targets.implementations.ssh import target as module
 
     monkeypatch.setattr(module, "archive_compressions", lambda: ["gz", "zstd"])
 

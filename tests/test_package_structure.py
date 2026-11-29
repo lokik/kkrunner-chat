@@ -76,7 +76,7 @@ def test_root_exports_common_execution_entry_points():
         "RunState",
         "TaskFile",
         "ProcessingPending",
-        "Run", "run", "ExecutionClient", "StagingSpec", "MpiSpec",
+        "Run", "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec",
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
         "PsijBackend", "ProjectRepository", "ProjectRunManager",
     }

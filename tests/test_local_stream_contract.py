@@ -156,7 +156,7 @@ def test_local_direct_mpi_resolution_does_not_replace_declaration(tmp_path):
     assert (tmp_path / "output.txt").read_text() == "from MPI\n"
 
 
-def test_named_direct_output_preserves_hardlink(tmp_path):
+def test_named_direct_output_replaces_inode_without_overwriting_old_hardlink(tmp_path):
     path = tmp_path / "out"
     alias = tmp_path / "alias"
     path.write_bytes(b"old output")
@@ -166,5 +166,6 @@ def test_named_direct_output_preserves_hardlink(tmp_path):
         directory=tmp_path, output_file=path,
     ))
     assert run.run().return_code == 0
-    assert path.read_bytes() == alias.read_bytes() == b"new output\n"
-    assert os.path.samefile(path, alias)
+    assert path.read_bytes() == b"new output\n"
+    assert alias.read_bytes() == b"old output"
+    assert not os.path.samefile(path, alias)
