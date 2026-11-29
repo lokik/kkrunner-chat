@@ -787,14 +787,6 @@ class FileSession:
             "stream_paths": paths,
         }
 
-    async def _synchronize(self, *, required):
-        """Synchronize target-side artifacts for a remote session."""
-        await self._sync_output_files(required=required)
-        await self._sync_cache_files()
-        # A previously discovered wildcard child may have disappeared
-        # before a retry. Only a synchronization decision can publish it.
-        self._files = self._files.skip_pending_files()
-
     async def finalize_async(self, status, *, on_resolved=None, sync=True):
         """Finalize owned files on the existing event loop, if any."""
         if not status.state.is_terminal or status.output_pending:
@@ -818,23 +810,28 @@ class FileSession:
                 self._files = self._files.skip_pending_files()
                 return self._files
             required = status.state == RunState.FINISHED and status.return_code == 0
-            if self.files_are_local:
+            local = self.files_are_local
+            if local:
                 from kkrunner.files.availability import local_manifest
                 self._files = local_manifest(self._files, status)
             else:
                 await self._resolve_result_patterns(
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
-                await self._synchronize(required=required)
+                await self._sync_output_files(required=required)
+                await self._sync_cache_files()
+                # A previously discovered wildcard child may have disappeared
+                # before a retry. Only a synchronization decision can publish it.
+                self._files = self._files.skip_pending_files()
             failures = self._files.failed_files
             if failures:
-                error = FileNotFoundError if self.files_are_local else OSError
+                error = FileNotFoundError if local else OSError
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
             self._files = snapshot_result_files(
                 self._files, sync=sync,
-                cache_versions=None if self.files_are_local else await self._target_cache_versions(),
+                cache_versions=None if local else await self._target_cache_versions(),
             )
             return self._files
         except Exception as exc:
