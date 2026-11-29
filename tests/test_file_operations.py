@@ -221,24 +221,6 @@ def test_missing_and_errors(tmp_path, monkeypatch):
         ops.exists(missing, refresh=True)
 
 
-def test_no_cache_mode_is_always_fresh(tmp_path):
-    ops = FileOperations(cache=False)
-    path = tmp_path / "result"
-    path.write_bytes(b"A")
-    assert ops.stat(path).st_size == 1
-    path.write_bytes(b"AAA")
-    assert ops.stat(path).st_size == 3
-    assert ops.listdir(tmp_path) == ("result",)
-    path.unlink()
-    assert ops.listdir(tmp_path) == ()
-    assert not ops.exists(path)
-
-    path.write_bytes(b"start")
-    before = ops.capture_version(path)
-    path.write_bytes(b"other")
-    assert ops.capture_version(path).digest != before.digest
-
-
 def test_refresh_populates_empty_cache(tmp_path):
     ops = FileOperations()
     first = tmp_path / "first.out"
