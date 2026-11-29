@@ -477,7 +477,8 @@ def test_ssh_client_compression_roundtrips_from_transport():
 @pytest.mark.parametrize("factory", (LocalTarget, _LoopbackSshTransport))
 @pytest.mark.parametrize("check", (False, True))
 @pytest.mark.parametrize("send_input", (False, True))
-def test_transport_run_uses_start_and_preserves_completion(factory, check, send_input):
+@pytest.mark.parametrize("exit_code", (0, 7))
+def test_transport_run_uses_start_and_preserves_completion(factory, check, send_input, exit_code):
 
     class Observed(factory):
         def __init__(self):
@@ -495,21 +496,21 @@ def test_transport_run_uses_start_and_preserves_completion(factory, check, send_
             (
                 sys.executable,
                 "-c",
-                "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('diagnostic'); sys.exit(7)",
+                f"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('diagnostic'); sys.exit({exit_code})",
             ),
             input=b"payload" if send_input else None,
             check=check,
         )
 
-    if check:
+    if check and exit_code:
         with pytest.raises(subprocess.CalledProcessError) as error:
             asyncio.run(execute())
-        assert error.value.returncode == 7
+        assert error.value.returncode == exit_code
         assert error.value.output == (b"payload" if send_input else b"")
         assert error.value.stderr == b"diagnostic"
     else:
         result = asyncio.run(execute())
-        assert result.returncode == 7
+        assert result.returncode == exit_code
         assert result.stdout == (b"payload" if send_input else b"")
         assert result.stderr == b"diagnostic"
     assert len(transport.started) == 1
