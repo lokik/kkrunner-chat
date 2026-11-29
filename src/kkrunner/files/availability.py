@@ -156,6 +156,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         changes[path] = availability(kind, entry, "available" if exists else "skipped")
     files = files.with_file_availabilities(changes)
 
+    known = None
     for kind, entry in patterns:
         path = entry.local_path
         matches = tuple(candidate for candidate in expand_local_candidates(path) if os.path.isfile(candidate))
@@ -166,24 +167,28 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         if not collected:
             # Excluded matches are not missing required outputs.
             result = ("skipped", None) if matches else availability(kind, entry, "skipped")
-            files = files.with_file_availabilities({path: result})
-            continue
-        # Preserve existing declarations and their availability (including
-        # failed stdout). Publish all new members in one manifest update.
-        known = {item.local_path: item.availability_state for item in files.result_files}
-        members = tuple(
-            FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
-            for concrete in dict.fromkeys(collected) if concrete not in known
-        )
-        if members:
-            if kind == "output":
-                files = replace(files, outputs=(*files.outputs, *members))
-            else:
-                files = replace(files, caches=(*files.caches, *(CacheEntry(member) for member in members)))
-        state = "available" if members or any(
-            known.get(concrete) == "available" for concrete in collected
-        ) else "skipped"
-        files = files.with_file_availabilities({path: availability(kind, entry, state)})
+        else:
+            # Preserve existing declarations (including failed stdout) and
+            # maintain one index of the members discovered by all patterns.
+            if known is None:
+                known = {item.local_path: item.availability_state for item in files.result_files}
+            members = tuple(
+                FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
+                for concrete in dict.fromkeys(collected) if concrete not in known
+            )
+            if members:
+                if kind == "output":
+                    files = replace(files, outputs=(*files.outputs, *members))
+                else:
+                    files = replace(files, caches=(*files.caches, *(CacheEntry(member) for member in members)))
+                known.update((member.local_path, member.availability_state) for member in members)
+            state = "available" if members or any(
+                known.get(concrete) == "available" for concrete in collected
+            ) else "skipped"
+            result = availability(kind, entry, state)
+        files = files.with_file_availabilities({path: result})
+        if known is not None:
+            known[path] = result[0]
     return files
 
 

@@ -721,3 +721,17 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
     captured = snapshot_result_files(manifest, sync=False)
     assert tuple(version.path for version in captured.output_versions) == (result, stream)
     assert all(version.is_current() for version in captured.output_versions)
+
+
+def test_local_pattern_discovery_preserves_updated_declaration_availability(tmp_path):
+    # A glob declaration can also be the literal name matched by another
+    # glob. Its updated availability must be visible to the later pattern.
+    for name in ("first-one.dat", "out-x.dat", "out-[x].dat"):
+        (tmp_path / name).write_text(name)
+    patterns = ("first*.dat", "out-[x].dat", "out-[[]x].dat")
+    manifest = FileManifest(outputs=tuple(FileEntry(tmp_path / name) for name in patterns))
+    found = discover_local_files(manifest)
+    assert [entry.availability_state for entry in found.outputs[:3]] == ["available"] * 3
+    assert {entry.local_path for entry in found.outputs[3:]} == {
+        str(tmp_path / "first-one.dat"), str(tmp_path / "out-x.dat"),
+    }
