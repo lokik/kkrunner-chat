@@ -67,9 +67,6 @@ class Run:
         self._process_result = process_result
         self.callback = callback
         self.result = None
-        # A failed client launch may never have reached Job or the store.
-        # Ordinary submission and execution facts belong to those owners.
-        self._launch_failure = None
         self._file_state = RunFileState.NEW if record is None else record.file_state
         self._file_failure_phase = None
         self._file_message = None
@@ -210,8 +207,8 @@ class Run:
 
         The live Job may observe an exit before the Run can publish it.
         A settled tracked handle instead follows the record, including
-        explicit refresh by this client. Launch failures without a record
-        or a native job are facts owned by Run itself.
+        explicit refresh by this client. Preparation failures belong to the
+        file lifecycle, not to the native execution state.
         """
         record = self._record
         if record is not None and (
@@ -219,8 +216,6 @@ class Run:
             or (self._settled and record.file_state != RunFileState.NEW)
         ):
             return record
-        if self._launch_failure is not None:
-            return self._launch_failure
         if record is not None and record.state != RunState.NEW and not self._job.state.is_terminal:
             return record
         return self._job
@@ -593,24 +588,21 @@ class Run:
             try:
                 if definitely_absent:
                     preprocessing = self._file_state == RunFileState.PREPROCESSING
-                    state = (RunState.CANCELLED if cancelled else
-                             RunState.NEW if preprocessing else RunState.FAILED)
                     self._file_state = RunFileState.FAILED if preprocessing and not cancelled else RunFileState.DONE
                     self._file_failure_phase = FailurePhase.PREPROCESSING if preprocessing and not cancelled else None
                     self._file_message = str(exc) if self._file_failure_phase is not None else None
-                    message = None if preprocessing else str(self._exception)
-                    phase = None if cancelled or preprocessing else FailurePhase.SUBMISSION
                     if reserved:
+                        status = self._job.status()
                         cleanup_error = self._persist_completion(
-                            self._record, state=state, file_state=self._file_state,
-                            message=message, failure_phase=phase,
+                            self._record, state=status.state, file_state=self._file_state,
+                            return_code=status.return_code, message=status.message,
+                            failure_phase=status.failure_phase,
                             file_failure_phase=self._file_failure_phase, file_message=self._file_message,
                             files=self._file_session.files.skip_pending_artifacts(),
                         )
                         if cleanup_error is not None:
                             raise cleanup_error
                     else:
-                        self._launch_failure = RunStatus(state, message=message, failure_phase=phase)
                         self._release_resources(suppress_errors=True)
                 else:
                     # Job owns native submission and observation facts. A

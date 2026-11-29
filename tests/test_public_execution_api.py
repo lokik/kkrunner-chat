@@ -475,3 +475,24 @@ def test_untracked_preflight_failure_remains_a_client_file_failure(tmp_path):
     assert run.failure_phase is None
     assert run.backend_id is None
 
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
+    from kkrunner import RunFileState
+    from kkrunner.runs import FailurePhase
+    from kkrunner.backends.contracts import SubmissionNotStarted
+
+    manager = RunManager(MemoryRunStore()) if tracked else False
+    run = Run.create(ExecutionSpec((str(tmp_path / "missing-program"),), directory=tmp_path),
+                     tracked=manager)
+    with pytest.raises(SubmissionNotStarted):
+        run.run()
+    assert run.state == kkrunner.RunState.FAILED
+    assert run.failure_phase == FailurePhase.LAUNCH
+    assert run.failure_message
+    assert run.backend_id is None
+    assert run.file_state == RunFileState.DONE
+    if tracked:
+        record = manager.store.get(run.id)
+        assert record.failure_phase == FailurePhase.LAUNCH
+        assert record.message == run.failure_message

@@ -117,62 +117,33 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     assert runner.failure_phase is None
 
 
-class _NotStartedRunner:
-    backend_id = None
-    result = None
-    state = RunState.NEW
-    exception = None
-    failure_phase = None
-    failure_message = None
-
-    def configure_submission(self, request, **options):
-        pass
-
-    def configure_detached(self, detached):
-        pass
-
-    async def run_async(self, *, on_submitted=None):
-        raise SubmissionNotStarted("input staging failed")
-
-    def add_output_listener(self, callback):
-        pass
-
-    def add_output_error_listener(self, callback):
-        pass
-
-
-class _UncertainRunner(_NotStartedRunner):
-    async def run_async(self, *, on_submitted=None):
-        raise OSError("connection lost during submit")
-
-
-def _project_wrapper(tmp_path, runner):
+def _project_wrapper(tmp_path, monkeypatch, error):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), directory=str(tmp_path))
-    part_job, part_files = client.create_run_parts(spec)
-    part_job = runner
-    record = manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
-        metadata={"test": {"task": "SCF"}}, processing_required=True,
-    )
-    return manager, Run(part_job, part_files, client=client, manager=manager, record=record)
+    runner = client.create_run(spec, tracked=manager)
+
+    async def rejected(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(runner._job.execution, "submit", rejected)
+    return manager, runner
 
 
-def test_definite_pre_submit_failure_becomes_submission_failure(tmp_path):
-    manager, runner = _project_wrapper(tmp_path, _NotStartedRunner())
-    with pytest.raises(SubmissionNotStarted, match="input staging failed"):
+def test_definite_pre_submit_failure_becomes_submission_failure(tmp_path, monkeypatch):
+    manager, runner = _project_wrapper(tmp_path, monkeypatch, SubmissionNotStarted("submission rejected"))
+    with pytest.raises(SubmissionNotStarted, match="submission rejected"):
         runner.run()
     record = manager.store.get(runner.id)
     assert record.state == RunState.FAILED
     assert record.failure_phase == FailurePhase.SUBMISSION
     assert record.file_state == RunFileState.DONE
     assert record.execution.backend_id is None
-    assert record.message == "input staging failed"
+    assert record.message == "submission rejected"
 
 
-def test_uncertain_submit_without_reference_stays_submitting(tmp_path):
-    manager, runner = _project_wrapper(tmp_path, _UncertainRunner())
+def test_uncertain_submit_without_reference_stays_submitting(tmp_path, monkeypatch):
+    manager, runner = _project_wrapper(tmp_path, monkeypatch, OSError("connection lost during submit"))
     with pytest.raises(OSError, match="connection lost during submit"):
         runner.run()
     record = manager.store.get(runner.id)
