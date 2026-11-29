@@ -228,15 +228,19 @@ class FileSession:
             }
             directories = {item["path"] for item in entries
                            if item["status"] == "ok" and item["type"] == "directory"}
-            for cache in manifest.caches:
-                entry = cache.file
-                if entry.kind == "directory" and entry.remote_path in directories:
-                    digest = await self.context.target.call(
-                        Operation.standalone(directory_digest), entry.remote_path,
-                    )
+            cache_directories = [
+                cache.file.remote_path for cache in manifest.caches
+                if cache.file.kind == "directory" and cache.file.remote_path in directories
+            ]
+            if cache_directories:
+                digests = await self.context.target.call(
+                    Operation.standalone(directory_digests), cache_directories,
+                )
+                for path in cache_directories:
+                    digest = digests[path]
                     if digest is None:
-                        raise ValueError(f"Cannot identify cache directory contents: {entry.remote_path}")
-                    signatures[entry.remote_path] = ("directory", digest)
+                        raise ValueError(f"Cannot identify cache directory contents: {path}")
+                    signatures[path] = ("directory", digest)
 
         exact = set(exact)
         return (
