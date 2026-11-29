@@ -65,8 +65,8 @@ def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, ba
     """Prepare one client session without introducing an alternate Job implementation."""
     client = ExecutionClient(backend, backend_options=backend_options)
     part_job, part_files = client.create_run_parts(spec, submission_key=submission_key)
-    asyncio.run(part_files.prepare_submission_async())
-    part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
+    request = asyncio.run(part_files.prepare_submission_async())
+    part_job.configure_submission(request, **part_files.observation())
     return part_job, part_files
 
 

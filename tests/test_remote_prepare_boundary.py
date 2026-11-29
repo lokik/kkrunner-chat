@@ -36,7 +36,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
         "error_file": None,
     }
 
-    async def prepared(_session):
+    async def prepared(_session, *, sync):
         return request, expected
 
     monkeypatch.setattr(FileSession, "_prepare_async", prepared)
@@ -118,8 +118,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec)
-    asyncio.run(session.prepare_submission_async())
-    request = session.prepare_job()
+    request = asyncio.run(session.prepare_submission_async())
     try:
         assert request["output_files"] == [
             str(remote / "work" / "one.dat"), str(remote / "work" / "cut-*.dat"),
@@ -246,16 +245,15 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         run.run()
 
 
-def test_prepare_job_requires_explicit_file_staging(tmp_path):
-    client = ExecutionClient("direct")
-    session = client.file_session(ExecutionSpec(("ignored",), directory=tmp_path))
-    try:
-        with pytest.raises(SubmissionNotStarted, match="Files must be staged"):
-            session.prepare_job()
+def test_observation_session_cannot_stage_a_new_submission(tmp_path):
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.targets import LocalTarget
+
+    target = LocalTarget()
+    execution = ExecutionMetadata(target, WorkingDirectory(str(tmp_path)), backend_id="existing")
+    session = FileSession.from_attachment(target, execution, FileManifest())
+    with pytest.raises(SubmissionNotStarted, match="observation-only"):
         asyncio.run(session.prepare_submission_async())
-        assert session.prepare_job()["directory"] == str(tmp_path)
-    finally:
-        session.close()
 
 
 

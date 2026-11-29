@@ -434,8 +434,8 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
     )
     session = client.file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async())
-        prepare_target_outputs(session.prepare_job())
+        request = asyncio.run(session.prepare_submission_async())
+        prepare_target_outputs(request)
         assert (remote_workdir / original.name).read_text() == "input"
         assert not stale.exists()
         assert session.files.input_version(original).is_current()

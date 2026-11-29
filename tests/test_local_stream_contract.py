@@ -110,8 +110,8 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     )
     client = ExecutionClient(DirectBackend)
     part_job, part_files = client.create_run_parts(spec)
-    asyncio.run(part_files.prepare_submission_async())
-    part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
+    request = asyncio.run(part_files.prepare_submission_async())
+    part_job.configure_submission(request, **part_files.observation())
     try:
         assert part_job.run().return_code == 0
         assert part_job.state is RunState.FINISHED

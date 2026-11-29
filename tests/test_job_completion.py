@@ -17,8 +17,8 @@ def test_job_wait_repeats_submission_failure(tmp_path):
         ExecutionSpec([str(tmp_path / "missing-executable")], directory=tmp_path),
     )
     try:
-        asyncio.run(files.prepare_submission_async())
-        job.configure_submission(files.prepare_job(), **files.observation())
+        request = asyncio.run(files.prepare_submission_async())
+        job.configure_submission(request, **files.observation())
         with pytest.raises(SubmissionNotStarted) as original:
             job.run()
         with pytest.raises(SubmissionNotStarted) as repeated:

@@ -520,7 +520,7 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # Stage using the same session operations for tracked/untracked
             # execution. Only the optional durable snapshot differs.
-            await self._file_session.prepare_submission_async(sync=manager is not None)
+            request = await self._file_session.prepare_submission_async(sync=manager is not None)
             if manager is not None:
 
                 self._record = manager._commit(
@@ -532,7 +532,10 @@ class Run:
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
-                self._job.configure_submission(self._file_session.prepare_job(), **self._file_session.observation())
+                if not self._file_session.is_local:
+                    # Release client handles before the remote producer starts.
+                    self._file_session.close()
+                self._job.configure_submission(request, **self._file_session.observation())
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
