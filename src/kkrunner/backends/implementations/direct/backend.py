@@ -11,7 +11,7 @@ from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files, observe_file_subscription
 
-from .process import observe_process, parse_cancel_identity, wait_detached_process
+from .process import observe_linux_process, observe_process, parse_cancel_identity, wait_detached_process
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
@@ -84,7 +84,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_process, parse_cancel_identity)
+    @depends_on(observe_linux_process, parse_cancel_identity)
     def cancel(remote_id: str, *, timeout: float = 1.0):
         """Signal the original direct process group using a verified Linux identity.
 
@@ -95,7 +95,7 @@ class DirectBackend(Backend):
         import os
         import signal
         import time
-        pid, _, _ = parse_cancel_identity(remote_id)
+        pid, start, boot = parse_cancel_identity(remote_id)
         if type(timeout) not in (int, float) or not 0 <= timeout <= 30:
             raise ValueError("Cancellation timeout must be between 0 and 30 seconds")
 
@@ -107,7 +107,7 @@ class DirectBackend(Backend):
                 "error": message,
             }
 
-        current, error = observe_process(remote_id)
+        current, error = observe_linux_process(pid, start, boot)
         if current == "finished":
             return reply("finished", "The original process is no longer running; exit status unavailable")
         if current != "running":
@@ -121,7 +121,7 @@ class DirectBackend(Backend):
         def wait_for_exit(duration):
             deadline = time.monotonic() + duration
             while True:
-                current, error = observe_process(remote_id)
+                current, error = observe_linux_process(pid, start, boot)
                 remaining = deadline - time.monotonic()
                 if current != "running" or remaining <= 0:
                     return current, error

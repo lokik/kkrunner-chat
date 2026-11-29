@@ -119,13 +119,19 @@ def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, lead
         leader.stdout.close()
 
 
-def test_direct_cancel_does_not_signal_reused_pid(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mismatch", ("start_time", "boot_id"))
+def test_direct_cancel_does_not_signal_reused_pid(tmp_path, monkeypatch, mismatch):
     child = _start_child()
     try:
         identity = _identity(child.pid)
         components = identity.split(":")
-        components[2] = str(int(components[2]) + 1)
+        if mismatch == "start_time":
+            components[2] = str(int(components[2]) + 1)
+        else:
+            from uuid import uuid4
+            components[3] = str(uuid4())
         wrong_identity = ":".join(components)
+        assert DirectBackend.status(wrong_identity)["state"] == "finished"
         seen = []
         monkeypatch.setattr(os, "killpg", lambda pid, signum: seen.append((pid, signum)))
         result = DirectBackend.cancel(wrong_identity)
