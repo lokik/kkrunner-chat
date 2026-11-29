@@ -423,8 +423,8 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     assert job.state == RunState.FAILED
 
 
-@pytest.mark.parametrize("drained", [False, True])
-def test_late_subscription_replays_only_if_terminal_output_was_not_drained(tmp_path, drained):
+@pytest.mark.parametrize("delivered", [0, 2, 6])
+def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delivered):
     import asyncio
     from kkrunner.backends import PsijBackend
     from kkrunner.client.backend_execution import ManagedExecution
@@ -441,10 +441,12 @@ def test_late_subscription_replays_only_if_terminal_output_was_not_drained(tmp_p
                 calls.append("native wait")
                 assert not subscription.enabled
                 subscription.set(True)
-                if drained:
-                    on_output(b"saved\n", "out")
-                return {"state": "finished", "return_code": 0, "output_drained": drained}
+                assert options["stdout_offset"] == 0
+                if delivered:
+                    on_output(b"saved\n"[:delivered], "out")
+                return {"state": "finished", "return_code": 0, "output_drained": delivered == 6}
             calls.append("file replay")
+            assert options["stdout_offset"] == delivered
             return await super().follow(
                 operation, identity, on_output, subscription=subscription, **options,
             )
@@ -457,8 +459,8 @@ def test_late_subscription_replays_only_if_terminal_output_was_not_drained(tmp_p
         status = await binding.observe(lambda data, kind: seen.append((kind, data)),
                                        output_requested=OutputSubscription(False))
         assert status.return_code == 0
-        assert seen == [("out", b"saved\n")]
-        assert calls == (["native wait"] if drained else ["native wait", "file replay"])
+        assert b"".join(data for kind, data in seen if kind == "out") == b"saved\n"
+        assert calls == (["native wait"] if delivered == 6 else ["native wait", "file replay"])
 
     asyncio.run(exercise())
 

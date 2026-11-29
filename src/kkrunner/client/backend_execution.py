@@ -28,10 +28,12 @@ class _Execution:
         # An observer of an existing job does not own its lifetime.
         self._detached = backend_id is not None or backend.default_detached
         self.output_error = None
-        self._follow_options = {}
+        self._follow_options = {
+            "stdout_offset": 0, "stderr_offset": 0,
+            "stdout_path": None, "stderr_path": None,
+        }
         self._call = None
         self._initial_output = True
-        self._output_offsets = {"out": 0, "err": 0}
 
     def _submission_request(self, prepared):
         """Add the selected native execution configuration to staged files."""
@@ -65,15 +67,13 @@ class _Execution:
             "stdout_offset": stream_offsets.get("out"), "stderr_offset": stream_offsets.get("err"),
             "stdout_path": stream_paths[0], "stderr_path": stream_paths[1],
         }
-        self._output_offsets = {
-            "out": stream_offsets.get("out"), "err": stream_offsets.get("err"),
-        }
 
     def _output_receiver(self, on_output):
         def receive(data, kind):
-            offset = self._output_offsets[kind]
+            key = f"std{kind}_offset"
+            offset = self._follow_options[key]
             if offset is not None:
-                self._output_offsets[kind] = offset + len(data)
+                self._follow_options[key] = offset + len(data)
             on_output(data, kind)
         return receive
 
@@ -103,15 +103,12 @@ class _Execution:
                 and output_requested.enabled_late and status.state.is_terminal
                 and facts.get("output_drained") is not True
                 and status.failure_phase not in (JobFailurePhase.LAUNCH, JobFailurePhase.SUBMISSION)):
-            paths = {name: self._follow_options.get(name + "_path") for name in ("stdout", "stderr")}
-            if any(paths.values()):
+            if self._follow_options["stdout_path"] or self._follow_options["stderr_path"]:
                 from kkrunner.support.growing_file_tail import replay_named_output
                 try:
                     replay = await self.target.follow(
                         Operation.standalone(replay_named_output), facts, self._output_receiver(on_output),
-                        stdout_path=paths["stdout"], stderr_path=paths["stderr"],
-                        stdout_offset=self._output_offsets["out"], stderr_offset=self._output_offsets["err"],
-                        subscription=output_requested,
+                        **self._follow_options, subscription=output_requested,
                     )
                 except Exception as exc:
                     self.output_error = exc
