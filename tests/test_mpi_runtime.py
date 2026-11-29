@@ -10,7 +10,7 @@ import pytest
 from kkrunner import ExecutionSpec
 from kkrunner.execution import MpiSpec
 from kkrunner.backends.support import process as mpi_runtime
-from kkrunner.client.execution_request import execution_request
+from tests._helpers import local_execution_request
 
 
 @pytest.mark.parametrize(
@@ -59,7 +59,7 @@ def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
     assert MpiSpec(**encoded) == mpi
     spec = ExecutionSpec(("serial",), mpi_argv=("parallel",), mpi=mpi)
     before = asdict(spec)
-    request = execution_request(spec)
+    request = local_execution_request(spec)
     assert request["mpi"] == encoded
     assert request["mpi_argv"] == ["parallel"]
     assert asdict(spec) == before
@@ -115,7 +115,7 @@ def test_target_prepares_serial_or_parallel_command_without_changing_source(monk
         ("serial-program",), mpi_argv=(str(parallel), "run.inp"),
         mpi=MpiSpec.from_value(16), stdin="run.inp", directory=str(tmp_path),
     )
-    request = execution_request(spec)
+    request = local_execution_request(spec)
     outcome = mpi_runtime.prepare_mpi(request)
     assert outcome["request"]["argv"] == ["srun", "-n", "16", str(parallel), "run.inp"]
     assert outcome["request"]["stdin"] == str(tmp_path / "run.inp")
@@ -129,7 +129,7 @@ def test_required_mpi_without_launcher_fails(monkeypatch, tmp_path):
     spec = ExecutionSpec(("serial",), mpi_argv=("parallel",),
                          mpi=MpiSpec.from_value(True), directory=str(tmp_path))
     with pytest.raises(FileNotFoundError, match="no MPI launcher"):
-        mpi_runtime.prepare_mpi(execution_request(spec))
+        mpi_runtime.prepare_mpi(local_execution_request(spec))
 
 
 @pytest.mark.parametrize("warn", [True, False])
@@ -138,7 +138,7 @@ def test_auto_mpi_fallback_retains_serial_command_and_warning_policy(monkeypatch
     monkeypatch.setattr(shutil, "which", lambda _: None)
     spec = ExecutionSpec((sys.executable,), mpi_argv=("parallel",),
                          mpi=MpiSpec.from_value("auto", warning=warn))
-    resolved = mpi_runtime.prepare_mpi(execution_request(spec))
+    resolved = mpi_runtime.prepare_mpi(local_execution_request(spec))
     assert resolved["request"]["argv"] == [sys.executable]
     assert bool(resolved["warning"]) is warn
     if warn:
@@ -148,8 +148,8 @@ def test_auto_mpi_fallback_retains_serial_command_and_warning_policy(monkeypatch
 def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
     spec = ExecutionSpec(("serial",), mpi_argv=(sys.executable,),
                          mpi=MpiSpec.from_value((sys.executable,)), stdin="separate.inp")
-    with_stdin = mpi_runtime.prepare_mpi(execution_request(spec))
-    without_stdin = mpi_runtime.prepare_mpi(execution_request(replace(spec, mpi_uses_stdin=False)))
+    with_stdin = mpi_runtime.prepare_mpi(local_execution_request(spec))
+    without_stdin = mpi_runtime.prepare_mpi(local_execution_request(replace(spec, mpi_uses_stdin=False)))
     assert with_stdin["request"]["stdin"] is not None
     assert without_stdin["request"]["stdin"] is None
     assert without_stdin["use_stdin"] is False

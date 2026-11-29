@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 
-from kkrunner.client.execution_request import target_request
+from kkrunner.client.execution_request import local_request, target_request
 from kkrunner.files.manifest import (
     CacheEntry,
     FileEntry,
@@ -679,9 +679,8 @@ class FileSession:
 
         if self.is_local:
             directory, manifest = await self._resolve_footprint()
-            from kkrunner.client.execution_request import execution_request
-            request = execution_request(
-                self.spec, directory=directory.local, manifest=manifest,
+            request = local_request(
+                self.spec, directory.local, manifest,
                 allow_live_streams=self._allow_live_streams,
             )
             try:

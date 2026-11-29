@@ -1,13 +1,34 @@
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
+import asyncio
 import io
 import json
 from pathlib import Path
 
 import pytest
 
-from kkrunner.client.execution_request import execution_request
+from kkrunner.client.execution_request import target_request
+from tests._helpers import local_execution_request
 from kkrunner.runs.base import ExecutionSpec
+
+
+def mapped_request(spec):
+    """Exercise the actual remote manifest mapping without staging or SSH I/O."""
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.staging import StagingSpec
+    from kkrunner.files.manifest import FileManifest
+    from kkrunner.targets import SshTarget
+
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=spec.directory, remote_root="/remote/job",
+    ))
+
+    async def resolve():
+        files = await context.map_manifest(FileManifest.from_spec(spec))
+        directory = await context.map_path(spec.directory)
+        return target_request(spec, directory, files, path=lambda entry: entry.remote_path)
+
+    return asyncio.run(resolve())
 
 
 def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
@@ -15,11 +36,7 @@ def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
     with source.open("wb") as stream:
         stream.write(b"before submission")
         spec = ExecutionSpec(("true",), directory=str(tmp_path), output_file=stream)
-        result = execution_request(
-            spec,
-            directory="/remote/job",
-            map_path=lambda path: "/remote/job/" + Path(path).name,
-        )
+        result = mapped_request(spec)
         assert result["output_file"] == "/remote/job/stdout.log"
         assert result["directory"] == "/remote/job"
         assert spec.output_file is stream
@@ -33,7 +50,7 @@ def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
 def test_anonymous_streams_fail_before_submission(tmp_path, stream):
     spec = ExecutionSpec(("true",), directory=str(tmp_path), output_file=stream)
     with pytest.raises((ValueError, TypeError)):
-        execution_request(spec)
+        local_execution_request(spec)
 
 
 def test_remote_paths_are_never_guessed(tmp_path):
@@ -41,8 +58,7 @@ def test_remote_paths_are_never_guessed(tmp_path):
         ("true",), directory=str(tmp_path),
         input_file="input.dat", output_file="output.dat",
     )
-    target = execution_request(spec, directory="/remote/job",
-                               map_path=lambda path: "/remote/job/" + Path(path).name)
+    target = mapped_request(spec)
     assert target["input_file"] == "/remote/job/input.dat"
     assert target["output_file"] == "/remote/job/output.dat"
     assert spec.input_file == "input.dat"
@@ -53,13 +69,11 @@ def test_execution_spec_requires_command(tmp_path):
         ExecutionSpec(None, directory=str(tmp_path))
 
 
-def test_remote_directory_requires_explicit_mapping(tmp_path):
-    spec = ExecutionSpec(("true",), directory=str(tmp_path), output_file="stdout.log")
-    with pytest.raises(ValueError, match="mapping"):
-        execution_request(spec, directory="/remote/job")
-    # A remote command without file declarations needs no file mapping.
-    plain = ExecutionSpec(("true",), directory=str(tmp_path))
-    assert execution_request(plain, directory="/remote/job")["directory"] == "/remote/job"
+def test_remote_command_without_files_uses_mapped_directory(tmp_path):
+    spec = ExecutionSpec(("true",), directory=str(tmp_path))
+    request = mapped_request(spec)
+    assert request["directory"] == "/remote/job"
+    assert request["output_files"] == []
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
@@ -76,7 +90,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
     assert manifest.outputs[1].kind == "directory" and not manifest.outputs[1].collect
     assert manifest.caches[0].file.optional
-    assert execution_request(spec)["output_directories"] == [str(tmp_path / "tree")]
+    assert local_execution_request(spec)["output_directories"] == [str(tmp_path / "tree")]
 
 
 @pytest.mark.parametrize("command", ["program with spaces", Path("program with spaces")])
@@ -162,7 +176,7 @@ def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
         cache_files=(TaskFile("cache[1]", kind="directory"),),
         output_files=("**/*.dat",),
     )
-    prepare_target_outputs(execution_request(spec))
+    prepare_target_outputs(local_execution_request(spec))
     assert not stale.exists()
     for name in ("input[1]", "cache[1]"):
         assert (tmp_path / name / "data.dat").read_text() == name
@@ -184,7 +198,7 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
         ("true",), directory=tmp_path,
         output_files=(TaskFile(name, kind="directory"),),
     )
-    prepare_target_outputs(normalize_request(execution_request(spec)))
+    prepare_target_outputs(normalize_request(local_execution_request(spec)))
     assert not output.exists()
     assert (other / "data").read_text() == "old"
     output.mkdir()
@@ -211,7 +225,7 @@ def test_literal_directory_output_still_protects_contained_input(tmp_path):
         output_files=(str(stale), TaskFile("results[1]", kind="directory")),
     )
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
-        prepare_target_outputs(execution_request(spec))
+        prepare_target_outputs(local_execution_request(spec))
     assert protected.read_text() == "keep"
     assert stale.read_text() == "old"
 
@@ -260,7 +274,7 @@ def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path
         cache_files=(TaskFile("results/cache[1]", kind="directory"),),
         output_files=(TaskFile("results", kind="directory"),),
     )
-    request = normalize_request(execution_request(spec))
+    request = normalize_request(local_execution_request(spec))
     assert request["protected_files"] == [str(cache)]
     assert not request["protected_patterns"]
     assert not cache.exists()
@@ -272,7 +286,7 @@ def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path
 def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     path = tmp_path / "input.dat"
     with path.open("w") as stream:
-        request = execution_request(ExecutionSpec(
+        request = local_execution_request(ExecutionSpec(
             ("true",), directory=tmp_path, input_files=(stream,),
         ))
     assert request["protected_files"] == [str(path)]

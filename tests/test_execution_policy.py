@@ -6,7 +6,8 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
-from kkrunner.client.execution_request import command_request, execution_request
+from kkrunner.client.execution_request import command_request
+from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import ArtifactAvailabilityState, FileEntry, FileManifest
 from kkrunner.files.paths import file_path
@@ -257,7 +258,7 @@ def test_remote_session_requires_named_primary_streams(tmp_path, value):
     with pytest.raises(ValueError, match="Remote execution requires named files"):
         client.file_session(spec)
     with pytest.raises(ValueError, match="named file"):
-        execution_request(ExecutionSpec(argv=("prog",), directory=str(tmp_path), stdin=value))
+        local_execution_request(ExecutionSpec(argv=("prog",), directory=str(tmp_path), stdin=value))
 
 
 
@@ -284,31 +285,8 @@ def test_common_command_request_preserves_mpi_and_launch_contract(tmp_path):
     assert transformed["mpi_uses_stdin"] is False
     assert spec.argv == ("serial", "input.inp")
 
-def test_partial_spec_distinguishes_unknown_from_empty_argv(tmp_path):
-    from dataclasses import replace
-    from kkrunner import ExecutionSpec
 
-    empty = ExecutionSpec(argv=(), directory=str(tmp_path))
-    partial = replace(empty, argv=None)
-    assert empty.argv == ()
-    assert not empty.is_partial
-    assert partial.argv is None
-    assert partial.is_partial
-    assert partial.directory == empty.directory
-    with pytest.raises(ValueError, match="partial ExecutionSpec"):
-        command_request(partial)
-    with pytest.raises(ValueError, match="partial ExecutionSpec"):
-        partial.require_complete()
-    assert command_request(empty)["argv"] == []
-
-
-def test_partial_spec_cannot_be_submitted_to_public_backend_apis(tmp_path):
-    spec = ExecutionSpec(argv=None, directory=str(tmp_path))
-    client = ExecutionClient(DirectBackend)
-    with pytest.raises(ValueError, match="partial ExecutionSpec"):
-        client.create_run(spec, tracked=False)
-    with pytest.raises(ValueError, match="partial ExecutionSpec"):
-        client.create_run_parts(spec)
-    manager = RunManager(RunStore(tmp_path / "store"))
-    with pytest.raises(ValueError, match="partial ExecutionSpec"):
-        client.create_run(spec, tracked=manager)
+def test_execution_spec_requires_command_but_allows_empty_argv(tmp_path):
+    with pytest.raises(ValueError, match="requires a command"):
+        ExecutionSpec(argv=None, directory=tmp_path)
+    assert command_request(ExecutionSpec(argv=(), directory=tmp_path))["argv"] == []
