@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunState, RunStore, TaskFile
+from kkrunner import ExecutionSpec, RunState, RunStore, FileSpec
 from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
@@ -185,7 +185,7 @@ def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict
     output_files = ()
     cache_files = ()
     if conflict == "mixed_input_optionality":
-        input_files += (TaskFile(input_path, optional=True),)
+        input_files += (FileSpec(input_path, optional=True),)
     elif conflict == "duplicate_output":
         output_files = (shared, shared)
     else:

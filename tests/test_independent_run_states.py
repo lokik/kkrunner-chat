@@ -479,7 +479,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path):
-    from kkrunner.files import FileEntry, TaskFile
+    from kkrunner.files import FileEntry, FileSpec
 
     first = RunManager(MemoryRunStore())
     second = RunManager(first.store)
@@ -488,7 +488,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path):
     unrelated = str(tmp_path / "part-later.dat")
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path,
-                      output_files=(TaskFile(pattern),)),
+                      output_files=(FileSpec(pattern),)),
         tracked=first, detached=True,
     )
     run.submit()

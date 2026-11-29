@@ -64,7 +64,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
 
     from kkrunner import ExecutionSpec, RunState
     from kkrunner.backends import DirectBackend
-    from kkrunner.files import TaskFile
+    from kkrunner.files import FileSpec
     from kkrunner.files.versions import file_digest
     from kkrunner.execution import ExecutionStatus
 
@@ -79,7 +79,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         stream.write("launch input")
         spec = ExecutionSpec(
             argv=(sys.executable,), directory=tmp_path,
-            stdin=stream, input_files=(TaskFile(tau, kind="directory"),),
+            stdin=stream, input_files=(FileSpec(tau, kind="directory"),),
             output_file=output, cache_files=(cache,),
         )
         part_files = ExecutionClient(DirectBackend).file_session(spec)

@@ -27,7 +27,7 @@ for a file elsewhere.
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, TaskFile
+   from kkrunner import ExecutionSpec, FileSpec
    from kkrunner.files import FileManifest
 
    workspace = tempfile.TemporaryDirectory()
@@ -39,7 +39,7 @@ for a file elsewhere.
        input_file="input.txt",
        stdin="input.txt",
        output_file="stdout.txt",
-       output_files=(TaskFile("optional.log", optional=True),),
+       output_files=(FileSpec("optional.log", optional=True),),
        cache_files=("cache.bin",),
    )
    manifest = FileManifest.from_spec(spec)
@@ -57,14 +57,14 @@ for a file elsewhere.
 
    workspace.cleanup()
 
-``TaskFile`` is immutable. Its ``type`` and ``info`` strings belong to the
-application; KKRunner does not look up file formats. Applications must
-resolve pathname templates and callbacks before handing a concrete execution
-specification to the runner. An optional declared file may be absent after
+``FileSpec`` is an immutable declaration of a concrete pathname (or a glob
+where supported) and its filesystem policy. Resolve application templates
+and callbacks before constructing it; descriptive application metadata stays
+with the application. An optional declared file may be absent after
 successful execution.
 
 For an output created by the program but not useful as a result, declare
-``TaskFile("unused.dos", collect=False)``. It remains a write path for
+``FileSpec("unused.dos", collect=False)``. It remains a write path for
 managed-run reservations and is cleared before launch just like other outputs.
 Unlike collected outputs, it is not checked for existence, downloaded, hashed,
 captured in the result versions, listed as a result file, or available for

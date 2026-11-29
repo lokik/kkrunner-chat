@@ -71,12 +71,12 @@ def test_remote_paths_are_never_guessed(tmp_path):
 
 @pytest.mark.parametrize("staged", [None, {}, {"/remote/job/input1.dat": "input1.dat"}])
 def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(tmp_path, staged):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
         input_files=("input*.dat", "fixed.dat"),
-        cache_files=("cache*.dat", TaskFile("cache[1]", kind="directory")),
+        cache_files=("cache*.dat", FileSpec("cache[1]", kind="directory")),
     )
     request = mapped_request(spec, staged_paths=staged)
     assert request["protected_files"] == [
@@ -101,13 +101,13 @@ def test_remote_command_without_files_uses_mapped_directory(tmp_path):
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
-    from kkrunner.files import FileManifest, TaskFile
+    from kkrunner.files import FileManifest, FileSpec
 
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        input_files=(TaskFile("data", kind="directory", optional=True),),
-        output_files=("log", TaskFile("tree", kind="directory", collect=False)),
-        cache_files=(TaskFile("cache", optional=True),),
+        input_files=(FileSpec("data", kind="directory", optional=True),),
+        output_files=("log", FileSpec("tree", kind="directory", collect=False)),
+        cache_files=(FileSpec("cache", optional=True),),
         input_file="input", stdin="stdin", output_file="stdout", error_file="stderr",
     )
     manifest = FileManifest.from_spec(spec)
@@ -126,25 +126,34 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert remote["output_directories"] == ["/remote/job/tree"]
 
 
-def test_task_file_identity_includes_metadata_not_just_path():
+def test_file_spec_identity_includes_metadata_not_just_path():
     import os
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
-    plain = TaskFile("data")
-    optional = TaskFile("data", optional=True)
-    typed = TaskFile("data", type="result")
-    assert plain == TaskFile("data")
-    assert len({plain, TaskFile("data"), optional, typed, "data"}) == 4
+    plain = FileSpec("data")
+    optional = FileSpec("data", optional=True)
+    directory = FileSpec("data", kind="directory")
+    assert plain == FileSpec("data")
+    assert len({plain, FileSpec("data"), optional, directory, "data"}) == 4
     assert plain != "data"
-    assert os.fspath(plain) == os.fspath(optional) == os.fspath(typed) == "data"
+    assert os.fspath(plain) == os.fspath(optional) == os.fspath(directory) == "data"
+
+
+def test_file_spec_requires_resolved_path():
+    from kkrunner import FileSpec
+
+    with pytest.raises(TypeError):
+        FileSpec(lambda parameters: "input")
+    with pytest.raises(TypeError):
+        FileSpec("data", type="DOS")
 
 
 @pytest.mark.parametrize("command", ["program with spaces", Path("program with spaces")])
 def test_single_argument_and_file_declarations(command):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.execution import MpiSpec
 
-    artifact = TaskFile("cache.bin", optional=True)
+    artifact = FileSpec("cache.bin", optional=True)
     spec = ExecutionSpec(
         command, mpi_argv=Path("mpi-program"), mpi=8,
         input_files="input.dat", output_files=Path("result.dat"), cache_files=artifact,
@@ -192,14 +201,14 @@ def test_target_request_normalizes_directory_outputs_before_cleanup(tmp_path):
 def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, monkeypatch):
     import sys
 
-    from kkrunner import Run, TaskFile
+    from kkrunner import Run, FileSpec
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "reports").mkdir()
     (tmp_path / "reports" / "stale").touch()
     spec = ExecutionSpec(
         (sys.executable, "-c", "from pathlib import Path; Path('reports').mkdir()"),
-        output_files=(TaskFile("reports", kind="directory"),),
+        output_files=(FileSpec("reports", kind="directory"),),
     )
     run = Run.create(spec)
     assert run.run().return_code == 0
@@ -207,7 +216,7 @@ def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, m
 
 
 def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
     for name in ("input[1]", "cache[1]"):
@@ -218,8 +227,8 @@ def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
     stale.write_text("stale")
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        input_files=(TaskFile("input[1]", kind="directory"),),
-        cache_files=(TaskFile("cache[1]", kind="directory"),),
+        input_files=(FileSpec("input[1]", kind="directory"),),
+        cache_files=(FileSpec("cache[1]", kind="directory"),),
         output_files=("**/*.dat",),
     )
     prepare_target_outputs(local_execution_request(spec))
@@ -230,7 +239,7 @@ def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
 
 @pytest.mark.parametrize("name", ["results[1]", "results*"])
 def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs, discover_local_files
     from kkrunner.files.manifest import FileManifest
@@ -242,7 +251,7 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
         (tree / "data").write_text("old")
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        output_files=(TaskFile(name, kind="directory"),),
+        output_files=(FileSpec(name, kind="directory"),),
     )
     prepare_target_outputs(normalize_request(local_execution_request(spec)))
     assert not output.exists()
@@ -256,7 +265,7 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
 
 
 def test_literal_directory_output_still_protects_contained_input(tmp_path):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
     output = tmp_path / "results[1]"
@@ -268,7 +277,7 @@ def test_literal_directory_output_still_protects_contained_input(tmp_path):
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
         input_file=str(protected),
-        output_files=(str(stale), TaskFile("results[1]", kind="directory")),
+        output_files=(str(stale), FileSpec("results[1]", kind="directory")),
     )
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs(local_execution_request(spec))
@@ -278,7 +287,7 @@ def test_literal_directory_output_still_protects_contained_input(tmp_path):
 
 def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_path):
     from dataclasses import asdict, replace
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.files import FileManifest
 
     auxiliary = ExecutionSpec(
@@ -288,7 +297,7 @@ def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_pa
     assert files.input is None
     assert files.input_file is None
     assert files.is_pattern(files.inputs[0])
-    spec = replace(auxiliary, input_file=TaskFile("input[1]", write=True),
+    spec = replace(auxiliary, input_file=FileSpec("input[1]", write=True),
                    input_files=("*.dat", "input[1]"))
     files = FileManifest.from_spec(spec)
     primary = str(tmp_path / "input[1]")
@@ -306,7 +315,7 @@ def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_pa
 
 
 def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs
 
@@ -317,8 +326,8 @@ def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path
     cache = output / "cache[1]"
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        cache_files=(TaskFile("results/cache[1]", kind="directory"),),
-        output_files=(TaskFile("results", kind="directory"),),
+        cache_files=(FileSpec("results/cache[1]", kind="directory"),),
+        output_files=(FileSpec("results", kind="directory"),),
     )
     request = normalize_request(local_execution_request(spec))
     assert request["protected_files"] == [str(cache)]

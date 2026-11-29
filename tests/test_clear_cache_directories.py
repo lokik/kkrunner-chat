@@ -64,12 +64,12 @@ def test_directory_reservation_conflicts_with_child_file(tmp_path):
 
 def test_target_request_declares_directory_outputs(tmp_path):
     from kkrunner.client.execution_request import execution_request
-    from kkrunner.files import TaskFile
+    from kkrunner.files import FileSpec
     from kkrunner.runs.base import ExecutionSpec
 
     spec = ExecutionSpec(
         argv=("true",), directory=str(tmp_path),
-        output_files=(TaskFile("Fe.tau.dir", kind="directory", optional=True),),
+        output_files=(FileSpec("Fe.tau.dir", kind="directory", optional=True),),
     )
     request = execution_request(spec)
     assert request["output_directories"] == [str(tmp_path / "Fe.tau.dir")]

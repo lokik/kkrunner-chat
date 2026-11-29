@@ -118,7 +118,7 @@ as a process count, a launcher or an explicit MpiSpec.
 ``outcome`` contains execution facts, including the backend return code and
 stream paths. It contains no application-specific parsed result. Required
 outputs must exist after a successful command; declare optional outputs with
-:class:`~kkrunner.TaskFile` as described in :doc:`files`.
+:class:`~kkrunner.FileSpec` as described in :doc:`files`.
 
 ``Run.create()`` alone does not submit the program. Output paths are opened at
 submission. To transfer additional resources to the Run, pass

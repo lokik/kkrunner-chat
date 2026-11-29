@@ -548,13 +548,13 @@ def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monk
 @pytest.mark.parametrize("observe", [False, True])
 def test_submission_publishes_identity_without_changing_prepared_manifest(tmp_path, observe):
     from kkrunner import RunFileState
-    from kkrunner.files import TaskFile
+    from kkrunner.files import FileSpec
 
     (tmp_path / "input").write_text("prepared input")
     manager = RunManager(MemoryRunStore())
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "print(42)"), directory=tmp_path,
-                      input_files=(TaskFile("input"),), output_file="out"),
+                      input_files=(FileSpec("input"),), output_file="out"),
         tracked=manager,
     )
     staged = []

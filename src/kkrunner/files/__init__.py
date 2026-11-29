@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from kkrunner.files.operations import FileOperations
     from kkrunner.files.fingerprints import FileFingerprint
     from kkrunner.files.manifest import FileAvailabilityState, CacheEntry, FileEntry, FileManifest, FileMapping, FileSyncPolicy
-    from kkrunner.files.task_file import TaskFile
+    from kkrunner.files.file_spec import FileSpec
     from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError
 
 __all__ = [
@@ -24,7 +24,7 @@ __all__ = [
     "FileSyncPolicy",
     "FileVersion",
     "FileVersionCaptureError",
-    "TaskFile",
+    "FileSpec",
 ]
 
 
@@ -44,8 +44,8 @@ def __getattr__(name):
     ):
         from . import manifest
         value = getattr(manifest, name)
-    elif name == "TaskFile":
-        from .task_file import TaskFile as value
+    elif name == "FileSpec":
+        from .file_spec import FileSpec as value
     elif name in (
         "FileState",
         "FileVersion",

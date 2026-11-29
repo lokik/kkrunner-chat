@@ -9,7 +9,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
-from kkrunner import ExecutionSpec, RunState, TaskFile
+from kkrunner import ExecutionSpec, RunState, FileSpec
 from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
 from kkrunner.files.manifest import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
@@ -55,8 +55,8 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     spec = ExecutionSpec(
         ("true", str(local / "in")), directory=str(local), input_file=local / "in",
         output_file=local / "stdout", error_file=local / "stderr",
-        input_files=(TaskFile(local / "tree", kind="directory"),),
-        output_files=(local / "*.dat", TaskFile(local / "outdir", kind="directory")),
+        input_files=(FileSpec(local / "tree", kind="directory"),),
+        output_files=(local / "*.dat", FileSpec(local / "outdir", kind="directory")),
         cache_files=(local / "cache",), staging=staging,
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)

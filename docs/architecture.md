@@ -1,6 +1,6 @@
 # Execution boundary and public contract
 
-KKRunner owns ExecutionSpec/ExecutionOutcome, TaskFile, ExecutionClient,
+KKRunner owns ExecutionSpec/ExecutionOutcome, FileSpec, ExecutionClient,
 RunState/FailurePhase, ExecutionMetadata/WorkingDirectory, RunRecord/RunStore,
 FileEntry/FileMapping/FileManifest, FileState/FileVersion/FileFingerprint,
 ExecutionResources. The root `kkrunner` package exports
@@ -22,8 +22,8 @@ Applications own input preparation, executable selection, file-template
 resolution, parsers, result types and their own metadata namespace. KKRunner
 depends on platformdirs and psutil, plus optional psij-python.
 
-TaskFile is an immutable declaration. Its `type` and `info` are opaque strings;
-KKRunner does not resolve application templates or consult format registries.
+FileSpec is an immutable declaration of a pathname and filesystem policy.
+Applications own file templates, callbacks and descriptive metadata.
 FileEntry is a resolved persistent location plus transfer/publication state.
 FileManifest owns the authoritative declarations, cache baselines and captured
 versions. `input_file` identifies the main input for tracking and transfer;
@@ -190,7 +190,7 @@ clock change that reverses entirely between sampled reads can evade detection.
 | `kkrunner.client` | ExecutionClient, backend composition, targets, Job and FileSession. |
 | `kkrunner.remote` | Stateless target protocol service and framed stream delivery; no client execution facade. |
 | `kkrunner.projects` | Project repository, project-bound manager and explicit project-manager resolution. |
-| `kkrunner.files` | TaskFile, manifests, transfer policy, pathname declarations, captured versions and artifact availability. |
+| `kkrunner.files` | FileSpec, manifests, transfer policy, pathname declarations, captured versions and artifact availability. |
 | `kkrunner.support` | Shared durability, locking, asynchronous and growing-stream utilities. |
 
 The root package exposes common execution entry points, including Run,
