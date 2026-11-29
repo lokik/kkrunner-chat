@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from subprocess import SubprocessError
 
 from kkrunner.client.execution_request import local_request, target_request
 from kkrunner.files.manifest import (
@@ -692,26 +691,6 @@ class FileSession:
         context = FileContext(target, files.mapping)
         return cls(context, None, files=files, local_directory=execution.directory.local,
                    remote_directory=execution.directory.target)
-
-    @classmethod
-    async def finalize_record_async(cls, record, status, *, on_resolved=None, sync=True):
-        """Finalize saved files, returning the manifest and any collection error.
-
-        The caller owns the file reservation and any history update.
-        Retain partial progress even if transfer or session setup fails.
-        """
-        if not status.state.is_terminal:
-            raise ValueError("File collection requires terminal execution status")
-        if record.files.captured_at is not None:
-            return record.files, None
-
-        session = None
-        try:
-            session = cls.from_attachment(record.execution.target, record.execution, record.files)
-            return await session.finalize_async(status, on_resolved=on_resolved, sync=sync), None
-        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-            files = record.files.fail_pending_files(str(exc)) if session is None else session.files
-            return files, exc
 
     @property
     def working_directory(self):

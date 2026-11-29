@@ -548,7 +548,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
 
     monkeypatch.setattr(client, "cancel_async", cancel)
     monkeypatch.setattr(client, "acknowledge_async", unexpected)
-    monkeypatch.setattr(FileSession, "finalize_record_async", unexpected)
+    monkeypatch.setattr(FileSession, "finalize_async", unexpected)
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15
@@ -755,3 +755,47 @@ def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatc
     assert all(r.file_state == RunFileState.DONE for r in completed)
     assert clients == [records[0].id]
     assert acknowledgements == ["first", "second"]
+
+
+@pytest.mark.parametrize("processing_required", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, processing_required, missing):
+    from kkrunner.files import FileManifest
+
+    manager = RunManager(MemoryRunStore())
+    live_dir = tmp_path / "live"
+    saved_dir = tmp_path / "saved"
+    live_dir.mkdir()
+    saved_dir.mkdir()
+    code = "pass" if missing else "open('result', 'w').write('result')"
+    spec = ExecutionSpec((sys.executable, "-c", code), directory=live_dir,
+                         output_files=("result",))
+    live = ExecutionClient(DirectBackend).create_run(
+        spec, tracked=manager, processing_required=processing_required,
+    )
+    if missing:
+        with pytest.raises(OSError, match="result"):
+            live.run()
+    elif processing_required:
+        from kkrunner.runs.processing import ProcessingPending
+        with pytest.raises(ProcessingPending):
+            live.run()
+    else:
+        live.run()
+
+    saved_spec = replace(spec, directory=str(saved_dir))
+    if not missing:
+        (saved_dir / "result").write_text("result")
+    record = manager.store.save(manager.new_record(
+        directory=saved_dir, files=FileManifest.from_spec(saved_spec),
+        processing_required=processing_required,
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                           file_state=RunFileState.COLLECTING)
+    recovered = manager.collect_files(record)
+    assert recovered.file_state == live.file_state
+    assert recovered.file_failure_phase == live.file_failure_phase
+    assert recovered.files.outputs[0].availability_state == live.record.files.outputs[0].availability_state
+    assert recovered.state == live.state == RunState.FINISHED
+    assert recovered.return_code == live.return_code == 0
+    assert bool(recovered.files.captured_at) == bool(live.record.files.captured_at)

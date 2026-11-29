@@ -17,7 +17,7 @@ from kkrunner.runs.base import (
     SubmissionNotStarted,
 )
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, collection_failure_phase, collection_fields,
+    ProcessingPending, captured_outcome, collection_failure_phase, collect_result_files,
     process_captured_outcome,
 )
 from kkrunner.runs.stores import resolve_record, store_for
@@ -333,40 +333,30 @@ class Run:
                 self._result_exception = ProcessingPending("Interrupted processing requires explicit retry")
                 return
 
-            required = (self._process_result is not None if self._record is None
-                        else self._record.processing_required)
-            error = None
             if self.file_state != RunFileState.READY:
                 if status.file_error is None and status.failure_phase not in NO_EXECUTION_FAILURES:
                     self._set_file_state(RunFileState.COLLECTING)
-                try:
-                    def persist_plan(files):
-                        with self._completion_lock:
-                            self._record = self.manager._record_files_owned(self._record, files=files)
 
-                    await self._file_session.finalize_async(
-                        status, on_resolved=persist_plan if self.manager is not None else None,
-                        sync=self.manager is not None and store_for(self._record, self.manager.store).durable,
-                    )
-                except Exception as exc:
-                    error = exc
+                def persist_plan(files):
+                    with self._completion_lock:
+                        self._record = self.manager._record_files_owned(self._record, files=files)
 
-            fields = collection_fields(
-                self._file_session.files, processing_required=required,
-                failure_phase=status.failure_phase, file_error=status.file_error,
-                collection_error=error, transfers_files=not self._file_session.files_are_local,
-            )
-            state = fields["file_state"]
-            if state == RunFileState.FAILED:
-                self._fail_files(fields["file_failure_phase"], error or OSError(fields["file_message"]))
-                return
-            if state == RunFileState.COLLECTING:
-                raise RuntimeError("Successful file collection did not capture its artifacts")
-            if state == RunFileState.DONE:
-                self.result = captured_outcome(self._file_session.files, status)
-                self._file_state = state
-                return
-            self._set_file_state(RunFileState.READY, files=self._file_session.files)
+                fields, error = await collect_result_files(
+                    self._file_session, status,
+                    processing_required=(self._process_result is not None if self._record is None
+                                         else self._record.processing_required),
+                    on_resolved=persist_plan if self.manager is not None else None,
+                    sync=self.manager is not None and store_for(self._record, self.manager.store).durable,
+                )
+                state = fields["file_state"]
+                if state == RunFileState.FAILED:
+                    self._fail_files(fields["file_failure_phase"], error or OSError(fields["file_message"]))
+                    return
+                if state == RunFileState.DONE:
+                    self.result = captured_outcome(fields["files"], status)
+                    self._file_state = state
+                    return
+                self._set_file_state(RunFileState.READY, files=fields["files"])
             if self._process_result is None:
                 self._result_exception = ProcessingPending("Postprocessing requires a client callback")
                 self.result = None
