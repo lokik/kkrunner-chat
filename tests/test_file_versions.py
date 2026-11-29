@@ -286,3 +286,36 @@ def test_strict_capture_does_not_retry_unsupported_directory(tmp_path, monkeypat
         FileVersion.capture(tree, kind="directory", require_digest=True)
     assert calls == [tree]
     assert not FileVersion.capture(tree, kind="directory").available
+
+
+@pytest.mark.parametrize("stage", ["before", "digest", "after"])
+@pytest.mark.parametrize("error, expected", [
+    (FileNotFoundError, FileState.MISSING),
+    (PermissionError, FileState.UNAVAILABLE),
+])
+def test_version_state_classifies_io_failure_at_each_stage(tmp_path, monkeypatch, stage, error, expected):
+    from dataclasses import replace
+    from kkrunner.files import versions
+
+    path = tmp_path / "data"
+    path.write_bytes(b"data")
+    captured = replace(FileVersion.capture(path, require_digest=True), fingerprint=None)
+    fingerprint = versions.file_fingerprint
+    digest = versions.file_digest
+    calls = 0
+
+    def observe(path):
+        nonlocal calls
+        calls += 1
+        if (stage == "before" and calls == 1) or (stage == "after" and calls == 2):
+            raise error("test failure")
+        return fingerprint(path)
+
+    def read(path):
+        if stage == "digest":
+            raise error("test failure")
+        return digest(path)
+
+    monkeypatch.setattr(versions, "file_fingerprint", observe)
+    monkeypatch.setattr(versions, "file_digest", read)
+    assert captured.state() is expected

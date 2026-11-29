@@ -156,19 +156,13 @@ class FileVersion:
         """Return the current relationship to the captured version."""
         try:
             before = file_fingerprint(self.path)
-        except FileNotFoundError:
-            return FileState.MISSING
-        except OSError:
-            return FileState.UNAVAILABLE
+            if not _matches_kind(before, self.kind):
+                return FileState.OVERWRITTEN
+            if self.kind == "file" and self.fingerprint is not None and before == self.fingerprint:
+                return FileState.CURRENT
+            if self.digest is None:
+                return FileState.OVERWRITTEN
 
-        if not _matches_kind(before, self.kind):
-            return FileState.OVERWRITTEN
-        if self.kind == "file" and self.fingerprint is not None and before == self.fingerprint:
-            return FileState.CURRENT
-        if self.digest is None:
-            return FileState.OVERWRITTEN
-
-        try:
             digest_file = directory_digest if self.kind == "directory" else file_digest
             digest = digest_file(self.path)
             after = file_fingerprint(self.path)
