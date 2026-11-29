@@ -79,19 +79,24 @@ def test_durable_write_propagates_directory_barrier_failure(tmp_path, monkeypatc
     assert not tuple(tmp_path.glob(".*.tmp"))
 
 
+@pytest.mark.parametrize("parents", (False, True))
 @pytest.mark.parametrize("already_exists", (False, True))
-def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, already_exists):
+def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, already_exists, parents):
     directory = tmp_path / "one"
     if already_exists:
         directory.mkdir()
         target = directory
         expected = [tmp_path]
-    else:
+    elif parents:
         target = directory / "two"
         expected = [tmp_path, directory]
+    else:
+        target = directory
+        expected = [tmp_path]
     synced = []
     monkeypatch.setattr(durability, "fsync_directory", lambda parent: synced.append(Path(parent)))
-    durability.durable_mkdir(target, parents=True, exist_ok=already_exists)
+    durability.durable_mkdir(target, parents=parents, exist_ok=already_exists)
+    assert target.is_dir()
     assert synced == expected
 
 
