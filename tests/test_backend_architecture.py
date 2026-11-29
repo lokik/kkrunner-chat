@@ -185,3 +185,37 @@ def test_native_psij_status_contains_only_execution_facts(monkeypatch):
     assert facts["error"] == "native"
     assert "files" not in facts
     assert "execution" not in facts
+
+
+def test_status_checks_validated_backend_options_without_revalidation(tmp_path, monkeypatch):
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+
+    client = ExecutionClient(PsijBackend, backend_options={"executor_name": "pbs"})
+    directory = WorkingDirectory(str(tmp_path))
+    matching = ExecutionMetadata(
+        client.target, directory, backend_id="job-1",
+        backend=BackendConfig("psij", {"executor_name": "pbs"}),
+    )
+    different = ExecutionMetadata(
+        client.target, directory, backend_id="job-2",
+        backend=BackendConfig("psij", {"executor_name": "slurm"}),
+    )
+    calls = []
+
+    async def invoke(operation, token):
+        calls.append((operation, token))
+        return {"state": "running"}
+
+    def validate(*args, **kwargs):
+        pytest.fail("Already validated backend options must not be revalidated")
+
+    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(PsijBackend, "validate_options", classmethod(validate))
+
+    with pytest.raises(ValueError, match="different transport or backend"):
+        client.status(matching, different)
+    assert calls == []
+    first, = client.status(matching)
+    assert first.state.value == "running"
+    assert first.backend_id == "job-1"
+    assert calls == [("status", "job-1")]
