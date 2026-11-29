@@ -35,7 +35,7 @@ def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, 
     async def check():
         captured = []
         monkeypatch.setattr(
-            remote_process_worker, "publish_outcome", lambda *args, **kwargs: captured.append((args, kwargs))
+            remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome)
         )
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=False)
@@ -49,8 +49,9 @@ def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, 
         writer.close()
         await writer.wait_closed()
         assert await asyncio.wait_for(task, timeout=5) != 0
-        assert captured[0][0][1].value == "cancelled"
-        assert captured[0][1] == {"error": None, "file_error": None}
+        assert captured[0]["state"] == "cancelled"
+        assert captured[0]["error"] is None
+        assert "file_error" not in captured[0]
 
     asyncio.run(check())
 
@@ -61,7 +62,7 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
     async def check():
         captured = []
         monkeypatch.setattr(
-            remote_process_worker, "publish_outcome", lambda *args, **kwargs: captured.append((args, kwargs))
+            remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome)
         )
         rd, wr = os.pipe()
         spec = _spec(
@@ -91,8 +92,9 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
             assert not (tmp_path / "stdout").exists()
         else:
             assert (tmp_path / "stdout").read_bytes() == b"first\nlast\n"
-        assert captured[0][0][1].value == "finished"
-        assert captured[0][1] == {"error": None, "file_error": None}
+        assert captured[0]["state"] == "finished"
+        assert captured[0]["error"] is None
+        assert "file_error" not in captured[0]
 
     asyncio.run(check())
 
@@ -101,7 +103,7 @@ def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, mon
 
     async def check():
         captured = []
-        monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda *args, **kwargs: captured.append(args))
+        monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome))
         rd, wr = os.pipe()
         task = asyncio.create_task(remote_process_worker._run(_spec(tmp_path, wr, detached=True)))
         with os.fdopen(rd, "rb") as pipe:
@@ -113,7 +115,7 @@ def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, mon
         writer.close()
         await writer.wait_closed()
         await asyncio.wait_for(task, 5)
-        assert captured[0][1].value == "cancelled"
+        assert captured[0]["state"] == "cancelled"
 
     asyncio.run(check())
 
@@ -122,7 +124,7 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
 
     async def check():
         captured = []
-        monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda *args, **kwargs: captured.append(args))
+        monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome))
         (tmp_path / "stdout").write_bytes(b"previous")
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True, argv=[str(tmp_path / "missing-command")])
@@ -131,7 +133,7 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
             assert pipe.readline()
         assert result != 0
         assert (tmp_path / "stdout").read_bytes() == b""
-        assert captured[0][1].value == "failed"
+        assert captured[0]["state"] == "failed"
         assert not list(tmp_path.glob(".*kkrunner-*"))
 
     asyncio.run(check())
@@ -154,7 +156,7 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
 
     reported = []
     monkeypatch.setattr(
-        remote_process_worker, "publish_outcome", lambda *args, **kwargs: reported.append((args, kwargs))
+        remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
     )
 
     def raise_failure(*args, **kwargs):
@@ -173,16 +175,16 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
 
     asyncio.run(check())
     assert len(reported) == 1
-    args, kwargs = reported[0]
-    assert args[2] is not None
+    outcome = reported[0]
+    assert outcome["return_code"] is not None
     # A pump failure may kill the process or race with its natural exit.
     # A final fsync failure cannot change the exit that already happened.
-    assert args[1] == (RunState.FINISHED if args[2] == 0 else RunState.FAILED)
-    assert args[3] == (None if args[2] == 0 else FailurePhase.EXECUTION)
+    assert outcome["state"] == ("finished" if outcome["return_code"] == 0 else "failed")
+    assert outcome["failure_phase"] == (None if outcome["return_code"] == 0 else "execution")
     if failure == "sync":
-        assert args[2] == 0
-    assert kwargs["error"] is None
-    assert kwargs["file_error"] == expected_message
+        assert outcome["return_code"] == 0
+    assert outcome["error"] is None
+    assert outcome["file_error"] == expected_message
 
 
 def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch):
@@ -224,7 +226,7 @@ def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monk
 def test_supervisor_pumps_both_binary_channels_to_separate_files(tmp_path, monkeypatch):
     reported = []
     monkeypatch.setattr(
-        remote_process_worker, "publish_outcome", lambda *args, **kwargs: reported.append((args, kwargs))
+        remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
     )
 
     async def run():
@@ -247,7 +249,7 @@ def test_supervisor_pumps_both_binary_channels_to_separate_files(tmp_path, monke
     assert asyncio.run(run()) == 0
     assert (tmp_path / "stdout").read_bytes() == b"A" * 65536 + bytes([0, 255])
     assert (tmp_path / "stderr").read_bytes() == b"B" * 65536 + bytes([1, 254])
-    assert reported[0][0][1].value == "finished"
+    assert reported[0]["state"] == "finished"
 
 
 def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkeypatch):
@@ -261,7 +263,7 @@ def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkey
 
     monkeypatch.setattr(remote_process_worker, "_start_process", broken_spawn)
     monkeypatch.setattr(
-        remote_process_worker, "publish_outcome", lambda *args, **kwargs: reported.append((args, kwargs))
+        remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
     )
 
     async def check():
@@ -273,11 +275,11 @@ def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkey
 
     assert asyncio.run(check()) == 127
     assert len(reported) == 1
-    args, kwargs = reported[0]
-    assert args[1] == RunState.FAILED
-    assert args[2] == 127
-    assert args[3] == FailurePhase.LAUNCH
-    assert kwargs["error"] == "failed to prepare child subprocess"
+    outcome = reported[0]
+    assert outcome["state"] == "failed"
+    assert outcome["return_code"] == 127
+    assert outcome["failure_phase"] == "launch"
+    assert outcome["error"] == "failed to prepare child subprocess"
 
 
 @pytest.mark.parametrize("named_stderr", [False, True])
@@ -654,7 +656,7 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
 def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, detached):
     async def check():
         captured = []
-        monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda *args, **kwargs: captured.append(args))
+        monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome))
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=detached, argv=[
             sys.executable, "-c",
@@ -669,7 +671,7 @@ def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, d
                 assert await asyncio.to_thread(pipe.readline)
             await asyncio.wait_for(task, 5)
             assert (tmp_path / "completed").exists() is detached
-            assert captured[0][1].value == ("finished" if detached else "cancelled")
+            assert captured[0]["state"] == ("finished" if detached else "cancelled")
         finally:
             if not task.done():
                 task.cancel()

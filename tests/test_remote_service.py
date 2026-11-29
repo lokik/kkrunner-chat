@@ -41,7 +41,7 @@ def _psij_handle(tmp_path, *, executor_name="slurm"):
 def _write_outcome(path, state, return_code, failure_phase=None):
     from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 
-    return remote_mailbox.publish_outcome("a" * 32, state, return_code, failure_phase)
+    return remote_mailbox.publish_outcome("a" * 32, messages.status_reply(state, return_code, failure_phase=failure_phase))
 
 
 def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
@@ -88,7 +88,7 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
         "failure_phase": None if phase is None else phase.value,
     }
     if state.is_terminal:
-        assert remote_mailbox.publish_outcome(handle["receipt_id"], state, return_code, phase, error=error)
+        assert remote_mailbox.publish_outcome(handle["receipt_id"], expected)
     else:
         monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
         if state == RunState.RUNNING:
@@ -832,7 +832,7 @@ def test_follow_recovers_only_empty_handshake_with_launch_failure_receipt(
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     facts = messages.status_reply(state, 127, failure_phase=phase)
     if state.is_terminal:
-        remote_mailbox.publish_outcome(handle["receipt_id"], state, 127, phase)
+        remote_mailbox.publish_outcome(handle["receipt_id"], facts)
     else:
         monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
         if state == RunState.RUNNING:
@@ -862,7 +862,7 @@ def test_malformed_follow_greeting_is_not_hidden_by_launch_failure_receipt(tmp_p
 
     _, remote_id, _ = _process_handle(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_outcome("a" * 32, RunState.FAILED, 127, FailurePhase.LAUNCH)
+    remote_mailbox.publish_outcome("a" * 32, messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH))
 
     async def malformed_socket(*args, output=True, control=None):
         reader = asyncio.StreamReader()
@@ -881,7 +881,7 @@ def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, m
 
     _, remote_id, _ = _process_handle(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_outcome("a" * 32, RunState.FAILED, 127, FailurePhase.LAUNCH)
+    remote_mailbox.publish_outcome("a" * 32, messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH))
 
     async def closed_socket(*args, output=True, control=None):
         raise supervisor.SupervisorClosedBeforeFollow(b"", len(supervisor.MAGIC))
