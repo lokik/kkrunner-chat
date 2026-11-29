@@ -1,8 +1,7 @@
 """Public result-file terminology and client ownership."""
 
 from kkrunner import RunFileState
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
-from kkrunner.backends import PsijBackend
+from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
 from kkrunner.files import FileManifest, FileState
 
 
@@ -13,9 +12,9 @@ def test_result_file_names_use_canonical_public_api():
     assert FileState.OVERWRITTEN.value == "overwritten"
 
 
-def test_result_file_retrieval_is_owned_by_shared_client():
-    local = ExecutionClient(PsijBackend, target=LocalTarget())
-    remote = ExecutionClient(PsijBackend, target=SshTarget("cluster"))
+def test_result_file_retrieval_is_target_only():
+    local = FileAccess(LocalTarget())
+    remote = FileAccess(SshTarget("cluster"))
     assert not local.target.supports_file_transfer
     assert remote.target.supports_file_transfer
     assert not local.target.transfers_files()
@@ -141,13 +140,13 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         (LocalTarget(), None),
         (SshTarget("cluster"), FileMapping(str(tmp_path), "/work", shared_filesystem=True)),
     ):
-        client = ExecutionClient(target=target)
+        access = FileAccess(target)
         record = manager.new_record(
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
-            target=target, backend=client.backend_config,
+            target=target,
             files=FileManifest(stdout=FileEntry(str(source)), mapping=mapping),
         )
-        assert client.resolve_result_files(record, (source,)) == ()
-        assert client.fetch_result_files(record, (source,), destinations={source: destination}) == ()
+        assert access.resolve_result_files(record, (source,)) == ()
+        assert access.fetch_result_files(record, (source,), destinations={source: destination}) == ()
     assert not destination.exists()
     assert source.read_text() == "result"

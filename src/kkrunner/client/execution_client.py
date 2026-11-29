@@ -274,40 +274,6 @@ class ExecutionClient:
         )
         return RunParts(Job(execution, spec, callback=callback), files)
 
-    def snapshot_file(self, run, file, *, destination=None):
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.target).snapshot_file(run, file, destination=destination)
-
-    def resolve_result_files(self, run, files):
-        """Resolve concrete transfer pairs without writing any files."""
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.target).resolve_result_files(run, files)
-
-    def download_result_files(self, entries, *, verify=None):
-        """Download exact, already coordinated source/destination pairs."""
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.target).download_result_files(entries, verify=verify)
-
-    def fetch_result_files(self, run, files, *, destinations=None, verify=None):
-        """Fetch declared files, optionally mapping each concrete local path.
-
-        destinations may be a path-to-path mapping.
-        verify(destination, temporary) checks each staged file before publishing
-        it without replacement. Returns the concrete destinations retrieved.
-        """
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.target).fetch_result_files(run, files, destinations=destinations, verify=verify)
-
-    def inspect_remote_files(self, run, paths):
-        """Inspect declared target files for an optional cleanup preview."""
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.target).inspect_remote_files(run, paths)
-
-    def delete_remote_files(self, run, expected):
-        """Best-effort per-file remote deletion using approved file identities."""
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.target).delete_remote_files(run, expected)
-
     async def open_run_parts_async(self, attachment, *, callback=None, output_listener=None):
         """Open an existing execution for observation."""
         if BackendCapability.REATTACH not in self.backend.supports:
