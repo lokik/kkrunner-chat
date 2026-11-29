@@ -541,3 +541,43 @@ def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
     (root / "alias").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="outside mapped root"):
         context._unmap_path("/remote/alias/file", "/remote")
+
+
+@pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
+@pytest.mark.parametrize("local_copy", ["absent", "present", "during-query"])
+def test_wildcard_output_hashes_only_when_batch_needs_comparison(tmp_path, policy, local_copy):
+    from .test_remote import _SpyTransport
+
+    work = tmp_path / "local" / "calculation"
+    work.mkdir(parents=True)
+    first, second = work / "part-a.dat", work / "part-b.dat"
+    remote = tmp_path / "remote" / "calculation"
+    paths = {str(remote / first.name), str(remote / second.name)}
+    calls = []
+
+    if local_copy == "present":
+        first.write_text("local")
+
+    class Observed(_SpyTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            result = await super().query_files(sources, root=root, digest=digest)
+            if set(sources) == paths and root is None:
+                calls.append(digest)
+                if local_copy == "during-query" and not digest:
+                    first.write_text("local")
+            return result
+
+    client, spec, _, _ = _text_run(
+        tmp_path, Observed(), declared_output_files=(work / "part-*.dat",),
+        output_files=policy,
+        code="from pathlib import Path; Path('part-a.dat').write_text('a'); Path('part-b.dat').write_text('b')",
+    )
+    runner = _processed_run(client, spec)
+    assert runner.run().return_code == 0
+    assert calls == {"absent": [False], "present": [True], "during-query": [False, True]}[local_copy]
+    preserved = local_copy != "absent" and policy == FileSyncPolicy.MISSING
+    assert first.read_text() == ("local" if preserved else "a")
+    assert second.read_text() == "b"
+    entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
+    assert entries[str(first)] == ("skipped" if preserved else "available")
+    assert entries[str(second)] == "available"
