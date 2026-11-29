@@ -827,7 +827,7 @@ class FileSession:
         """Finalize owned files on the existing event loop, if any."""
         if not status.state.is_terminal:
             raise RuntimeError("Cannot finalize files before terminal backend status")
-        from kkrunner.runs.states import NO_EXECUTION_FAILURES
+        from kkrunner.execution import NO_EXECUTION_FAILURES
 
         try:
             self.close()

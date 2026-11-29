@@ -1,13 +1,6 @@
 """Project execution facts into the client Run lifecycle."""
 
-from kkrunner.execution import FailurePhase, RunState
-
-
-NO_EXECUTION_FAILURES = {
-    FailurePhase.PREPROCESSING,
-    FailurePhase.SUBMISSION,
-    FailurePhase.LAUNCH,
-}
+from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunState
 
 NO_ARTIFACTS_FAILURES = {
     *NO_EXECUTION_FAILURES,

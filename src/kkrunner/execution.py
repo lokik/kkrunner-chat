@@ -47,6 +47,14 @@ class FailurePhase(str, Enum):
     POSTPROCESSING = "postprocessing"
 
 
+# These failures establish that the calculation program never ran.
+NO_EXECUTION_FAILURES = {
+    FailurePhase.PREPROCESSING,
+    FailurePhase.SUBMISSION,
+    FailurePhase.LAUNCH,
+}
+
+
 @dataclass(frozen=True)
 class MpiSpec:
     """Portable MPI launch semantics independent of the execution host."""

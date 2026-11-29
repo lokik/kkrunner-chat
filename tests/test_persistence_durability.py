@@ -120,17 +120,12 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     )
     events = []
     monkeypatch.setattr(run_files_module, "sync_file", lambda path: events.append(("sync", Path(path).name)))
-    real_transition = manager.transition
-
-    def tracked_transition(current, **changes):
-        if changes.get("state") == RunState.SUBMITTING:
-            events.append(("state", "submitting"))
-        return real_transition(current, **changes)
-
-    monkeypatch.setattr(manager, "transition", tracked_transition)
     reserved = manager.reserve(record)
+    # Assert the observable persisted state, not the internal method used
+    # to publish it. Reserving a pathname must not flush its contents.
     assert reserved.state == RunState.SUBMITTING
-    assert events == [("state", "submitting")]
+    assert store.get(record.id) == reserved
+    assert events == []
 
 
 def test_artifact_publication_syncs_outputs_before_terminal_record(tmp_path, monkeypatch):
