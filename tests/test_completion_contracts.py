@@ -573,3 +573,23 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
     assert completed.file_state == RunFileState.DONE
     assert completed.files.output_versions[0].is_current()
     assert manager.complete(completed, ExecutionStatus(RunState.FINISHED, return_code=0)) == completed
+
+
+@pytest.mark.parametrize("captured", [("stdout",), ("stderr",), ("stdout", "stderr"), ()])
+def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured):
+    from kkrunner.files.versions import FileVersion
+    from kkrunner.runs.processing import captured_outcome
+
+    stdout, stderr, other = (tmp_path / name for name in ("stdout", "stderr", "result.dat"))
+    for path in (stdout, stderr, other):
+        path.write_text(path.name)
+    files = FileManifest(
+        stdout=FileEntry(stdout), stderr=FileEntry(stderr),
+        outputs=(FileEntry(other),),
+        output_versions=tuple(FileVersion.capture(tmp_path / name) for name in (*captured, other.name)),
+        captured_at="2026-11-29T21:00:00+00:00",
+    )
+    outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert outcome.output_file == (str(stdout) if "stdout" in captured else None)
+    assert outcome.error_file == (str(stderr) if "stderr" in captured else None)
+    assert outcome.return_code == 0
