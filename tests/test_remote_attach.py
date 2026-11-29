@@ -232,9 +232,13 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
 
     monkeypatch.setattr(endpoint, "_invoke", status)
     part_job, part_files = endpoint.open_run_parts(run.execution, run.files)
-    assert part_files.spec.is_partial
-    assert part_files.spec.argv is None
-    assert part_files.spec.output_file == str(local_output)
+    assert part_files.spec is None
+    assert part_files.files == run.files
+    assert part_files.working_directory == run.execution.directory
+    from kkrunner.backends.contracts import SubmissionNotStarted
+    with pytest.raises(SubmissionNotStarted, match="observation-only"):
+        part_files.prepare_submission()
+    assert part_files.files == run.files
     assert part_files.observation()["stream_offsets"]["out"] == 0
     part_files.close()
     assert local_output.read_bytes() == b"partial"
@@ -254,9 +258,9 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
     files = FileManifest(**{role: FileEntry(remote_path=path)})
     session = FileSession.from_attachment(endpoint.target, execution, files)
     try:
-        assert session.spec.is_partial
-        assert session.spec.output_file is None
-        assert session.spec.error_file is None
+        assert session.spec is None
+        assert session.files == files
+        assert session.working_directory == execution.directory
         expected_paths = (path, None) if role == "stdout" else (None, path)
         assert files.stream_paths(remote=True) == expected_paths
         assert files.stream_paths() == (None, None)
