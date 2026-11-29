@@ -24,6 +24,18 @@ def loopback_file_transport(monkeypatch):
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
 
+def _download_discovered(access, run, paths):
+    groups = access.resolve_result_groups(run, paths)
+
+    async def download():
+        for entries in groups.values():
+            assert isinstance(entries, tuple)
+            for entry in entries:
+                await access.download_result_file(entry)
+
+    asyncio.run(download())
+
+
 def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     local_root = tmp_path / "local"
     remote_root = tmp_path / "remote"
@@ -66,7 +78,7 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     local_second = local_directory / "result-2.dat"
     local_later = local_directory / "result-later.dat"
     assert executor.target.supports_file_transfer
-    executor.fetch_result_files(run, (local_input, local_potential, local_output, local_second))
+    _download_discovered(executor, run, (local_input, local_potential, local_output, local_second))
     assert local_input.read_text() == "input"
     assert local_potential.read_text() == "potential"
     assert local_output.read_text() == "output"
@@ -120,7 +132,7 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
         processing_required=True,
     )
     with patch.object(SshTarget, "expand_files", observed_expand), patch.object(SshTarget, "get_file", observed_get):
-        executor.fetch_result_files(run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
+        _download_discovered(executor, run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
     assert expanded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-b.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
@@ -163,7 +175,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
         processing_required=True,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        executor.fetch_result_files(run, (local_path,))
+        executor.resolve_result_groups(run, (local_path,))
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
@@ -519,7 +531,9 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
             mapping=FileMapping(str(local), str(remote)),
         ),
     )
-    FileAccess(client.target).fetch_result_files(record, (destination,))
+    access = FileAccess(client.target)
+    entry, = access.resolve_result_groups(record, (destination,))[destination]
+    assert not asyncio.run(access.download_result_file(entry))
     if existing == "dangling_link":
         assert destination.is_symlink()
         assert not (local / "missing").exists()
@@ -658,10 +672,11 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
         assert Path(temporary).read_text() == "result"
         raise ValueError("not the historical content")
 
+    entry, = access.resolve_result_groups(run, (destination,))[destination]
     with pytest.raises(ValueError, match="not the historical content"):
-        access.fetch_result_files(run, (destination,), verify=verify)
+        asyncio.run(access.download_result_file(entry, verify=verify))
     assert not destination.exists()
-    assert access.fetch_result_files(run, (destination,)) == (str(destination),)
+    assert asyncio.run(access.download_result_file(entry))
     assert destination.read_text() == "result"
 
 
@@ -837,7 +852,8 @@ def test_historical_output_glob_excludes_input_and_cache_namespaces(tmp_path):
             outputs=(entry("**/*.dat"),),
         ),
     )
-    pairs = FileAccess(client.target).resolve_result_files(run, (str(local / "**/*.dat"),))
+    pattern = str(local / "**/*.dat")
+    pairs = FileAccess(client.target).resolve_result_groups(run, (pattern,))[pattern]
     assert {pair.local_path for pair in pairs} == {str(local / "result.dat")}
 
 

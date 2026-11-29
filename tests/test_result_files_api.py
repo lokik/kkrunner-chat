@@ -20,8 +20,6 @@ def test_result_file_retrieval_is_target_only():
     assert not local.target.transfers_files()
     assert remote.target.transfers_files()
     assert not remote.target.transfers_files(shared_filesystem=True)
-    assert callable(local.fetch_result_files)
-    assert callable(remote.fetch_result_files)
 
 
 def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path):
@@ -146,7 +144,6 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
             target=target,
             files=FileManifest(stdout=FileEntry(str(source)), mapping=mapping),
         )
-        assert access.resolve_result_files(record, (source,)) == ()
-        assert access.fetch_result_files(record, (source,)) == ()
+        assert access.resolve_result_groups(record, (source,)) == {}
     assert not destination.exists()
     assert source.read_text() == "result"
