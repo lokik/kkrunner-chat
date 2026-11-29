@@ -279,7 +279,9 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
     )
     stale = manager.reserve(record, preprocessing=True)
-    submitting = manager.begin_submission(stale)
+    submitting = manager.transition(
+        stale, state=RunState.SUBMITTING, file_state=RunFileState.WAITING,
+    )
     queued = manager.transition(
         submitting, state=RunState.QUEUED,
         execution=submitting.execution.submitted("native"),

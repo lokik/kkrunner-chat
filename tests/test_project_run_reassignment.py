@@ -125,14 +125,25 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
     projects = ProjectRepository(tmp_path / "projects")
     first = projects.create("First")
     second = projects.create("Second")
-    manager = RunManager(projects.run_store)
-    record = manager.new_record(directory=tmp_path, project_id=first.id)
-    preparing = manager.reserve(record, preprocessing=True)
-    projects.reassign_runs((preparing.id,), second.id)
+    import sys
 
-    submitting = manager.begin_submission(preparing)
-    assert submitting.state == RunState.SUBMITTING
-    assert submitting.project_id == second.id
+    from kkrunner import ExecutionSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.projects import ProjectRunManager
+
+    manager = ProjectRunManager(project_repository=projects, project=first)
+
+    def preprocess():
+        assert run.record.file_state == RunFileState.PREPROCESSING
+        projects.reassign_runs((run.id,), second.id)
+
+    run = ExecutionClient().create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        tracked=manager, preprocess=preprocess,
+    )
+    run.run()
+    assert run.state == RunState.FINISHED
+    assert projects.run_store.get(run.id).project_id == second.id
 
 
 @pytest.mark.parametrize("fails", [False, True])
