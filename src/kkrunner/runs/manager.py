@@ -495,8 +495,6 @@ class RunManager:
 
     async def _reopen_download_owned_async(self, current):
         """Restore the reservation under the existing file ownership lock."""
-        store = self._store_for(current)
-
         if (current.file_state != RunFileState.FAILED
                 or current.file_failure_phase != FailurePhase.DOWNLOAD
                 or not current.state.is_terminal
@@ -505,14 +503,13 @@ class RunManager:
         if current.files.remote_patterns_resolved is False:
             raise ValueError("Remote result pattern discovery failed; there is no download plan to retry")
 
-        def reopen(latest):
-            return replace(latest, file_state=RunFileState.COLLECTING, finished_at=None,
-                           file_failure_phase=None, file_message=None,
-                           files=latest.files.retry_failed_files(), updated_at=_now())
-
         collecting = replace(current, file_state=RunFileState.COLLECTING)
+        # The file owner keeps the uncaptured manifest stable throughout
+        # reservation; concurrent native observations are merged by update_files.
         return await self._reserve_recovering(
-            lambda: self._reserve(collecting, lambda: store.update(current, reopen)),
+            lambda: self._reserve(collecting, lambda: current.update_files(
+                file_state=RunFileState.COLLECTING, files=current.files.retry_failed_files(),
+            )),
         )
 
     def collect_files(self, run):

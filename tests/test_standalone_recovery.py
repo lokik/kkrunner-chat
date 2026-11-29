@@ -346,3 +346,43 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     assert completed.file_state == RunFileState.DONE
     assert manager.store.get(run.id).state == RunState.FINISHED
     assert (local / "answer.txt").read_text() == "42"
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_download_reactivation_preserves_completed_members_and_native_outcome(tmp_path, memory, monkeypatch):
+    from kkrunner import MemoryRunStore
+    from kkrunner.execution import FailurePhase, ExecutionStatus
+    from kkrunner.support.async_utils import run_coro_sync
+
+    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
+    files = FileManifest(
+        stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"),
+        outputs=(FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
+                           availability_message="interrupted"),),
+        remote_patterns_resolved=True,
+    )
+    record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
+    ended = record.update_native(ExecutionStatus(RunState.FINISHED))
+    failed = ended.update_files(file_state=RunFileState.FAILED,
+                                file_failure_phase=FailurePhase.DOWNLOAD,
+                                file_message="interrupted")
+    reserve = manager._reserve
+
+    def refine(candidate, activate, **kwargs):
+        failed.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
+        return reserve(candidate, activate, **kwargs)
+
+    monkeypatch.setattr(manager, "_reserve", refine)
+    with manager._history_edit(failed):
+        reopened = run_coro_sync(manager._reopen_download_owned_async(failed))
+    assert reopened.file_state == RunFileState.COLLECTING
+    assert reopened.finished_at is None
+    assert reopened.file_failure_phase is None
+    assert reopened.file_message is None
+    assert reopened.state == RunState.FAILED
+    assert reopened.return_code == 7
+    assert reopened.files.stdout == files.stdout
+    assert reopened.files.outputs[0].availability_state == "pending"
+    assert reopened.files.outputs[0].availability_message is None
+    assert reopened.files.remote_patterns_resolved is True
+    assert manager.store.get(failed.id) == reopened
