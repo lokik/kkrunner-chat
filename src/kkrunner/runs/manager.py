@@ -819,10 +819,10 @@ class RunManager:
                 else record
                 for record in records
             )
-        current = {self._record_key(record): record for record in records}
+        keys = tuple(self._record_key(record) for record in records)
+        current = dict(zip(keys, records))
         groups = {}
-        for record in tuple(current.values()):
-            key = self._record_key(record)
+        for key, record in tuple(current.items()):
             if record.file_state == RunFileState.PREPROCESSING:
                 try:
                     record = self.recover_preprocessing(record)
@@ -864,29 +864,28 @@ class RunManager:
             if record.state.is_terminal and not record.is_active:
                 continue
             config = (record.execution.target, record.execution.backend)
-            groups.setdefault(config, []).append(record)
+            groups.setdefault(config, []).append(key)
 
         for group in groups.values():
-            client = self.client_for(group[0])
+            client = self.client_for(current[group[0]])
             if BackendCapability.STATUS not in client.backend.supports:
-                for record in group:
-                    current[self._record_key(record)] = self._record_execution(
-                        record, ExecutionStatus(
+                for key in group:
+                    current[key] = self._record_execution(
+                        current[key], ExecutionStatus(
                             RunState.UNKNOWN, message="This execution backend has no independent status query",
                         ),
                     )
                 continue
             statuses = await client.status_async(
-                *(record.execution for record in group)
+                *(current[key].execution for key in group)
             )
             if len(statuses) != len(group):
                 raise RuntimeError("Target returned wrong number of run statuses")
-            for record, status in zip(group, statuses):
-                current[self._record_key(record)] = await self._observe_async(
-                    record, status, client=client, retrieve_ended=retrieve_ended,
+            for key, status in zip(group, statuses):
+                current[key] = await self._observe_async(
+                    current[key], status, client=client, retrieve_ended=retrieve_ended,
                 )
-        return tuple(current[self._record_key(record)] for record in records
-                     if self._record_key(record) in current)
+        return tuple(current[key] for key in keys if key in current)
 
     def _claim_client_files(self, record):
         owner = self._store_for(record).observation_lock(record)
