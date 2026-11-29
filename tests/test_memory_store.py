@@ -563,3 +563,25 @@ def test_limited_history_preserves_order_at_timestamp_ties(tmp_path, newest, act
     ordered = store.runs(active=active, newest=newest)
     for limit in (0, 1, 2, 3, 5, 20):
         assert store.runs(active=active, newest=newest, limit=limit) == ordered[:limit]
+
+
+def test_reservation_binds_local_record_only_when_saved(store, tmp_path):
+    manager = RunManager(store)
+    files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
+    active = manager.reserve(manager.new_record(directory=tmp_path, files=files))
+    proposed = RunRecord.new(directory=tmp_path, files=files)
+
+    with pytest.raises(DuplicateSubmissionError) as conflict:
+        manager.reserve(proposed)
+    assert conflict.value.record.store is None
+    assert conflict.value.record.id == proposed.id
+    assert conflict.value.conflicts == (active,)
+    assert store.runs() == (active,)
+    assert proposed.store is None
+
+    manager.forget(active, force=True)
+    reserved = manager.reserve(proposed, preprocessing=True)
+    assert reserved.store is store
+    assert reserved.id == proposed.id
+    assert reserved.file_state == RunFileState.PREPROCESSING
+    assert store.get(proposed.id) == reserved
