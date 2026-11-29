@@ -23,6 +23,18 @@ _LOW = 128 * 1024
 _MAX_REQUEST = 4096
 
 
+def stream_paths(stdout_path, stderr_path):
+    """Project declared output paths onto the actual FOLLOW channels."""
+    paths = {
+        "out": None if stdout_path is None else os.fspath(stdout_path),
+        "err": None if stderr_path is None else os.fspath(stderr_path),
+    }
+    if (paths["out"] is not None and paths["err"] is not None
+            and os.path.abspath(paths["out"]) == os.path.abspath(paths["err"])):
+        del paths["err"]
+    return paths
+
+
 def frame(kind, offset, data):
     return _HEADER.pack(_CODES[kind], offset, len(data)) + data
 
@@ -69,17 +81,7 @@ class SupervisorStreams:
     """One event loop writes the spools and fans out output to followers."""
 
     def __init__(self, stdout_path=None, stderr_path=None, *, detached=True, socket_dir=None):
-        self.paths = {
-            "out": None if stdout_path is None else os.fspath(stdout_path),
-            "err": None if stderr_path is None else os.fspath(stderr_path),
-        }
-        self.merged = (
-            stdout_path is not None
-            and stderr_path is not None
-            and os.path.abspath(stdout_path) == os.path.abspath(stderr_path)
-        )
-        if self.merged:
-            del self.paths["err"]
+        self.paths = stream_paths(stdout_path, stderr_path)
         self.detached = detached
         # Explicit cancellation or loss of the attached owner stops execution.
         self.stop_requested = asyncio.Event()
@@ -92,6 +94,10 @@ class SupervisorStreams:
         self._terminal = None
         self._socket_dir = socket_dir
         self.socket_path = None
+
+    @property
+    def merged(self):
+        return "err" not in self.paths
 
     async def start(self):
         try:
