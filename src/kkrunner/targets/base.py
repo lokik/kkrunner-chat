@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import posixpath
 import subprocess
+from asyncio.subprocess import Process
 from dataclasses import asdict
 from pathlib import Path
 
-from kkrunner.targets.contracts import Operation, RunningCommand
+from kkrunner.targets.contracts import Operation
 
 
 class Target:
@@ -80,7 +81,7 @@ class Target:
         """Run one context-independent operation and return its JSON result."""
         raise NotImplementedError
 
-    async def start(self, argv, *, cwd=None, stdin=None) -> RunningCommand:
+    async def start(self, argv, *, cwd=None, stdin=None) -> Process:
         raise NotImplementedError
 
     async def put_file(self, source, destination):

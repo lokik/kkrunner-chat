@@ -261,11 +261,11 @@ def test_transport_contracts_are_lazy_without_concrete_backends():
     script = """
 import sys
 from kkrunner.targets import Target
-from kkrunner.targets.contracts import Operation, RunningCommand
+from kkrunner.targets.contracts import Operation
 assert 'kkrunner.backends.implementations.direct' not in sys.modules
 assert 'kkrunner.backends.implementations.psij' not in sys.modules
 assert 'kkrunner.targets.implementations.ssh.target' not in sys.modules
-assert Target is not None and Operation is not None and RunningCommand is not None
+assert Target is not None and Operation is not None
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
 
