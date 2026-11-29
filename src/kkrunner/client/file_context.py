@@ -29,19 +29,13 @@ class FileContext:
         self.output_files = FileSyncPolicy(staging.output_sync) if self.transfers_files else FileSyncPolicy.NEVER
 
     async def _resolved_remote_root(self):
-        if self.target.is_local:
-            return os.fspath(self.local_root)
         root = self.remote_root if self.remote_root is not None else "~"
         if not posixpath.isabs(root) and root != "~" and not root.startswith("~/"):
             root = "~/" + root
         return await self.target.resolve_path(root)
 
     def _map_path(self, path, remote_root):
-        if self.target.is_local:
-            return os.path.abspath(os.fspath(path))
         relative = relative_local_path(path, self.local_root)
-        if not relative.parts:
-            return remote_root
         return posixpath.join(remote_root, *relative.parts)
 
     async def map_manifest(self, manifest):
@@ -76,8 +70,6 @@ class FileContext:
         )
 
     def _unmap_path(self, path, remote_root):
-        if self.target.is_local:
-            return Path(os.path.abspath(path))
         path = posixpath.normpath(os.fspath(path))
         if not posixpath.isabs(path):
             raise ValueError(f"Remote path must be absolute: {path}")
@@ -95,7 +87,7 @@ class FileContext:
         return local
 
     def expand_input(self, entry, remote_root):
-        """Expand a reserved target pattern into exact local/target pairs.
+        """Expand a reserved remote pattern into exact local/target pairs.
 
         Never follow a wildcard match into a different reserved namespace.
         """
@@ -110,6 +102,6 @@ class FileContext:
             # The rooted query and alias check establish the concrete local
             # identity. Map its relative name without resolving it again.
             relative = Path(path).relative_to(self.local_root)
-            remote = path if self.target.is_local else posixpath.join(remote_root, *relative.parts)
+            remote = posixpath.join(remote_root, *relative.parts)
             matches.append(replace(entry, local_path=path, remote_path=remote))
         return tuple(matches)
