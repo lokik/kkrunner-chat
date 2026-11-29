@@ -15,7 +15,7 @@ from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, NO_EXECUTION_FAILURES, merge_terminal_outcome
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
@@ -34,6 +34,51 @@ _RESERVATION_LOCK = RLock()
 
 def _now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _changed_record(record, **changes):
+    if all(getattr(record, key) == value for key, value in changes.items()):
+        return record
+    return replace(record, updated_at=_now(), **changes)
+
+
+def _native_changes(record, latest, status, *, backend_id=None):
+    """Merge a possibly stale observation, independently of file ownership."""
+    changes = {}
+    if backend_id is not None:
+        execution = record.execution.submitted(backend_id)
+        # A recovered binding may already contain the resolved directory.
+        changes["execution"] = (
+            latest.execution if latest.execution.backend_id == backend_id else execution
+        )
+    requested = status.state
+    if not requested.is_terminal and (
+        latest.execution.backend_id != record.execution.backend_id
+        or ExecutionStatus.from_record(latest) != ExecutionStatus.from_record(record)
+        or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
+            and requested in (RunState.NEW, RunState.SUBMITTING))
+    ):
+        return changes
+
+    if latest.state.is_terminal:
+        native, code = merge_terminal_outcome(
+            latest.state, latest.return_code, requested, status.return_code,
+        )
+    else:
+        # A scheduler may legitimately requeue a running calculation.
+        native = requested
+        code = latest.return_code if status.return_code is None else status.return_code
+    changes.update(state=native, return_code=code)
+    if native == requested:
+        refined = (not latest.state.is_terminal or native != latest.state
+                   or (latest.return_code is None and status.return_code is not None))
+        if refined or latest.message is None:
+            changes["message"] = status.message
+        if refined:
+            changes["failure_phase"] = status.failure_phase
+        if native == RunState.CANCELLED:
+            changes["failure_phase"] = None
+    return changes
 
 
 class DuplicateSubmissionError(RuntimeError):
@@ -168,119 +213,47 @@ class RunManager:
             store=self.store,
         )
 
-    def _commit(
-        self, record, *, state=None, file_state=None, execution=_UNCHANGED,
-        return_code=_UNCHANGED, message=_UNCHANGED, failure_phase=_UNCHANGED,
-        files=_UNCHANGED, file_failure_phase=_UNCHANGED, file_message=_UNCHANGED,
-        expected_record=None,
+    def _record_files_owned(
+        self, record, *, files=None, file_state=None,
+        file_failure_phase=_UNCHANGED, file_message=_UNCHANGED,
     ):
-        """Merge native facts; the caller must own any file mutation."""
-        def merge(latest):
-            if expected_record is not None and latest != replace(expected_record, project_id=latest.project_id):
-                raise RuntimeError("Run changed during client processing")
-            requested = None if state is None else RunState(state)
-            if requested is not None and not requested.is_terminal:
-                # A nonterminal observation is conditional on the native
-                # facts it started from, not on file or project changes.
-                # Terminal evidence can still refine the record at any time.
-                if (latest.execution.backend_id != record.execution.backend_id
-                        or ExecutionStatus.from_record(latest) != ExecutionStatus.from_record(record)
-                        or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
-                            and requested in (RunState.NEW, RunState.SUBMITTING))):
-                    requested = None
-            native, code = latest.state, latest.return_code
-            if requested is not None:
-                if latest.state.is_terminal:
-                    native, code = merge_terminal_outcome(
-                        native, code, requested,
-                        return_code if type(return_code) is int else None,
-                    )
-                else:
-                    # A scheduler may legitimately requeue a running calculation.
-                    native = requested
-                    if return_code is not _UNCHANGED and return_code is not None:
-                        code = return_code
-            # File progress belongs to the owner of the current phase, not to
-            # whichever observer reports the numerically most advanced state.
-            # Native facts may still arrive while that owner is working.
-            same_file_phase = latest.is_active and latest.file_state == record.file_state
-            client = (RunFileState(file_state)
-                      if same_file_phase and file_state is not None else latest.file_state)
-            manifest = latest.files
-            if same_file_phase and files is not _UNCHANGED:
-                manifest = manifest.merge_result(files)
-            file_failure = file_failure_phase
-            file_error = file_message
-            if client != latest.file_state:
-                if client in (RunFileState.COLLECTING, RunFileState.READY,
-                              RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED,
-                              RunFileState.DONE) and not native.is_terminal:
-                    raise ValueError("File finalization requires confirmed native termination")
-                if client == RunFileState.POSTPROCESSED and latest.file_state != RunFileState.POSTPROCESSING:
-                    raise ValueError("Only active postprocessing can become postprocessed")
-                if client in (RunFileState.READY, RunFileState.POSTPROCESSING) and (
-                    not latest.processing_required or manifest.captured_at is None or manifest.failed_files
-                ):
-                    raise ValueError("Postprocessing requires a declared processor and a complete capture")
-                if client in (RunFileState.NEW, RunFileState.PREPROCESSING, RunFileState.WAITING) and (
-                    latest.file_state not in (RunFileState.NEW, RunFileState.PREPROCESSING)
-                    or client == RunFileState.NEW
-                ):
-                    raise ValueError("Cannot reopen file preparation")
-                if client == RunFileState.COLLECTING and latest.file_state in (
-                    RunFileState.READY, RunFileState.POSTPROCESSING,
-                ):
-                    raise ValueError("Cannot collect already captured files")
-                if latest.file_state == RunFileState.POSTPROCESSING and client in (
-                    RunFileState.READY, RunFileState.DONE,
-                ):
-                    raise ValueError("Active postprocessing must finish or fail")
-                if latest.file_state == RunFileState.READY and client == RunFileState.DONE:
-                    raise ValueError("Ready files require postprocessing")
-                if client == RunFileState.POSTPROCESSED and manifest.failed_files:
-                    client = RunFileState.FAILED
-                    file_failure = FailurePhase.POSTPROCESSING
-                    file_error = manifest.availability_message or "Output artifacts unavailable"
-            changes = dict(state=native, return_code=code, file_state=client)
-            if latest.is_active and client.is_terminal:
-                changes["finished_at"] = _now()
-            if execution is not _UNCHANGED and execution is not None:
-                # A status response derived from an older attachment must
-                # not revert a directory resolved by submission recovery.
-                if (latest.execution != record.execution
-                        and latest.execution.backend_id is not None
-                        and execution.backend_id in (None, latest.execution.backend_id)):
-                    execution_update = latest.execution
-                else:
-                    execution_update = execution
-                changes["execution"] = execution_update
-            # Stale/unknown liveness cannot erase known terminal facts.
-            if requested is not None and native == requested:
-                if message is not _UNCHANGED and (
-                    not latest.state.is_terminal or native != latest.state or latest.message is None
-                    or (latest.return_code is None and type(return_code) is int)
-                ):
-                    changes["message"] = message
-                if failure_phase is not _UNCHANGED and (
-                    not latest.state.is_terminal or native != latest.state
-                    or (latest.return_code is None and type(return_code) is int)
-                ):
-                    changes["failure_phase"] = failure_phase
-                if native == RunState.CANCELLED:
-                    changes["failure_phase"] = None
-            if same_file_phase:
-                if manifest is not latest.files:
-                    changes["files"] = manifest
-                if file_state is not None:
-                    if file_failure is not _UNCHANGED:
-                        changes["file_failure_phase"] = file_failure
-                    if file_error is not _UNCHANGED:
-                        changes["file_message"] = file_error
-            if all(getattr(latest, key) == value for key, value in changes.items()):
-                return latest
-            return replace(latest, updated_at=_now(), **changes)
+        """Save file progress under the caller's observation lock.
 
-        return self._store_for(record).update(record, merge)
+        Native observers can update the same record; only this owner changes
+        the file phase and manifest. The lifecycle operation chooses the phase.
+        """
+        def save(latest):
+            changes = {}
+            if files is not None:
+                changes["files"] = latest.files.merge_result(files)
+            if file_state is not None:
+                changes["file_state"] = file_state
+                if latest.is_active and file_state.is_terminal:
+                    changes["finished_at"] = _now()
+                if file_failure_phase is not _UNCHANGED:
+                    changes["file_failure_phase"] = file_failure_phase
+                if file_message is not _UNCHANGED:
+                    changes["file_message"] = file_message
+            return _changed_record(latest, **changes)
+
+        return self._store_for(record).update(record, save)
+
+    def _finish_files_owned(self, record, *, files, file_state,
+                            file_failure_phase, file_message, status=None):
+        """Publish the owner's already merged manifest after resource cleanup.
+
+        A failed submission also publishes its native outcome in this same
+        transaction. Ordinary file completion leaves native facts untouched.
+        """
+        def finish(latest):
+            changes = {} if status is None else _native_changes(record, latest, status)
+            return _changed_record(
+                latest, **changes, files=files, file_state=file_state,
+                file_failure_phase=file_failure_phase, file_message=file_message,
+                finished_at=_now(),
+            )
+
+        return self._store_for(record).update(record, finish)
 
     @staticmethod
     def _needs_submission_recovery(record):
@@ -296,15 +269,13 @@ class RunManager:
             if not record.execution.available or not self._needs_submission_recovery(record):
                 return record
             if BackendCapability.RECOVER not in record.execution.backend.supports:
-                return self._commit(
-                    record, state=RunState.UNKNOWN,
-                    message="The selected backend has no submission recovery",
+                return self._record_execution(
+                    record, ExecutionStatus(RunState.UNKNOWN, message="The selected backend has no submission recovery"),
                 )
             key = record.execution.submission_key
             if key is None:
-                return self._commit(
-                    record, state=RunState.UNKNOWN,
-                    message="No saved submission key",
+                return self._record_execution(
+                    record, ExecutionStatus(RunState.UNKNOWN, message="No saved submission key"),
                 )
             client = self.client_for(record)
             try:
@@ -313,9 +284,8 @@ class RunManager:
                     submitted_at=record.updated_at,
                 )
             except UnsupportedCapability as exc:
-                return self._commit(
-                    record, state=RunState.UNKNOWN,
-                    message=str(exc) or "Submission recovery is not supported by this client",
+                return self._record_execution(
+                    record, ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client"),
                 )
             if recovery is None:
                 return record
@@ -334,7 +304,9 @@ class RunManager:
                 )
             # Persist identity and stream paths before asking the backend for
             # status. A failed observation must not lose the recovered identity.
-            attached = self._commit(record, execution=execution, files=files)
+            attached = store.update(record, lambda latest: _changed_record(
+                latest, execution=execution, files=latest.files.merge_result(files),
+            ))
             await self._acknowledge_receipts_async(attached, submission=True, client=client)
             status, = await client.status_async(attached.execution)
             recovered, acknowledge = await self._record_observation_owned(attached, status)
@@ -354,7 +326,7 @@ class RunManager:
             latest = resolve_record(record, store)
             if latest.file_state != RunFileState.PREPROCESSING:
                 return latest
-            return self._commit(
+            return self._record_files_owned(
                 latest, files=latest.files.skip_pending_files(),
                 file_state=RunFileState.FAILED,
                 file_failure_phase=FailurePhase.PREPROCESSING,
@@ -365,10 +337,13 @@ class RunManager:
 
     def _begin_submission_owned(self, record):
         """Publish the irreversible submission phase immediately before backend submit."""
-        if record.file_state != RunFileState.PREPROCESSING:
-            raise ValueError("Run is not preprocessing")
-        return self._commit(record, state=RunState.SUBMITTING,
-                               file_state=RunFileState.WAITING, expected_record=record)
+        def begin(latest):
+            if latest.file_state != RunFileState.PREPROCESSING or latest.state != RunState.NEW:
+                raise ValueError("Run is not preprocessing")
+            return _changed_record(latest, state=RunState.SUBMITTING,
+                                   file_state=RunFileState.WAITING)
+
+        return self._store_for(record).update(record, begin)
 
     @contextmanager
     def preprocessing_reservation(self, spec):
@@ -560,14 +535,9 @@ class RunManager:
             owner.release()
 
     def _record_execution(self, record, status, *, backend_id=None):
-        # Only submission acceptance supplies a new identity; ordinary
-        # observations refer to the identity in the existing record.
-        execution = None if backend_id is None else record.execution.submitted(backend_id)
-        return self._commit(
-            record, state=status.state, execution=execution,
-            return_code=status.return_code, message=status.message,
-            failure_phase=status.failure_phase,
-        )
+        return self._store_for(record).update(record, lambda latest: _changed_record(
+            latest, **_native_changes(record, latest, status, backend_id=backend_id),
+        ))
 
     def _apply_file_observation(self, current, status):
         if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
@@ -588,7 +558,7 @@ class RunManager:
         # unchanged collection facts need no additional store transaction.
         if all(getattr(current, key) == value for key, value in fields.items()):
             return current
-        return self._commit(current, **fields)
+        return self._record_files_owned(current, **fields)
 
     def update(self, record, status: ExecutionStatus):
         """Apply supplied facts; never query the backend or collect files."""
@@ -625,7 +595,7 @@ class RunManager:
         from kkrunner.client.file_access import FileAccess
         files, error = await FileAccess(current.execution.target).collect_ended_files_async(
             current, ExecutionStatus.from_record(current),
-            on_resolved=lambda manifest: self._commit(current, files=manifest),
+            on_resolved=lambda manifest: self._record_files_owned(current, files=manifest),
             sync=self._store_for(current).durable,
         )
         fields = collection_fields(
@@ -635,7 +605,7 @@ class RunManager:
         )
         if fields["file_state"] == RunFileState.COLLECTING:
             raise RuntimeError("Successful file collection did not capture its artifacts")
-        return self._commit(current, **fields), True
+        return self._record_files_owned(current, **fields), True
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
@@ -766,16 +736,14 @@ class RunManager:
             except ProcessingPending:
                 raise
             except BaseException as exc:
-                self._commit(
+                self._record_files_owned(
                     claimed, file_state=RunFileState.FAILED, file_message=str(exc),
                     file_failure_phase=FailurePhase.POSTPROCESSING,
                 )
                 raise
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
-            completed = self._commit(claimed, file_state=RunFileState.POSTPROCESSED)
-            if completed.file_state != RunFileState.POSTPROCESSED:
-                raise OSError(completed.file_message or "Postprocessing could not be committed")
+            self._record_files_owned(claimed, file_state=RunFileState.POSTPROCESSED)
             return result
         finally:
             lock.release()
@@ -889,9 +857,10 @@ class RunManager:
             client = self.client_for(group[0])
             if BackendCapability.STATUS not in client.backend.supports:
                 for record in group:
-                    current[self._record_key(record)] = self._commit(
-                        record, state=RunState.UNKNOWN,
-                        message="This execution backend has no independent status query",
+                    current[self._record_key(record)] = self._record_execution(
+                        record, ExecutionStatus(
+                            RunState.UNKNOWN, message="This execution backend has no independent status query",
+                        ),
                     )
                 continue
             statuses = await client.status_async(
@@ -927,8 +896,10 @@ class RunManager:
     def mark_failed(self, run, *, message=None):
         """Explicitly override an unowned record, without asserting process termination."""
         with self._history_edit(run) as (_, record):
-            return self._commit(record, file_state=RunFileState.FAILED,
-                                   expected_record=record, file_message=message)
+            if not record.is_active:
+                return record
+            return self._record_files_owned(record, file_state=RunFileState.FAILED,
+                                            file_message=message)
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
