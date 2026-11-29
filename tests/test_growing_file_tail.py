@@ -672,3 +672,40 @@ def test_missing_parent_falls_back_to_polling_and_native_wakeup(tmp_path):
             assert not finished.cancelled()
 
     asyncio.run(check())
+
+
+def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_path):
+    from kkrunner.support.growing_file_tail import read_output_chunks
+
+    path = tmp_path / "out"
+    path.write_bytes(b"first")
+    offsets = {"out": 5}
+    calls = []
+
+    with path.open("rb", buffering=0) as stream:
+        class Observed:
+            def fileno(self):
+                return stream.fileno()
+
+            def seek(self, offset):
+                calls.append("seek")
+                return stream.seek(offset)
+
+            def read(self, size):
+                calls.append("read")
+                return stream.read(size)
+
+        paths = {"out": path}
+        sources = {"out": Observed()}
+        assert list(read_output_chunks(paths, offsets, sources)) == []
+        with path.open("ab") as writer:
+            writer.write(b"second")
+        assert list(read_output_chunks(paths, offsets, sources, max_sizes={"out": 5})) == []
+        assert calls == []
+        assert offsets == {"out": 5}
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+        assert offsets == {"out": 11}
+        assert calls == ["seek", "read"]
+        path.write_bytes(b"")
+        with pytest.raises(ValueError, match="Offset is beyond the spool"):
+            list(read_output_chunks(paths, offsets, sources))
