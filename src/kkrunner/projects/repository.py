@@ -249,7 +249,13 @@ class ProjectRepository:
                         raise ProjectRepositoryError(
                             f"Project {child.id!r} references missing parent {parent_id!r}"
                         ) from exc
-            return self._save_locked(project, current)
+            updated = replace(project, generation=current.generation + 1)
+            if (updated.name, updated.parent_id, updated.directory) == (
+                current.name, current.parent_id, current.directory,
+            ):
+                return current
+            self._write(updated)
+            return updated
 
     def reassign_runs(
         self,
@@ -334,13 +340,6 @@ class ProjectRepository:
         except OSError as exc:
             raise ProjectRepositoryError(f"Cannot list project directory {self.directory}: {exc}") from exc
         return tuple(self._read_path(path) for path in paths)
-
-    def _save_locked(self, project: Project, current: Project) -> Project:
-        if replace(project, generation=current.generation) == current:
-            return current
-        updated = replace(project, generation=current.generation + 1)
-        self._write(updated)
-        return updated
 
     @staticmethod
     def _check_generation(
