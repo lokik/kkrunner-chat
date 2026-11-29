@@ -80,14 +80,41 @@ def test_conflict_recovery_refreshes_foreign_store(tmp_path, monkeypatch, first_
     b = RunManager(memory, conflict_stores=[disk])
     first, second = (b, a) if first_memory else (a, b)
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
-    old = first.reserve(first.new_record(directory=tmp_path, files=files))
-    async def recover(record):
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.client import ExecutionClient
+
+    client = ExecutionClient(SupervisedBackend)
+    old = first.reserve(first.new_record(
+        directory=tmp_path, files=files, backend=client.backend,
+        target=client.target, submission_key="old-submission",
+    ))
+    (tmp_path / "out").write_text("completed")
+    operations = []
+
+    def client_for(record):
         assert record.store is first.store
-        return second.mark_failed(record)
-    monkeypatch.setattr(second, "recover_submitting_async", recover)
+        return client
+
+    async def invoke(operation, identity, *args, **kwargs):
+        operations.append(operation)
+        if operation == "recover":
+            assert identity == "old-submission"
+            return {"remote_id": "old-job", "directory": str(tmp_path)}
+        assert identity == ("old-submission" if operation == "acknowledge_submission" else "old-job")
+        if operation == "status":
+            return {"state": "finished", "return_code": 0}
+        assert operation in ("acknowledge_submission", "acknowledge")
+        return True
+
+    monkeypatch.setattr(second, "client_for", client_for)
+    monkeypatch.setattr(client, "_invoke", invoke)
     new = second.reserve(second.new_record(directory=tmp_path, files=files), recover_conflicts=True)
     assert new.store is second.store
-    assert first.store.get(old.id).file_state == RunFileState.FAILED
+    recovered = first.store.get(old.id)
+    assert recovered.state == RunState.FINISHED
+    assert recovered.file_state == RunFileState.DONE
+    assert recovered.execution.backend_id == "old-job"
+    assert operations == ["recover", "acknowledge_submission", "status", "acknowledge"]
     assert second.store.get(new.id).state == RunState.SUBMITTING
 
 def test_inspect_and_forget_foreign_conflict(tmp_path):
