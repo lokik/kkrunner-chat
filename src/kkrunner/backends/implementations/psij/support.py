@@ -5,9 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from kkrunner.backends.support.messages import (
-    status_reply,
-)
+from kkrunner.backends.support.messages import native_status_reply
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 from kkrunner.support.growing_file_tail import follow_growing_files, controlled_named_files
 
@@ -88,10 +86,7 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
 
     async def wait_terminal():
         facts = await finished
-        return status_reply(
-            facts.state, facts.return_code,
-            failure_phase=facts.failure_phase, error=facts.message,
-        )
+        return native_status_reply(facts)
 
     try:
         job.set_job_status_callback(status_changed)

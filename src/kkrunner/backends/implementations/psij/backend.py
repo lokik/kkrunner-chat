@@ -12,7 +12,7 @@ from kkrunner.backends.support.messages import (
     StatusReply,
     SubmissionReply,
     normalize_request,
-    status_reply,
+    native_status_reply,
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
 
@@ -76,20 +76,14 @@ class PsijBackend(Backend):
         facts = psij_status(job.status)
         return {
             "remote_id": remote_id,
-            **status_reply(
-                facts.state, facts.return_code,
-                failure_phase=facts.failure_phase, error=facts.message,
-            ),
+            **native_status_reply(facts),
         }
 
     @staticmethod
     def status(remote_id: str) -> StatusReply:
         handle = decode_handle(remote_id, expected_kind="psij")
         facts = psij_status(_attach_job(handle).status, attached=True)
-        return status_reply(
-            facts.state, facts.return_code,
-            failure_phase=facts.failure_phase, error=facts.message,
-        )
+        return native_status_reply(facts)
 
     @staticmethod
     def cancel(remote_id: str) -> StatusReply:
@@ -97,10 +91,7 @@ class PsijBackend(Backend):
         job = _attach_job(handle)
         job.cancel()
         facts = psij_status(job.status, attached=True)
-        return status_reply(
-            facts.state, facts.return_code,
-            failure_phase=facts.failure_phase, error=facts.message,
-        )
+        return native_status_reply(facts)
 
     @staticmethod
     async def follow(

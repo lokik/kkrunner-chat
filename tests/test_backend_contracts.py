@@ -133,3 +133,22 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
     job = native_job(execution, client=endpoint, initial_status=ExecutionStatus(RunState.RUNNING))
     assert job.backend_id == "opaque-id"
     assert job.status().state is RunState.RUNNING
+
+
+@pytest.mark.parametrize("state, code, phase, message", [
+    (RunState.UNKNOWN, None, None, "scheduler unavailable"),
+    (RunState.FINISHED, None, None, None),
+    (RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure"),
+    (RunState.CANCELLED, -15, None, None),
+])
+def test_native_status_projection_preserves_facts_without_file_diagnostics(state, code, phase, message):
+    from kkrunner.backends.support.messages import native_status_reply
+
+    status = ExecutionStatus(state, code, phase, message,
+                             output_pending=state.is_terminal, file_error="output unavailable")
+    reply = native_status_reply(status)
+    assert reply == {
+        "state": state.value, "return_code": code,
+        "failure_phase": None if phase is None else phase.value, "error": message,
+    }
+    assert decode_job_status(reply) == ExecutionStatus(state, code, phase, message)
