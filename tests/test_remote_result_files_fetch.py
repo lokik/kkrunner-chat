@@ -230,7 +230,8 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
 
     async def expand(self, source, *, root=None, digest=False):
         loops.append(asyncio.get_running_loop())
-        if query_error and source == str(remote / auxiliary.name):
+        sources = (source,) if isinstance(source, str) else tuple(source)
+        if query_error and str(remote / auxiliary.name) in sources:
             raise PermissionError("cannot inspect auxiliary")
         return await LocalTarget.query_files(self, source, root=root, digest=digest)
 
@@ -1774,7 +1775,8 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
         monkeypatch.setattr(FileContext, "_resolved_remote_root", resolve_root)
     elif operation == "discover":
         async def expand(self, source, *, root=None, digest=False):
-            if str(source).endswith("/first"):
+            sources = (source,) if isinstance(source, str) else tuple(source)
+            if any(str(path).endswith("/first") for path in sources):
                 raise error
             return await LocalTarget.query_files(self, source, root=root, digest=digest)
         monkeypatch.setattr(SshTarget, "query_files", expand)
@@ -1796,3 +1798,40 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
         assert (local / "second").read_text() == "second"
         assert restored.files.outputs[1].availability_state == "available"
     assert manager.store.get(record.id) == restored
+
+
+
+def test_historical_exact_file_discovery_batches_without_losing_literal_names(tmp_path, monkeypatch):
+    local, remote = tmp_path / "local", tmp_path / "remote[1]"
+    local.mkdir()
+    remote.mkdir()
+    names = ("first", "file[1].dat", "missing")
+    for name in names[:2]:
+        (remote / name).write_text(name)
+    target = SshTarget("loopback")
+    record = RunRecord(
+        id="batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        created_at="2026-10-13T08:00:00+00:00",
+        updated_at="2026-10-13T08:00:00+00:00",
+        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
+        files=FileManifest(
+            outputs=tuple(FileEntry(local / name, remote / name) for name in names),
+            mapping=FileMapping(local, remote),
+        ),
+    )
+    calls = []
+
+    async def query(self, sources, *, root=None, digest=False):
+        calls.append(sources)
+        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
+
+    monkeypatch.setattr(SshTarget, "query_files", query)
+    paths = tuple(local / name for name in names)
+    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, paths))
+    assert len(calls) == 1
+    assert len(calls[0]) == 3
+    for path in paths[:2]:
+        entry, = groups[path]
+        assert entry.local_path == str(path)
+        assert entry.remote_path == str(remote / path.name)
+    assert groups[paths[2]] == ()
