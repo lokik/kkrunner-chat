@@ -613,7 +613,18 @@ class FileSession:
         versions = await self._input_versions(manifest, inputs)
         return request, replace(manifest, caches=caches, input_versions=versions)
 
-    async def _target_versions(self, paths):
+    async def _input_versions(self, manifest, inputs):
+        directories = {entry.local_path for entry in manifest.input_entries if entry.kind == "directory"}
+        paths = {
+            target: (local, "directory" if local in directories else "file")
+            for target, local in inputs.items()
+        }
+        if not self.context.transfers_files:
+            # Shared input staging already selected and validated exact members.
+            # Do not expand the original declarations again after synchronization.
+            return tuple(FileVersion.capture(local, kind=kind, require_digest=True)
+                         for local, kind in sorted(paths.values()))
+
         transport = self.context.target
         files = [target for target, (_, kind) in paths.items() if kind == "file"]
         observed = await transport.query_files(files, digest=True) if files else ()
@@ -626,19 +637,6 @@ class FileSession:
             for target, (local, kind) in paths.items()
             if (digest := digests.get(target)) is not None
         )
-
-    async def _input_versions(self, manifest, inputs):
-        directories = {entry.local_path for entry in manifest.input_entries if entry.kind == "directory"}
-        paths = {
-            target: (local, "directory" if local in directories else "file")
-            for target, local in inputs.items()
-        }
-        if self.context.transfers_files:
-            return await self._target_versions(paths)
-        # Shared input staging already selected and validated exact members.
-        # Do not expand the original declarations again after synchronization.
-        return tuple(FileVersion.capture(local, kind=kind, require_digest=True)
-                     for local, kind in sorted(paths.values()))
 
     def _flush_declared_handles(self):
         """Use live descriptors only after the caller has reserved their paths."""

@@ -495,6 +495,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
 def test_remote_input_versions_batch_directory_digests(tmp_path):
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient
+    from kkrunner.files.manifest import FileEntry, FileManifest
 
     remote = tmp_path / "remote"
     remote.mkdir()
@@ -516,8 +517,12 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
         for name, kind in (("first", "directory"), ("input.dat", "file"),
                            ("missing", "directory"), ("second", "directory"))
     }
+    manifest = FileManifest(inputs=tuple(FileEntry(local_path=local, kind=kind)
+                                         for local, kind in paths.values()))
     try:
-        versions = asyncio.run(session._target_versions(paths))
+        versions = asyncio.run(session._input_versions(
+            manifest, {remote: local for remote, (local, _) in paths.items()},
+        ))
     finally:
         session.close()
     assert [operation for operation, _ in calls] == [queries.query_files, queries.directory_digests]
