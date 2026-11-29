@@ -69,6 +69,25 @@ def test_remote_paths_are_never_guessed(tmp_path):
     assert spec.input_file == "input.dat"
 
 
+@pytest.mark.parametrize("staged", [None, {}, {"/remote/job/input1.dat": "input1.dat"}])
+def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(tmp_path, staged):
+    from kkrunner import TaskFile
+
+    spec = ExecutionSpec(
+        ("true",), directory=tmp_path,
+        input_files=("input*.dat", "fixed.dat"),
+        cache_files=("cache*.dat", TaskFile("cache[1]", kind="directory")),
+    )
+    request = mapped_request(spec, staged_paths=staged)
+    assert request["protected_files"] == [
+        *(staged or {}), "/remote/job/fixed.dat", "/remote/job/cache[1]",
+    ]
+    assert request["protected_patterns"] == [
+        *(["/remote/job/input*.dat"] if staged is None else []),
+        "/remote/job/cache*.dat",
+    ]
+
+
 def test_execution_spec_requires_command(tmp_path):
     with pytest.raises(ValueError, match="requires a command"):
         ExecutionSpec(None, directory=str(tmp_path))

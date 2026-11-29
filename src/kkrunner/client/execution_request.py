@@ -33,11 +33,16 @@ def local_request(spec, directory, files, *, allow_live_streams=False):
 def target_request(spec, directory, files, *, path, staged_paths=None):
     """Project manifest roles to the wire request using the selected target paths."""
     caches = tuple(cache.file for cache in files.caches)
-    protected = list(staged_paths) if staged_paths is not None else []
-    protected.extend(path(entry) for entry in (*files.inputs, *caches) if not files.is_pattern(entry))
+    protected = dict.fromkeys(staged_paths or ())
+    patterns = {}
     # Staged input patterns already contribute exact members. Cache patterns
     # also protect pre-existing target-side files that were not uploaded.
-    patterns = (*files.inputs, *caches) if staged_paths is None else caches
+    for entries, protect_patterns in ((files.inputs, staged_paths is None), (caches, True)):
+        for entry in entries:
+            if not files.is_pattern(entry):
+                protected[path(entry)] = None
+            elif protect_patterns:
+                patterns[path(entry)] = None
     staged = {source: target for target, source in (staged_paths or {}).items()}
 
     def arguments(argv):
@@ -57,8 +62,8 @@ def target_request(spec, directory, files, *, path, staged_paths=None):
         "stdin": None if files.stdin is None else path(files.stdin),
         "output_file": None if files.stdout is None else path(files.stdout),
         "error_file": None if files.stderr is None else path(files.stderr),
-        "protected_files": list(dict.fromkeys(protected)),
-        "protected_patterns": list(dict.fromkeys(path(entry) for entry in patterns if files.is_pattern(entry))),
+        "protected_files": list(protected),
+        "protected_patterns": list(patterns),
         "output_files": [path(entry) for entry in files.outputs],
         "output_directories": [path(entry) for entry in files.outputs if entry.kind == "directory"],
     }
