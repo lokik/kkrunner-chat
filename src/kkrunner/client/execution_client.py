@@ -233,9 +233,6 @@ class ExecutionClient:
             raise ValueError("Run has no native execution identity")
         return await cancel_native(self.backend, self.target, execution.backend_id)
 
-    def recover_submission(self, execution, *, submitted_at=None):
-        return _run_sync(self.recover_submission_async(execution, submitted_at=submitted_at))
-
     async def recover_submission_async(self, execution, *, submitted_at=None):
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""
         from kkrunner.backends.contracts import UnsupportedCapability
