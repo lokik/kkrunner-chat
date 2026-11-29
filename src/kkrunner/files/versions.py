@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
 import stat as stat_module
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
 from kkrunner.files.fingerprints import FileFingerprint, file_fingerprint
-from kkrunner.files.queries import directory_digest
+from kkrunner.files.queries import directory_digest, file_digest
 
-_DIGEST_CHUNK_SIZE = 1024 * 1024
 _STABLE_CAPTURE_ATTEMPTS = 2
 
 
@@ -31,20 +29,6 @@ class FileVersionCaptureError(OSError):
 def _matches_kind(fingerprint: FileFingerprint, kind: str) -> bool:
     return (stat_module.S_ISDIR(fingerprint.mode) if kind == "directory"
             else stat_module.S_ISREG(fingerprint.mode))
-
-
-def file_digest(path: str | Path, *, missing_ok: bool = False) -> str | None:
-    """SHA-256 of a file; optionally return None if the file is missing."""
-    digest = hashlib.sha256()
-    try:
-        with Path(path).open("rb") as stream:
-            while chunk := stream.read(_DIGEST_CHUNK_SIZE):
-                digest.update(chunk)
-    except FileNotFoundError:
-        if missing_ok:
-            return None
-        raise
-    return digest.hexdigest()
 
 
 def _fingerprint(value) -> FileFingerprint | None:
