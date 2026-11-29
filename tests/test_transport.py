@@ -1136,3 +1136,19 @@ def test_exact_batch_upload_can_follow_in_root_symlink(tmp_path):
     asyncio.run(_LoopbackSshTransport().put_files(["alias"], source, remote))
     assert (remote / "alias").read_bytes() == b"contents"
     assert not (remote / "alias").is_symlink()
+
+def test_relative_file_pairs_mixed_root_path_types():
+    from pathlib import PurePosixPath, PureWindowsPath
+    from kkrunner.files.transfer import relative_file_pairs
+
+    source = PureWindowsPath("C:/calculation")
+    target = PurePosixPath("/remote/job")
+    pairs = relative_file_pairs(
+        [source / "same.dat", ("same.dat", target / "same.dat"),
+         (source / "nested" / "data.dat", target / "renamed.dat")],
+        source, target, source_path=PureWindowsPath, destination_path=PurePosixPath,
+    )
+    assert pairs == (("same.dat", "same.dat"), ("nested/data.dat", "renamed.dat"))
+    with pytest.raises(ValueError):
+        relative_file_pairs([(source / "same.dat", "/outside/data.dat")],
+                            source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
