@@ -50,10 +50,12 @@ def captured_outcome(files, status):
     outcome = ExecutionOutcome.from_files(files, status)
     if not file_is_current(files, outcome.input_file, files.input_versions):
         outcome.input_file = None
-    captured_outputs = {os.path.abspath(v.path) for v in files.output_versions}
     for name in ("output_file", "error_file"):
         path = getattr(outcome, name)
-        if path is not None and os.path.abspath(path) not in captured_outputs:
+        if path is None:
+            continue
+        normalized = os.path.abspath(path)
+        if not any(os.path.abspath(v.path) == normalized for v in files.output_versions):
             setattr(outcome, name, None)
     return outcome
 
