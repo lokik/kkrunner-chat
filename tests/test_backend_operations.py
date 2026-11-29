@@ -12,13 +12,13 @@ from kkrunner.targets.implementations.ssh.helpers import ssh_function
 from kkrunner.client.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
-MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow",
-                      "stream", "acknowledge", "acknowledge_submission"}
+MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow", "stream"}
+SUPERVISED_OPERATIONS = {"submit_and_follow", "acknowledge", "acknowledge_submission"}
 
 
 @pytest.mark.parametrize("kind", ("kkrunner", "psij"))
 def test_managed_backend_exposes_static_operations(kind):
-    expected = MANAGED_OPERATIONS | ({"submit_and_follow"} if kind == "kkrunner" else set())
+    expected = MANAGED_OPERATIONS | (SUPERVISED_OPERATIONS if kind == "kkrunner" else set())
     assert set(static_methods(backend_class(kind))) == expected
 
 
@@ -30,7 +30,7 @@ def test_backend_imports_in_fresh_interpreter(kind):
               "print(json.dumps(sorted(k for k,v in vars(cls).items() if isinstance(v,staticmethod))))\n")
     result = subprocess.run([sys.executable, "-c", script, backend.__module__, backend.__name__],
                             check=True, capture_output=True, text=True)
-    expected = MANAGED_OPERATIONS | ({"submit_and_follow"} if kind == "kkrunner" else set())
+    expected = MANAGED_OPERATIONS | (SUPERVISED_OPERATIONS if kind == "kkrunner" else set())
     assert set(json.loads(result.stdout)) == expected
 
 

@@ -5,6 +5,7 @@ are delegated through the explicit backend classes. Backend-specific execution l
 remains in the respective backend modules.
 """
 
+from kkrunner.backends.contracts import BackendCapability
 from kkrunner.remote.handles import decode_handle
 
 
@@ -45,8 +46,14 @@ def recover_remote(run_id, request, *, submitted_at=None):
 
 
 def acknowledge_remote(remote_id):
-    return _backend_for_ref(remote_id).acknowledge(remote_id)
+    backend = _backend_for_ref(remote_id)
+    if BackendCapability.ACKNOWLEDGE not in backend.supports_options(backend.validate_options()):
+        return {"acknowledged": False}
+    return backend.acknowledge(remote_id)
 
 
 def acknowledge_submission(backend, run_id):
-    return _backend_for_kind(backend).acknowledge_submission(run_id)
+    backend_type = _backend_for_kind(backend)
+    if BackendCapability.ACKNOWLEDGE not in backend_type.supports_options(backend_type.validate_options()):
+        return {"acknowledged": False}
+    return backend_type.acknowledge_submission(run_id)

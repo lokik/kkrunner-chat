@@ -144,8 +144,20 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
         pytest.fail("no receipt to acknowledge")
 
     monkeypatch.setattr(client, "_invoke", unexpected)
-    client.acknowledge(None)
-    client.acknowledge_submission(None)
+    assert client.acknowledge(None) is False
+    assert client.acknowledge_submission(None) is False
+
+    # The untracked, one-shot path must not invoke a receipt operation either.
+    import asyncio
+    from types import SimpleNamespace
+    from kkrunner.runs import files
+
+    async def completed():
+        return "result"
+
+    monkeypatch.setattr(files, "receipt_ready_to_acknowledge", unexpected)
+    runner = SimpleNamespace(backend_id="native-id", run_async=completed)
+    assert asyncio.run(client._run_one_shot(runner)) == "result"
 
 
 @pytest.mark.parametrize("options", ({"executor_name": ""}, {"url": ""}))

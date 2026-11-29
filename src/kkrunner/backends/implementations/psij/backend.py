@@ -12,7 +12,6 @@ from kkrunner.backends.contracts import (
     SubmissionNotStarted,
 )
 from kkrunner.backends.support.messages import (
-    AcknowledgeReply,
     ExecutionRequest,
     RecoveryReply,
     RecoveryRequest,
@@ -126,14 +125,6 @@ class PsijBackend(Backend, ManagedOperations):
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,
         )
-
-    @staticmethod
-    def acknowledge(remote_id: str) -> AcknowledgeReply:
-        return {"acknowledged": False}
-
-    @staticmethod
-    def acknowledge_submission(run_id: str) -> AcknowledgeReply:
-        return {"acknowledged": False}
 
     @staticmethod
     def recover(

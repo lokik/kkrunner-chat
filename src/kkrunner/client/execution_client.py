@@ -90,7 +90,8 @@ class ExecutionClient:
         try:
             return await runner.run_async()
         finally:
-            if runner.backend_id is not None and receipt_ready_to_acknowledge(runner):
+            if (BackendCapability.ACKNOWLEDGE in self.backend.supports
+                    and runner.backend_id is not None and receipt_ready_to_acknowledge(runner)):
                 try:
                     await self._acknowledge_outcome(runner.backend_id)
                 except (OSError, SubprocessError, RuntimeError, ValueError):
