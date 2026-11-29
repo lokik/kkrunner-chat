@@ -377,7 +377,7 @@ Backends do not manufacture client Jobs.
 
 `BackendCapability.REATTACH` explicitly describes native reattachment. Manager
 checks this capability rather than inferring support from the presence of a
-method. Recovery returns `RecoveryResult` with found/absent/indeterminate/
+method. Recovery returns `RecoveryResult` with found/indeterminate/
 unsupported semantics; having an identity does not imply recovery support.
 Direct execution can reattach to named output files and observe process
 liveness, but cannot recover the original exit code or an uncertain

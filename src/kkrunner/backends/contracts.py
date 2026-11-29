@@ -95,7 +95,6 @@ class JobStatus:
 
 class RecoveryDisposition(str, Enum):
     FOUND = "found"
-    ABSENT = "absent"
     INDETERMINATE = "indeterminate"
     UNSUPPORTED = "unsupported"
 
@@ -104,8 +103,8 @@ class RecoveryDisposition(str, Enum):
 class RecoveryResult:
     """A proof about submission, not a guess from missing receipts.
 
-    ABSENT is reserved for cases in which the backend can prove non-submission.
-    INDETERMINATE/UNSUPPORTED must not authorize a second submission.
+    Missing receipts cannot establish non-submission. INDETERMINATE and
+    UNSUPPORTED must not authorize a second submission.
     """
 
     disposition: RecoveryDisposition
@@ -133,10 +132,6 @@ class RecoveryResult:
             RecoveryDisposition.FOUND, ref, directory=directory,
             output_file=output_file, error_file=error_file,
         )
-
-    @classmethod
-    def absent(cls) -> RecoveryResult:
-        return cls(RecoveryDisposition.ABSENT)
 
     @classmethod
     def indeterminate(cls, message: Optional[str] = None) -> RecoveryResult:

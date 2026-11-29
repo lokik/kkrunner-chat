@@ -98,19 +98,18 @@ def _run(manager, executor, tmp_path):
     )
 
 
-def test_confirmed_absent_stale_submission_releases_namespace(tmp_path):
-    executor = _RecoveringExecutor(RecoveryResult.absent())
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool(), submitting_grace=0)
-    abandoned = _run(manager, executor, tmp_path)
-    manager.reserve(abandoned.record)
-    replacement = _run(manager, executor, tmp_path)
-    replacement.submit()
-    old = manager.store.get(abandoned.id)
-    assert old.state == RunState.FAILED
-    assert "not found" in old.message
-    assert replacement.record.state == RunState.QUEUED
-    assert executor.recovery_calls[0][0] == abandoned.record.execution.submission_key
-    assert executor.recovery_calls[0][2] is not None
+def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
+    client = ExecutionClient(SupervisedBackend)
+    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
+    run = _run(manager, client, tmp_path)
+
+    async def no_receipt(name, *args, **kwargs):
+        assert name == "recover"
+        return None
+
+    monkeypatch.setattr(client, "_invoke", no_receipt)
+    recovery = client.recover_submission(run.record.execution.submission_key, run.record.execution)
+    assert recovery == RecoveryResult.indeterminate("Remote submission receipt was not found")
 
 
 @pytest.mark.parametrize(
@@ -126,7 +125,7 @@ def test_confirmed_absent_stale_submission_releases_namespace(tmp_path):
         ),
         pytest.param(RecoveryResult.unsupported(), 0, RunState.UNKNOWN, None, 1, id="unsupported-recovery-keeps-namespace"),
         pytest.param(RecoveryResult.indeterminate(), 0, RunState.SUBMITTING, None, 1, id="unknown-recovery-keeps-namespace"),
-        pytest.param(RecoveryResult.absent(), 3600, RunState.SUBMITTING, None, 0, id="fresh-submitting-is-not-recovered"),
+        pytest.param(RecoveryResult.indeterminate(), 3600, RunState.SUBMITTING, None, 0, id="fresh-submitting-is-not-recovered"),
     ],
 )
 def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
@@ -143,3 +142,7 @@ def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
     assert stored.state == expected_state
     assert stored.execution.backend_id == expected_backend
     assert len(executor.recovery_calls) == recovery_calls
+    if recovery_calls:
+        key, _, submitted_at = executor.recovery_calls[0]
+        assert key == uncertain.record.execution.submission_key
+        assert submitted_at is not None
