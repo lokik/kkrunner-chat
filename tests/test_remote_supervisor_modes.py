@@ -524,7 +524,8 @@ def test_spool_failure_releases_other_backpressured_channel(tmp_path, monkeypatc
     asyncio.run(check())
 
 
-def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch, exit_code):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.remote.handles import encode_handle
@@ -545,7 +546,7 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True, argv=[
             sys.executable, "-c",
-            "import subprocess, sys; subprocess.Popen([sys.executable, '-c', " + repr(child) + "])",
+            "import subprocess, sys; subprocess.Popen([sys.executable, '-c', " + repr(child) + f"]); sys.exit({exit_code})",
         ])
         task = asyncio.create_task(remote_process_worker._run(spec))
         try:
@@ -557,21 +558,29 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
                 "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             })
 
+            expected_state = "finished" if exit_code == 0 else "failed"
+            expected_phase = None if exit_code == 0 else "execution"
+
             async def finishing():
                 while True:
                     facts = SupervisedBackend.status(remote_id)
-                    if facts["state"] == "finished":
+                    if facts["state"] == expected_state:
                         return facts
                     await asyncio.sleep(.01)
 
             facts = await asyncio.wait_for(finishing(), 5)
-            assert facts["return_code"] == 0
+            assert facts["return_code"] == exit_code
+            assert facts["failure_phase"] == expected_phase
             assert facts["output_pending"] is True
             assert not task.done()
             assert mailbox.read_outcome(spec["receipt_id"]) is None
             release.touch()
-            assert await asyncio.wait_for(task, 5) == 0
-            assert SupervisedBackend.status(remote_id)["state"] == "finished"
+            assert await asyncio.wait_for(task, 5) == exit_code
+            receipt = SupervisedBackend.status(remote_id)
+            assert receipt["state"] == facts["state"]
+            assert receipt["return_code"] == facts["return_code"]
+            assert receipt["failure_phase"] == facts["failure_phase"]
+            assert not receipt.get("output_pending", False)
         finally:
             release.touch()
             await asyncio.wait_for(task, 5)

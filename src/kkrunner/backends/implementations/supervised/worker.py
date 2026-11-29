@@ -133,10 +133,11 @@ async def _run(spec):
             code = process.returncode
             native = (RunState.CANCELLED if state == RunState.CANCELLED else
                       RunState.FINISHED if code == 0 else RunState.FAILED)
-            _set_active_state(active, native, code,
-                              failure_phase=FailurePhase.EXECUTION if native == RunState.FAILED else None,
+            native_phase = FailurePhase.EXECUTION if native == RunState.FAILED else None
+            _set_active_state(active, native, code, failure_phase=native_phase,
                               output_pending=True)
-            return await asyncio.gather(*pumps, return_exceptions=True)
+            results = await asyncio.gather(*pumps, return_exceptions=True)
+            return native, code, native_phase, results
 
         completion = asyncio.create_task(finish_output())
         stop = asyncio.create_task(streams.cancelled.wait())
@@ -154,17 +155,13 @@ async def _run(spec):
                 if not exited.done() and not output_error.done():
                     state, phase = RunState.CANCELLED, None
                 await stop_local_process(process, process_group=True, timeout=1.0, waiting=exited)
-            pump_results = await completion
-            return_code = process.returncode
+            state, return_code, phase, pump_results = await completion
             pump_error = (
                 output_error.result() if output_error.done() else
                 next((value for value in pump_results if isinstance(value, BaseException)), None)
             )
             if pump_error is not None:
                 file_error = f"Failed to write process output: {pump_error}"
-            if state == RunState.RUNNING:
-                state = RunState.FINISHED if return_code == 0 else RunState.FAILED
-                phase = None if return_code == 0 else FailurePhase.EXECUTION
         finally:
             tasks = [completion, *interrupts, *pumps]
             for task in tasks:
