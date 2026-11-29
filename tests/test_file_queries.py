@@ -465,13 +465,13 @@ def test_rooted_query_expands_each_normalized_pattern_once(tmp_path, monkeypatch
 
     monkeypatch.setattr(glob, "glob", observe)
     items = queries.query_files(
-        ["*.dat", str(tmp_path / "*.dat"), "./*.dat", "*.txt", "one.dat"],
+        ["two.dat", "*.dat", str(tmp_path / "*.dat"), "./*.dat", "one.*", "*.txt", "one.dat"],
         root=tmp_path,
     )
     assert [item["path"] for item in items] == [
-        str(tmp_path / name) for name in ("one.dat", "two.dat", "other.txt")
+        str(tmp_path / name) for name in ("two.dat", "one.dat", "other.txt")
     ]
-    assert len(expansions) == 2
+    assert len(expansions) == 3
 
     # Exact unrooted queries still return one observation per requested path.
     exact = str(tmp_path / "one.dat")

@@ -56,7 +56,7 @@ def query_files(sources, *, root=None, digest=False):
     else:
         absolute_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
         real_root = absolute_root.resolve()
-        paths = []
+        paths = {}
         seen_patterns = set()
         for source in sources:
             given = Path(os.fspath(source)).expanduser()
@@ -72,10 +72,12 @@ def query_files(sources, *, root=None, digest=False):
                 continue
             seen_patterns.add(pattern)
             # The root is a concrete directory, not part of the glob.
-            rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
-            matches = sorted(glob.glob(rooted_pattern, recursive=True)) if glob.has_magic(relative) else [pattern]
-            paths.extend(os.path.abspath(match) for match in matches)
-        paths = list(dict.fromkeys(paths))
+            if glob.has_magic(relative):
+                rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
+                for match in sorted(glob.glob(rooted_pattern, recursive=True)):
+                    paths[os.path.abspath(match)] = None
+            else:
+                paths[pattern] = None
 
     results = []
     for path in paths:
