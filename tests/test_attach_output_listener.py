@@ -116,3 +116,24 @@ def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, 
         assert events == [("replayed output\n", "out")]
     finally:
         part_files.close()
+
+
+def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch, replay_observer):
+    client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
+    (tmp_path / "run.out").write_bytes(b"replayed output\n")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.new_record(
+        directory=tmp_path, backend=client.backend_config,
+        target=client.target, files=files,
+    )
+    manager.store.save(replace(
+        record, state=RunState.RUNNING,
+        execution=record.execution.submitted(execution.backend_id),
+    ))
+    with pytest.raises(TypeError, match="owned_resources"):
+        manager.attach(record, client=client, owned_resources=object())
+
+    # A rejected Run constructor must not prevent another attachment.
+    runner = manager.attach(record, client=client)
+    assert runner.wait().return_code == 0
+    assert (tmp_path / "run.out").read_bytes() == b"replayed output\n"

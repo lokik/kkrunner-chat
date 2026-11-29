@@ -984,7 +984,6 @@ class RunManager:
         """Open a tracked Run without resubmitting or observing its backend job."""
         from kkrunner.runs.run import Run
         owner = self._claim_client_files(run)
-        files = None
         try:
             record = resolve_record(run, self.store)
             if not record.is_active:
@@ -1008,11 +1007,8 @@ class RunManager:
                 observation_lock=owner,
             )
         except BaseException:
-            try:
-                if files is not None:
-                    files.close()
-            finally:
-                owner.release()
+            # An attached FileSession has no acquired streams.
+            owner.release()
             raise
         # Ownership was transferred to Run. The caller explicitly observes
         # and finalizes it with wait()/wait_async(); no background work starts.
