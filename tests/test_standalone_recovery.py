@@ -386,3 +386,39 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     assert reopened.files.outputs[0].availability_message is None
     assert reopened.files.remote_patterns_resolved is True
     assert manager.store.get(failed.id) == reopened
+
+
+@pytest.mark.parametrize("processing", [False, True])
+def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, processing):
+    from kkrunner import MemoryRunStore
+    from kkrunner.execution import FailurePhase, ExecutionStatus
+    from kkrunner.runs import DuplicateSubmissionError
+
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    output = tmp_path / "answer"
+    output.write_text("answer")
+    manifest = FileManifest(stdout=FileEntry(
+        local_path=str(output), availability_state="available" if processing else "failed",
+    ))
+    if processing:
+        manifest = capture_result_files(manifest)
+    record = store.save(manager.new_record(
+        directory=tmp_path, files=manifest, processing_required=processing,
+    ))
+    ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    failed = ended.update_files(file_state=RunFileState.FAILED,
+                                file_failure_phase=(FailurePhase.POSTPROCESSING if processing
+                                                    else FailurePhase.DOWNLOAD),
+                                file_message="interrupted")
+    writer = manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(str(output))))
+    with store.observation_lock(writer):
+        competing = manager.reserve(writer, preprocessing=True)
+        with pytest.raises(DuplicateSubmissionError) as error:
+            if processing:
+                manager.retry_postprocessing(failed, lambda _: pytest.fail("unexpected processor"))
+            else:
+                manager.collect_files(failed)
+        assert error.value.conflicts == (competing,)
+        assert store.get(failed.id) == failed
+        assert store.get(competing.id) == competing

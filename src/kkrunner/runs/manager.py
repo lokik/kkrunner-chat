@@ -493,6 +493,15 @@ class RunManager:
             await self._acknowledge_receipts_async(updated, result=True)
         return updated
 
+    async def _reactivate_file_reservation(self, record, file_state, *, files=None):
+        """Check the new phase's footprint and publish it under the same reservation locks."""
+        candidate = replace(record, file_state=file_state)
+        return await self._reserve_recovering(
+            lambda: self._reserve(candidate, lambda: record.update_files(
+                file_state=file_state, files=files,
+            )),
+        )
+
     async def _reopen_download_owned_async(self, current):
         """Restore the reservation under the existing file ownership lock."""
         if (current.file_state != RunFileState.FAILED
@@ -503,13 +512,9 @@ class RunManager:
         if current.files.remote_patterns_resolved is False:
             raise ValueError("Remote result pattern discovery failed; there is no download plan to retry")
 
-        collecting = replace(current, file_state=RunFileState.COLLECTING)
-        # The file owner keeps the uncaptured manifest stable throughout
-        # reservation; concurrent native observations are merged by update_files.
-        return await self._reserve_recovering(
-            lambda: self._reserve(collecting, lambda: current.update_files(
-                file_state=RunFileState.COLLECTING, files=current.files.retry_failed_files(),
-            )),
+        # File ownership keeps the manifest stable while reserving.
+        return await self._reactivate_file_reservation(
+            current, RunFileState.COLLECTING, files=current.files.retry_failed_files(),
         )
 
     def collect_files(self, run):
@@ -544,10 +549,7 @@ class RunManager:
             return begin_processing(record, retry=True)
 
         check_processing(record, retry=True)
-        processing = replace(record, file_state=RunFileState.POSTPROCESSING)
-        claimed = await self._reserve_recovering(
-            lambda: self._reserve(processing, lambda: record.update_files(file_state=RunFileState.POSTPROCESSING)),
-        )
+        claimed = await self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
         try:
             verify_processing_files(claimed)
         except BaseException:
