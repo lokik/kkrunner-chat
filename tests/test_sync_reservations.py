@@ -173,3 +173,44 @@ def test_local_collection_reads_published_files(tmp_path, shared):
                                mapping=FileMapping(tmp_path / "other", "/work", shared_filesystem=True)),
         )
         assert submission_conflicts(collecting, other)
+
+
+@pytest.mark.parametrize("policy", ["never", "changed"])
+def test_explicit_writes_reuse_the_same_path_projection(tmp_path, monkeypatch, policy):
+    from collections import Counter
+    from kkrunner.runs import conflicts
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def entry(name, **kwargs):
+        return FileEntry(tmp_path / name, "/work/" + name, write=True, **kwargs)
+
+    remote = manager.new_record(
+        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+        files=FileManifest(
+            inputs=(entry("input"),),
+            outputs=(entry("out"), entry("scratch", collect=False)),
+            caches=(CacheEntry(entry("cache")),),
+            mapping=FileMapping(tmp_path, "/work", output_sync=policy),
+        ),
+    )
+    local = manager.new_record(
+        directory=tmp_path, files=FileManifest(
+            outputs=tuple(FileEntry(tmp_path / name) for name in ("input", "out", "scratch", "cache")),
+        ),
+    )
+    original = conflicts.local_path_identities
+    calls = Counter()
+
+    def identities(path):
+        calls[path] += 1
+        return original(path)
+
+    monkeypatch.setattr(conflicts, "local_path_identities", identities)
+    observed = {(item.first_path, item.first_access) for item in conflicting_files(remote, local)}
+    expected = {(str(tmp_path / name), "write") for name in ("input", "out", "scratch", "cache")}
+    expected |= {(str(tmp_path / name), "read") for name in ("input", "cache")}
+    if policy == "never":
+        expected.add((str(tmp_path / "out"), "read"))
+    assert observed == expected
+    assert calls == Counter({str(tmp_path / name): 2 for name in ("input", "out", "scratch", "cache")})

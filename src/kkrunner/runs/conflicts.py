@@ -69,15 +69,14 @@ def _entry_references(record, entries, *, remote):
             return None
         return os.path.normpath(value if os.path.isabs(value) else os.path.join(directory.remote if remote else directory.local, value))
 
-    result = set()
     for entry in entries:
         target = path(entry)
         if target is None:
             continue
         identities = (target,) if remote else local_path_identities(target)
-        result.update(FileReference(identity, files.is_pattern(entry), entry.kind == "directory")
-                      for identity in identities)
-    return result
+        pattern = files.is_pattern(entry)
+        for identity in identities:
+            yield entry, FileReference(identity, pattern, entry.kind == "directory")
 
 
 def _manifest_accesses(record, *, remote=None, collecting=False):
@@ -87,7 +86,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
     remote = directory.remote is not None if remote is None else remote
 
     def accesses(entries):
-        return _entry_references(record, entries, remote=remote)
+        return {ref for _, ref in _entry_references(record, entries, remote=remote)}
 
     caches = tuple(cache.file for cache in files.caches)
     outputs = tuple(entry for entry in (files.stdout, files.stderr, *files.outputs)
@@ -104,25 +103,27 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
             return reads, accesses(artifacts)
         return reads | accesses(artifacts), set()
 
-    inputs = files.input_entries
-    input_refs = accesses(inputs)
-    cache_refs = accesses(caches)
-    reads = input_refs | cache_refs
-    if (not remote and directory.remote is not None and files.mapping is not None
-            and not files.shared_filesystem):
-        # Only collected artifacts can write a separate client filesystem.
-        writes = accesses(entry for entry in outputs if entry.collect) | cache_refs
-        if files.mapping.output_sync == FileSyncPolicy.NEVER:
-            reads |= writes
-            writes = set()
-    else:
-        # A local or shared producer writes the local paths themselves.
-        writes = accesses(outputs) | cache_refs
-    if not remote:
-        writes |= accesses(entry for entry in (*inputs, *outputs, *caches) if entry.write)
-    elif files.mapping is not None and files.mapping.input_sync != FileSyncPolicy.NEVER:
-        # Uploads may replace target inputs even when the local source is read-only.
-        writes |= input_refs
+    separate_local = (not remote and directory.remote is not None
+                      and files.mapping is not None and not files.shared_filesystem)
+    produce = not separate_local or files.mapping.output_sync != FileSyncPolicy.NEVER
+    upload = remote and files.mapping is not None and files.mapping.input_sync != FileSyncPolicy.NEVER
+    reads, writes = set(), set()
+    for entry, ref in _entry_references(record, files.input_entries, remote=remote):
+        reads.add(ref)
+        if upload or (not remote and entry.write):
+            writes.add(ref)
+    for entry, ref in _entry_references(record, caches, remote=remote):
+        reads.add(ref)
+        if produce or (not remote and entry.write):
+            writes.add(ref)
+    # Uncollected outputs on a separate filesystem have no local access,
+    # unless the caller explicitly writes them.
+    outputs = (entry for entry in outputs if not separate_local or entry.collect or entry.write)
+    for entry, ref in _entry_references(record, outputs, remote=remote):
+        if not separate_local or entry.collect:
+            (writes if produce else reads).add(ref)
+        if not remote and entry.write:
+            writes.add(ref)
     return reads, writes
 
 
@@ -171,7 +172,7 @@ def referenced_paths(record, *, remote=None):
     """All declared references and captured local versions, without expanding globs."""
     if remote is None:
         remote = _location(record).directory.remote is not None
-    references = _entry_references(record, record.files.entries, remote=remote)
+    references = {ref for _, ref in _entry_references(record, record.files.entries, remote=remote)}
     if not remote:
         for version in record.files.all_versions:
             path = os.path.join(_location(record).directory.local, os.fspath(version.path))
