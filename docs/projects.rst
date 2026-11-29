@@ -49,8 +49,9 @@ Project snapshots are immutable. ``project.modify(...)`` returns an edited
 snapshot; persist it using ``repository.save(..., expected_generation=...)``.
 Stale generations raise :class:`~kkrunner.projects.ProjectConflictError`. Deleting a root,
 a project with children, or a project with active runs raises
-:class:`~kkrunner.projects.ProjectDeleteError`. Subscribers receive repository changes
-through ``refresh()``; on-disk files remain authoritative.
+:class:`~kkrunner.projects.ProjectDeleteError`. Read ``projects()`` to obtain the
+current on-disk snapshot, including changes made by other processes. The
+application decides when to reload its view.
 
 For application integration, retain the application's existing project repository
 location and pass it explicitly. Choosing a new run-record namespace must not
