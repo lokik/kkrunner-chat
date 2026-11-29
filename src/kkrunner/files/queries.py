@@ -36,7 +36,16 @@ def file_digest(path, *, missing_ok=False):
 
 
 @portable
-@depends_on(_sources, file_digest)
+def _file_kind(mode):
+    import stat
+
+    return ("directory" if stat.S_ISDIR(mode) else
+            "file" if stat.S_ISREG(mode) else
+            "symlink" if stat.S_ISLNK(mode) else "other")
+
+
+@portable
+@depends_on(_sources, file_digest, _file_kind)
 def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
@@ -46,7 +55,6 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     """
     import glob
     import os
-    import stat
     from pathlib import Path
 
     sources = _sources(sources)
@@ -94,7 +102,7 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
                     resolved.relative_to(real_root)
                 except ValueError as exc:
                     raise ValueError(f"Expanded file {resolved} is outside source root {root}") from exc
-            kind = "file" if stat.S_ISREG(info.st_mode) else "directory" if stat.S_ISDIR(info.st_mode) else "other"
+            kind = _file_kind(info.st_mode)
             if reject_file_aliases and kind == "file" and os.fspath(resolved) != path:
                 raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
             item = {"path": path, "status": "ok", "size": info.st_size, "mtime_ns": info.st_mtime_ns, "type": kind}
@@ -109,6 +117,7 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
 
 
 @portable
+@depends_on(_file_kind)
 def directory_entries(root):
     """Walk a complete tree in stable order without following symlinks.
 
@@ -116,7 +125,6 @@ def directory_entries(root):
     must reject incomplete traversal.
     """
     import os
-    import stat
 
     def read_error(error):
         raise error
@@ -126,9 +134,7 @@ def directory_entries(root):
         for name in sorted((*dirs, *files)):
             path = os.path.join(current, name)
             info = os.lstat(path)
-            kind = ("directory" if stat.S_ISDIR(info.st_mode) else
-                    "file" if stat.S_ISREG(info.st_mode) else None)
-            yield os.path.relpath(path, root), kind, info
+            yield os.path.relpath(path, root), _file_kind(info.st_mode), info
 
 
 @portable
@@ -152,7 +158,7 @@ def directory_digest(root):
         return None
     digest = hashlib.sha256()
     for name, kind, info in directory_entries(root):
-        if kind is None:
+        if kind not in ("file", "directory"):
             return None
         relative = os.fsencode(name)
         digest.update(b"D" if kind == "directory" else b"F")
@@ -192,7 +198,7 @@ def local_file_signature(path):
 
 
 @portable
-@depends_on(directory_entries)
+@depends_on(directory_entries, _file_kind)
 def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
     """Inspect or remove exact declared paths, including whole directories.
 
@@ -208,7 +214,6 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
     """
     import os
     import shutil
-    import stat
 
     if root is not None:
         root = os.path.normpath(os.fspath(root))
@@ -216,11 +221,8 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
             raise ValueError("Cleanup root must be absolute")
         real_root = os.path.realpath(root)
 
-    def snapshot(path, info):
+    def snapshot(path, info, kind):
         """Serialize a non-following stat observation."""
-        kind = ("directory" if stat.S_ISDIR(info.st_mode) else
-                "file" if stat.S_ISREG(info.st_mode) else
-                "symlink" if stat.S_ISLNK(info.st_mode) else "other")
         return {
             "path": path, "kind": kind, "mtime_ns": info.st_mtime_ns,
             "size": info.st_size, "device": info.st_dev, "inode": info.st_ino,
@@ -229,7 +231,11 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
     def tree(path):
         # Keep the existing depth-first confirmation order.
         entries = sorted(directory_entries(path), key=lambda entry: entry[0].split(os.sep))
-        return [snapshot(os.path.join(path, name), info) for name, _, info in entries]
+        return [snapshot(os.path.join(path, name), info, kind) for name, kind, info in entries]
+
+    def snapshot_root(path):
+        info = os.lstat(path)
+        return snapshot(path, info, _file_kind(info.st_mode))
 
     results = []
     for given in paths:
@@ -263,7 +269,7 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
                     raise ValueError("Path or parent is a symbolic link")
 
             try:
-                state = snapshot(path, os.lstat(path))
+                state = snapshot_root(path)
             except FileNotFoundError:
                 result["status"] = "missing"
                 results.append(result)
@@ -293,7 +299,7 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
                     # The reviewed tree was just compared in full. Recheck
                     # its root identity before deleting; a second tree walk
                     # would not make deletion atomic against external writers.
-                    if snapshot(path, os.lstat(path)) != state:
+                    if snapshot_root(path) != state:
                         result["status"] = "changed"
                         result["message"] = "File or directory changed during cleanup"
                     else:
