@@ -573,3 +573,32 @@ def test_local_discovery_keeps_merged_stream_literal(tmp_path, exists):
     assert found.stdout.availability_state == ("available" if exists else "failed")
     assert found.outputs == ()
     assert unrelated.read_text() == "unrelated"
+
+
+def test_output_cleanup_without_protected_names_needs_no_alias_resolution(tmp_path, monkeypatch):
+    import os
+
+    output = tmp_path / "old.dat"
+    output.write_bytes(b"old")
+    stream = tmp_path / "stdout"
+    realpath = os.path.realpath
+
+    def unexpected(path, *args, **kwargs):
+        if os.fspath(path) in (str(output), str(stream)):
+            raise AssertionError("No protected identities to compare")
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", unexpected)
+    _prepare_outputs((output,), stdout=stream)
+    assert not output.exists()
+
+
+def test_cleanup_still_protects_missing_declared_input_name(tmp_path):
+    import pytest
+
+    missing = tmp_path / "input.dat"
+    output = tmp_path / "old.dat"
+    output.write_bytes(b"old")
+    with pytest.raises(ValueError, match="conflicts with input/cache"):
+        _prepare_outputs((output, missing), protected_paths=(missing,))
+    assert output.read_bytes() == b"old"
