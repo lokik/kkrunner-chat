@@ -81,7 +81,11 @@ class FileAccess:
             entry.local_path: entry for entry in run.files.entries
             if entry.local_path is not None
         }
-        captured_paths = {os.path.abspath(os.fspath(version.path)) for version in run.files.all_versions}
+        captured_paths = {
+            os.path.abspath(version.path)
+            for versions in (run.files.input_versions, run.files.output_versions, run.files.cache_versions)
+            for version in versions
+        }
         plans = {}
         exact = {}
         for value in files:
