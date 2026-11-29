@@ -490,3 +490,40 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
     assert [item["digest"] for item in items if item["status"] == "ok"] == [
         hashlib.sha256(name.encode()).hexdigest() for name in ("b.dat", "a.dat", "c.txt")
     ]
+
+
+def test_remote_input_versions_batch_directory_digests(tmp_path):
+    from kkrunner import ExecutionSpec
+    from kkrunner.client import ExecutionClient
+
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    for name in ("first", "second"):
+        (remote / name).mkdir()
+        (remote / name / "data").write_text(name)
+    (remote / "input.dat").write_text("input")
+    calls = []
+
+    class Observed(_LoopbackSshTransport):
+        async def call(self, operation, *args, **kwargs):
+            calls.append((operation.function, args))
+            return await super().call(operation, *args, **kwargs)
+
+    client = ExecutionClient(target=Observed())
+    session = client.file_session(ExecutionSpec(("unused",), directory=tmp_path))
+    paths = {
+        str(remote / name): (str(tmp_path / name), kind)
+        for name, kind in (("first", "directory"), ("input.dat", "file"),
+                           ("missing", "directory"), ("second", "directory"))
+    }
+    try:
+        versions = asyncio.run(session._target_versions(paths))
+    finally:
+        session.close()
+    assert [operation for operation, _ in calls] == [queries.query_files, queries.directory_digests]
+    assert calls[1][1] == ([str(remote / name) for name in ("first", "missing", "second")],)
+    assert [(version.path.name, version.kind, version.digest) for version in versions] == [
+        ("first", "directory", queries.directory_digest(remote / "first")),
+        ("input.dat", "file", queries.file_digest(remote / "input.dat")),
+        ("second", "directory", queries.directory_digest(remote / "second")),
+    ]
