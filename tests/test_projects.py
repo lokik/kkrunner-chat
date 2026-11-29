@@ -76,12 +76,17 @@ def test_create_project_reads_only_its_parent(tmp_path, monkeypatch):
     def unexpected():
         pytest.fail("Creating a new project cannot introduce a hierarchy cycle")
     monkeypatch.setattr(repository, "_read_projects", unexpected)
+    from uuid import UUID
+
     root = repository.create("Another root")
-    child = repository.create("Child", parent_id=parent.id)
+    child = repository.create("Child", parent_id=str(UUID(parent.id)).upper())
     assert repository.project(root.id) == root
     assert repository.project(child.id).parent_id == parent.id
     with pytest.raises(KeyError):
         repository.create("Orphan", parent_id="123456781234123412341234567890ab")
+    with pytest.raises(ValueError, match="Invalid project UUID"):
+        repository.create("Invalid", parent_id="../outside")
+    assert {path.stem for path in repository.directory.glob("*.json")} == {parent.id, root.id, child.id}
 
 
 def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
