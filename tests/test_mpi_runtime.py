@@ -153,3 +153,21 @@ def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
     assert with_stdin["request"]["stdin"] is not None
     assert without_stdin["request"]["stdin"] is None
     assert without_stdin["use_stdin"] is False
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, parallel):
+    import io
+    from kkrunner.backends import DirectBackend
+    from kkrunner.client import ExecutionClient
+
+    command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
+    launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
+    spec = ExecutionSpec(
+        command, mpi_argv=command, mpi=MpiSpec.from_value(launcher if parallel else False),
+        mpi_uses_stdin=False, stdin=io.BytesIO(b"payload"),
+        output_file="out", directory=tmp_path,
+    )
+    result = ExecutionClient(DirectBackend).create_run(spec, detached=False).run()
+    assert result.return_code == 0
+    assert (tmp_path / "out").read_text() == ("\n" if parallel else "payload\n")
