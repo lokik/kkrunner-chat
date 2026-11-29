@@ -125,6 +125,27 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     assert completed.return_code == 7
 
 
+def test_record_normalizes_native_and_file_failure_phases(tmp_path):
+    from kkrunner.execution import FailurePhase
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    original = _record(manager, tmp_path)
+    waiting = manager.transition(original, state=RunState.RUNNING,
+                                 file_state=RunFileState.WAITING)
+    failed = manager.transition(waiting, state=RunState.FAILED,
+                                failure_phase="execution")
+    assert failed.failure_phase is FailurePhase.EXECUTION
+    with pytest.raises(ValueError):
+        manager.transition(failed, file_state=RunFileState.FAILED,
+                           file_failure_phase="not-a-phase")
+    assert manager.store.get(failed.id) == failed
+
+    files_failed = manager.transition(failed, file_state=RunFileState.FAILED,
+                                      file_failure_phase="download")
+    assert files_failed.file_failure_phase is FailurePhase.DOWNLOAD
+    assert files_failed.failure_phase is FailurePhase.EXECUTION
+
+
 def test_file_failure_preserves_recorded_execution_facts(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)

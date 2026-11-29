@@ -37,12 +37,6 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _failure_phase(value):
-    if value is None or isinstance(value, FailurePhase):
-        return value
-    return FailurePhase(value)
-
-
 class DuplicateSubmissionError(RuntimeError):
     """A persistent run would duplicate an active calculation namespace."""
 
@@ -291,7 +285,7 @@ class RunManager:
                     not latest.state.is_terminal or native != latest.state
                     or (latest.return_code is None and type(return_code) is int)
                 ):
-                    changes["failure_phase"] = _failure_phase(failure_phase)
+                    changes["failure_phase"] = failure_phase
                 if native == RunState.CANCELLED:
                     changes["failure_phase"] = None
             if same_file_phase:
@@ -299,7 +293,7 @@ class RunManager:
                     changes["files"] = manifest
                 if file_state is not None:
                     if file_failure is not _UNCHANGED:
-                        changes["file_failure_phase"] = _failure_phase(file_failure)
+                        changes["file_failure_phase"] = file_failure
                     if file_error is not _UNCHANGED:
                         changes["file_message"] = file_error
             if all(getattr(latest, key) == value for key, value in changes.items()):
