@@ -298,9 +298,9 @@ class ExecutionClient:
         files = FileSession.from_attachment(self.target, execution, manifest)
         try:
             binding = bind_execution(
-                self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id), status=facts,
+                self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id),
             )
-            job = Job(binding, output_listener=output_listener)
+            job = Job(binding, initial_status=decode_job_status(facts), output_listener=output_listener)
             return job, files
         except BaseException:
             files.close()

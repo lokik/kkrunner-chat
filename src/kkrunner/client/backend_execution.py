@@ -20,17 +20,14 @@ from kkrunner.execution import MpiNotFoundWarning, RunState
 
 
 class _Execution:
-    def __init__(self, backend, transport, *, ref=None, status=None, submission_key=None):
+    def __init__(self, backend, transport, *, ref=None, submission_key=None):
         self.backend = backend
         self.target = transport
         self.ref = ref
         self._submission_key = submission_key
         # An observer of an existing job does not own its lifetime.
         self._detached = ref is not None or backend.default_detached
-        self.snapshot = JobStatus(RunState.NEW)
         self.output_error = None
-        if status is not None:
-            self._record(status)
         self._follow_options = {}
         self._call = None
         self._initial_output = True
@@ -46,12 +43,11 @@ class _Execution:
     def _operation(self, name):
         return Operation.for_backend(type(self.backend), name)
 
-    def _record(self, facts):
+    def _decode_reply(self, facts):
         token = facts.get("remote_id")
         if token:
             self.ref = JobRef(self.backend.name, str(token))
-        self.snapshot = decode_job_status(facts)
-        return self.snapshot
+        return decode_job_status(facts)
 
     def configure_detached(self, detached):
         if (detached != self.backend.default_detached
@@ -97,9 +93,7 @@ class _Execution:
             facts = await self._call.wait()
         else:
             facts = await self._call.wait_with_output(output_requested, self._initial_output)
-        # Retain the actual invocation reply, not a second interpretation of
-        # the calculation's state. Job merges it with other observations.
-        status = self._record(facts)
+        status = self._decode_reply(facts)
         if facts.get("output_error") is not None:
             self.output_error = OSError(facts["output_error"])
             return status
@@ -135,8 +129,6 @@ class _Execution:
     async def _cancel_native(self):
         if self.ref is None or BackendCapability.CANCEL not in self.backend.supports:
             raise UnsupportedCapability("No independent cancellation is available for this execution")
-        # A cancellation reply describes this request, not the outcome of
-        # the live observer. Do not overwrite its snapshot.
         return decode_job_status(await self.target.call(self._operation("cancel"), self.ref.token))
 
     async def close(self):
@@ -177,14 +169,13 @@ class DirectExecution(_Execution):
             )
         except BaseException as exc:
             if self._call is None and isinstance(exc, Exception):
-                self._record({"state": "failed", "failure_phase": "launch", "error": str(exc)})
-                raise SubmissionNotStarted(str(exc)) from exc
-            self._record({"state": "unknown", "error": str(exc)})
+                status = JobStatus(RunState.FAILED, failure_phase=JobFailurePhase.LAUNCH, message=str(exc))
+                raise SubmissionNotStarted(str(exc), status=status) from exc
             raise
-        status = self._record(facts)
+        status = self._decode_reply(facts)
         if self.ref is None:
             if status.state == RunState.FAILED:
-                raise SubmissionNotStarted(status.message or "Backend rejected execution")
+                raise SubmissionNotStarted(status.message or "Backend rejected execution", status=status)
             raise ObservationUnavailable("Execution call ended without acceptance confirmation")
         return status
 
@@ -218,42 +209,32 @@ class ManagedExecution(_Execution):
 
     async def submit(self, request, on_output, *, output_requested=None):
         request = self._submission_request(request)
-        try:
-            if BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
-                self._initial_output = output_requested is None or output_requested.enabled
-                facts = await self._open_call(
-                    "submit_and_follow", request, on_output, observe_only=True,
-                    output=self._initial_output,
-                )
-                if (facts.get("remote_id") is None
-                        and facts.get("failure_phase") == JobFailurePhase.SUBMISSION.value
-                        and facts.get("state") == RunState.FAILED.value):
-                    raise SubmissionNotStarted(facts.get("error") or "Backend rejected submission")
-            else:
-                facts = await self.target.call(self._operation("submit"), request)
-        except SubmissionNotStarted as exc:
-            self._record({"state": "failed", "failure_phase": "submission", "error": str(exc)})
-            raise
-        except BaseException as exc:
-            self._record({"state": "unknown", "error": str(exc)})
-            raise
-        status = self._record(facts)
+        if BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
+            self._initial_output = output_requested is None or output_requested.enabled
+            facts = await self._open_call(
+                "submit_and_follow", request, on_output, observe_only=True,
+                output=self._initial_output,
+            )
+        else:
+            facts = await self.target.call(self._operation("submit"), request)
+        status = self._decode_reply(facts)
         if self.ref is None:
-            self._record({"state": "unknown", "error": "Backend accepted no execution identity"})
-            raise ObservationUnavailable(self.snapshot.message)
+            if status.state == RunState.FAILED and status.failure_phase == JobFailurePhase.SUBMISSION:
+                raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
+            raise ObservationUnavailable("Backend accepted no execution identity")
         return status
 
     async def cancel(self):
         return await self._cancel_native()
 
 
-def bind_execution(backend, transport, *, local_io=None, ref=None, status=None, submission_key=None):
+def bind_execution(backend, transport, *, local_io=None, ref=None, submission_key=None):
     """Choose backend semantics once, outside the generic client Job."""
     if backend.execution_mode == "direct":
         if ref is not None:
             # A direct attachment observes saved files; it never submits a job.
-            return ManagedExecution(backend, transport, ref=ref, status=status)
+            return ManagedExecution(backend, transport, ref=ref)
         return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
     if backend.execution_mode == "managed":
-        return ManagedExecution(backend, transport, ref=ref, status=status, submission_key=submission_key)
+        return ManagedExecution(backend, transport, ref=ref, submission_key=submission_key)
     raise ValueError(f"Unknown backend execution mode: {backend.execution_mode!r}")

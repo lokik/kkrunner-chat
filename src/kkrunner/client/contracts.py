@@ -34,13 +34,11 @@ class BackendExecution(Protocol):
     """One backend execution bound to a location, without client persistence.
 
     Acceptance and completion return backend facts. An opaque reference is
-    not a promise of reattachment. snapshot is the last invocation reply,
-    not a merged client state. status() returns None when independent
-    observation is unavailable. Job merges observations.
+    not a promise of reattachment. status() returns None when independent
+    observation is unavailable. Job owns and merges observed state.
     """
 
     ref: Optional[JobRef]
-    snapshot: JobStatus
     output_error: Optional[BaseException]
 
     def configure_detached(self, detached: bool) -> None: ...

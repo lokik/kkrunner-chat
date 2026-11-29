@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from dataclasses import replace
 from threading import Event, RLock
 
-from kkrunner.backends.contracts import JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import JobFailurePhase, JobStatus, SubmissionNotStarted
 from kkrunner.client.contracts import BackendExecution, OutputSubscription
 from kkrunner.execution import merge_terminal_outcome
 from kkrunner.runs.base import (
@@ -24,10 +24,11 @@ from kkrunner.support.async_utils import run_coro_sync as _run_sync
 class Job:
     """One client handle for any selected execution backend."""
 
-    def __init__(self, execution: BackendExecution, *, output_listener=None):
+    def __init__(self, execution: BackendExecution, *, initial_status=None, output_listener=None):
         self.execution = execution
         # None denotes an in-flight client submission, not a backend observation.
-        self._status = execution.snapshot
+        self._status = (initial_status if initial_status is not None else
+                        JobStatus(RunState.NEW if execution.ref is None else RunState.UNKNOWN))
         self._lock = RLock()
         self._settled = False
         self._exception = None
@@ -197,8 +198,13 @@ class Job:
                     status = await self.execution.submit(
                         request, self._observed_output, output_requested=subscription,
                     )
-                except BaseException:
-                    self._apply_status(self.execution.snapshot)
+                except SubmissionNotStarted as exc:
+                    self._apply_status(exc.status or JobStatus(
+                        RunState.FAILED, failure_phase=JobFailurePhase.SUBMISSION, message=str(exc),
+                    ))
+                    raise
+                except BaseException as exc:
+                    self._observation_lost(str(exc))
                     raise
                 self._apply_status(status)
                 if on_submitted is not None:
