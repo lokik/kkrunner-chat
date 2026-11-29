@@ -349,7 +349,8 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
 
 
 
-def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path):
+@pytest.mark.parametrize("replace_remote_tree", [False, True])
+def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path, replace_remote_tree):
     from kkrunner import ExecutionSpec, RunState, FileSpec
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.execution import ExecutionStatus
@@ -387,13 +388,17 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     session = ExecutionClient(target=Observed()).file_session(spec)
     try:
         asyncio.run(session.prepare_submission_async())
+        if replace_remote_tree:
+            # A local cache is intentionally kept, even if the producer has
+            # replaced the now irrelevant remote directory with a file.
+            (remote / "tree" / "data").unlink()
+            (remote / "tree").rmdir()
+            (remote / "tree").write_text("not a directory")
         calls.clear()
         hashes.clear()
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert {entry.availability_state for entry in files.result_files} == {"skipped"}
-        assert [sources for sources, root, digest in calls if root is None and not digest] == [
-            (str(remote / "tree"),),
-        ]
+        assert not [sources for sources, root, digest in calls if root is None and not digest]
         assert not hashes
         assert not any(digest for _, _, digest in calls)
         assert all((local / name).read_text() == "local" for name in names)
