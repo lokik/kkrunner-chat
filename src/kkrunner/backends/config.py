@@ -21,8 +21,8 @@ class BackendConfig:
     @property
     def available(self):
         """Unknown implementations remain readable history, but cannot execute."""
-        from kkrunner.backends import available_backend_names
-        return self.name in available_backend_names()
+        from kkrunner.backends import _BACKENDS
+        return self.name in _BACKENDS
 
     @cached_property
     def implementation(self):
