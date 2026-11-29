@@ -603,19 +603,17 @@ class FileSession:
 
         used = await self._stage_inputs(plan, manifest.mapping.remote_root)
         caches = await self._cache_baselines(manifest) if manifest.caches else ()
-        inputs = {target: source for target, source in used.items() if plan[target][2]}
         request = target_request(
             self.spec, remote_directory, manifest,
             path=lambda entry: entry.remote_path, staged_paths=used,
         )
-        versions = await self._input_versions(manifest, inputs)
+        versions = await self._input_versions(plan, used)
         return request, replace(manifest, caches=caches, input_versions=versions)
 
-    async def _input_versions(self, manifest, inputs):
-        directories = {entry.local_path for entry in manifest.input_entries if entry.kind == "directory"}
+    async def _input_versions(self, plan, used):
         paths = {
-            target: (local, "directory" if local in directories else "file")
-            for target, local in inputs.items()
+            target: (local, plan[target][0].kind)
+            for target, local in used.items() if plan[target][2]
         }
         if not self.context.transfers_files:
             # Shared input staging already selected and validated exact members.
