@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       run-runtime-tests:
-        description: Run the Linux and macOS runtime matrices in addition to documentation checks
+        description: Run Linux/macOS runtime matrices and Docker/Slurm integration in addition to documentation checks
         type: boolean
         default: true
       upload-pages:
@@ -79,6 +79,44 @@ jobs:
           subprocess.run([sys.executable, str(root / 'tests/smoke_distribution.py')],
                          cwd=directory, check=True)
           subprocess.run([sys.executable, '-m', 'pytest', '-q'], cwd=root, check=True)
+          PY
+
+  slurm-docker:
+    if: inputs.run-runtime-tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-distributions
+          path: dist/
+      - name: Install the candidate wheel and pytest
+        run: |
+          python -m pip install pytest dist/*.whl
+          python -m pip check
+      - name: Test native Slurm and PSI/J in Docker
+        env:
+          KKRUNNER_RUN_DOCKER_TESTS: '1'
+          PYTHONPATH: ''
+        run: |
+          docker info
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess, sys, tarfile, tempfile
+
+          archive = next(Path('dist').glob('*.tar.gz')).resolve()
+          with tempfile.TemporaryDirectory() as directory:
+              with tarfile.open(archive) as source:
+                  source.extractall(directory)
+              root = next(Path(directory).iterdir())
+              subprocess.run(
+                  [sys.executable, '-m', 'pytest', '-v', '-s', 'tests/test_psij_slurm.py'],
+                  cwd=root, check=True,
+              )
           PY
 
   macos:
