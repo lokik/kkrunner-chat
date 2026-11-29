@@ -308,3 +308,31 @@ def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkey
             for item in conflicting_files(left, right)} == expected
     assert submission_conflicts(left, right)
     assert submission_conflicts(right, left)
+
+
+def test_local_reservations_do_not_load_ssh(tmp_path):
+    import subprocess
+    import sys
+
+    code = """
+import sys
+from pathlib import Path
+from kkrunner import RunManager, RunStore
+from kkrunner.files import FileEntry, FileManifest
+from kkrunner.runs.conflicts import filesystem_namespace
+
+root = Path(sys.argv[1])
+manager = RunManager(RunStore(root / "runs"))
+files = FileManifest(stdout=FileEntry(root / "shared.out"))
+first = manager.reserve(manager.new_record(directory=root, files=files))
+second = manager.new_record(directory=root, files=files)
+assert filesystem_namespace(first) == ("local",)
+assert manager.conflicts(second) == (first,)
+assert "kkrunner.targets.implementations.ssh.target" not in sys.modules
+
+from kkrunner import SshTarget
+remote = manager.new_record(directory=root, target=SshTarget("user@CLUSTER"),
+                            remote_directory="/scratch")
+assert filesystem_namespace(remote) == ("ssh", "cluster")
+"""
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
