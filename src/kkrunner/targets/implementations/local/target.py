@@ -32,13 +32,13 @@ class LocalTarget(Target):
         if self.kind != "local":
             raise ValueError("LocalTarget.kind must be 'local'")
 
-    async def open_call(self, operation, request, on_output, *, local_io=None, use_stdin=True,
+    async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
         from .call import LocalCall
         files, stdin = (None, None) if local_io is None else local_io()
         return LocalCall(
             operation.resolve(), request, on_output,
-            files=files, stdin=stdin if use_stdin else None,
+            files=files, stdin=stdin,
             observe_only=observe_only, output=output,
         )
 

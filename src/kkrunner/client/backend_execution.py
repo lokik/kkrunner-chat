@@ -163,8 +163,9 @@ class DirectExecution(_Execution):
             )
             facts = await self._open_call(
                 "stream", request, on_output, output=self._initial_output,
-                local_io=None if self._local_io is None else partial(self._local_io, self._detached),
-                use_stdin=prepared["use_stdin"],
+                local_io=None if self._local_io is None else partial(
+                    self._local_io, self._detached, use_stdin=prepared["use_stdin"],
+                ),
             )
         except BaseException as exc:
             if self._call is None and isinstance(exc, Exception):

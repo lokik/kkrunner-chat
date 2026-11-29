@@ -41,7 +41,7 @@ class Target:
         from . import require_persistable_target
         return asdict(require_persistable_target(self))
 
-    async def open_call(self, operation, request, on_output, *, local_io=None, use_stdin=True,
+    async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
         """Open an invocation with explicitly requested local I/O and output.
 

@@ -50,7 +50,7 @@ class SshTarget(Target):
 
     supports_file_transfer = True
 
-    async def open_call(self, operation, request, on_output, *, local_io=None, use_stdin=True,
+    async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
         from .call import SshCall
         command = operation_command(operation, python=self.python_command, framed="execute")

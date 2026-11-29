@@ -726,7 +726,7 @@ class FileSession:
         self._files = manifest
         return request
 
-    def local_call_io(self, detached=False):
+    def local_call_io(self, detached=False, *, use_stdin=True):
         """Borrow local live streams for an in-process backend invocation."""
         if detached:
             for value in (self.spec.output_file, self.spec.error_file):
@@ -740,8 +740,8 @@ class FileSession:
         files = {kind: stream for kind, stream in zip(("out", "err"), self._streams)
                  if stream is not None}
         stdin = self.spec.stdin
-        if isinstance(stdin, (str, os.PathLike)):
-            stdin = None  # The target operation opens its declared pathname.
+        if not use_stdin or isinstance(stdin, (str, bytes, os.PathLike)):
+            stdin = None  # Disabled or opened by the backend from its pathname.
         return files, stdin
 
     @property
