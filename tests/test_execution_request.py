@@ -108,12 +108,16 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         input_files=(TaskFile("data", kind="directory", optional=True),),
         output_files=("log", TaskFile("tree", kind="directory", collect=False)),
         cache_files=(TaskFile("cache", optional=True),),
+        input_file="input", stdin="stdin", output_file="stdout", error_file="stderr",
     )
     manifest = FileManifest.from_spec(spec)
     assert manifest.inputs[0].kind == "directory" and manifest.inputs[0].optional
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
     assert manifest.outputs[1].kind == "directory" and not manifest.outputs[1].collect
     assert manifest.caches[0].file.optional
+    assert all(entry.availability_state is None for entry in manifest.input_entries)
+    assert manifest.outputs[1].availability_state is None
+    assert all(entry.availability_state == "pending" for entry in manifest.result_files)
     assert local_execution_request(spec)["output_directories"] == [str(tmp_path / "tree")]
 
 

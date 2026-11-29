@@ -172,18 +172,20 @@ class FileManifest:
 
         directory = os.path.abspath(os.fspath(spec.directory))
 
-        def declared_entry(value, *, required=False):
+        def declared_entry(value, *, required=False, result=False):
             path = file_path(value, directory, required=required)
             if path is None:
                 return None
             if isinstance(value, TaskFile):
                 return FileEntry(local_path=path, optional=value.optional,
-                                 kind=value.kind, collect=value.collect, write=value.write)
+                                 kind=value.kind, collect=value.collect, write=value.write,
+                                 availability_state="pending" if result and value.collect else None)
             from io import IOBase
             writable = not isinstance(value, (str, bytes, os.PathLike))
             if isinstance(value, IOBase):
                 writable = value.writable()
-            return FileEntry(local_path=path, write=writable)
+            return FileEntry(local_path=path, write=writable,
+                             availability_state="pending" if result else None)
 
         primary = declared_entry(spec.input_file)
         if primary is not None and primary.optional:
@@ -216,7 +218,7 @@ class FileManifest:
 
         outputs = {}
         for value in spec.output_files:
-            entry = declared_entry(value, required=True)
+            entry = declared_entry(value, required=True, result=True)
             if entry is None or entry.local_path in stream_paths:
                 continue
             path = entry.local_path
@@ -234,7 +236,7 @@ class FileManifest:
 
         caches = {}
         for value in spec.cache_files:
-            entry = declared_entry(value, required=True)
+            entry = declared_entry(value, required=True, result=True)
             if entry is None:
                 continue
             if not entry.collect:
@@ -251,9 +253,11 @@ class FileManifest:
             outputs=tuple(outputs.values()),
             caches=tuple(caches.values()),
             stdin=stdin,
-            stdout=None if stdout is None else FileEntry(local_path=stdout, write=stdout_entry.write),
-            stderr=None if stderr is None else FileEntry(local_path=stderr, write=stderr_entry.write),
-        ).initialize_availability()
+            stdout=None if stdout is None else FileEntry(local_path=stdout, write=stdout_entry.write,
+                                                         availability_state="pending"),
+            stderr=None if stderr is None else FileEntry(local_path=stderr, write=stderr_entry.write,
+                                                         availability_state="pending"),
+        )
 
     def __post_init__(self):
         for name, cls in (("inputs", FileEntry), ("outputs", FileEntry), ("caches", CacheEntry)):
