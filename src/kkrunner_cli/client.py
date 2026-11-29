@@ -34,16 +34,6 @@ def _facts(status):
     }
 
 
-def _record_facts(record):
-    return {
-        "state": record.state.value, "file_state": record.file_state.value,
-        "return_code": record.return_code, "error": record.message,
-        "failure_phase": None if record.failure_phase is None else record.failure_phase.value,
-        "file_failure_phase": None if record.file_failure_phase is None else record.file_failure_phase.value,
-        "file_error": record.file_message,
-    }
-
-
 def _record(args):
     if args.store is None:
         raise ValueError("run_id requires --store pointing to the client RunStore")
@@ -82,50 +72,28 @@ def _persisted(args):
         raise ValueError("--host is only for --remote-id; persisted runs use their recorded transport")
     if args.action == "follow" and (args.stdout_path or args.stderr_path):
         raise ValueError("Explicit stream paths require --remote-id")
+    from kkrunner.runs.observation import follow_record, record_facts
+
     record = _record(args)
-    if record.state.is_terminal and (args.action != "follow" or not record.is_active):
-        if args.action == "follow":
-            if args.from_start:
-                seen = set()
-                for entry, output in ((record.files.stdout, sys.stdout.buffer),
-                                      (record.files.stderr, sys.stderr.buffer)):
-                    if entry is not None and entry.local_path and entry.local_path not in seen:
-                        seen.add(entry.local_path)
-                        with open(entry.local_path, "rb") as source:
-                            while data := source.read(65536):
-                                output.write(data)
-                                output.flush()
-        return _record_facts(record)
+    if args.action == "follow":
+        from kkrunner.support.async_utils import run_coro_sync
+
+        return run_coro_sync(follow_record(record, _emit_output, from_start=args.from_start))
+    if record.state.is_terminal:
+        return record_facts(record)
     if record.execution.backend_id is None:
-        if args.action == "follow" or args.action == "cancel":
+        if args.action == "cancel":
             raise RuntimeError("Run has not been submitted")
-        return _record_facts(record)
+        return record_facts(record)
     if args.action == "cancel":
         from kkrunner.runs.manager import RunManager
 
-        return _record_facts(RunManager(record.store).cancel(record))
+        return record_facts(RunManager(record.store).cancel(record))
     execution = record.execution
-    if args.action == "status":
-        from kkrunner.client import ExecutionClient
+    from kkrunner.client import ExecutionClient
 
-        client = ExecutionClient.from_config(execution.target, execution.backend)
-        return {**_record_facts(record), **_facts(client.status(execution)[0])}
-
-    if not execution.available:
-        raise ValueError("Unsupported backend or transport; only local history is available")
-
-    from kkrunner.backends import backend_class
-    from kkrunner.support.async_utils import run_coro_sync
-    from kkrunner.targets.contracts import Operation
-
-    stdout, stderr = record.files.stream_paths(remote=not execution.target.is_local)
-    return run_coro_sync(execution.target.follow(
-        Operation.for_backend(backend_class(execution.backend.name), "follow"),
-        execution.backend_id, _emit_output, stdout_path=stdout, stderr_path=stderr,
-        stdout_offset=0 if args.from_start and stdout is not None else None,
-        stderr_offset=0 if args.from_start and stderr is not None else None,
-    ))
-
+    client = ExecutionClient.from_config(execution.target, execution.backend)
+    return {**record_facts(record), **_facts(client.status(execution)[0])}
 
 def run(args):
     if args.remote_id:

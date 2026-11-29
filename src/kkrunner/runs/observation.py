@@ -1,0 +1,56 @@
+"""Read-only observation of a recorded execution, without lifecycle ownership."""
+
+import os
+
+from kkrunner.backends import backend_class
+from kkrunner.targets.contracts import Operation
+
+
+def record_facts(record):
+    return {
+        "state": record.state.value, "file_state": record.file_state.value,
+        "return_code": record.return_code, "error": record.message,
+        "failure_phase": None if record.failure_phase is None else record.failure_phase.value,
+        "file_failure_phase": None if record.file_failure_phase is None else record.file_failure_phase.value,
+        "file_error": record.file_message,
+    }
+
+
+async def follow_record(record, on_output, *, from_start=False):
+    """Observe native output or replay captured streams without updating history.
+
+    on_output receives (bytes, "out" or "err"). Historical replay is limited
+    to captured versions still current on the local filesystem.
+    """
+    if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
+        if from_start:
+            versions = {os.path.abspath(v.path): v for v in record.files.output_versions}
+            streams = {}
+            for entry, kind in ((record.files.stdout, "out"), (record.files.stderr, "err")):
+                if entry is not None and entry.local_path is not None:
+                    path = os.path.abspath(entry.local_path)
+                    if path in versions:
+                        streams.setdefault(path, kind)
+            # Do not interpret another calculation's replacement as this run.
+            for path in streams:
+                if not versions[path].is_current():
+                    raise ValueError(f"Captured output has changed or is unavailable: {path}")
+            for path, kind in streams.items():
+                with open(path, "rb") as source:
+                    while data := source.read(65536):
+                        on_output(data, kind)
+        return record_facts(record)
+
+    execution = record.execution
+    if execution.backend_id is None:
+        raise RuntimeError("Run has not been submitted")
+    if not execution.available:
+        raise ValueError("Unsupported backend or transport; only local history is available")
+
+    stdout, stderr = record.files.stream_paths(remote=not execution.target.is_local)
+    return await execution.target.follow(
+        Operation.for_backend(backend_class(execution.backend.name), "follow"),
+        execution.backend_id, on_output, stdout_path=stdout, stderr_path=stderr,
+        stdout_offset=0 if from_start and stdout is not None else None,
+        stderr_offset=0 if from_start and stderr is not None else None,
+    )
