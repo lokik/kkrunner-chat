@@ -86,8 +86,6 @@ class RecoveryReceipt(TypedDict):
 
 class SubmissionReply(StatusReply):
     remote_id: str
-    output_file: Optional[str]
-    error_file: Optional[str]
 
 
 RecoveryReply = Optional[RecoveryReceipt]
