@@ -365,10 +365,14 @@ class FileSession:
                     availability[entry.local_path] = ("pending", None)
                     candidates.append(entry)
                 # No root argument: query_files treats these names as literals.
-                observed = await transport.query_files(
-                    [entry.remote_path for entry in candidates],
-                    digest=compare and policy != FileSyncPolicy.ALWAYS,
-                ) if candidates else ()
+                if compare:
+                    observed, digest = await self._query_output_candidates(
+                        [(entry.local_path, entry.remote_path) for entry in candidates],
+                    )
+                else:
+                    observed = await transport.query_files(
+                        [entry.remote_path for entry in candidates],
+                    ) if candidates else ()
                 by_path = {item["path"]: item for item in observed}
                 # A required pattern requires a match, not every individual
                 # member. A disappeared member must not publish stale local data.
@@ -382,6 +386,7 @@ class FileSession:
                     if compare:
                         available, transfer = self._output_file_action(
                             local, remote, mandatory and item["status"] != "missing", item,
+                            compare=digest,
                         )
                     else:
                         signature = ((item["size"], item["mtime_ns"])
@@ -462,21 +467,32 @@ class FileSession:
             if entry["status"] != "ok" or entry["type"] != "directory":
                 raise ValueError(f"Declared directory output is not a directory: {remote}")
             return await self._sync_directory_output(local, remote)
-        compare = policy == FileSyncPolicy.NEVER or (
-            policy != FileSyncPolicy.ALWAYS and os.path.lexists(local)
-        )
-        entry = (await self.context.target.query_files([remote], digest=compare))[0]
-        if (not compare and policy != FileSyncPolicy.ALWAYS
-                and entry["status"] == "ok" and entry["type"] == "file"
-                and os.path.lexists(local)):
-            # A local copy appeared during discovery. Apply the ordinary
-            # comparison rather than treating it as an absent destination.
-            compare = True
-            entry = (await self.context.target.query_files([remote], digest=True))[0]
+        (entry,), compare = await self._query_output_candidates([(local, remote)])
         available, transfer = self._output_file_action(local, remote, required, entry, compare=compare)
         if transfer:
             await self.context.target.get_file(remote, local)
         return available
+
+    async def _query_output_candidates(self, candidates):
+        """Hash a batch only when a local comparison can affect its decision."""
+        policy = self.context.output_files
+        if not candidates:
+            return (), False
+        compare = policy == FileSyncPolicy.NEVER or (
+            policy != FileSyncPolicy.ALWAYS
+            and any(os.path.lexists(local) for local, _ in candidates)
+        )
+        paths = [remote for _, remote in candidates]
+        observed = await self.context.target.query_files(paths, digest=compare)
+        if not compare and policy != FileSyncPolicy.ALWAYS:
+            # If a local file appeared during discovery, compare the batch
+            # before deciding which copies to preserve.
+            existing = {item["path"] for item in observed
+                        if item["status"] == "ok" and item["type"] == "file"}
+            if any(remote in existing and os.path.lexists(local) for local, remote in candidates):
+                compare = True
+                observed = await self.context.target.query_files(paths, digest=True)
+        return observed, compare
 
     async def _sync_directory_output(self, local, remote, *, remote_digest=None):
         """Synchronize an existing target directory; reuse an observed digest."""
