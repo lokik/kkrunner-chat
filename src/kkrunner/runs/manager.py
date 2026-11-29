@@ -17,7 +17,7 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
-from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
+from kkrunner.runs.conflicts import conflicting_files
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
@@ -56,8 +56,8 @@ class DuplicateSubmissionError(RuntimeError):
 
     def __init__(self, record, conflicts):
         self.record = record
-        self.conflicts = tuple(conflicts)
-        self.file_conflicts = {other.key: conflicting_files(record, other) for other in self.conflicts}
+        self.conflicts = tuple(other for other, _ in conflicts)
+        self.file_conflicts = {other.key: details for other, details in conflicts}
         super().__init__(
             "Run conflicts with {} active run{}".format(len(self.conflicts), "" if len(self.conflicts) == 1 else "s")
         )
@@ -488,12 +488,13 @@ class RunManager:
                 store.discard(reserved)
 
     def _conflicts(self, record, stores):
+        key = self._record_key(record)
         return tuple(
-            other
+            (other, details)
             for store in stores
             for other in store.runs(active=True)
-            if self._record_key(other) != self._record_key(record)
-            and submission_conflicts(record, other)
+            if self._record_key(other) != key
+            if (details := conflicting_files(record, other))
         )
 
     def conflicts(self, record):
@@ -503,7 +504,7 @@ class RunManager:
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            return self._conflicts(record, stores)
+            return tuple(other for other, _ in self._conflicts(record, stores))
 
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""

@@ -25,6 +25,31 @@ def test_file_conflict_details_include_access_and_path(tmp_path):
     assert item.first_access == item.second_access == "write"
 
 
+def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
+    from kkrunner.runs import DuplicateSubmissionError
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def record(*names):
+        return manager.new_record(directory=tmp_path, files=FileManifest(
+            outputs=tuple(FileEntry(str(tmp_path / name)) for name in names),
+        ))
+
+    first = manager.reserve(record("first.out"))
+    second = manager.reserve(record("second.out"))
+    manager.reserve(record("unrelated.out"))
+    candidate = record("first.out", "second.out")
+
+    with pytest.raises(DuplicateSubmissionError) as error:
+        manager.reserve(candidate)
+
+    assert set(r.key for r in error.value.conflicts) == {first.key, second.key}
+    assert error.value.conflicts == manager.conflicts(candidate)
+    assert error.value.file_conflicts == {
+        r.key: conflicting_files(candidate, r) for r in (first, second)
+    }
+
+
 def test_unrelated_output_files_have_no_conflict_details(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(
