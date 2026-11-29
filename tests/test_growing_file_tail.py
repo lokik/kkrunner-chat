@@ -60,12 +60,12 @@ def test_rename_keeps_offset(tmp_path):
         temporary = tmp_path / "launching"
         final = tmp_path / "out"
         temporary.write_bytes(b"abc")
-        async with GrowingFileTail({"out": temporary}, watch_paths=(final,)) as tail:
+        async with GrowingFileTail({"out": temporary}) as tail:
             assert list(tail.read_available()) == [("out", b"abc")]
             os.replace(temporary, final)
             with final.open("ab") as destination:
                 destination.write(b"def")
-            assert list(tail.read_available({"out": final})) == [("out", b"def")]
+            assert list(tail.read_available()) == [("out", b"def")]
 
     asyncio.run(check())
 
