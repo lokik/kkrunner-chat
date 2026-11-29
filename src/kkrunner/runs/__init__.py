@@ -13,7 +13,6 @@ if TYPE_CHECKING:
         DuplicateSubmissionError,
         RunManager,
     )
-    from kkrunner.runs.files import HistoricalFileMismatchError
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.processing import ProcessingPending
     from kkrunner.runs.records import ActiveRunDeletionError, CorruptRunRecord, RunRecord, RunStore
@@ -29,7 +28,6 @@ __all__ = [
     "ExecutionOutcome",
     "ExecutionSpec",
     "FailurePhase",
-    "HistoricalFileMismatchError",
     "MpiNotFoundWarning",
     "MpiSpec",
     "Run",
@@ -63,8 +61,6 @@ def __getattr__(name):
     ):
         from . import manager
         value = getattr(manager, name)
-    elif name == "HistoricalFileMismatchError":
-        from .files import HistoricalFileMismatchError as value
     elif name in (
         "ExecutionMetadata",
         "WorkingDirectory",
