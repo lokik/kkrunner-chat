@@ -136,21 +136,31 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
     digest_name = "directory_digest" if kind == "directory" else "file_digest"
     digest = getattr(versions, digest_name)
     calls = []
+    fingerprints = []
+    fingerprint = versions.file_fingerprint
 
     def observe(path):
         calls.append(path)
         return digest(path)
 
+    def stat(path):
+        fingerprints.append(path)
+        return fingerprint(path)
+
     monkeypatch.setattr(versions, digest_name, observe)
+    monkeypatch.setattr(versions, "file_fingerprint", stat)
     if kind == "file":
         assert original.current() is original
         assert calls == []
-        stat = member.stat()
-        os.utime(member, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        assert fingerprints == [path]
+        info = member.stat()
+        os.utime(member, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
 
+    fingerprints.clear()
     refreshed = original.current()
     assert refreshed == original
     assert calls == [path]
+    assert fingerprints == [path, path]
     calls.clear()
     if kind == "file":
         # Equal contents can have a new fingerprint. Retaining it avoids
@@ -159,7 +169,9 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
         assert calls == []
 
     member.write_bytes(b"new contents")
+    fingerprints.clear()
     refreshed = refreshed.current()
     assert refreshed.available
     assert refreshed != original
     assert calls == [path]
+    assert fingerprints == [path, path]
