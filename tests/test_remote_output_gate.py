@@ -234,3 +234,61 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     assert not final.cache_versions
     assert all(entry.availability_state == "skipped" for entry in final.artifacts)
     assert (local / "result.dat").read_text() == "not produced by this run"
+
+
+@pytest.mark.parametrize("observer", ["untracked", "tracked", "historical"])
+def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, monkeypatch, observer):
+    from kkrunner import MemoryRunStore, RunFileState, RunManager
+    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.files import availability
+    from kkrunner.runs.base import RunStatus
+
+    destination = tmp_path / "out"
+    destination.write_bytes(b"old local output")
+    spec = ExecutionSpec(argv=(), directory=tmp_path, output_file=destination)
+    client = ExecutionClient(SupervisedBackend)
+    files = FileManifest(stdout=FileEntry(str(destination))).initialize_availability()
+    session = FileSession(FileContext(client.target, spec.staging), spec, files=files)
+    execution = ManagedExecution(
+        client.backend, client.target, ref=JobRef("kkrunner", "opaque-handle"),
+        status={"state": "running", "remote_id": "opaque-handle"},
+    )
+    job = Job(execution, spec)
+    manager = record = None
+    if observer != "untracked":
+        manager = RunManager(MemoryRunStore())
+        record = manager.store.save(manager.new_record(
+            directory=tmp_path, target=client.target, backend=client.backend_config, files=files,
+        ))
+        record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                                    execution=record.execution.submitted("opaque-handle"))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A failed publisher must not collect files")
+
+    monkeypatch.setattr(availability, "local_manifest", unexpected)
+    status = JobStatus(RunState.FINISHED, return_code=0, file_error="publisher lost")
+    if observer == "historical":
+        result = manager.update(record, RunStatus.from_job_status(status))
+    else:
+        async def wait():
+            job._apply_status(status)
+
+        async def acknowledge(record):
+            pass
+
+        monkeypatch.setattr(job, "wait_async", wait)
+        if manager is not None:
+            monkeypatch.setattr(manager, "_acknowledge_result_async", acknowledge)
+        result = Run(job, session, client=client, manager=manager, record=record)
+        with pytest.raises(OSError, match="publisher lost"):
+            result.wait()
+    assert result.state == RunState.FINISHED
+    assert result.file_state == RunFileState.FAILED
+    assert result.file_failure_phase == FailurePhase.OUTPUT
+    assert result.files.stdout.availability_state == "failed"
+    assert result.files.stdout.availability_message == "publisher lost"
+    assert result.files.captured_at is None
+    assert destination.read_bytes() == b"old local output"
+    if manager is not None:
+        assert manager.store.get(record.id).files == result.files

@@ -842,6 +842,8 @@ class FileSession:
 
         try:
             self.close()
+            if status.file_error is not None:
+                raise OSError(status.file_error)
             if self._files.captured_at is not None:
                 # Finalization is not historical restoration. Never modify
                 # files whose provenance has already been captured.
