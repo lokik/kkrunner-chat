@@ -17,7 +17,8 @@ def encode_handle(data):
     return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
 
 
-def decode_handle(value):
+def decode_handle(value, *, expected_kind=None):
+    """Decode and validate a handle, optionally requiring its owning backend."""
     if not isinstance(value, str):
         raise ValueError("Invalid remote execution id")
     padding = "=" * (-len(value) % 4)
@@ -29,6 +30,8 @@ def decode_handle(value):
     if not isinstance(data, dict):
         raise ValueError("Invalid remote execution id")
     kind = data.get("kind")
+    if expected_kind is not None and kind != expected_kind:
+        raise ValueError(f"Invalid remote execution id for {expected_kind} backend")
     if kind == "kkrunner":
         try:
             ProcessIdentity.from_dict(data.get("identity"))
