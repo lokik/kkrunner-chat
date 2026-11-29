@@ -29,9 +29,7 @@ def _imported_method(backend, method):
 
 def ssh_function(operation):
     """Deliver the operation itself if portable, otherwise import its backend."""
-    if operation.function is not None:
-        return operation.function
-    function = getattr(operation.backend, operation.method)
-    if getattr(function, "__kkrunner_portable__", False):
+    function = operation.resolve()
+    if operation.backend is None or getattr(function, "__kkrunner_portable__", False):
         return function
     return _imported_method(operation.backend, operation.method)

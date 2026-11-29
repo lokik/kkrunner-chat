@@ -37,6 +37,36 @@ def test_portable_call(endpoint_type):
     asyncio.run(verify())
 
 
+@portable
+async def portable_start(request, stdout, stderr, *, started, control):
+    import inspect
+
+    pending = started({"remote_id": request["id"]})
+    if inspect.isawaitable(pending):
+        await pending
+    pending = stdout.write(b"output")
+    if inspect.isawaitable(pending):
+        await pending
+    return {"state": "finished", "return_code": 0}
+
+
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type):
+    async def verify():
+        received = []
+        call = await endpoint_type().open_call(
+            Operation.standalone(portable_start), {"id": "test"},
+            lambda data, kind: received.append((kind, data)),
+        )
+        try:
+            assert await call.submission() == {"remote_id": "test"}
+            assert await call.wait() == {"state": "finished", "return_code": 0}
+            assert received == [("out", b"output")]
+        finally:
+            await call.close()
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 def test_installed_call(endpoint_type):
     endpoint = endpoint_type()

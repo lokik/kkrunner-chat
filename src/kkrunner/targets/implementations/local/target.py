@@ -38,15 +38,14 @@ class LocalTarget(Target):
         from .call import LocalCall
         files, stdin = (None, None) if local_io is None else local_io()
         return LocalCall(
-            getattr(operation.backend, operation.method), request, on_output,
+            operation.resolve(), request, on_output,
             files=files, stdin=stdin if use_stdin else None,
             observe_only=observe_only, output=output,
         )
 
     async def follow(self, operation, identity, on_output, *, subscription=None, **options):
         from ...calls import OutputSink
-        function = (operation.function if operation.function is not None
-                    else getattr(operation.backend, operation.method))
+        function = operation.resolve()
         if subscription is None:
             return await function(
                 identity, OutputSink(on_output, "out"), OutputSink(on_output, "err"), **options,
@@ -67,10 +66,7 @@ class LocalTarget(Target):
 
         encoded = operation_payload(args, kwargs)
         request = json.loads(encoded)
-        function = (
-            getattr(operation.backend, operation.method) if operation.backend is not None
-            else operation.function
-        )
+        function = operation.resolve()
         if inspect.iscoroutinefunction(function):
             result = await function(*request["args"], **request["kwargs"])
         else:
