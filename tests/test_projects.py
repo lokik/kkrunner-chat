@@ -146,8 +146,13 @@ def test_move_validates_parent_and_rejects_cycles(tmp_path):
     _write_project(directory, ROOT_B, name="B")
     _write_project(directory, CHILD, name="Child", parent_id=ROOT_A)
     repository = ProjectRepository(directory)
+    from uuid import UUID
+
     child = repository.project(CHILD)
-    moved = repository.save(child.modify(parent_id=ROOT_B), expected_generation=child.generation)
+    edited = Project(id=str(UUID(child.id)).upper(), generation=child.generation,
+                     name=child.name, parent_id=str(UUID(ROOT_B)).upper())
+    assert edited.id == child.id
+    moved = repository.save(edited, expected_generation=child.generation)
     assert moved.parent_id == ROOT_B
     root = repository.project(ROOT_B)
     with pytest.raises(ProjectRepositoryError, match="cycle"):
