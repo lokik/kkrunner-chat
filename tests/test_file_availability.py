@@ -1,6 +1,7 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
 import asyncio
+import pytest
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
 
 
@@ -556,3 +557,19 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert all(entry.file.availability_state == "available" for entry in found.caches)
     assert all(entry.file.source_pattern == cache_first for entry in found.caches[2:])
     assert discover_local_files(found, include_streams=False) == found
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_local_discovery_keeps_merged_stream_literal(tmp_path, exists):
+    stream = tmp_path / "stdout[1].log"
+    unrelated = tmp_path / "stdout1.log"
+    unrelated.write_text("unrelated")
+    if exists:
+        stream.write_text("combined output")
+    entry = FileEntry(stream, availability_state="pending")
+    manifest = FileManifest(stdout=entry, stderr=entry)
+    found = discover_local_files(manifest)
+    assert found.stdout == found.stderr
+    assert found.stdout.availability_state == ("available" if exists else "failed")
+    assert found.outputs == ()
+    assert unrelated.read_text() == "unrelated"
