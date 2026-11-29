@@ -399,3 +399,20 @@ def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path)
     with pytest.raises(ValueError, match="overlaps"):
         check_destination(manifest, source, actual)
     assert actual.read_bytes() == b"output"
+
+
+def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
+    from kkrunner.files.snapshots import matching_file
+
+    pattern = FileEntry(tmp_path / "*.dat")
+    exact = FileEntry(tmp_path / "exact.dat", remote_path="/remote/exact.dat")
+    skipped = FileEntry(tmp_path / "skipped.dat", collect=False)
+    stream = FileEntry(tmp_path / "stdout.dat")
+    manifest = FileManifest(
+        stdout=stream, outputs=(pattern, exact, skipped),
+        caches=(CacheEntry(FileEntry(remote_path="/remote/only")),),
+    )
+    assert matching_file(manifest, stream.local_path) is stream
+    assert matching_file(manifest, exact.local_path) is exact
+    assert matching_file(manifest, skipped.local_path) is None
+    assert matching_file(manifest, tmp_path / "another.dat") is pattern

@@ -1,6 +1,7 @@
 """Observational copies of files still being written by a producer."""
 
 from contextlib import contextmanager
+from itertools import chain
 import os
 import stat
 from pathlib import Path
@@ -13,14 +14,19 @@ from kkrunner.files.paths import declaration_matches, file_path, has_file_magic,
 def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
-    entries = (manifest.stdout, manifest.stderr, *(x for x in manifest.outputs if x.collect),
-               *(c.file for c in manifest.caches))
-    entries = tuple(e for e in entries if e is not None and e.local_path is not None)
-    for entry in entries:
+    def entries():
+        candidates = chain(
+            (manifest.stdout, manifest.stderr),
+            (entry for entry in manifest.outputs if entry.collect),
+            (cache.file for cache in manifest.caches),
+        )
+        return (entry for entry in candidates if entry is not None and entry.local_path is not None)
+
+    for entry in entries():
         if os.path.abspath(entry.local_path) == path:
             return entry
 
-    for entry in entries:
+    for entry in entries():
         if not manifest.is_pattern(entry) or not path_matches(path, os.path.abspath(entry.local_path)):
             continue
         if entry in manifest.outputs and manifest.output_excluded(path):
