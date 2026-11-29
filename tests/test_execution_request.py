@@ -348,7 +348,8 @@ def test_file_context_uses_saved_mapping_directly(tmp_path):
     assert context.filesystem_id == "project-fs"
     assert context.input_files is FileSyncPolicy.MISSING
     assert context.output_files is FileSyncPolicy.ALWAYS
-    assert context.preview_path(tmp_path / "run.out") == "/remote/project/run.out"
+    assert asyncio.run(context._resolved_remote_root()) == "/remote/project"
+    assert context._map_path(tmp_path / "run.out", context.remote_root) == "/remote/project/run.out"
 
     shared = FileMapping(str(tmp_path), "/shared/project", shared_filesystem=True)
     context = FileContext(target, shared)
