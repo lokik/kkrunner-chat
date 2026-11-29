@@ -218,3 +218,27 @@ def test_invalid_explicit_handle_does_not_select_a_backend():
 
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         backend_for_handle("not-a-handle")
+
+
+@pytest.mark.parametrize("reason", ["unsubmitted", "unavailable", "unsupported"])
+def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason):
+    import asyncio
+    from kkrunner import RunFileState, RunState
+    from kkrunner.client import ExecutionClient
+    from kkrunner.runs.observation import status_record
+
+    execution = SimpleNamespace(
+        backend_id=None if reason == "unsubmitted" else "native",
+        available=reason != "unavailable",
+        backend=SimpleNamespace(supports=frozenset()),
+    )
+    record = SimpleNamespace(
+        state=RunState.QUEUED, file_state=RunFileState.WAITING,
+        return_code=None, message=None, failure_phase=None,
+        file_failure_phase=None, file_message=None, execution=execution,
+    )
+    monkeypatch.setattr(ExecutionClient, "from_config",
+                        lambda *args: pytest.fail("No client should be constructed"))
+    facts = asyncio.run(status_record(record))
+    assert facts["state"] == "queued"
+    assert facts["file_state"] == "waiting"

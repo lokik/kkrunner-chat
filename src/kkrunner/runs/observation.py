@@ -6,14 +6,42 @@ from kkrunner.backends import backend_class
 from kkrunner.targets.contracts import Operation
 
 
+def _native_facts(status):
+    return {
+        "state": status.state.value, "return_code": status.return_code,
+        "error": status.message,
+        "failure_phase": None if status.failure_phase is None else status.failure_phase.value,
+    }
+
+
 def record_facts(record):
     return {
-        "state": record.state.value, "file_state": record.file_state.value,
-        "return_code": record.return_code, "error": record.message,
-        "failure_phase": None if record.failure_phase is None else record.failure_phase.value,
+        **_native_facts(record),
+        "file_state": record.file_state.value,
         "file_failure_phase": None if record.file_failure_phase is None else record.file_failure_phase.value,
         "file_error": record.file_message,
     }
+
+
+async def status_record(record):
+    """Observe native status without modifying history or collecting files.
+
+    Use recorded facts when the execution is terminal, not submitted, or
+    cannot be independently observed with the recorded configuration.
+    """
+    from kkrunner.backends.contracts import BackendCapability
+    from kkrunner.client import ExecutionClient
+
+    facts = record_facts(record)
+    if record.state.is_terminal:
+        return facts
+    execution = record.execution
+    if (execution.backend_id is None or not execution.available
+            or BackendCapability.STATUS not in execution.backend.supports):
+        return facts
+    client = ExecutionClient.from_config(execution.target, execution.backend)
+    status, = await client.status_async(execution)
+    return {**facts, **_native_facts(status)}
 
 
 async def follow_record(record, on_output, *, from_start=False):
