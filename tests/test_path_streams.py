@@ -194,6 +194,8 @@ def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
     (DirectBackend, True, "never"),
     (DirectBackend, True, "before"),
     (DirectBackend, True, "during"),
+    (DirectBackend, True, "accepted"),
+    (SupervisedBackend, True, "accepted"),
 ])
 def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch, remote, backend, detached, subscription):
     from threading import Event
@@ -259,7 +261,11 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             spec, tracked=False, detached=detached,
             output_listener=listener if subscription == "before" else None,
         )
-        drive = run.run
+        if subscription == "accepted":
+            def drive():
+                return run.run(on_submitted=lambda current: current.add_output_listener(listener))
+        else:
+            drive = run.run
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         observation = pool.submit(drive)
@@ -270,11 +276,11 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             ):
                 assert time.monotonic() < deadline
                 time.sleep(.01)
-            if subscription != "before":
+            if subscription not in ("before", "accepted"):
                 assert observed == []
             if subscription == "during":
                 run.add_output_listener(listener)
-            if subscription in ("before", "during"):
+            if subscription in ("before", "during", "accepted"):
                 assert ready.wait(5)
         finally:
             (target_root / "release").touch()
@@ -286,7 +292,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     else:
         assert outcome.return_code == 0
     assert (local / "stdout.txt").read_bytes() == b"ready\ndone\n"
-    if subscription in ("before", "during"):
+    if subscription in ("before", "during", "accepted"):
         assert "".join(received) == "ready\ndone\n"
         assert b"".join(data for kind, data in observed if kind == "out") == b"ready\ndone\n"
     else:

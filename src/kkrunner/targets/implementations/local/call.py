@@ -11,7 +11,7 @@ class LocalCall(_Call):
 
     def __init__(self, function, request, on_output, *, files=None, stdin=None,
                  observe_only=False, output=True, follow_options=None):
-        super().__init__()
+        super().__init__(output=output)
         self._control = asyncio.StreamReader()
         self._observe_only = observe_only
         self._start(self._invoke(function, request, on_output, files, stdin, output, follow_options))
