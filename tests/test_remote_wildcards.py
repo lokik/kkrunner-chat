@@ -188,7 +188,8 @@ def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
 
 
 @pytest.mark.parametrize("optional_first", [True, False])
-def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_path, optional_first):
+@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
+def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_path, optional_first, policy):
     """Distinct wildcard requirements must share one concrete-transfer set."""
     from kkrunner import FileSpec
 
@@ -199,21 +200,25 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_pat
     optional = FileSpec(workdir / "part-*.dat", optional=True)
     required = FileSpec(workdir / "part-a*.dat")
     declarations = (optional, required) if optional_first else (required, optional)
+    if policy == FileSyncPolicy.MISSING:
+        workdir.mkdir(parents=True)
+        (workdir / "part-a.dat").write_text("stale local copy")
     executor, spec, _, remote_root = _text_run(
         tmp_path,
         transport,
         declared_output_files=declarations,
-        output_files=FileSyncPolicy.ALWAYS,
+        output_files=policy,
         code="from pathlib import Path; Path('part-a.dat').write_text('a'); Path('part-b.dat').write_text('b')",
     )
     runner = _processed_run(executor, spec)
     assert runner.run().return_code == 0
     for filename, expected in (("part-a.dat", "a"), ("part-b.dat", "b")):
-        assert (workdir / filename).read_text() == expected
-        assert sum((source == remote_root / "calculation" / filename for source, _ in transport.downloads)) == 1
+        skipped = policy == FileSyncPolicy.MISSING and filename == "part-a.dat"
+        assert (workdir / filename).read_text() == ("stale local copy" if skipped else expected)
+        assert sum((source == remote_root / "calculation" / filename for source, _ in transport.downloads)) == (0 if skipped else 1)
     entries = {item.local_path: item for item in runner.files.outputs}
     assert entries[str(optional)].availability_state == "available"
-    assert entries[str(required)].availability_state == "available"
+    assert entries[str(required)].availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
 
 
 def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
