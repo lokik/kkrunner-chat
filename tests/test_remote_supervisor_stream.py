@@ -800,3 +800,50 @@ def test_attached_backpressure_waits_after_distributing_to_other_followers():
         assert not other.transport.aborted
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("offset", [-1, True, 1.5, "0"])
+def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch, offset):
+    import io
+    from kkrunner.backends.implementations.supervised import backend
+
+    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": "unused"})
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("An invalid cursor must not reach the supervisor")
+
+    monkeypatch.setattr(backend, "follow_socket", unexpected)
+    with pytest.raises(ValueError, match="Invalid out output offset"):
+        asyncio.run(backend.SupervisedBackend.follow(
+            "unused", io.BytesIO(), io.BytesIO(), stdout_offset=offset,
+        ))
+
+
+@pytest.mark.parametrize("greeting", [b"", b"A2SFOLL1"])
+def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, greeting):
+    import io
+    from kkrunner.backends.implementations.supervised import backend
+
+    monkeypatch.setattr(backend, "_status", lambda handle: {"state": "finished", "return_code": 0})
+
+    async def check():
+        path = str(tmp_path / "socket")
+        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+
+        async def close_connection(reader, writer):
+            try:
+                await reader.readline()
+                writer.write(greeting)
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with await asyncio.start_unix_server(close_connection, path):
+            with pytest.raises(ValueError, match="Live-only output cannot be recovered"):
+                await asyncio.wait_for(backend.SupervisedBackend.follow(
+                    "unused", io.BytesIO(), io.BytesIO(),
+                    stdout_offset=0, stderr_offset=None,
+                ), 2)
+
+    asyncio.run(check())

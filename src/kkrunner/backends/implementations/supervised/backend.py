@@ -22,7 +22,6 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.implementations.supervised import mailbox
 from kkrunner.backends.implementations.supervised.streams import (
-    SupervisorClosedBeforeFollow,
     SupervisorConnectionError,
     follow_socket,
     output_callback,
@@ -171,9 +170,12 @@ class SupervisedBackend(Backend):
         requested = dict(offsets)
         if stdout_path is not None and stdout_path == stderr_path:
             requested.pop("err")
+        for kind, offset in requested.items():
+            if offset is not None and (type(offset) is not int or offset < 0):
+                raise ValueError(f"Invalid {kind} output offset")
         try:
             return await follow_socket(path, requested, on_chunk, output=output, control=control)
-        except SupervisorConnectionError as exc:
+        except SupervisorConnectionError:
             # A completed supervisor has removed its transient socket. Replay
             # declared spools once, without the historical polling lifecycle.
             facts = _status(handle)
@@ -187,14 +189,6 @@ class SupervisedBackend(Backend):
                     and all(offset is None or (type(offset) is int and offset == 0)
                             for offset in offsets.values())):
                 return facts
-            # An empty greeting can also mean the server rejected the request.
-            # Only recover a valid saved-stream cursor in that case.
-            if isinstance(exc, SupervisorClosedBeforeFollow):
-                if not any(path is not None for path in paths.values()):
-                    raise
-                if any(offset is not None and (type(offset) is not int or offset < 0)
-                       for offset in offsets.values()):
-                    raise
             # A numeric cursor requests exact delivery. A disconnected live-only
             # stream cannot be reconstructed, even if the other channel has a spool.
             if any(paths[kind] is None and offset is not None for kind, offset in requested.items()):

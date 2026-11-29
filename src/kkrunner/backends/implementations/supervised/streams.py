@@ -31,18 +31,12 @@ class SupervisorConnectionError(ConnectionError):
     """Socket I/O failed, independently of the client's output consumer."""
 
 
-class SupervisorClosedBeforeFollow(SupervisorConnectionError):
-    """The supervisor closed before sending any protocol bytes."""
-
-
 async def receive(reader):
     """Yield offset-bearing stream frames followed by terminal facts."""
     try:
         try:
             magic = await reader.readexactly(len(MAGIC))
         except asyncio.IncompleteReadError as exc:
-            if not exc.partial:
-                raise SupervisorClosedBeforeFollow(str(exc)) from exc
             if not MAGIC.startswith(exc.partial):
                 raise ValueError("Unknown supervisor stream protocol") from exc
             raise
