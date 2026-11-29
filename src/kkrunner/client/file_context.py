@@ -54,11 +54,15 @@ class FileContext:
             return manifest
 
         remote_root = await self._resolved_remote_root()
+        mapped_paths = {}
 
         def mapped(entry):
             if entry is None or entry.local_path is None:
                 return entry
-            return replace(entry, remote_path=self._map_path(entry.local_path, remote_root))
+            path = entry.local_path
+            if path not in mapped_paths:
+                mapped_paths[path] = self._map_path(path, remote_root)
+            return replace(entry, remote_path=mapped_paths[path])
 
         mapping = FileMapping(
             local_root=os.fspath(self.local_root), remote_root=remote_root,
