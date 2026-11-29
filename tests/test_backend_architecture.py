@@ -219,3 +219,33 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     assert first.state.value == "running"
     assert first.backend_id == "job-1"
     assert calls == [("status", "job-1")]
+
+
+def test_local_history_metadata_does_not_load_ssh_implementation():
+    code = """
+import sys
+from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+from kkrunner.targets import LocalTarget, target_from_dict, require_persistable_target
+
+ssh = "kkrunner.targets.implementations.ssh.target"
+assert ssh not in sys.modules
+target = LocalTarget()
+execution = ExecutionMetadata(target, WorkingDirectory("."))
+assert execution.submitted("local-job").target is target
+assert target.to_dict() == {"kind": "local"}
+assert require_persistable_target(target_from_dict(target.to_dict())) == target
+old = target_from_dict({"kind": "old-transport", "host": "old"})
+assert require_persistable_target(old) is old
+assert ssh not in sys.modules
+
+# Preserve exact-class validation, including for custom local subclasses.
+class Custom(LocalTarget):
+    pass
+try:
+    require_persistable_target(Custom())
+except TypeError:
+    pass
+else:
+    raise AssertionError("Custom targets must not become persistable")
+"""
+    subprocess.run((sys.executable, "-c", code), check=True)
