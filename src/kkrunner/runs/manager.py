@@ -7,7 +7,6 @@ from subprocess import SubprocessError
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
-from threading import Lock
 from uuid import uuid4
 
 from kkrunner.backends.config import BackendConfig
@@ -66,17 +65,11 @@ class DuplicateSubmissionError(RuntimeError):
 class RunManager:
     """Persist public run lifecycle without task-specific knowledge."""
 
-    _default_lock = Lock()
-    _fallback = None
-
-    @classmethod
-    def get_default(cls):
-        """Return the stable user-level manager."""
-        with RunManager._default_lock:
-            if RunManager._fallback is None:
-                from kkrunner.runs.records import RunStore
-                RunManager._fallback = RunManager(RunStore())
-            return RunManager._fallback
+    @staticmethod
+    def get_default():
+        """Open the default user-level run store."""
+        from kkrunner.runs.records import RunStore
+        return RunManager(RunStore())
 
     def __init__(self, store=None, *, submitting_grace=60.0, conflict_stores=()):
         if submitting_grace < 0:
