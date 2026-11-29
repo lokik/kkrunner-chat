@@ -212,20 +212,23 @@ class FileManifest:
         stderr_entry = declared_entry(spec.error_file)
         stdout = None if stdout_entry is None else stdout_entry.local_path
         stderr = None if stderr_entry is None else stderr_entry.local_path
+        stream_paths = {path for path in (stdout, stderr) if path is not None}
 
         outputs = {}
         for value in spec.output_files:
             entry = declared_entry(value, required=True)
-            if entry is None or entry.local_path in {stdout, stderr}:
+            if entry is None or entry.local_path in stream_paths:
                 continue
             path = entry.local_path
             if path in outputs:
                 raise ValueError(f"Duplicate file declaration: output {path}")
             outputs[path] = entry
 
-        stdin = file_path(spec.stdin, directory)
-        read_paths = inputs.keys() | ({stdin} if stdin is not None else set())
-        write_paths = outputs.keys() | ({p for p in (stdout, stderr) if p is not None})
+        stdin = declared_entry(spec.stdin)
+        read_paths = set(inputs)
+        if stdin is not None:
+            read_paths.add(stdin.local_path)
+        write_paths = outputs.keys() | stream_paths
         if read_paths & write_paths:
             raise ValueError("Duplicate file declaration: input/output collision")
 
@@ -247,7 +250,7 @@ class FileManifest:
             inputs=tuple(inputs.values()),
             outputs=tuple(outputs.values()),
             caches=tuple(caches.values()),
-            stdin=declared_entry(spec.stdin),
+            stdin=stdin,
             stdout=None if stdout is None else FileEntry(local_path=stdout, write=stdout_entry.write),
             stderr=None if stderr is None else FileEntry(local_path=stderr, write=stderr_entry.write),
         ).initialize_availability()
