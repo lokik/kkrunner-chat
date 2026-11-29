@@ -6,6 +6,7 @@ import pytest
 from kkrunner.runs import CorruptRunRecord, ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner.targets import LocalTarget
 from kkrunner.files import FileManifest
+from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
@@ -48,7 +49,16 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
-    store.save(record)
+    path = tmp_path / "input.dat"
+    path.write_text("input")
+    record = replace(record, files=FileManifest(input_versions=(FileVersion.capture(path),)))
+    saved = store.save(record)
+    data = saved.to_dict()
+    assert "store" not in data
+    assert "target" not in data["execution"]
+    assert data["execution"]["transport"] == record.execution.target.to_dict()
+    assert data["files"]["input_versions"][0]["path"] == str(path)
+    assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
     assert loaded.schema_version == 2

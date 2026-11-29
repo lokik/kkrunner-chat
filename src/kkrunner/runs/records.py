@@ -6,7 +6,7 @@ import json
 import os
 import re
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
@@ -136,16 +136,23 @@ class RunRecord:
 
     def to_dict(self):
         """Serialize the record without its runtime store reference."""
-        data = asdict(
-            replace(self, store=None),
+        data = {item.name: getattr(self, item.name) for item in fields(self)
+                if item.name != "store"}
+        execution = self.execution
+        data["execution"] = {
+            "transport": execution.target.to_dict(),
+            "directory": asdict(execution.directory),
+            "backend": asdict(execution.backend),
+            "backend_id": execution.backend_id,
+            "submission_key": execution.submission_key,
+        }
+        data["files"] = asdict(
+            self.files,
             dict_factory=lambda items: {
                 key: os.fspath(value) if isinstance(value, os.PathLike) else value
                 for key, value in items
             },
         )
-        del data["store"]
-        data["execution"].pop("target")
-        data["execution"]["transport"] = self.execution.target.to_dict()
         return data
 
 
