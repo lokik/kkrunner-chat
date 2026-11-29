@@ -146,9 +146,18 @@ class FileVersion:
 
     def current(self) -> "FileVersion":
         """Return this version if current, otherwise capture the version on disk."""
-        if self.is_current():
-            return self
-        return type(self).capture(self.path, kind=self.kind)
+        if self.kind == "file" and self.fingerprint is not None:
+            try:
+                observed = file_fingerprint(self.path)
+            except OSError:
+                pass
+            else:
+                if observed == self.fingerprint and _matches_kind(observed, self.kind):
+                    return self
+        # A fresh capture already verifies stable contents. Do not first
+        # hash them in state() and then read them a second time on mismatch.
+        captured = type(self).capture(self.path, kind=self.kind)
+        return self if captured.available and captured == self else captured
 
     def is_current(self) -> bool:
         return self.state() is FileState.CURRENT

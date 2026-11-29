@@ -118,3 +118,42 @@ def test_snapshot_does_not_rediscover_duplicate_pattern(tmp_path, monkeypatch):
     ))
     assert {version.path for version in versions} == {original}
     assert later.exists()
+
+
+@pytest.mark.parametrize("kind", ("file", "directory"))
+def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
+    from kkrunner.files import versions
+
+    path = tmp_path / "result"
+    if kind == "directory":
+        path.mkdir()
+        member = path / "member"
+    else:
+        member = path
+    member.write_bytes(b"old")
+    original = FileVersion.capture(path, kind=kind)
+
+    digest_name = "directory_digest" if kind == "directory" else "file_digest"
+    digest = getattr(versions, digest_name)
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(versions, digest_name, observe)
+    if kind == "file":
+        assert original.current() is original
+        assert calls == []
+        stat = member.stat()
+        os.utime(member, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    assert original.current() is original
+    assert calls == [path]
+    calls.clear()
+
+    member.write_bytes(b"new contents")
+    refreshed = original.current()
+    assert refreshed.available
+    assert refreshed != original
+    assert calls == [path]
