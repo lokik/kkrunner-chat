@@ -149,6 +149,10 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
     assert manager.store.get(failed.id) == failed
     assert not manager.store.runs(active=True)
     assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
+    completed = manager.store.get(failed.id)
+    assert completed.file_state == RunFileState.POSTPROCESSED
+    assert completed.file_failure_phase is None
+    assert completed.file_message is None
 
 
 @pytest.mark.parametrize("during_retry", ["failed", "refreshed"])

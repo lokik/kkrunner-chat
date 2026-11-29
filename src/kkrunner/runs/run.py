@@ -254,10 +254,8 @@ class Run:
     def _set_file_state(self, state, *, files=None):
         self._file_state = state
         if self.manager is not None:
-            options = {} if files is None else {"files": files}
             with self._completion_lock:
-                self._record = self.manager._record_files_owned(self._record, file_state=state, **options)
-                self._file_state = self._record.file_state
+                self._record = self.manager._record_files_owned(self._record, file_state=state, files=files)
 
     def _publish_execution(self, *, accepted=False):
         """Publish observed native facts, preferring confirmed stored cancellation."""
