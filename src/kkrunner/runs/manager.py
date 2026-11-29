@@ -99,14 +99,6 @@ class RunManager:
         from kkrunner.client.execution_client import ExecutionClient
         return ExecutionClient.from_config(record.execution.target, record.execution.backend)
 
-    def input_file_is_current(self, run):
-        """Whether the local primary input matches its captured version."""
-        return run_files.input_file_is_current(resolve_record(run, self.store))
-
-    def output_file_is_current(self, run):
-        """Whether the local primary output matches its captured version."""
-        return run_files.output_file_is_current(resolve_record(run, self.store))
-
     def update_artifact_availability(self, record, path, state, message=None):
         """Persist artifact availability independently of the run outcome."""
         return run_files.update_artifact_availability(self._store_for(record), record, path, state, message)
