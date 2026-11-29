@@ -21,7 +21,6 @@ def loopback_remote_snapshots(monkeypatch):
     # Check file mapping independently of an external SSH daemon.
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
     monkeypatch.setattr(SshTarget, "snapshot_file", LocalTarget.snapshot_file)
-    monkeypatch.setattr(SshTarget, "read_file", LocalTarget.read_file)
 
 
 def running_run(tmp_path, remote=False, output="result.dat"):
@@ -119,18 +118,14 @@ def test_snapshot_cache_and_wildcard_concrete_file(tmp_path):
         FileAccess(run.execution.target).snapshot_file(run, "cache.bin", destination=local / "nested" / "other.dat")
 
 
-def test_target_does_not_implicitly_buffer_snapshot_in_memory(tmp_path):
+def test_target_requires_explicit_snapshot_implementation(tmp_path):
     from kkrunner.targets.base import Target
-
-    class ReadOnlyTarget(Target):
-        async def read_file(self, path):
-            pytest.fail("A snapshot must be implemented explicitly by the target")
 
     destination = tmp_path / "existing"
     destination.write_bytes(b"keep")
     for path in (None, destination):
         with pytest.raises(NotImplementedError):
-            asyncio.run(ReadOnlyTarget().snapshot_file("source", destination=path))
+            asyncio.run(Target().snapshot_file("source", destination=path))
     assert destination.read_bytes() == b"keep"
 
 

@@ -111,9 +111,6 @@ class Target:
         """
         raise NotImplementedError
 
-    async def read_file(self, path):
-        raise NotImplementedError
-
     async def snapshot_file(self, source, *, destination=None):
         """Read a changing file, bypassing the stable-result download contract."""
         raise NotImplementedError

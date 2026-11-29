@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 from kkrunner.targets.contracts import Operation
@@ -93,9 +92,6 @@ class LocalTarget(Target):
 
     async def query_files(self, sources, *, root=None, digest=False):
         return checked_files(await asyncio.to_thread(query_files, sources, root=root, digest=digest))
-
-    async def read_file(self, path):
-        return await asyncio.to_thread(Path(path).read_bytes)
 
     async def snapshot_file(self, source, *, destination=None):
         return await asyncio.to_thread(local_snapshot, source, destination=destination)
