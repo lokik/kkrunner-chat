@@ -52,21 +52,23 @@ async def follow_record(record, on_output, *, from_start=False):
     """
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
-            versions = {os.path.abspath(v.path): v for v in record.files.output_versions}
             streams = {}
             for entry, kind in ((record.files.stdout, "out"), (record.files.stderr, "err")):
                 if entry is not None and entry.local_path is not None:
-                    path = os.path.abspath(entry.local_path)
+                    streams.setdefault(os.path.abspath(entry.local_path), kind)
+            if streams:
+                # Replay only the named streams, not every captured result.
+                versions = {path: version for version in record.files.output_versions
+                            if (path := os.path.abspath(version.path)) in streams}
+                # Validate all captured streams before emitting any bytes.
+                for path in streams:
+                    if path in versions and not versions[path].is_current():
+                        raise ValueError(f"Captured output has changed or is unavailable: {path}")
+                for path, kind in streams.items():
                     if path in versions:
-                        streams.setdefault(path, kind)
-            # Do not interpret another calculation's replacement as this run.
-            for path in streams:
-                if not versions[path].is_current():
-                    raise ValueError(f"Captured output has changed or is unavailable: {path}")
-            for path, kind in streams.items():
-                with open(path, "rb") as source:
-                    while data := source.read(65536):
-                        on_output(data, kind)
+                        with open(path, "rb") as source:
+                            while data := source.read(65536):
+                                on_output(data, kind)
         return record_facts(record)
 
     execution = record.execution
