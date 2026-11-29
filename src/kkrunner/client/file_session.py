@@ -631,8 +631,10 @@ class FileSession:
             else:
                 await self._stage_file(entry, used, required=required)
 
-        inputs = dict(used)
-        caches = await self._prepare_cache_files(used, manifest, input_patterns)
+        # Only cache staging can add non-input paths to the staging map.
+        inputs = dict(used) if manifest.caches else used
+        caches = (await self._prepare_cache_files(used, manifest, input_patterns)
+                  if manifest.caches else ())
 
         request = target_request(
             self.spec, remote_directory, manifest,
