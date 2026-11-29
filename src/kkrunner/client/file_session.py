@@ -207,7 +207,15 @@ class FileSession:
             remote = remote_files.get(target)
             remote_value = None if remote is None else remote.get("digest", True)
             if policy == FileSyncPolicy.CHANGED and local_value is not None and remote_value is not None:
-                local_value = file_digest(source, missing_ok=True)
+                if local_value[0] != remote["size"]:
+                    # Refresh a size mismatch after the remote observation.
+                    # A disappeared source still permits retaining the remote
+                    # input, and a now equal size requires content comparison.
+                    local_value = local_file_signature(source)
+                if local_value is not None and local_value[0] == remote["size"]:
+                    local_value = file_digest(source, missing_ok=True)
+                # Otherwise the unequal size already proves distinct contents;
+                # the signature cannot compare equal to a remote digest.
             if local_value is None and remote_value is None:
                 if required:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
