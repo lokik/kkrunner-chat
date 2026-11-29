@@ -1891,3 +1891,31 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
             entry, = groups[path]
             assert entry.local_path == str(path)
             assert entry.remote_path == str(source)
+
+
+@pytest.mark.parametrize("role", ("input_versions", "output_versions", "cache_versions"))
+def test_historical_version_paths_are_literal_without_declarations(tmp_path, role):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    path = local / "file[1].dat"
+    path.write_text("original")
+    version = FileVersion.capture(path, require_digest=True)
+    path.unlink()
+    (remote / path.name).write_text("original")
+    (remote / "file1.dat").write_text("unrelated")
+    target = SshTarget("loopback")
+    record = RunRecord(
+        id="literal-version", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        created_at="2026-10-13T08:00:00+00:00",
+        updated_at="2026-10-13T08:00:00+00:00",
+        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
+        files=FileManifest(
+            mapping=FileMapping(local, remote),
+            **{role: (version,)},
+        ),
+    )
+    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, (path,)))
+    entry, = groups[path]
+    assert entry.local_path == str(path)
+    assert entry.remote_path == str(remote / path.name)
