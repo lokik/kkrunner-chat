@@ -81,8 +81,8 @@ class SupervisorStreams:
         if self.merged:
             del self.paths["err"]
         self.detached = detached
-        self.disconnected = asyncio.Event()
-        self.cancelled = asyncio.Event()
+        # Explicit cancellation or loss of the attached owner stops execution.
+        self.stop_requested = asyncio.Event()
         self._session_follower = None
         self._spools = {}
         self._sizes = {kind: 0 for kind in self.paths}
@@ -158,13 +158,13 @@ class SupervisorStreams:
             except (ConnectionError, OSError):
                 # Failure of an observer is not failure of the output file.
                 if owner:
-                    self.disconnected.set()
+                    self.stop_requested.set()
                 writer.transport.abort()
         if drain_writer is not None:
             try:
                 await drain_writer.drain()
             except (ConnectionError, OSError):
-                self.disconnected.set()
+                self.stop_requested.set()
                 drain_writer.transport.abort()
 
     def sync(self):
@@ -215,7 +215,7 @@ class SupervisorStreams:
         if not self.detached:
             self._session_follower = follower
             if reader.at_eof() or writer.is_closing():
-                self.disconnected.set()
+                self.stop_requested.set()
         self._start_connection(reader, writer, follower=follower)
 
     def _start_connection(self, reader, writer, *, follower=None):
@@ -251,7 +251,7 @@ class SupervisorStreams:
                     raise ValueError("Malformed supervisor request")
                 request = json.loads(raw)
                 if request.get("command") == "cancel":
-                    self.cancelled.set()
+                    self.stop_requested.set()
                     writer.write(b'{"accepted":true}\n')
                     await writer.drain()
                     return
@@ -288,7 +288,7 @@ class SupervisorStreams:
                 if task.cancelled():
                     return
                 if follower is self._session_follower:
-                    self.disconnected.set()
+                    self.stop_requested.set()
                 # EOF also releases a writer blocked in drain().
                 writer.transport.abort()
                 follower.wake.set()
@@ -331,7 +331,7 @@ class SupervisorStreams:
             pass
         finally:
             if follower is self._session_follower and follower is not None and self._terminal is None:
-                self.disconnected.set()
+                self.stop_requested.set()
             if disconnect_watch is not None:
                 disconnect_watch.cancel()
                 await asyncio.gather(disconnect_watch, return_exceptions=True)

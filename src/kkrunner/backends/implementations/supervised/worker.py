@@ -128,7 +128,7 @@ async def _run(spec):
             # Closing the handshake FD also wakes a waiting parent when the
             # supervisor cannot create its FOLLOW socket.
             os.close(int(spec["socket_fd"]))
-        if streams.cancelled.is_set() or (not streams.detached and streams.disconnected.is_set()):
+        if streams.stop_requested.is_set():
             state, phase, return_code = RunState.CANCELLED, None, -signal.SIGTERM
             return return_code
         stdin = subprocess.DEVNULL
@@ -174,10 +174,8 @@ async def _run(spec):
             return native, code, native_phase, results
 
         completion = asyncio.create_task(finish_output())
-        stop = asyncio.create_task(streams.cancelled.wait())
+        stop = asyncio.create_task(streams.stop_requested.wait())
         interrupts = [output_error, stop]
-        if not streams.detached:
-            interrupts.append(asyncio.create_task(streams.disconnected.wait()))
         try:
             done, _ = await asyncio.wait(
                 [completion, *interrupts], return_when=asyncio.FIRST_COMPLETED,
