@@ -17,7 +17,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
-from ...rpc import operation_result
+from ...rpc import operation_reply_value
 from .source import portable_bundle
 from .helpers import ssh_function
 
@@ -182,7 +182,7 @@ class SshSessionPool:
             if session is not None:
                 session.close()
         # Application errors do not poison a healthy interpreter.
-        return operation_result(json.dumps(reply).encode("utf8"))
+        return operation_reply_value(reply)
 
     def _submit(self, operation, args, kwargs):
         """Called under the registry lock, before an idle pool can expire."""

@@ -24,6 +24,11 @@ def operation_result(payload):
         reply = json.loads(payload)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise RemoteOperationError("Invalid backend operation reply") from exc
+    return operation_reply_value(reply)
+
+
+def operation_reply_value(reply):
+    """Validate an already decoded reply and return its value or raise its error."""
     if not isinstance(reply, dict) or reply.get("version") != 1:
         raise RemoteOperationError("Invalid backend operation reply")
     if "error" not in reply:
