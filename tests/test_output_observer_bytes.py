@@ -81,3 +81,40 @@ def test_removing_output_listener_does_not_remove_other_listeners():
     assert not observers.has_listeners
     observers.emit_bytes(b"second", "out")
     assert received == [("first", "out")]
+
+
+def test_incremental_decoder_is_created_only_for_new_stream(monkeypatch):
+    import codecs
+
+    factory = codecs.getincrementaldecoder("utf8")
+    created = []
+
+    def make_decoder(encoding):
+        assert encoding == "utf8"
+
+        def create(**kwargs):
+            created.append(encoding)
+            return factory(**kwargs)
+
+        return create
+
+    monkeypatch.setattr(codecs, "getincrementaldecoder", make_decoder)
+    received = []
+    observers = OutputObservers()
+    listener = lambda text, kind: received.append((text, kind))
+    observers.emit_bytes(b"ignored", "out")
+    assert not created
+
+    observers.add(listener)
+    observers.emit_bytes(b"\xc5", "out")
+    observers.emit_bytes(b"error", "err")
+    observers.emit_bytes(b"\x99", "out")
+    observers.emit_bytes(b"!", "out")
+    assert received == [("error", "err"), ("ř", "out"), ("!", "out")]
+    assert len(created) == 2
+
+    observers.remove(listener)
+    observers.add(listener)
+    observers.emit_bytes(b"new", "out")
+    assert received[-1] == ("new", "out")
+    assert len(created) == 3

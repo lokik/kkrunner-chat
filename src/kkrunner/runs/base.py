@@ -58,7 +58,9 @@ class OutputObservers:
         with self._lock:
             if not self._listeners:
                 return
-            decoder = self._decoders.setdefault(kind, codecs.getincrementaldecoder("utf8")(errors="replace"))
+            decoder = self._decoders.get(kind)
+            if decoder is None:
+                decoder = self._decoders[kind] = codecs.getincrementaldecoder("utf8")(errors="replace")
             text = decoder.decode(data)
         if text:
             self.emit(text, kind)
