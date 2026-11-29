@@ -507,6 +507,7 @@ def test_manual_release_preserves_native_update_during_file_transaction(tmp_path
     assert released.state == RunState.FINISHED
     assert released.return_code == 0
     assert released.file_state == RunFileState.FAILED
+    assert released.file_failure_phase is None
     assert released.file_message == "manual release"
     assert released.finished_at is not None
     assert store.get(running.id) == released

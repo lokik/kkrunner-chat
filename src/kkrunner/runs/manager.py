@@ -25,8 +25,6 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
 
-_UNCHANGED = object()
-
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
 _RESERVATION_LOCK = RLock()
@@ -215,25 +213,23 @@ class RunManager:
 
     def _record_files_owned(
         self, record, *, files=None, file_state=None,
-        file_failure_phase=_UNCHANGED, file_message=_UNCHANGED,
+        file_failure_phase=None, file_message=None,
     ):
         """Save file progress under the caller's observation lock.
 
         Native observers can update the same record; only this owner changes
-        the file phase and manifest. The lifecycle operation chooses the phase.
+        the file phase and manifest. A phase update includes its diagnostics;
+        a manifest-only update leaves both the phase and its diagnostics alone.
         """
         def save(latest):
             changes = {}
             if files is not None:
                 changes["files"] = latest.files.merge_result(files)
             if file_state is not None:
-                changes["file_state"] = file_state
+                changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
+                               file_message=file_message)
                 if latest.is_active and file_state.is_terminal:
                     changes["finished_at"] = _now()
-                if file_failure_phase is not _UNCHANGED:
-                    changes["file_failure_phase"] = file_failure_phase
-                if file_message is not _UNCHANGED:
-                    changes["file_message"] = file_message
             return _changed_record(latest, **changes)
 
         return self._store_for(record).update(record, save)
@@ -914,6 +910,7 @@ class RunManager:
             if not record.is_active:
                 return record
             return self._record_files_owned(record, file_state=RunFileState.FAILED,
+                                            file_failure_phase=record.file_failure_phase,
                                             file_message=message)
 
     def forget(self, run, *, force=False):
