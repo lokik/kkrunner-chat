@@ -115,7 +115,6 @@ def test_tracking_is_opt_in_independent_of_backend_and_detachment(backend, detac
 
 def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(RunManager, "_fallback", None)
     default = RunManager.get_default()
     assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
     manager = RunManager(MemoryRunStore())
@@ -123,12 +122,18 @@ def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
     for create in (Run.create, ExecutionClient().create_run):
         for tracked, expected in ((True, default), (manager, manager)):
             run = create(spec, tracked=tracked)
-            assert run.manager is expected
+            if tracked is True:
+                assert run.manager.store.lock_key == expected.store.lock_key
+            else:
+                assert run.manager is expected
             assert run.id is not None
             assert run.record.state == kkrunner.RunState.NEW
             assert run.run().return_code == 0
             assert expected.store.get(run.id).state == kkrunner.RunState.FINISHED
-    assert RunManager.get_default() is default
+    assert RunManager.get_default().store.lock_key == default.store.lock_key
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "other-state"))
+    assert RunManager.get_default().store.directory == tmp_path / "other-state" / "kkrunner" / "runs"
+    assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
 
 
 def test_project_binding_and_version_one_serialization(tmp_path):
