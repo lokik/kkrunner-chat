@@ -61,11 +61,6 @@ class RunManager:
     def _store_for(self, record):
         return store_for(record, self.store)
 
-    def _record_key(self, record):
-        if record.store is not None or self.store is None:
-            return record.key
-        return (self.store.lock_key, record.id)
-
     def _reservation_stores(self, *additional):
         # Deduplicate disk stores opened through separate objects. The primary
         # store wins, and all managers take locks in the same order.
@@ -240,10 +235,12 @@ class RunManager:
             yield
 
     def _conflict_candidates(self, record, stores):
-        key = record.key if isinstance(record, FileReservation) else self._record_key(record)
+        if isinstance(record, RunRecord) and self.store is not None:
+            record = self._history_reference(record)
+        key = record.key
         for store in stores:
             for other in store.runs(active=True):
-                if self._record_key(other) != key:
+                if other.key != key:
                     yield other
         for other in _TEMPORARY_RESERVATIONS.values():
             if other.key != key:
@@ -383,12 +380,12 @@ class RunManager:
                 refreshable = tuple(
                     conflict for conflict in exc.conflicts
                     if isinstance(conflict, RunRecord)
-                    and self._record_key(conflict) not in attempted_refresh
+                    and conflict.key not in attempted_refresh
                     and self._can_recover_conflict(conflict)
                 )
                 if not refreshable:
                     raise
-            attempted_refresh.update(self._record_key(conflict) for conflict in refreshable)
+            attempted_refresh.update(conflict.key for conflict in refreshable)
             await self.refresh_async(refreshable)
 
     @contextmanager

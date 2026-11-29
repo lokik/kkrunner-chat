@@ -617,3 +617,24 @@ def test_unbound_native_observation_preserves_stale_snapshot_and_store(tmp_path,
     assert local_running.execution.backend_id == "local"
     assert local_running.state == RunState.RUNNING
     assert store.runs() == (running,)
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_conflicts_exclude_only_the_candidate_store_identity(tmp_path, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    foreign = MemoryRunStore()
+    files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
+    first = RunManager(store).reserve(
+        RunRecord.new(directory=tmp_path, run_id="same", files=files),
+    )
+    second = RunManager(foreign).reserve(
+        RunRecord.new(directory=tmp_path, run_id="same", files=files),
+    )
+    manager = RunManager(store, conflict_stores=[foreign])
+    unbound = RunRecord(**first.to_dict())
+
+    assert manager.conflicts(unbound) == (second,)
+    assert manager.conflicts(second) == (first,)
+    assert unbound.store is None
+    without_default = RunManager(conflict_stores=[store, foreign])
+    assert {record.key for record in without_default.conflicts(unbound)} == {first.key, second.key}
