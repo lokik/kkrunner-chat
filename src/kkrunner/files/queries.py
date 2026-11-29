@@ -159,6 +159,13 @@ def directory_digest(root):
     return digest.hexdigest()
 
 
+@portable
+@depends_on(directory_digest)
+def directory_digests(paths):
+    """Capture exact directory content identities in one target operation."""
+    return {path: directory_digest(path) for path in paths}
+
+
 def checked_files(results):
     """Raise genuine filesystem errors, leaving missing entries explicit."""
     for item in results:

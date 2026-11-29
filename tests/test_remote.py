@@ -950,3 +950,36 @@ def test_remote_staging_synchronizes_input_parent_once_before_upload(tmp_path, m
     finally:
         session.close()
         spec.input_file.close()
+
+
+def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
+    from kkrunner.files.queries import directory_digest, directory_digests, file_digest
+    from kkrunner.files.manifest import FileManifest
+
+    class Target(LoopbackFileTransfer):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digests:
+                calls.append(tuple(args[0]))
+            return await super().call(operation, *args, **kwargs)
+
+    calls = []
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "data").write_bytes(b"first")
+    (second / "data").write_bytes(b"second")
+    regular = tmp_path / "regular"
+    regular.write_bytes(b"file")
+    missing = tmp_path / "missing"
+    session = FileSession(SimpleNamespace(target=Target()), None,
+                          files=FileManifest(), local_directory=tmp_path)
+    paths = {str(path): (str(tmp_path / ("local-" + path.name)), kind)
+             for path, kind in ((first, "directory"), (regular, "file"),
+                                (missing, "directory"), (second, "directory"))}
+    versions = asyncio.run(session._target_versions(paths))
+    assert calls == [(str(first), str(missing), str(second))]
+    assert [(v.path.name, v.kind, v.digest) for v in versions] == [
+        ("local-first", "directory", directory_digest(first)),
+        ("local-regular", "file", file_digest(regular)),
+        ("local-second", "directory", directory_digest(second)),
+    ]

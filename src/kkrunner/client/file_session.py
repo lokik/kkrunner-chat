@@ -17,7 +17,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.paths import file_path, path_matches, rooted_literal_pattern
-from kkrunner.files.queries import directory_digest, local_file_signature
+from kkrunner.files.queries import directory_digest, directory_digests, local_file_signature
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -612,11 +612,12 @@ class FileSession:
         files = [target for target, (_, kind) in paths.items() if kind == "file"]
         observed = await transport.query_files(files, digest=True) if files else ()
         digests = {item["path"]: item["digest"] for item in observed if "digest" in item}
+        directories = [target for target, (_, kind) in paths.items() if kind == "directory"]
+        if directories:
+            digests.update(await transport.call(Operation.standalone(directory_digests), directories))
         versions = []
         for target, (local, kind) in paths.items():
             digest = digests.get(target)
-            if kind == "directory":
-                digest = await transport.call(Operation.standalone(directory_digest), target)
             if digest is not None:
                 versions.append(FileVersion(local, fingerprint=None, digest=digest, kind=kind))
         return tuple(versions)
