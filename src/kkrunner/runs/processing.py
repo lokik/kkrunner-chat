@@ -32,7 +32,7 @@ class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
 
 
-def captured_outcome(files, outcome):
+def captured_outcome(files, status):
     """Expose only paths belonging to this calculation's captured artifacts.
 
     Both a fresh Run and recovered postprocessing use the same provenance
@@ -40,7 +40,9 @@ def captured_outcome(files, outcome):
     """
     import os
     from kkrunner.files.availability import file_is_current
+    from kkrunner.runs.base import ExecutionOutcome
 
+    outcome = ExecutionOutcome.from_files(files, status)
     if not file_is_current(files, outcome.input_file, files.input_versions):
         outcome.input_file = None
     captured_outputs = {os.path.abspath(v.path) for v in files.output_versions}

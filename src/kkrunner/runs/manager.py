@@ -909,28 +909,13 @@ class RunManager:
             return claimed
         return store.update(claimed, activate)
 
-    @staticmethod
-    def _result_outcome(record, outcome=None):
-        """Return only named artifacts belonging to the captured calculation."""
-        from kkrunner.runs.base import ExecutionOutcome
-
-        files = record.files
-        if outcome is None:
-            outcome = ExecutionOutcome(
-                input_file=files.input_file, output_file=files.output_file,
-                error_file=None if files.stderr is None else files.stderr.local_path,
-            )
-        outcome.state = record.state
-        outcome.return_code = record.return_code
-        return captured_outcome(files, outcome)
-
-    def _process_outcome(self, record, process_result, *, outcome=None):
+    def _process_outcome(self, record, process_result):
         """Interpret the captured files, under the caller's observation lock."""
         if process_result is None:
             raise ProcessingPending("Postprocessing requires a client callback")
         if record.files.failed_artifacts:
             raise OSError(record.files.availability_message or "Output artifacts unavailable")
-        result = process_result(self._result_outcome(record, outcome))
+        result = process_result(captured_outcome(record.files, record))
         latest = resolve_record(record, self.store)
         if latest.files.failed_artifacts:
             raise OSError(latest.files.availability_message or "Output artifacts unavailable")
