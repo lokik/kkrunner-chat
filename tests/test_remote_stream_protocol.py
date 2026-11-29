@@ -60,6 +60,18 @@ def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():
     asyncio.run(check())
 
 
+def test_started_frame_does_not_end_the_stream():
+    async def check():
+        started = {"state": "running", "remote_id": "job"}
+        terminal = {"state": "finished", "return_code": 0}
+        data = (STREAM_MAGIC + _PROTOCOL.encode("started", started)
+                + _PROTOCOL.encode("out", b"data") + _PROTOCOL.encode("terminal", terminal))
+        assert [frame async for frame in read_stream_frames(_reader_with(data))] == [
+            ("started", started), ("out", b"data"), ("terminal", terminal),
+        ]
+    asyncio.run(check())
+
+
 def test_framed_transport_preserves_terminal_receipt_when_helper_exits_nonzero():
     async def check():
         process = _FinishedCommand(

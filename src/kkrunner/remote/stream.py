@@ -67,7 +67,8 @@ async def read_stream_frames(source):
         if header is None:
             return
         code, size = _HEADER.unpack(header)
-        if code in (b"T", b"S"):
+        kind = _CODE_TO_KIND.get(code)
+        if kind in ("terminal", "started"):
             if size > 4096:
                 raise StreamProtocolError("Status frame is too large")
             try:
@@ -80,8 +81,8 @@ async def read_stream_frames(source):
                 RunState(outcome.get("state"))
             except (TypeError, ValueError) as exc:
                 raise StreamProtocolError("Invalid terminal frame outcome") from exc
-            yield _CODE_TO_KIND[code], outcome
-            if code == b"S":
+            yield kind, outcome
+            if kind == "started":
                 continue
             # The terminal receipt ends the framed stream. Reading through
             # EOF also prevents a misbehaving helper from blocking on a full
@@ -91,8 +92,6 @@ async def read_stream_frames(source):
             return
         if size > 65536:
             raise StreamProtocolError("Stream frame is too large")
-        try:
-            kind = _CODE_TO_KIND[code]
-        except KeyError as exc:
-            raise StreamProtocolError(f"Remote stream contains an unknown channel code: {code!r}") from exc
+        if kind is None:
+            raise StreamProtocolError(f"Remote stream contains an unknown channel code: {code!r}")
         yield kind, await _read_exactly(source, size)
