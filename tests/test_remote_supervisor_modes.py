@@ -713,3 +713,58 @@ def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatc
         assert (tmp_path / "stderr").read_bytes() == b"err\n"
 
     asyncio.run(check())
+
+
+def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch):
+    import builtins
+
+    source = tmp_path / "input"
+    source.write_bytes(b"input payload")
+    opened = []
+    released = None
+    original_open = builtins.open
+
+    class InputHandle:
+        def __init__(self, path, mode):
+            self.file = original_open(path, mode)
+
+        def fileno(self):
+            return self.file.fileno()
+
+        def close(self):
+            self.file.close()
+            released.set()
+
+    def open_input(path, mode):
+        handle = InputHandle(path, mode)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(remote_process_worker, "open", open_input, raising=False)
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+
+    async def check():
+        nonlocal released
+        released = asyncio.Event()
+        release = tmp_path / "release"
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=True, argv=[
+            sys.executable, "-c",
+            "from pathlib import Path; import sys, time\n"
+            "while not Path('release').exists(): time.sleep(.01)\n"
+            "sys.stdout.buffer.write(sys.stdin.buffer.read())",
+        ])
+        spec["stdin"] = str(source)
+        task = asyncio.create_task(remote_process_worker._run(spec))
+        try:
+            with os.fdopen(rd, "rb") as pipe:
+                assert await asyncio.to_thread(pipe.readline)
+            await asyncio.wait_for(released.wait(), 2)
+            assert not task.done()
+            assert len(opened) == 1 and opened[0].file.closed
+        finally:
+            release.touch()
+            assert await asyncio.wait_for(task, 5) == 0
+        assert (tmp_path / "stdout").read_bytes() == b"input payload"
+
+    asyncio.run(check())
