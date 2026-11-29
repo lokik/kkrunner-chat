@@ -149,21 +149,6 @@ class FileAccess:
 
         return _run_sync(resolve())
 
-    async def _resolve_result_files(self, run, files):
-        pairs = {}
-        async for _, result in self._resolve_result_groups(run, files):
-            if isinstance(result, (OSError, SubprocessError)):
-                raise result
-            for entry in result:
-                previous = pairs.setdefault(entry.local_path, entry)
-                if previous.remote_path != entry.remote_path:
-                    raise ValueError(f"Different historical sources map to {entry.local_path}")
-        return tuple(pairs.values())
-
-    def resolve_result_files(self, run, files):
-        self._validate_target(run)
-        return _run_sync(self._resolve_result_files(run, files))
-
     async def download_result_file(self, entry, *, verify=None):
         """Publish one exact pair without replacing an existing destination."""
         target = entry.local_path
@@ -178,22 +163,6 @@ class FileAccess:
         except FileExistsError:
             return False
         return True
-
-    async def _download_result_files(self, entries, *, verify=None):
-        """Download exact pairs without re-discovering or re-mapping paths."""
-        downloaded = []
-        for entry in entries:
-            if await self.download_result_file(entry, verify=verify):
-                downloaded.append(entry.local_path)
-        return tuple(downloaded)
-
-    def download_result_files(self, entries, *, verify=None):
-        return _run_sync(self._download_result_files(entries, verify=verify))
-
-    def fetch_result_files(self, run, files, *, verify=None):
-        """Retrieve requested historical files at their recorded local paths."""
-        entries = self.resolve_result_files(run, files)
-        return self.download_result_files(entries, verify=verify)
 
     async def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
