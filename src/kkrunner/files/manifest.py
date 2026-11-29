@@ -348,12 +348,8 @@ class FileManifest:
         failures = self.failed_files
         return None if not failures else failures[0].availability_message
 
-    def merge_result(self, requested):
-        """Accept newer file facts without discarding captured evidence."""
-        if requested is None:
-            return self
-        if isinstance(requested, dict):
-            requested = FileManifest(**requested)
+    def merge_result(self, requested: FileManifest):
+        """Accept a newer manifest without discarding captured evidence."""
         if self.captured_at is not None:
             # Immutable historical evidence: an old runner must not replace
             # the captured digests with its uncaptured in-memory manifest.

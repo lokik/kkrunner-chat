@@ -86,7 +86,6 @@ def test_manifest_merge_preserves_captured_and_resolved_evidence(tmp_path):
 
     captured = replace(merged, captured_at="2026-01-01T00:00:00+00:00")
     assert captured.merge_result(resolved) is captured
-    assert captured.merge_result(None) is captured
 
 
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
