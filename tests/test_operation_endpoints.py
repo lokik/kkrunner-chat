@@ -67,6 +67,51 @@ def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type):
     asyncio.run(verify())
 
 
+@portable
+async def portable_controlled_start(request, stdout, stderr, *, started, control):
+    import inspect
+
+    pending = started({"remote_id": request["id"], "state": "running"})
+    if inspect.isawaitable(pending):
+        await pending
+    if await control.readline() != b"follow\n":
+        raise RuntimeError("Expected output subscription")
+    return {"state": "finished", "return_code": 0}
+
+
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waiter):
+    from kkrunner.client.contracts import OutputSubscription
+
+    async def verify():
+        call = await endpoint_type().open_call(
+            Operation.standalone(portable_controlled_start), {"id": "test"},
+            lambda *_: None,
+        )
+        try:
+            await asyncio.wait_for(call.submission(), 5)
+            subscription = OutputSubscription(False)
+            waiter = asyncio.create_task(call.wait_with_output(subscription, False))
+            await asyncio.sleep(0)
+            if cancel_waiter:
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+                # Cancellation of the waiting coroutine must not cancel the
+                # invocation. Its control channel must still be usable.
+                await call.set_output(True)
+                waiter = call.wait()
+            else:
+                subscription.set(True)
+            assert await asyncio.wait_for(waiter, 5) == {
+                "state": "finished", "return_code": 0,
+            }
+        finally:
+            await call.close()
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 def test_installed_call(endpoint_type):
     endpoint = endpoint_type()

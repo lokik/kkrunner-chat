@@ -51,7 +51,7 @@ class _Call:
 
     async def wait_with_output(self, subscription, enabled):
         """Forward subscription changes on the existing invocation."""
-        waiting = asyncio.create_task(self.wait())
+        waiting = asyncio.shield(self._task)
         changed = None
         try:
             while not waiting.done():
