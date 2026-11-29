@@ -105,8 +105,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.files.captured_at is not None
     assert len(completed.files.output_versions) == 1
-    old_manifest = running.files
-    late = manager._commit(running, state=RunState.RUNNING, files=old_manifest)
+    late = manager.update(running, ExecutionStatus(RunState.RUNNING))
     assert late.files == completed.files
     assert late.files.output_versions == completed.files.output_versions
     assert manager.store.get(running.id).files == completed.files
@@ -118,7 +117,8 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     finished = manager._record_execution(running, ExecutionStatus(RunState.FINISHED))
     assert finished.return_code is None
 
-    progress = manager._commit(running, file_state=RunFileState.COLLECTING)
+    progress = manager.update(running, ExecutionStatus(RunState.FINISHED))
+    assert progress.file_state == RunFileState.COLLECTING
     assert progress.state == finished.state
     assert progress.return_code is None
 
@@ -137,12 +137,12 @@ def test_record_normalizes_native_and_file_failure_phases(tmp_path):
     failed = manager._record_execution(waiting, ExecutionStatus(RunState.FAILED, failure_phase="execution"))
     assert failed.failure_phase is FailurePhase.EXECUTION
     with pytest.raises(ValueError):
-        manager._commit(failed, file_state=RunFileState.FAILED,
-                        file_failure_phase="not-a-phase")
+        save_snapshot(failed, file_state=RunFileState.FAILED,
+                      file_failure_phase="not-a-phase")
     assert manager.store.get(failed.id) == failed
 
-    files_failed = manager._commit(failed, file_state=RunFileState.FAILED,
-                                      file_failure_phase="download")
+    files_failed = save_snapshot(failed, file_state=RunFileState.FAILED,
+                                 file_failure_phase="download")
     assert files_failed.file_failure_phase is FailurePhase.DOWNLOAD
     assert files_failed.failure_phase is FailurePhase.EXECUTION
 
@@ -173,31 +173,6 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
         RunState.FINISHED, return_code=0, message="complete",
         file_error="publisher disconnected",
     )
-
-
-def test_stale_file_phase_cannot_finish_a_newer_phase(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                                 file_state=RunFileState.WAITING)
-    collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
-                                    file_state=RunFileState.COLLECTING)
-    stale = manager._commit(waiting, file_state=RunFileState.FAILED,
-                               file_message="old observer lost output")
-    assert stale == collecting
-    assert manager.store.get(waiting.id) == collecting
-
-
-def test_file_state_cannot_skip_processing_or_capture(tmp_path):
-    import pytest
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    collecting = save_snapshot(_record(manager, tmp_path), state=RunState.FINISHED,
-                                    return_code=0, file_state=RunFileState.COLLECTING)
-    for phase in (RunFileState.READY, RunFileState.POSTPROCESSING):
-        with pytest.raises(ValueError, match="complete capture"):
-            manager._commit(collecting, file_state=phase)
-    with pytest.raises(ValueError, match="active postprocessing"):
-        manager._commit(collecting, file_state=RunFileState.POSTPROCESSED)
-    assert manager.store.get(collecting.id) == collecting
 
 
 def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
@@ -492,8 +467,7 @@ def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, f
     assert {record.id for record in store.runs()} == {unrelated.id, proposed.id}
 
 
-@pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
-def test_captured_result_without_processor_cannot_enter_processing(tmp_path, phase):
+def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import capture_result_files
 
@@ -505,9 +479,34 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path, pha
         processing_required=False,
     ))
     collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
-                                    file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.COLLECTING)
     captured = capture_result_files(collecting.files)
     assert captured.captured_at is not None
+    completed = save_snapshot(collecting, files=captured, file_state=RunFileState.DONE)
     with pytest.raises(ValueError, match="declared processor"):
-        manager._commit(collecting, files=captured, file_state=phase)
-    assert manager.store.get(collecting.id) == collecting
+        manager.retry_postprocessing(completed, lambda _: pytest.fail("unexpected processor"))
+    assert manager.store.get(completed.id) == completed
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_manual_release_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
+    from kkrunner import MemoryRunStore
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = manager.reserve(manager.new_record(directory=tmp_path))
+    running = manager._record_execution(record, ExecutionStatus(RunState.RUNNING), backend_id="native")
+    original = store.update
+
+    def concurrent(reference, updater):
+        monkeypatch.setattr(store, "update", original)
+        manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0))
+        return original(reference, updater)
+
+    monkeypatch.setattr(store, "update", concurrent)
+    released = manager.mark_failed(running, message="manual release")
+    assert released.state == RunState.FINISHED
+    assert released.return_code == 0
+    assert released.file_state == RunFileState.FAILED
+    assert released.file_message == "manual release"
+    assert released.finished_at is not None
+    assert store.get(running.id) == released

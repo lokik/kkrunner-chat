@@ -217,8 +217,9 @@ def test_cannot_finalize_files_of_running_execution(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path)),
                                 state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    with pytest.raises(ValueError, match="confirmed native termination"):
-        manager._commit(record, file_state=RunFileState.POSTPROCESSED)
+    with pytest.raises(ValueError, match="confirmed terminal execution state"):
+        manager.complete(record, ExecutionStatus(RunState.RUNNING))
+    assert manager.store.get(record.id) == record
 
 
 def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):

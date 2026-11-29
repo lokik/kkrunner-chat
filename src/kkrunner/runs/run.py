@@ -256,7 +256,7 @@ class Run:
         if self.manager is not None:
             options = {} if files is None else {"files": files}
             with self._completion_lock:
-                self._record = self.manager._commit(self._record, file_state=state, **options)
+                self._record = self.manager._record_files_owned(self._record, file_state=state, **options)
                 self._file_state = self._record.file_state
 
     def _publish_execution(self, *, accepted=False):
@@ -347,7 +347,7 @@ class Run:
                 try:
                     def persist_plan(files):
                         with self._completion_lock:
-                            self._record = self.manager._commit(self._record, files=files)
+                            self._record = self.manager._record_files_owned(self._record, files=files)
 
                     await self._file_session.finalize_async(
                         status, on_resolved=persist_plan if self.manager is not None else None,
@@ -522,7 +522,7 @@ class Run:
                 sync=manager is not None and store_for(self._record, manager.store).durable,
             )
             if manager is not None:
-                self._record = manager._commit(self._record, files=self.files)
+                self._record = manager._record_files_owned(self._record, files=self.files)
 
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -582,9 +582,7 @@ class Run:
                     if reserved:
                         status = self._job.status()
                         cleanup_error = self._persist_completion(
-                            self._record, state=status.state, file_state=self._file_state,
-                            return_code=status.return_code, message=status.message,
-                            failure_phase=status.failure_phase,
+                            self._record, status=status, file_state=self._file_state,
                             file_failure_phase=self._file_failure_phase, file_message=self._file_message,
                             files=self._file_session.files.skip_pending_files(),
                         )
@@ -628,7 +626,7 @@ class Run:
             resources.close(suppress_errors=suppress_errors, detach=preserve)
 
     def _persist_completion(self, record, *, file_state, files=None,
-                            file_failure_phase=None, file_message=None, **native):
+                            file_failure_phase=None, file_message=None, status=None):
         """Release resources and record file completion before ending reservation."""
         manager = self.manager
         try:
@@ -656,8 +654,7 @@ class Run:
             cleanup_error = exc
             fields.update(file_state=RunFileState.FAILED,
                           file_failure_phase=FailurePhase.FILES, file_message=str(exc))
-        self._record = manager._commit(record, **native, **fields)
-        # Another observer may have invalidated captured artifacts during processing.
+        self._record = manager._finish_files_owned(record, status=status, **fields)
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
             cleanup_error = OSError(self._record.file_message or "Run file processing failed")
         return cleanup_error
