@@ -259,11 +259,15 @@ class FileManifest:
         )
 
     def __post_init__(self):
-        for name, cls in (("inputs", FileEntry), ("outputs", FileEntry), ("caches", CacheEntry)):
+        for name, cls in (
+            ("inputs", FileEntry), ("outputs", FileEntry), ("caches", CacheEntry),
+            ("input_versions", FileVersion), ("output_versions", FileVersion),
+        ):
             items = getattr(self, name)
+            if type(items) is tuple and all(isinstance(item, cls) for item in items):
+                continue
             object.__setattr__(
-                self,
-                name,
+                self, name,
                 tuple(item if isinstance(item, cls) else cls(**item) for item in items),
             )
         for name in ("input", "stdout", "stderr", "stdin"):
@@ -276,15 +280,6 @@ class FileManifest:
             object.__setattr__(self, "mapping", FileMapping(**self.mapping))
         elif self.mapping is not None and not isinstance(self.mapping, FileMapping):
             raise TypeError("FileManifest.mapping must be a FileMapping or None")
-        for name in ("input_versions", "output_versions"):
-            object.__setattr__(
-                self,
-                name,
-                tuple(
-                    version if isinstance(version, FileVersion) else FileVersion(**version)
-                    for version in getattr(self, name)
-                ),
-            )
 
     @property
     def shared_filesystem(self):
