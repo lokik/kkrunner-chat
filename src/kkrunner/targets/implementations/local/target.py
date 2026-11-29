@@ -41,7 +41,7 @@ class LocalTarget(Target):
             observe_only=observe_only, output=output,
         )
 
-    async def follow(self, operation, identity, on_output, *, subscription=None, **options):
+    async def follow(self, operation, identity, on_output, *, subscription=None, completion=None, **options):
         from ...calls import OutputSink
         function = operation.resolve()
         if subscription is None:
@@ -53,6 +53,8 @@ class LocalTarget(Target):
         call = LocalCall(function, identity, on_output, observe_only=True,
                          output=enabled, follow_options=options)
         try:
+            if completion is not None:
+                return await call.wait_with_completion(subscription, completion)
             return await call.wait_with_output(subscription)
         finally:
             await call.close()

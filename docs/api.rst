@@ -73,6 +73,7 @@ Backends and their execution contracts
 
    DirectBackend
    SupervisedBackend
+   SlurmBackend
    PsijBackend
    BackendConfig
 

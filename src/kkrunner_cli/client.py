@@ -50,8 +50,9 @@ def _direct(args, *, action):
     if action != "follow":
         return run_coro_sync(target.call(operation, args.remote_id))
     offset = 0 if args.from_start else None
-    return run_coro_sync(target.follow(
-        operation, args.remote_id, _emit_output,
+    from kkrunner.client.backend_execution import follow_native
+    return run_coro_sync(follow_native(
+        backend, target, args.remote_id, _emit_output,
         stdout_offset=offset, stderr_offset=offset,
         stdout_path=args.stdout_path, stderr_path=args.stderr_path,
     ))

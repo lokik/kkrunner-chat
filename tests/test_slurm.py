@@ -1,0 +1,406 @@
+"""Native Slurm submission, batch status, recovery and observation."""
+
+import asyncio
+import io
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+
+from kkrunner import ExecutionSpec, RunState, SlurmBackend
+from kkrunner.backends.contracts import SubmissionNotStarted
+from kkrunner.backends.implementations.slurm import scheduler as slurm
+from kkrunner.backends.support.messages import status_reply
+from kkrunner.client import slurm as waits
+from kkrunner.client.backend_execution import follow_native
+from kkrunner.client.contracts import OutputSubscription
+from kkrunner.execution import FailurePhase, MpiSpec
+from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.targets import LocalTarget
+from tests._helpers import local_execution_request
+
+
+def name(native_id="123"):
+    return slurm.submission_marker("run-" + native_id)
+
+
+def handle(native_id="123", cluster=None, *, job_name=None):
+    return encode_handle({"kind": "slurm", "native_id": native_id, "cluster": cluster,
+                          "name": job_name or name(native_id)})
+
+
+def request_at(tmp_path, **kwargs):
+    return local_execution_request(ExecutionSpec(
+        ("program", "argument with spaces", "'quoted'"), directory=str(tmp_path), **kwargs,
+    ))
+
+
+def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatch, tmp_path):
+    request = request_at(tmp_path, output_file="run%output", error_file="run.err")
+    request["submission_key"] = "run-123"
+    request["backend_options"] = {"cluster": "test"}
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(stdout="123;test\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    reply = SlurmBackend.submit(request)
+    argv, kwargs = calls[0]
+    assert argv[:3] == ("sbatch", "-M", "test")
+    assert "--parsable" in argv
+    assert "--ntasks=1" in argv
+    assert "--open-mode=append" in argv
+    assert "--job-name=" + name() in argv
+    assert "--output=" + str(tmp_path / "run%%output") in argv
+    assert "--error=" + str(tmp_path / "run.err") in argv
+    assert shlex.split(kwargs["input"].splitlines()[1]) == [
+        "exec", "program", "argument with spaces", "'quoted'",
+    ]
+    assert decode_handle(reply["remote_id"]) == {
+        "kind": "slurm", "native_id": "123", "cluster": "test", "name": name(),
+    }
+    assert reply["state"] == "queued"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["run%output", "run.err"]
+
+
+def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
+    from kkrunner.backends.implementations.slurm.backend import _submission
+    from kkrunner.backends.support.messages import normalize_request
+
+    request = normalize_request(local_execution_request(ExecutionSpec(
+        (sys.executable, "-c", "import sys; sys.exit(7)"), directory=tmp_path,
+    )))
+    _, script = _submission(request, {"cluster": None}, "kkrunner:test")
+    assert subprocess.run(["/bin/sh"], input=script, text=True).returncode == 7
+
+
+@pytest.mark.parametrize("launcher", [None, ("mpirun",), ("srun",)])
+def test_slurm_mpi_reserves_tasks_and_selects_launcher(monkeypatch, tmp_path, launcher):
+    from kkrunner.backends.implementations.slurm.backend import _submission
+    from kkrunner.backends.support.messages import normalize_request
+
+    request = normalize_request(request_at(tmp_path, mpi_argv=("mpi-program", "input"),
+        mpi=MpiSpec(required=True, autodetect=launcher is None, process_count=4, launcher=launcher or ()), stdin="input",
+        mpi_uses_stdin=False))
+    args, script = _submission(request, {"cluster": None}, "kkrunner:test")
+    assert "--ntasks=4" in args
+    assert "--input=/dev/null" in args
+    name = "srun" if launcher is None else launcher[0]
+    assert shlex.split(script.splitlines()[1]) == [
+        "exec", name, "-n" if name == "srun" else "-np", "4", "mpi-program", "input",
+    ]
+
+
+def test_missing_sbatch_definitively_did_not_submit(monkeypatch, tmp_path):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("sbatch")
+    monkeypatch.setattr(subprocess, "run", missing)
+    with pytest.raises(SubmissionNotStarted):
+        SlurmBackend.submit(request_at(tmp_path))
+
+
+def test_uncertain_sbatch_reply_is_not_a_definitive_rejection(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=""))
+    with pytest.raises(RuntimeError, match="Invalid sbatch") as caught:
+        SlurmBackend.submit(request_at(tmp_path))
+    assert not isinstance(caught.value, SubmissionNotStarted)
+
+
+def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch):
+    calls = []
+    def output(argv):
+        calls.append(argv)
+        if argv[0] == "squeue":
+            return f"1|{name('1')}|RUNNING\n2|{name('2')}|PENDING\n"
+        if argv[0] == "scontrol":
+            return ""
+        assert argv[0] == "sacct"
+        assert argv[argv.index("-j") + 1] == "3,4,5"
+        return (f"3|{name('3')}|COMPLETED|0:0|2026-10-13T08:00:00\n"
+                f"4|{name('4')}|FAILED|7:0|2026-10-13T08:00:00\n"
+                f"5|{name('5')}|CANCELLED by 1000|0:15|2026-10-13T08:00:00\n")
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    replies = SlurmBackend.status_many([handle(str(i)) for i in [3, 1, 2, 4, 5, 1]])
+    assert [r["state"] for r in replies] == ["finished", "running", "queued", "failed", "cancelled", "running"]
+    assert [r["return_code"] for r in replies] == [0, None, None, 7, -15, None]
+    assert [args[0] for args in calls] == ["squeue", "scontrol", "sacct"]
+
+
+def test_missing_accounting_uses_retained_controller_state(monkeypatch):
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        if argv[0] == "sacct":
+            raise subprocess.CalledProcessError(1, argv)
+        return f"JobId=123 JobName={name()} JobState=COMPLETED ExitCode=7:0"
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status(handle())
+    assert facts["state"] == "failed"
+    assert facts["return_code"] == 7
+
+
+@pytest.mark.parametrize("exit_code, state, code", [
+    ("", "finished", None), ("0:0", "finished", 0), ("7:0", "failed", 7),
+    ("0:9", "failed", -9), ("invalid", "finished", None),
+])
+def test_slurm_exit_code_is_never_invented(monkeypatch, exit_code, state, code):
+    monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
+                        f"123|{name()}|COMPLETED|{exit_code}|2026-10-13T08:00:00\n" if argv[0] == "sacct" else "")
+    facts = SlurmBackend.status(handle())
+    assert (facts["state"], facts["return_code"]) == (state, code)
+
+
+def test_queue_outage_is_not_a_terminal_job_or_per_job_fallback(monkeypatch):
+    calls = []
+    def output(argv):
+        calls.append(argv[0])
+        raise subprocess.CalledProcessError(1, argv)
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert all(r["state"] == "unknown" for r in SlurmBackend.status_many([handle("1"), handle("2")]))
+    assert calls == ["squeue"]
+
+
+def test_cancel_acceptance_does_not_invent_terminal_state(monkeypatch):
+    calls = []
+    def output(argv):
+        calls.append(argv)
+        if argv[0] == "scancel":
+            return ""
+        assert argv[0] == "squeue"
+        return f"123|{name()}|RUNNING\n"
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert SlurmBackend.cancel(handle())["state"] == "running"
+    assert calls[0] == ("scancel", "--ctld", "--job-name=" + name(), "123")
+
+
+def test_recycled_numeric_identity_is_not_the_original_job(monkeypatch):
+    calls = []
+
+    def output(argv):
+        calls.append(argv)
+        if argv[0] == "scancel":
+            assert "--job-name=" + name() in argv
+            return ""
+        if argv[0] == "squeue":
+            return "123|other-job|RUNNING\n"
+        if argv[0] == "scontrol":
+            return "JobId=123 JobName=other-job JobState=RUNNING ExitCode=0:0"
+        return "123|other-job|COMPLETED|0:0|2026-10-13T08:00:00\n"
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert SlurmBackend.status(handle())["state"] == "unknown"
+    assert SlurmBackend.cancel(handle())["state"] == "unknown"
+    assert sum(argv[0] == "scancel" for argv in calls) == 1
+
+
+def test_controller_fallback_is_batched_and_precedes_stale_accounting(monkeypatch):
+    calls = []
+
+    def output(argv):
+        calls.append(argv[0])
+        if argv[0] == "squeue":
+            return ""
+        assert argv[0] == "scontrol"
+        return (f"JobId=1 JobName={name('1')} JobState=RUNNING ExitCode=0:0\n"
+                f"JobId=2 JobName={name('2')} JobState=COMPLETED ExitCode=7:0\n")
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status_many([handle("1"), handle("2")])
+    assert [f["state"] for f in facts] == ["running", "failed"]
+    assert calls == ["squeue", "scontrol"]
+
+
+def test_controller_paths_cannot_override_status(monkeypatch):
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        assert argv[0] == "scontrol"
+        return (f"JobId=123 JobName={name()} JobState=RUNNING ExitCode=0:0 "
+                "WorkDir=/scratch/ JobState=COMPLETED ExitCode=7:0")
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert SlurmBackend.status(handle())["state"] == "running"
+
+
+def test_accounting_recycled_ids_and_requeues(monkeypatch):
+    def output(argv):
+        if argv[0] != "sacct":
+            return ""
+        assert "--duplicates" in argv
+        return (f"123|{name()}|COMPLETED|0:0|2026-10-13T10:00:00\n"
+                "123|other-job|RUNNING|0:0|2026-10-14T10:00:00\n"
+                f"123|{name()}|FAILED|7:0|2026-10-13T09:00:00\n")
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status(handle())
+    assert (facts["state"], facts["return_code"]) == ("finished", 0)
+
+
+def test_waiters_across_threads_share_one_scheduler_batch(monkeypatch):
+    calls = []
+    barrier = threading.Barrier(2)
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.2)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.02)
+
+    async def call(self, operation, ids):
+        calls.append(set(ids))
+        return [status_reply(RunState.FINISHED, 0) for _ in ids]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    def wait(identity):
+        barrier.wait(timeout=2)
+        return asyncio.run(asyncio.wait_for(waits.wait_slurm(LocalTarget(), identity), 3))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = [pool.submit(wait, handle(str(i))) for i in (1, 2)]
+        assert a.result(timeout=4)["return_code"] == b.result(timeout=4)["return_code"] == 0
+    assert calls == [{handle("1"), handle("2")}]
+
+
+def test_unknown_wait_is_bounded_and_does_not_invent_completion(monkeypatch):
+    calls = []
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    async def call(self, operation, ids):
+        calls.append(ids)
+        return [status_reply(RunState.UNKNOWN) for _ in ids]
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(LocalTarget(), handle()), 2))
+    assert facts["state"] == "unknown"
+    assert len(calls) == 2
+
+
+def test_recent_output_defers_whole_batch_but_has_maximum_delay(monkeypatch):
+    calls = []
+    interval = 0.03
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", interval)
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+
+    async def call(self, operation, ids):
+        calls.append(time.monotonic())
+        state = RunState.RUNNING if len(calls) == 1 else RunState.FINISHED
+        return [status_reply(state) for _ in ids]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(
+        LocalTarget(), handle(), recent_output=lambda: True,
+    ), 3))
+    assert facts["state"] == "finished"
+    assert len(calls) == 2
+    assert calls[1] - calls[0] >= 5 * interval
+
+
+def test_queued_batch_backs_off_until_running(monkeypatch):
+    calls = []
+    interval = 0.03
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", interval)
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    states = iter([RunState.QUEUED] * 4 + [RunState.RUNNING, RunState.FINISHED])
+
+    async def call(self, operation, ids):
+        calls.append(time.monotonic())
+        return [status_reply(next(states))]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(LocalTarget(), handle()), 3))
+    assert facts["state"] == "finished"
+    assert len(calls) == 6
+    for earlier, later, multiple in zip(calls, calls[1:], [1, 2, 4, 5, 1]):
+        assert later - earlier >= multiple * interval
+
+
+def test_mixed_activity_keeps_one_batch_for_all_waiters(monkeypatch):
+    calls = []
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.03)
+    active = []
+
+    def recent():
+        active.append(True)
+        return True
+
+    async def call(self, operation, ids):
+        calls.append(set(ids))
+        state = RunState.RUNNING if len(calls) == 1 else RunState.FINISHED
+        return [status_reply(state) for _ in ids]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+
+    async def run():
+        target = LocalTarget()
+        return await asyncio.gather(
+            waits.wait_slurm(target, handle("1"), recent_output=recent),
+            waits.wait_slurm(target, handle("2")),
+        )
+
+    facts = asyncio.run(asyncio.wait_for(run(), 3))
+    assert all(fact["state"] == "finished" for fact in facts)
+    assert calls == [{handle("1"), handle("2")}] * 2
+    assert active == [True]
+
+
+@pytest.mark.parametrize("output", [False, True])
+def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output):
+    path = tmp_path / "stdout"
+    path.write_bytes(b"hello\n")
+    async def wait(target, identity, *, recent_output=None):
+        return status_reply(RunState.FINISHED, 0)
+    monkeypatch.setattr(waits, "wait_slurm", wait)
+    data = []
+    facts = asyncio.run(asyncio.wait_for(follow_native(
+        SlurmBackend, LocalTarget(), handle(), lambda chunk, kind: data.append(chunk),
+        subscription=OutputSubscription(output), stdout_path=str(path), stderr_path=None,
+        stdout_offset=0, stderr_offset=None,
+    ), 2))
+    assert facts["return_code"] == 0
+    assert b"".join(data) == (b"hello\n" if output else b"")
+    assert facts["output_drained"] is output
+
+
+def test_slurm_live_recovery_needs_only_queue(monkeypatch):
+    def output(argv):
+        assert argv[0] == "squeue"
+        return f"123|{slurm.submission_marker('run-1')}\n"
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert slurm.recover("run-1") == "123"
+
+
+def test_slurm_accounting_recovers_id_without_file_fields(monkeypatch):
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        assert argv[0] == "sacct"
+        assert "--duplicates" in argv
+        assert "--format=JobIDRaw,JobName%64" in argv
+        marker = slurm.submission_marker("run-2")
+        return f"456|{marker}\n456|{marker}\n456|another-job\n"
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert slurm.recover("run-2", submitted_at="2026-10-13T08:00:00+02:00") == "456"
+
+
+def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch):
+    monkeypatch.setattr(slurm, "_scheduler_output", lambda argv: "")
+    assert slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00") is None
+
+
+def test_slurm_recovery_rejects_ambiguous_live_jobs(monkeypatch):
+    marker = slurm.submission_marker("duplicate")
+    monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
+                        f"123|{marker}\n124|{marker}\n")
+    with pytest.raises(RuntimeError, match="Multiple Slurm jobs"):
+        slurm.recover("duplicate")
+
+
+def test_slurm_recovery_propagates_accounting_query_error(monkeypatch):
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        raise subprocess.CalledProcessError(1, argv)
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    with pytest.raises(subprocess.CalledProcessError):
+        slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00")

@@ -2,9 +2,9 @@ Remote execution
 ==================
 
 ``ExecutionClient`` uses its transport to select the execution location. The backend independently
-selects direct execution, a KKRunner supervisor or PSI/J. Direct execution
-needs Python on the target. Supervisor and PSI/J helpers import the installed
-KKRunner library there; PSI/J also needs its optional dependency and scheduler.
+selects direct execution, a KKRunner supervisor, native Slurm or PSI/J. Direct execution
+needs Python on the target. Managed helpers import the installed KKRunner library there; native Slurm needs
+Slurm command-line tools, while PSI/J needs its optional dependency and scheduler.
 No separate agent endpoint or persistent agent service is required.
 
 .. code-block:: python
@@ -27,7 +27,7 @@ No separate agent endpoint or persistent agent service is required.
    run.run()
 
 For a one-shot command use ``ExecutionClient(DirectBackend, target=transport)``.
-For a scheduler use ``ExecutionClient(PsijBackend(executor_name="slurm"), target=transport)``.
+For a scheduler use ``ExecutionClient("slurm", target=transport)``.
 The client and file session stay the same. Direct execution can reconnect to
 saved output by polling files, but cannot recover the original exit status
 once the submitting observer is lost. Declare separate stdout and stderr
@@ -83,7 +83,7 @@ reloading code. Closing the client or transport closes its shared pool.
 The SSH transport selects native portable direct methods or generates an
 import-only wrapper for managed backend methods, then transfers the
 ``@portable``-marked source and its declared dependencies.
-Direct uses its own method. Supervisor and PSI/J use generated, import-only
+Direct uses its own method. Managed backends use generated, import-only
 helpers. Local execution calls the original methods, without another Python
 interpreter. ``DirectOperations`` and ``ManagedOperations`` define static
 namespace interfaces, with JSON request/reply types in

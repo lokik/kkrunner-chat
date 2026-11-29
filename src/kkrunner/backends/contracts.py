@@ -22,6 +22,7 @@ class BackendCapability(str, Enum):
     REATTACH = "reattach"
     RECOVER = "recover"
     STATUS = "status"
+    BATCH_STATUS = "batch_status"
     # Native terminal outcome is independent of the original live observer.
     INDEPENDENT_OUTCOME = "independent_outcome"
     CANCEL = "cancel"

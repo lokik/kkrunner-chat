@@ -77,12 +77,12 @@ Use `output_files` for additional result files.
 Combine SSH with `backend="kkrunner"` for reconnectable remote jobs
 (requires KKRunner on the remote machine).
 
-## Run on a computing cluster with PSI/J
+## Run on a Slurm computing cluster
 
 ```python
 from kkrunner import run
 
-run(["echo", "Hello"], backend="psij", output_file="slurm.out")
+run(["echo", "Hello"], backend="slurm", output_file="slurm.out")
 ```
 
 This submits a job to Slurm and waits for its completion. As with other
@@ -97,14 +97,15 @@ from kkrunner import submit
 job = submit(
     "my_mpi_program",
     target="user@cluster",
-    backend="psij",
+    backend="slurm",
     mpi=8,
     output_file="mpi.out",
 )
 ```
 
-Scheduler execution requires KKRunner with the PSI/J extra and a configured
-scheduler on the execution host. See [installation](#installation).
+Native Slurm execution needs KKRunner and Slurm command-line tools on the execution host,
+not PSI/J. Use the optional `psij` backend for other schedulers through PSI/J's public API.
+See [installation](#installation).
 
 ## Keep a history of calculations
 
@@ -155,7 +156,8 @@ backends use the same Python API, locally or over SSH.
 | --- | --- |
 | `direct` (default) | Run a command directly, without a scheduler or supervisor. |
 | `kkrunner` | Run independent jobs that you can reconnect to, with a retained exit status. |
-| `psij` | Submit jobs to Slurm (the default) or another configured PSI/J executor. |
+| `slurm` | Native Slurm submission, cancellation, batched status and recovery. |
+| `psij` | Use any configured PSI/J executor through its public API. |
 
 For scheduler configuration, MPI launchers and recovery capabilities, see
 [execution backends](docs/backends.rst).
@@ -245,7 +247,7 @@ Python 3.9 or newer. Install from the KKRunner checkout in a virtual environment
 
 ```sh
 python -m pip install .
-# With scheduler support:
+# With optional PSI/J support:
 python -m pip install '.[psij]'
 ```
 

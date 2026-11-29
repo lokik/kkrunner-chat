@@ -5,16 +5,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kkrunner import ExecutionSpec, RunState, RunStore
-from kkrunner.backends import PsijBackend
+from kkrunner.backends import PsijBackend, SlurmBackend
+from kkrunner.client import slurm as slurm_wait
 from kkrunner.client import ExecutionClient
 from kkrunner.runs.manager import RunManager
 
 
-def main():
+def run_backend(backend):
     with TemporaryDirectory(prefix="kkrunner-slurm-") as work:
         directory = Path(work)
         manager = RunManager(RunStore(directory / "runs"))
-        run = ExecutionClient(PsijBackend, backend_options={"executor_name": "slurm"}).create_run(
+        run = ExecutionClient(backend).create_run(
             ExecutionSpec(
                 [sys.executable, "-c", "from pathlib import Path; Path('result.txt').write_text('42'); print('done')"],
                 directory=work,
@@ -32,7 +33,13 @@ def main():
         assert manager.store.get(run.id).state == RunState.FINISHED
         assert (directory / "result.txt").read_text() == "42"
         assert (directory / "stdout.txt").read_text().strip() == "done"
-    print("Standalone KKRunner -> PSI/J -> Slurm passed")
+    print(f"Standalone KKRunner -> {backend.name} passed")
+
+
+def main():
+    slurm_wait._POLL_INTERVAL = 0.2
+    run_backend(SlurmBackend)
+    run_backend(PsijBackend)
 
 
 if __name__ == "__main__":

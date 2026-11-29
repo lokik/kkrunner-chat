@@ -6,9 +6,10 @@ from subprocess import SubprocessError
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import BackendCapability
+from kkrunner.backends.contracts import BackendCapability, decode_job_status
 from kkrunner.client.backend_execution import bind_execution, cancel_native, status_or_unknown
 from kkrunner.targets.contracts import Operation
+from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.job import Job
@@ -192,6 +193,14 @@ class ExecutionClient:
             if not execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
 
+        if executions and BackendCapability.BATCH_STATUS in self.backend.supports:
+            try:
+                replies = await self._invoke("status_many", [item.backend_id for item in executions])
+            except (OSError, SubprocessError) as exc:
+                return tuple(ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for _ in executions)
+            if len(replies) != len(executions):
+                raise ValueError("Backend status batch cardinality mismatch")
+            return tuple(decode_job_status(reply) for reply in replies)
         return tuple([
             await status_or_unknown(self._invoke("status", execution.backend_id))
             for execution in executions
