@@ -61,7 +61,7 @@ def process():
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
 def test_direct_status_is_independent_of_live_session(process):
     ref = _linux_ref(process.pid)
-    assert BackendCapability.STATUS in DirectBackend().supports
+    assert BackendCapability.STATUS in BackendConfig("direct").supports
     running = DirectBackend.status(ref)
     assert running["state"] == "running"
     assert running["return_code"] is None
@@ -195,7 +195,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     )
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=str(remote), target=endpoint.target,
-        backend=endpoint.backend_config, files=manifest, processing_required=True,
+        backend=endpoint.backend, files=manifest, processing_required=True,
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,

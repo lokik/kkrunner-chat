@@ -24,7 +24,7 @@ def test_one_shot_run_displays_available_unredirected_output(capsys):
 def test_reusable_client_and_named_streams(tmp_path, capsys):
     client = ExecutionClient()
     assert isinstance(client.target, LocalTarget)
-    assert isinstance(client.backend, DirectBackend)
+    assert client.backend.implementation is DirectBackend
     result = client.run(
         [sys.executable, "-c", "print(42)"], directory=tmp_path, output_file="out",
     )
@@ -77,7 +77,7 @@ def test_create_without_explicit_client():
     run = Run.create(sys.executable)
     assert run.spec.argv == (sys.executable,)
     assert isinstance(run.client.target, LocalTarget)
-    assert isinstance(run.client.backend, DirectBackend)
+    assert run.client.backend.implementation is DirectBackend
     assert run.record is None
     run.close()
 
@@ -89,7 +89,7 @@ def test_remote_target_and_backend_are_independent(tmp_path):
     assert direct.backend.name == "direct"
     client = ExecutionClient("psij", target="user@cluster")
     assert client.target == direct.target
-    assert client.backend.options["executor_name"] == "slurm"
+    assert dict(client.backend.options)["executor_name"] == "slurm"
 
 
 @pytest.mark.parametrize("backend, detached", [
@@ -427,7 +427,7 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
     )
     (tmp_path / "out").write_text("previous result\n")
     old = manager.reserve(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         files=FileManifest.from_spec(spec), submission_key="old-submission",
     ))
     if not stale_submission:

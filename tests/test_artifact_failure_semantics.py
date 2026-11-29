@@ -196,7 +196,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     use_test_client(manager, client)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
-    record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend_config,
+    record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend,
         files=FileManifest(stdout=FileEntry(local_path=str(path), availability_state="pending"))))
     record = save_snapshot(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
@@ -252,7 +252,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     output.write_text("old output")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/remote",
-        target=client.target, backend=client.backend_config,
+        target=client.target, backend=client.backend,
         files=FileManifest(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,

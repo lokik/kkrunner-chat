@@ -41,7 +41,7 @@ class _RecoveringExecutor(ExecutionClient):
 
 def _record(manager, client, tmp_path):
     return manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         files=FileManifest(stdout=FileEntry(str(tmp_path / "shared.out"))),
         submission_key="submission-key",
     )

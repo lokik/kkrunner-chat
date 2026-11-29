@@ -68,8 +68,8 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert job.execution.target is endpoint.target
         assert all(hasattr(job, name) for name in ("submit", "wait", "cancel", "status", "backend_id"))
 
-    assert DirectBackend().execution_mode == "direct"
-    assert SupervisedBackend().execution_mode == PsijBackend().execution_mode == "managed"
+    assert DirectBackend.execution_mode == "direct"
+    assert SupervisedBackend.execution_mode == PsijBackend.execution_mode == "managed"
 
 
 def test_direct_reattachment_does_not_imply_submission_recovery():

@@ -258,7 +258,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())
         record = manager.store.save(manager.new_record(
-            directory=tmp_path, target=client.target, backend=client.backend_config, files=files,
+            directory=tmp_path, target=client.target, backend=client.backend, files=files,
         ))
         record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                     execution=record.execution.submitted("opaque-handle"))

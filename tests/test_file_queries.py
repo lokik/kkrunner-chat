@@ -214,7 +214,7 @@ def test_remote_endpoint_reuses_configured_target_python_command():
     transport = SshTarget("host", python_command=command)
     client = ExecutionClient(target=transport)
     assert client.target.python_command == command
-    restored = ExecutionClient.from_config(transport.to_dict(), client.backend_config)
+    restored = ExecutionClient.from_config(transport.to_dict(), client.backend)
     assert restored.target.python_command == command
 
 

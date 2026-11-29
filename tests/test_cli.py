@@ -338,7 +338,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
         pytest.fail("Native status needs no client or backend instance")
 
     monkeypatch.setattr(ExecutionClient, "from_config", unexpected)
-    monkeypatch.setattr(SupervisedBackend, "__init__", unexpected)
+    monkeypatch.setattr(SupervisedBackend, "__new__", unexpected)
     monkeypatch.setattr(LocalTarget, "call", call)
     facts = asyncio.run(status_record(record))
     assert calls == ["native-id"]

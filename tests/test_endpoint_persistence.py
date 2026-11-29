@@ -47,7 +47,7 @@ def test_manager_reconstructs_local_supervised_client_after_restart(tmp_path):
     client = restarted.client_for(store.get(record.id))
     assert isinstance(client, ExecutionClient)
     assert client.target == LocalTarget()
-    assert isinstance(client.backend, SupervisedBackend)
+    assert client.backend.implementation is SupervisedBackend
 
 
 def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, monkeypatch):
@@ -85,7 +85,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
     attached = restarted.attach(record.id, process_result=lambda outcome: outcome)
     try:
         assert attached.client.target == transport
-        assert attached.client.backend_config == backend
+        assert attached.client.backend == backend
         assert attached.client is openings[0][0]
         assert openings[0][1:3] == (record.execution, record.files)
         assert openings[0][3:] == (None, None)
@@ -104,20 +104,20 @@ def test_reconstructs_equivalent_ssh_clients_without_caching():
     })
     assert first is not second
     assert first.target == second.target
-    assert first.backend_config == second.backend_config
+    assert first.backend == second.backend
     assert isinstance(first, ExecutionClient)
     assert first.target == transport
     assert first.target.options == ("-p", "2222")
     assert first.target.compression == "zstd"
-    assert isinstance(first.backend, PsijBackend)
+    assert first.backend.implementation is PsijBackend
     assert dict(first.backend.options) == {"executor_name": "slurm", "url": "local://slurm"}
 
 
 def test_default_psij_configuration_survives_client_reconstruction():
     live = ExecutionClient(PsijBackend, target=SshTarget("cluster"))
-    restored = ExecutionClient.from_config(live.target.to_dict(), live.backend_config)
-    assert live.backend_config.name == "psij"
+    restored = ExecutionClient.from_config(live.target.to_dict(), live.backend)
+    assert live.backend.name == "psij"
     assert isinstance(restored, ExecutionClient)
-    assert isinstance(restored.backend, PsijBackend)
+    assert restored.backend.implementation is PsijBackend
     assert restored.target == live.target
     assert dict(restored.backend.options) == {"executor_name": "slurm", "url": None}

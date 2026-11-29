@@ -8,13 +8,13 @@ It can serve multiple runs and composes their ``Job``, backend binding and
 .. code-block:: python
 
    from kkrunner import ExecutionSpec, Run
-   from kkrunner.backends import DirectBackend, PsijBackend
+   from kkrunner.backends import DirectBackend, BackendConfig
    from kkrunner.client import ExecutionClient
    from kkrunner.targets import SshTarget
 
    local = ExecutionClient(DirectBackend)
    remote = ExecutionClient(
-       PsijBackend(executor_name="slurm"),
+       BackendConfig("psij", {"executor_name": "slurm"}),
        target=SshTarget("user@cluster"),
    )
    run = local.create_run(ExecutionSpec(["python3", "-c", "print(42)"]), tracked=False)

@@ -43,7 +43,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     spec = ExecutionSpec(("true",), directory=str(tmp_path), output_file=output_file)
     if record is None:
         record = manager.store.save(manager.new_record(
-            directory=tmp_path, target=client.target, backend=client.backend_config,
+            directory=tmp_path, target=client.target, backend=client.backend,
             files=FileManifest.from_spec(spec),
         ))
         record = save_snapshot(

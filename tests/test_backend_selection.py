@@ -3,7 +3,6 @@
 import pytest
 
 from kkrunner.backends import available_backend_names, backend_class
-from kkrunner.backends.support.class_helper import static_methods
 from kkrunner.targets.contracts import Operation
 
 
@@ -12,7 +11,7 @@ def test_backend_selection_matches_target_capabilities():
     assert available_backend_names() == {"direct", "kkrunner", "psij"}
     for kind in available_backend_names():
         cls = backend_class(kind)
-        assert "status" in static_methods(cls)
+        assert isinstance(vars(cls)["status"], staticmethod)
         operation = Operation.for_backend(cls, "status")
         assert operation.backend is cls
         assert operation.method == "status"
@@ -33,7 +32,7 @@ def test_removed_process_backend_name_is_rejected():
     saved = BackendConfig("process")
     assert not saved.available
     with pytest.raises(ValueError, match="Unsupported"):
-        saved.create()
+        saved.implementation
 
 
 def test_direct_backend_is_portable_without_agent():

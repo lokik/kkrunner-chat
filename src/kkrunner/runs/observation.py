@@ -2,7 +2,6 @@
 
 import os
 
-from kkrunner.backends import backend_class
 from kkrunner.targets.contracts import Operation
 
 
@@ -41,7 +40,7 @@ async def status_record(record):
     from kkrunner.client.backend_execution import status_or_unknown
 
     status = await status_or_unknown(execution.target.call(
-        Operation.for_backend(backend_class(execution.backend.name), "status"),
+        Operation.for_backend(execution.backend.implementation, "status"),
         execution.backend_id,
     ))
     return {**facts, **_native_facts(status)}
@@ -82,7 +81,7 @@ async def follow_record(record, on_output, *, from_start=False):
 
     stdout, stderr = record.files.stream_paths(remote=not execution.target.is_local)
     return await execution.target.follow(
-        Operation.for_backend(backend_class(execution.backend.name), "follow"),
+        Operation.for_backend(execution.backend.implementation, "follow"),
         execution.backend_id, on_output, stdout_path=stdout, stderr_path=stderr,
         stdout_offset=0 if from_start and stdout is not None else None,
         stderr_offset=0 if from_start and stderr is not None else None,

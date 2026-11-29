@@ -38,15 +38,15 @@ class LoopbackSshTransport(SshTarget):
 def test_backend_and_location_round_trip_independently(backend, location):
     transport = LocalTarget() if location == "local" else SshTarget("example")
     client = ExecutionClient(backend, target=transport)
-    config = (client.target.to_dict(), asdict(client.backend_config))
+    config = (client.target.to_dict(), asdict(client.backend))
     restored = ExecutionClient.from_config(*json.loads(json.dumps(config)))
 
     assert client.target.kind == location
     assert client.backend.name == backend.name
     assert restored.backend.name == backend.name
     assert restored.backend.options == client.backend.options
-    assert restored.default_detached == backend().default_detached
-    assert restored.backend.supports == backend().supports
+    assert restored.default_detached == backend.default_detached
+    assert restored.backend.supports == BackendConfig(backend.name).supports
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))

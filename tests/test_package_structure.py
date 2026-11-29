@@ -1,3 +1,4 @@
+from kkrunner.backends.config import BackendConfig
 """Public names and dependency boundaries for the standalone package."""
 
 import ast
@@ -37,8 +38,8 @@ def test_run_and_job_ownership_boundaries_are_explicit():
         assert not hasattr(backend, "create_job")
         client = ExecutionClient(backend, target=LocalTarget())
         assert callable(client.create_run_parts)
-    assert BackendCapability.REATTACH in DirectBackend().supports
-    assert BackendCapability.REATTACH in SupervisedBackend().supports
+    assert BackendCapability.REATTACH in BackendConfig("direct").supports
+    assert BackendCapability.REATTACH in BackendConfig("kkrunner").supports
 
 
 

@@ -190,7 +190,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
             executor.target,
             WorkingDirectory(str(tmp_path), "/remote/calculation"),
             "job",
-            backend=_executor(backend=PsijBackend).backend_config,
+            backend=_executor(backend=PsijBackend).backend,
         ),
         files=FileManifest(),
         metadata={"example": {"task": "SCF"}},
@@ -217,7 +217,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(
             endpoint.target, WorkingDirectory(str(local_root), str(remote_root)), "opaque-handle",
-            backend=endpoint.backend_config
+            backend=endpoint.backend
         ),
         files=FileManifest(
             stdout=FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out")),
@@ -260,7 +260,7 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
     path = "/remote/calculation/" + role
     execution = ExecutionMetadata(
         endpoint.target, WorkingDirectory(str(tmp_path), "/remote/calculation"),
-        "opaque-handle", backend=endpoint.backend_config,
+        "opaque-handle", backend=endpoint.backend,
     )
     files = FileManifest(**{role: FileEntry(remote_path=path)})
     session = FileSession.from_attachment(endpoint.target, execution, files)
