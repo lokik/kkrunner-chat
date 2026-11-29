@@ -8,6 +8,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
+from heapq import nlargest, nsmallest
 from pathlib import Path
 from threading import RLock
 from typing import Optional, TYPE_CHECKING
@@ -478,13 +479,14 @@ class RunStore:
             self._ensure_layout()
         with self._lock:
             if active is True:
-                records = sorted(
-                    (record for record in self._records_in_directory(
-                        self._active_directory, on_error=on_error,
-                    ) if record.is_active),
-                    key=lambda record: record.created_at, reverse=newest,
-                )
-                return tuple(records[:limit])
+                records = (record for record in self._records_in_directory(
+                    self._active_directory, on_error=on_error,
+                ) if record.is_active)
+                key = lambda record: record.created_at
+                if limit is None:
+                    return tuple(sorted(records, key=key, reverse=newest))
+                select = nlargest if newest else nsmallest
+                return tuple(select(limit, records, key=key))
 
             # Terminal entries can remain in active/ after an interrupted move.
             # Merge both namespaces by creation date, retaining the existing

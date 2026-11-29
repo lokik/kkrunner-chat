@@ -543,8 +543,9 @@ def test_memory_listing_filters_before_limit_and_preserves_order(tmp_path):
 
 @pytest.mark.parametrize("newest", [False, True])
 @pytest.mark.parametrize("active", [None, True, False])
-def test_limited_memory_history_preserves_order_at_timestamp_ties(tmp_path, newest, active):
-    store = MemoryRunStore()
+@pytest.mark.parametrize("memory", [False, True])
+def test_limited_history_preserves_order_at_timestamp_ties(tmp_path, newest, active, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     for day, running in ((3, True), (1, False), (2, True), (2, False),
                          (2, True), (2, False), (3, False), (1, True)):
