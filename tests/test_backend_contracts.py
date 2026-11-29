@@ -6,8 +6,6 @@ from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 
 from kkrunner.backends.contracts import (
     BackendCapability,
-    RecoveryDisposition,
-    RecoveryResult,
     decode_job_status,
 )
 
@@ -37,21 +35,6 @@ def test_native_reply_preserves_backend_failure_phase(phase):
         "state": "failed", "return_code": 7, "failure_phase": phase.value, "error": "exit 7",
     }) == ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=phase, message="exit 7")
 
-
-
-def test_recovery_result_requires_job_identity_only_if_found():
-    backend_id = "opaque"
-    result = RecoveryResult.found(backend_id)
-    assert result.disposition is RecoveryDisposition.FOUND
-    assert result.backend_id == backend_id
-    for result in (RecoveryResult.indeterminate(), RecoveryResult.unsupported()):
-        assert result.backend_id is None
-    with pytest.raises(ValueError, match="Exactly FOUND"):
-        RecoveryResult(RecoveryDisposition.FOUND)
-    with pytest.raises(ValueError, match="Exactly FOUND"):
-        RecoveryResult(RecoveryDisposition.INDETERMINATE, backend_id)
-    with pytest.raises(ValueError, match="nonempty string"):
-        RecoveryResult.found("")
 
 
 def test_status_validates_execution_facts_without_client_phases():

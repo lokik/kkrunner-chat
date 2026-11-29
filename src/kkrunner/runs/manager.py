@@ -11,7 +11,7 @@ from uuid import uuid4
 from threading import RLock
 
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition, UnsupportedCapability
+from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
@@ -339,36 +339,37 @@ class RunManager:
                 message="No saved submission key",
             ), False
         client = self.client_for(record)
-        from kkrunner.runs.model import WorkingDirectory
-        recovery = await client.recover_submission_async(
-            record.execution,
-            submitted_at=record.updated_at,
-        )
-        if recovery.disposition is RecoveryDisposition.FOUND:
-            config = record.execution.target
-            execution = record.execution.submitted(recovery.backend_id)
-            if recovery.directory is not None and recovery.directory != execution.directory.target:
-                execution = replace(
-                    execution,
-                    directory=WorkingDirectory(execution.directory.local, recovery.directory),
-                )
-            files = record.files
-            if not config.is_local:
-                files = files.with_remote_stream_paths(
-                    stdout=recovery.output_file, stderr=recovery.error_file,
-                )
-            # Persist identity and stream paths before asking the backend for
-            # status. A failed observation must not lose the recovered identity.
-            attached = self._commit(record, execution=execution, files=files)
-            await self._acknowledge_submission_async(attached, client=client)
-            status, = await client.status_async(attached.execution)
-            return await self._record_observation_owned(attached, status)
-        if recovery.disposition is RecoveryDisposition.UNSUPPORTED:
+        try:
+            recovery = await client.recover_submission_async(
+                record.execution,
+                submitted_at=record.updated_at,
+            )
+        except UnsupportedCapability as exc:
             return self._commit(
                 record, state=RunState.UNKNOWN,
-                message=recovery.message or "Submission recovery is not supported by this client",
+                message=str(exc) or "Submission recovery is not supported by this client",
             ), False
-        return record, False
+        if recovery is None:
+            return record, False
+
+        execution = record.execution.submitted(recovery["remote_id"])
+        directory = recovery["directory"]
+        if directory != execution.directory.target:
+            execution = replace(
+                execution,
+                directory=WorkingDirectory(execution.directory.local, directory),
+            )
+        files = record.files
+        if not execution.target.is_local:
+            files = files.with_remote_stream_paths(
+                stdout=recovery["output_file"], stderr=recovery["error_file"],
+            )
+        # Persist identity and stream paths before asking the backend for
+        # status. A failed observation must not lose the recovered identity.
+        attached = self._commit(record, execution=execution, files=files)
+        await self._acknowledge_submission_async(attached, client=client)
+        status, = await client.status_async(attached.execution)
+        return await self._record_observation_owned(attached, status)
 
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
