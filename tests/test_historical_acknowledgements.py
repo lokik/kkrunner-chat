@@ -19,7 +19,8 @@ from kkrunner.client import ExecutionClient
 from kkrunner.runs.manager import RunManager
 
 
-def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatch):
+@pytest.mark.parametrize("submission_error", [False, True])
+def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatch, submission_error):
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     client = ExecutionClient(SupervisedBackend)
@@ -36,7 +37,13 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 
     # Reopening history must not trigger any acknowledgement.
     manager = RunManager(store)
-    use_test_client(manager, client)
+    clients = []
+
+    def client_for(record):
+        clients.append(record.id)
+        return client
+
+    monkeypatch.setattr(manager, "client_for", client_for)
     acknowledged = []
     loops = []
 
@@ -46,6 +53,8 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
         loops.append(asyncio.get_running_loop())
         if operation == "acknowledge_submission":
             assert identity == record.execution.submission_key
+            if submission_error:
+                raise OSError("submission ACK failed")
             return {"acknowledged": False}
         assert operation == "acknowledge"
         assert identity == record.execution.backend_id
@@ -58,14 +67,17 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 
     assert manager.refresh() == ()
     assert acknowledged == []
+    assert clients == []
 
     assert manager.reconcile_acknowledgements() == (record.id,)
     assert acknowledged == [record.id]
     assert len(loops) == 2 and loops[0] is loops[1]
+    assert clients == [record.id]
     loops.clear()
     assert manager.reconcile_acknowledgements() == ()
     assert len(loops) == 2 and loops[0] is loops[1]
     assert acknowledged == [record.id]
+    assert clients == [record.id, record.id]
 
 
 def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypatch):
