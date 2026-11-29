@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
@@ -59,7 +59,10 @@ class ProcessIdentity:
                 raise ValueError("Invalid process boot identity")
 
     def to_dict(self):
-        return asdict(self)
+        return {
+            "pid": self.pid, "start_time": self.start_time,
+            "time_basis": self.time_basis, "boot_id": self.boot_id,
+        }
 
     @classmethod
     def from_dict(cls, value):
