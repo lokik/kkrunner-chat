@@ -7,7 +7,6 @@ from kkrunner.client.job import Job
 from kkrunner.client.backend_execution import DirectExecution
 from kkrunner.targets import LocalTarget
 from kkrunner.backends import DirectBackend
-from kkrunner.runs.base import ExecutionSpec
 from kkrunner.runs.base import OutputObservers
 
 
@@ -30,7 +29,7 @@ def test_emit_bytes_decodes_nonempty_chunks(data, expected):
 @pytest.mark.parametrize("kind", ("out", "err"))
 def test_observed_output_delivers_decoded_bytes(kind):
     received = []
-    job = Job(DirectExecution(DirectBackend(), LocalTarget()), ExecutionSpec(("true",)))
+    job = Job(DirectExecution(DirectBackend(), LocalTarget()))
     job.add_output_listener(lambda text, stream: received.append((text, stream)))
     job._observed_output(b"message:\xff", kind)
     job._observed_output(b"", kind)
@@ -39,7 +38,7 @@ def test_observed_output_delivers_decoded_bytes(kind):
 
 def test_observed_output_without_file_sink_decodes_bytes():
     received = []
-    job = Job(DirectExecution(DirectBackend(), LocalTarget()), ExecutionSpec(("true",)))
+    job = Job(DirectExecution(DirectBackend(), LocalTarget()))
     job.add_output_listener(lambda text, kind: received.append((text, kind)))
     job._observed_output("výstup".encode("utf8"), "out")
     assert received == [("výstup", "out")]

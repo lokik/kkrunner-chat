@@ -59,10 +59,6 @@ class _BackendExecution:
         return None
 
 
-def _job(execution, tmp_path):
-    return Job(execution, ExecutionSpec(["true"], directory=tmp_path))
-
-
 def _configure(job, tmp_path):
     job.configure_submission(
         {"directory": str(tmp_path)},
@@ -73,7 +69,7 @@ def _configure(job, tmp_path):
 
 def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     execution = _BackendExecution(submit_error=ConnectionError("reply lost"))
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
         job.submit()
@@ -86,7 +82,7 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
 
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     _configure(job, tmp_path)
     job.submit()
     result = job.wait()
@@ -110,7 +106,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     from threading import Event
 
     execution = _BackendExecution()
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     _configure(job, tmp_path)
     closing, release = Event(), Event()
     observations = []
@@ -140,7 +136,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
 
 
 def test_pre_submit_configuration_failure_leaves_no_publishable_request(tmp_path):
-    job = _job(_BackendExecution(), tmp_path)
+    job = Job(_BackendExecution())
     with pytest.raises(TypeError):
         job.configure_submission(
             {"directory": str(tmp_path)},
@@ -154,8 +150,6 @@ def test_pre_submit_configuration_failure_leaves_no_publishable_request(tmp_path
 
 class _FinishedJob:
     def __init__(self, events):
-        # An observed Job still carries its immutable execution specification.
-        self.spec = ExecutionSpec(("true",), directory=".")
         self.events = events
         self.state = RunState.NEW
         self.output_error = None
@@ -242,7 +236,7 @@ def _run_with_job(job, files=None, **options):
 
     client = ExecutionClient()
     if files is None:
-        files = client.file_session(job.spec)
+        files = client.file_session(ExecutionSpec(("true",)))
     return Run(job, files, client=client, **options)
 
 
@@ -346,7 +340,6 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
     for name in ("stdout.txt", "stderr.txt", "other-result.dat"):
         (tmp_path / name).write_text("authoritative output")
     job = _FinishedJob([])
-    job.spec = spec
     job.state = RunState.FINISHED
     job.output_error = OSError("FOLLOW stream truncated")
     files = ExecutionClient(DirectBackend).file_session(spec)
@@ -383,7 +376,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
         SupervisedBackend(), FollowTransport(),
         ref=JobRef("kkrunner", "opaque"), status={"state": "running"},
     )
-    job = Job(execution, ExecutionSpec(("true",), directory=str(tmp_path)))
+    job = Job(execution)
     if when == "before_start":
         job.stop_observation()
     from concurrent.futures import ThreadPoolExecutor
@@ -403,7 +396,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     from threading import Event, Thread
 
     execution = _BackendExecution()
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     entered = Event()
     release_query = Event()
     finish = Event()
@@ -496,7 +489,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         DirectBackend(), Transport(), ref=JobRef("direct", "existing"),
         status={"state": "finished", "return_code": 0},
     )
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     result = job.wait()
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
@@ -620,7 +613,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
 
     execution.observe = observe
     execution.status = status
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(job.wait)
@@ -646,7 +639,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
         return final
 
     execution.status = status
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     before = job.status()
     observed = job.refresh_status()
     assert observed.state == RunState.FINISHED
@@ -670,7 +663,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
         return JobStatus(RunState.FAILED, return_code=7, failure_phase="execution")
 
     execution.status = status
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     assert job.refresh_status().return_code == 7
     assert job.state == RunState.FAILED
 
@@ -684,7 +677,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
         return JobStatus(RunState.FINISHED, return_code=0)
 
     execution.cancel = cancel
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     assert job.cancel().result().return_code == 0
     assert job.status() == JobStatus(RunState.FINISHED, return_code=0)
 
@@ -698,7 +691,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
         return JobStatus(RunState.FAILED, return_code=-15, failure_phase="execution")
 
     execution.observe = observe
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     assert job.wait() == JobStatus(RunState.CANCELLED, return_code=-15)
 
 
@@ -716,7 +709,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
         return JobStatus(RunState.QUEUED)
 
     execution.status = status
-    job = _job(execution, tmp_path)
+    job = Job(execution)
     query = Thread(target=job.refresh_status)
     query.start()
     try:

@@ -63,7 +63,7 @@ def test_close_error_still_closes_remaining_handles():
     assert first.close_calls == second.close_calls == 1
 
 
-def _managed_job(spec):
+def _managed_job():
     from kkrunner.backends.contracts import JobRef
     from kkrunner.client.backend_execution import bind_execution
 
@@ -73,7 +73,7 @@ def _managed_job(spec):
         ref=JobRef("process", "job-1"),
         status={"state": "running", "return_code": None},
     )
-    return Job(binding, spec)
+    return Job(binding)
 
 
 def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):
@@ -81,7 +81,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output, error_file=output)
     files = ExecutionClient().file_session(spec)
     files.prepare_submission()
-    job = _managed_job(spec)
+    job = _managed_job()
 
     async def disconnected(_on_output, *, output_requested=None):
         raise ConnectionError("remote FOLLOW interrupted")
@@ -105,7 +105,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
     """Output decoder closure runs even when backend observation fails."""
     calls = []
     errors = (asyncio.CancelledError("observation interrupted"), OSError("decoder failed"))
-    job = _managed_job(ExecutionSpec(("true",), directory=tmp_path))
+    job = _managed_job()
 
     async def observe(*args, **kwargs):
         calls.append("observe")
@@ -139,7 +139,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
 def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, monkeypatch):
     """A failed output decoder must not replace a confirmed backend outcome."""
     error = OSError("output decoder failed")
-    job = _managed_job(ExecutionSpec(("true",), directory=tmp_path))
+    job = _managed_job()
 
     async def finished(*args, **kwargs):
         return JobStatus(RunState.FINISHED, return_code=0)
@@ -165,7 +165,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     client = ExecutionClient(SupervisedBackend)
     files = client.file_session(spec)
     files.prepare_submission()
-    job = _managed_job(spec)
+    job = _managed_job()
 
     async def finished(*args, **kwargs):
         return JobStatus(RunState.FINISHED, return_code=0)
