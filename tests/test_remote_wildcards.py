@@ -638,3 +638,32 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         assert calls == [(pattern,)]
     finally:
         session.close()
+
+
+def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
+    from kkrunner.client import StagingSpec
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
+    output = FileEntry(local / "result-*.dat", remote / "result-*.dat")
+    cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat")
+    files = FileManifest(stdout=stream, stderr=stream, outputs=(
+        output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", collect=False),
+        FileEntry(local / "unmapped-*.dat"),
+    ), caches=(CacheEntry(cache), CacheEntry(FileEntry(remote_path=remote / "cache-old.dat"))),
+        mapping=FileMapping(local, remote))
+    context = FileContext(_OperationLoopbackTransport(), StagingSpec.from_mapping(files.mapping))
+    session = FileSession(context, None, files=files, local_directory=str(local), remote_directory=str(remote))
+    try:
+        assert tuple(session._remote_result_entries()) == (
+            ("output", (stream, stream, output)), ("cache", (cache,)),
+        )
+        assert not files.is_pattern(stream)
+    finally:
+        session.close()

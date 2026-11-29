@@ -306,22 +306,22 @@ class FileSession:
               for remote, before in signatures.items() if remote not in exact),
         )
 
-    def _pattern_declarations(self, kind):
-        entries = (
-            (cache.file for cache in self._files.caches) if kind == "cache"
-            else self._files.outputs
-        )
-        return tuple(entry for entry in entries if entry.collect
-                     and entry.local_path is not None and entry.remote_path is not None
-                     and self._files.is_pattern(entry))
+    def _remote_result_entries(self):
+        """Group transferable declarations, excluding remote-only cache observations."""
+        for kind, entries in (
+            ("output", self._files.collected_output_entries),
+            ("cache", (cache.file for cache in self._files.caches)),
+        ):
+            yield kind, tuple(entry for entry in entries if entry.collect
+                              and entry.local_path is not None and entry.remote_path is not None)
 
     async def _resolve_result_patterns(self, required, on_resolved):
         """Freeze all remote output/cache glob members before any download."""
         state = self._files.remote_patterns_resolved
         if state is False:
             raise OSError(self._files.availability_message or "Remote pattern discovery failed")
-        patterns = [(kind, entry) for kind in ("output", "cache")
-                    for entry in self._pattern_declarations(kind)]
+        patterns = [(kind, entry) for kind, entries in self._remote_result_entries()
+                    for entry in entries if self._files.is_pattern(entry)]
         if state is True:
             if {(kind, entry.local_path) for kind, entry in patterns} != {
                 (kind, pattern) for kind, pattern, _ in self._files.result_pattern_members
@@ -480,17 +480,11 @@ class FileSession:
         available = {entry.local_path for entry in manifest.result_files
                      if entry.availability_state == "available"}
         try:
-            # Pre-run wildcard cache observations may have only a remote path.
-            for kind, entries in (
-                ("output", manifest.collected_output_entries),
-                ("cache", tuple(cache.file for cache in manifest.caches)),
-            ):
+            for kind, entries in self._remote_result_entries():
                 concrete = {}
                 patterns = []
                 seen = set()
                 for entry in entries:
-                    if (not entry.collect or entry.local_path is None or entry.remote_path is None):
-                        continue
                     if manifest.is_pattern(entry):
                         patterns.append(entry)
                     else:
