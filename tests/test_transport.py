@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -519,25 +520,21 @@ def test_ssh_upload_reports_connection_failure(tmp_path):
 
 
 def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, monkeypatch):
-    from kkrunner.files import staging as module
-
     class UnavailableTarget(SshTarget):
         async def file_signature(self, path):
             return (5, 1000000000)
 
     transport = UnavailableTarget("unused", ssh="/missing-kkrunner-ssh-executable")
-    staged = tmp_path / "staged.tmp"
     cleanup_calls = []
+    unlink = Path.unlink
 
-    class UndeletableTemporary:
-        def open(self, *args, **kwargs):
-            return staged.open(*args, **kwargs)
-
-        def unlink(self, *, missing_ok=False):
+    def refuse_temporary_cleanup(self, *args, **kwargs):
+        if self.parent == tmp_path and self.name.startswith(".result.") and self.suffix == ".tmp":
             cleanup_calls.append(True)
             raise PermissionError("cannot remove staged download")
+        return unlink(self, *args, **kwargs)
 
-    monkeypatch.setattr(module, "_local_temporary_path", lambda destination: UndeletableTemporary())
+    monkeypatch.setattr(Path, "unlink", refuse_temporary_cleanup)
 
     async def check():
         with pytest.raises(FileNotFoundError) as original:
@@ -1020,3 +1017,29 @@ def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monk
         assert await LocalTarget().resolve_path(tmp_path / "sub/../job") == str(tmp_path / "job")
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_local_staging_success_removes_only_remaining_temporary_name(tmp_path, monkeypatch, overwrite):
+    from kkrunner.files.staging import staged_local_file
+
+    destination = tmp_path / "published"
+    if overwrite:
+        destination.write_bytes(b"old")
+    unlink = Path.unlink
+    removed = []
+
+    def remove(self, *args, **kwargs):
+        if self.parent == tmp_path:
+            # Successful publication must not attempt to remove a name that
+            # has already been consumed by atomic replacement.
+            assert self.exists()
+            removed.append(self)
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    with staged_local_file(destination, overwrite=overwrite) as temporary:
+        temporary.write_bytes(b"new")
+    assert destination.read_bytes() == b"new"
+    assert list(tmp_path.iterdir()) == [destination]
+    assert removed == ([] if overwrite else [temporary])

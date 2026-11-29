@@ -36,7 +36,8 @@ def _staged_local_file(destination, *, verify=None, overwrite=True):
             pass
         raise
     else:
-        temporary.unlink(missing_ok=True)
+        if not overwrite:
+            temporary.unlink(missing_ok=True)
 
 
 staged_local_file = contextmanager(_staged_local_file)
