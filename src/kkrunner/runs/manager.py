@@ -18,7 +18,8 @@ from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
 from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
-from kkrunner.runs.files import RunFiles, receipt_ready_to_acknowledge
+from kkrunner.runs import files as run_files
+from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
@@ -82,7 +83,6 @@ class RunManager:
             raise ValueError("submitting_grace must be non-negative")
         self.store = store
         self.conflict_stores = tuple(conflict_stores)
-        self._files = RunFiles(store=self.store)
         self.submitting_grace = float(submitting_grace)
 
     def _store_for(self, record):
@@ -118,19 +118,19 @@ class RunManager:
 
     def input_file_is_current(self, run):
         """Whether the local primary input matches its captured version."""
-        return self._files.input_file_is_current(run)
+        return run_files.input_file_is_current(resolve_record(run, self.store))
 
     def output_file_is_current(self, run):
         """Whether the local primary output matches its captured version."""
-        return self._files.output_file_is_current(run)
+        return run_files.output_file_is_current(resolve_record(run, self.store))
 
     def update_artifact_availability(self, record, path, state, message=None):
         """Persist artifact availability independently of the run outcome."""
-        return self._files.update_artifact_availability(record, path, state, message)
+        return run_files.update_artifact_availability(self._store_for(record), record, path, state, message)
 
     def snapshot_file(self, run, file, *, destination=None):
         """Copy a declared output or cache as currently visible, without updating history."""
-        return self._files.snapshot_file(run, file, destination=destination)
+        return run_files.snapshot_file(resolve_record(run, self.store), file, destination=destination)
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
@@ -164,7 +164,7 @@ class RunManager:
                 yield
 
         with self._history_edit(run) as (_, record):
-            return self._files.retrieve_result_files(record, reserve=reserve)
+            return run_files.retrieve_result_files(record, reserve=reserve)
 
     def new_record(
         self,

@@ -190,6 +190,10 @@ def test_file_operations_follow_record_owner(tmp_path):
     assert a.input_file_is_current(record)
     assert a.retrieve_result_files(record).store is memory
     assert not a.input_file_is_current("same")
+    # File helpers must not retain an independently configured default store.
+    c = RunManager()
+    assert c.input_file_is_current(record)
+    assert c.retrieve_result_files(record).store is memory
 
 
 
