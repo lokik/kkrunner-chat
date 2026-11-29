@@ -15,7 +15,7 @@ from kkrunner.backends.contracts import (
     BackendCapability, JobFailurePhase, JobRef, JobStatus, ObservationUnavailable,
     SubmissionNotStarted, UnsupportedCapability, decode_job_status,
 )
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.execution import MpiNotFoundWarning, RunState
 
 

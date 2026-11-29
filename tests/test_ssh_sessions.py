@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.source import portable_bundle
 from kkrunner.targets import SshTarget
 from kkrunner.targets.implementations.ssh import sessions

@@ -471,7 +471,7 @@ def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp
 def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, monkeypatch):
     import asyncio
     from kkrunner.backends import PsijBackend
-    from kkrunner.client.contracts import Operation
+    from kkrunner.targets.contracts import Operation
     from kkrunner.remote.handles import encode_handle
 
     calls = []

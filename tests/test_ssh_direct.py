@@ -14,7 +14,7 @@ from kkrunner.files.transfer import send_archive, receive_archive
 from kkrunner.targets.implementations.ssh.source import function_definition
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.contracts import BackendCapability
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
 

@@ -17,7 +17,7 @@ from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget, StagingSpec
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_payload
 

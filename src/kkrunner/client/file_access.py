@@ -9,7 +9,7 @@ from subprocess import SubprocessError
 
 from kkrunner.client.file_context import FileContext
 from kkrunner.files.paths import relative_local_path, rooted_literal_pattern
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request

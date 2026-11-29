@@ -9,7 +9,7 @@ from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.support.class_helper import static_methods
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 

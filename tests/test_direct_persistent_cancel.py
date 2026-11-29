@@ -12,7 +12,7 @@ from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_payload, operation_result
 

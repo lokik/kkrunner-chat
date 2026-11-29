@@ -8,7 +8,7 @@ import pytest
 
 from kkrunner.backends import backend_class
 from kkrunner.targets.implementations.ssh.helpers import ssh_function
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow"}

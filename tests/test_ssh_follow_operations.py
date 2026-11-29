@@ -3,7 +3,7 @@
 import asyncio
 import sys
 
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets import SshTarget
 from kkrunner.support.decorators import portable
 

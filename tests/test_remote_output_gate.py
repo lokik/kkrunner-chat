@@ -55,7 +55,7 @@ class _Transport(LoopbackFileTransfer):
         if self.follow_error is not None:
             raise self.follow_error
         if self.status_error is not None:
-            from kkrunner.client.contracts import Operation
+            from kkrunner.targets.contracts import Operation
             await self.call(Operation.for_backend(SupervisedBackend, "status"), identity)
         if subscription is None or subscription.enabled:
             on_output(b"streamed\n", "out")

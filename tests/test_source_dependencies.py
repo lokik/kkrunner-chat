@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_payload, operation_result
 from kkrunner.targets.implementations.ssh.source import function_definition, portable_bundle

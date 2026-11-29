@@ -10,7 +10,7 @@ import pytest
 
 from kkrunner.backends.support.process import prepare_mpi, resolve_mpi_options
 from kkrunner.client import ExecutionClient
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
 from kkrunner.files.availability import prepare_target_outputs

@@ -9,10 +9,6 @@ if TYPE_CHECKING:
     from kkrunner.backends.contracts import JobRef, JobStatus
 
 
-# Re-export the transport contract for established client imports.
-from kkrunner.targets.contracts import Operation as Operation
-from kkrunner.targets.contracts import RunningCommand as RunningCommand
-
 class OutputSubscription:
     """The desired output subscription on one Job's asyncio loop."""
 
