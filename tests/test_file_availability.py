@@ -502,3 +502,21 @@ def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
         result = local_manifest(manifest, RunStatus(RunState.FINISHED, return_code=code))
         assert result.stdout == result.stderr
         assert result.stdout.availability_state == "available"
+
+
+def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baseline(tmp_path):
+    stream = FileEntry(tmp_path / "out", availability_state="available")
+    cache = CacheEntry(FileEntry(tmp_path / "cache", availability_state="available"), before=(10, 20))
+    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,))
+    assert files.initialize_availability() is files
+    assert files.skip_pending_artifacts() is files
+    assert files.fail_pending_artifacts("irrelevant") is files
+    assert files.retry_failed_artifacts() is files
+    assert files.with_artifact_availabilities({stream.local_path: ("available", None)}) is files
+
+    updated = files.with_artifact_availabilities({stream.local_path: ("failed", "error")})
+    assert updated.stdout.availability_state == updated.stderr.availability_state == "failed"
+    assert updated.stdout.availability_message == updated.stderr.availability_message == "error"
+    assert updated.caches[0] is cache
+    assert updated.caches[0].before == (10, 20)
+    assert files.stdout.availability_state == "available"

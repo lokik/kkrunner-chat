@@ -384,13 +384,15 @@ class FileManifest:
         )
 
     def _map_artifacts(self, transform):
-        return replace(
-            self,
-            stdout=None if self.stdout is None else transform(self.stdout),
-            stderr=None if self.stderr is None else transform(self.stderr),
-            outputs=tuple(transform(x) if x.collect else x for x in self.outputs),
-            caches=tuple(replace(x, file=transform(x.file)) for x in self.caches),
-        )
+        stdout = None if self.stdout is None else transform(self.stdout)
+        stderr = None if self.stderr is None else transform(self.stderr)
+        outputs = tuple(transform(x) if x.collect else x for x in self.outputs)
+        caches = tuple(x if (file := transform(x.file)) is x.file else replace(x, file=file)
+                       for x in self.caches)
+        if (stdout == self.stdout and stderr == self.stderr
+                and outputs == self.outputs and caches == self.caches):
+            return self
+        return replace(self, stdout=stdout, stderr=stderr, outputs=outputs, caches=caches)
 
     def with_artifact_availabilities(self, changes):
         """Update known artifact paths together in one manifest pass."""
@@ -401,6 +403,8 @@ class FileManifest:
             if entry.local_path not in changes:
                 return entry
             state, message = changes[entry.local_path]
+            if (state, message) == (entry.availability_state, entry.availability_message):
+                return entry
             return replace(entry, availability_state=state, availability_message=message)
 
         return self._map_artifacts(update)
