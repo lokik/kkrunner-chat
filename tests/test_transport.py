@@ -154,6 +154,24 @@ class _LoopbackSshTransport(SshTarget):
         return tuple((os.fspath(part) for part in argv))
 
 
+def test_ssh_snapshot_returns_bytes_or_publishes_to_destination(tmp_path):
+    source = tmp_path / "source with spaces"
+    destination = tmp_path / "snapshot"
+    payload = b"first\x00line\n" * 100000
+    source.write_bytes(payload)
+    destination.write_bytes(b"old snapshot")
+    transport = _LoopbackSshTransport(compression=None)
+
+    async def check():
+        assert await transport.snapshot_file(source) == payload
+        assert await transport.snapshot_file(source, destination=destination) == destination
+
+    asyncio.run(check())
+    assert destination.read_bytes() == payload
+    assert source.read_bytes() == payload
+    assert not tuple(tmp_path.glob(".snapshot.*.tmp"))
+
+
 def test_ssh_batch_tar_upload_and_download_share_pipeline(tmp_path):
     source = tmp_path / "upload source"
     (source / "nested").mkdir(parents=True)
