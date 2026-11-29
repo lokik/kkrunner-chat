@@ -36,7 +36,8 @@ def test_explicit_and_contextual_persistence(tmp_path):
     # A backend's natural recovery capability never forces tracked records.
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)
     assert untracked_supervised.record is None
-    assert untracked_supervised._parts.submission_builder is not None
+    assert untracked_supervised._parts.job.execution._submission_request({})["submission_key"] is None
+    assert tracked._parts.job.execution._submission_request({})["submission_key"] == tracked.record.execution.submission_key
 
 
 def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
