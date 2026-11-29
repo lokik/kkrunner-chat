@@ -404,10 +404,16 @@ class RunManager:
                 record, state=RunState.UNKNOWN,
                 message="The selected backend has no submission recovery",
             ), False
+        key = record.execution.submission_key
+        if key is None:
+            return self._commit(
+                record, state=RunState.UNKNOWN,
+                message="No saved submission key",
+            ), False
         client = self.client_for(record)
         from kkrunner.runs.model import WorkingDirectory
         recovery = await client.recover_submission_async(
-            record.execution.submission_key or record.id,
+            key,
             record.execution,
             submitted_at=record.updated_at,
         )
@@ -977,13 +983,14 @@ class RunManager:
 
     async def _acknowledge_submission_async(self, record, *, client=None):
         """Discard the submission receipt only after RunStore is durable."""
-        if (record.execution.backend_id is None
+        key = record.execution.submission_key
+        if (key is None or record.execution.backend_id is None
                 or BackendCapability.ACKNOWLEDGE not in record.execution.backend.supports):
             return
         try:
             if client is None:
                 client = self.client_for(record)
-            await client.acknowledge_submission_async(record.execution.submission_key or record.id, record.execution)
+            await client.acknowledge_submission_async(key, record.execution)
         except (OSError, SubprocessError, RuntimeError):
             # Explicit receipt reconciliation can retry this cleanup.
             pass
