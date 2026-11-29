@@ -103,10 +103,6 @@ class RunManager:
         """Persist artifact availability independently of the run outcome."""
         return run_files.update_artifact_availability(self._store_for(record), record, path, state, message)
 
-    def snapshot_file(self, run, file, *, destination=None):
-        """Copy a declared output or cache as currently visible, without updating history."""
-        return run_files.snapshot_file(resolve_record(run, self.store), file, destination=destination)
-
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
         return run_coro_sync(self.retrieve_result_files_async(run))
