@@ -83,8 +83,6 @@ Backends and their execution contracts
 
    Backend
    BackendCapability
-   RecoveryDisposition
-   RecoveryResult
    ObservationUnavailable
    UnsupportedCapability
 

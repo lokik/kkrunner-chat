@@ -4,7 +4,7 @@ import pytest
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import RecoveryResult
+from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import DuplicateSubmissionError
@@ -31,7 +31,12 @@ class _RecoveringExecutor(ExecutionClient):
 
     async def recover_submission_async(self, execution, *, submitted_at=None):
         self.recovery_calls.append((execution.submission_key, execution, submitted_at))
-        return self.recovered
+        if isinstance(self.recovered, Exception):
+            raise self.recovered
+        if self.recovered is None:
+            return None
+        return dict(remote_id=self.recovered, directory=execution.directory.target,
+                    output_file=None, error_file=None)
 
 
 def _record(manager, client, tmp_path):
@@ -53,15 +58,40 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
 
     monkeypatch.setattr(client, "_invoke", no_receipt)
     recovery = client.recover_submission(record.execution)
-    assert recovery == RecoveryResult.indeterminate("Remote submission receipt was not found")
+    assert recovery is None
+
+
+@pytest.mark.parametrize("reply", [{}, {"remote_id": ""}, {"remote_id": True}])
+def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, reply):
+    client = ExecutionClient(SupervisedBackend)
+    record = _record(RunManager(), client, tmp_path)
+
+    async def recover(*args, **kwargs):
+        return reply
+
+    monkeypatch.setattr(client, "_invoke", recover)
+    with pytest.raises(RuntimeError, match="no valid remote_id"):
+        client.recover_submission(record.execution)
+
+
+def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypatch):
+    client = ExecutionClient(SupervisedBackend)
+    record = _record(RunManager(), client, tmp_path)
+
+    async def recover(*args, **kwargs):
+        raise NotImplementedError("scheduler cannot recover")
+
+    monkeypatch.setattr(client, "_invoke", recover)
+    with pytest.raises(UnsupportedCapability, match="scheduler cannot recover"):
+        client.recover_submission(record.execution)
 
 
 @pytest.mark.parametrize(
     "recovered, expected_state, expected_backend",
     [
-        (RecoveryResult.found("existing-job"), RunState.QUEUED, "existing-job"),
-        (RecoveryResult.unsupported(), RunState.UNKNOWN, None),
-        (RecoveryResult.indeterminate(), RunState.SUBMITTING, None),
+        ("existing-job", RunState.QUEUED, "existing-job"),
+        (UnsupportedCapability("unsupported"), RunState.UNKNOWN, None),
+        (None, RunState.SUBMITTING, None),
     ],
 )
 def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
@@ -85,7 +115,7 @@ def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
 
 
 def test_recovery_waits_for_owner_not_elapsed_time(tmp_path):
-    client = _RecoveringExecutor(RecoveryResult.indeterminate())
+    client = _RecoveringExecutor(None)
     manager = RunManager(RunStore(tmp_path / "runs"))
     peer = RunManager(RunStore(tmp_path / "runs"))
     use_test_client(peer, client)
@@ -96,7 +126,7 @@ def test_recovery_waits_for_owner_not_elapsed_time(tmp_path):
         assert client.recovery_calls == []
 
     assert peer.recover_submitting(reserved) == reserved
-    client.recovered = RecoveryResult.found("late-job")
+    client.recovered = "late-job"
     recovered = peer.recover_submitting(reserved)
     assert recovered.execution.backend_id == "late-job"
     assert recovered.state == RunState.QUEUED

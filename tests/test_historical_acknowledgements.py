@@ -13,7 +13,6 @@ import pytest
 from kkrunner import RunState, RunStore
 
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import RecoveryResult
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.runs.manager import RunManager
@@ -169,8 +168,8 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
         submission_key="a" * 32,
     ))
     record = manager.transition(record, state=RunState.SUBMITTING)
-    monkeypatch.setattr(client, "recover_submission_async", AsyncMock(side_effect=lambda *args, **kwargs: RecoveryResult.found("recovered-job"),
-    ))
+    monkeypatch.setattr(client, "recover_submission_async", AsyncMock(return_value=dict(remote_id="recovered-job", directory=str(tmp_path),
+                                output_file=None, error_file=None)))
     acknowledged = []
 
     async def acknowledge(execution):
@@ -264,7 +263,7 @@ def test_recovery_resolves_target_directory_without_file_staging(tmp_path, monke
     client = ExecutionClient(SupervisedBackend, target=target)
     record = RunManager().new_record(
         directory=tmp_path, remote_directory="~/work",
-        target=target, backend=client.backend_config,
+        target=target, backend=client.backend_config, submission_key="submission",
     )
 
     async def home(self):
@@ -279,8 +278,8 @@ def test_recovery_resolves_target_directory_without_file_staging(tmp_path, monke
     monkeypatch.setattr(SshTarget, "home_directory", home)
     monkeypatch.setattr(client, "_invoke", invoke)
     result = client.recover_submission(record.execution)
-    assert result.backend_id == "native-job"
-    assert result.directory == "/remote/home/work"
+    assert result["remote_id"] == "native-job"
+    assert result["directory"] == "/remote/home/work"
 
 
 def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monkeypatch):
@@ -299,10 +298,10 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
         return True
 
     monkeypatch.setattr(client, "_invoke", invoke)
-    assert client.recover_submission(execution).ref.token == "recovered-job"
+    assert client.recover_submission(execution)["remote_id"] == "recovered-job"
     assert client.acknowledge_submission(execution.submitted("recovered-job"))
     from dataclasses import replace
     missing = replace(execution, submission_key=None)
-    assert client.recover_submission(missing) == RecoveryResult.indeterminate("No saved submission key")
+    assert client.recover_submission(missing) is None
     assert not client.acknowledge_submission(missing)
     assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]

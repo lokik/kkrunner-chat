@@ -245,14 +245,14 @@ class ExecutionClient:
         return _run_sync(self.recover_submission_async(execution, submitted_at=submitted_at))
 
     async def recover_submission_async(self, execution, *, submitted_at=None):
-        """Recover a native job reference using its original execution metadata."""
-        from kkrunner.backends.contracts import RecoveryResult
+        """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""
+        from kkrunner.backends.contracts import UnsupportedCapability
 
         if BackendCapability.RECOVER not in self.backend.supports:
-            return RecoveryResult.unsupported("The selected backend has no submission recovery")
+            raise UnsupportedCapability("The selected backend has no submission recovery")
         self._validate_execution(execution)
         if execution.submission_key is None:
-            return RecoveryResult.indeterminate("No saved submission key")
+            return None
         directory = await self.target.resolve_path(execution.directory.target)
         try:
             state = await self._invoke(
@@ -261,16 +261,18 @@ class ExecutionClient:
                 submitted_at=submitted_at,
             )
         except NotImplementedError as exc:
-            return RecoveryResult.unsupported(str(exc))
+            raise UnsupportedCapability(str(exc)) from exc
         if state is None:
-            return RecoveryResult.indeterminate("Remote submission receipt was not found")
+            return None
         remote_id = state.get("remote_id")
-        if not remote_id:
-            raise RuntimeError("Recovered submission has no remote_id")
-        return RecoveryResult.found(
-            str(remote_id), directory=state.get("directory") or directory,
-            output_file=state.get("output_file"), error_file=state.get("error_file"),
-        )
+        if not isinstance(remote_id, str) or not remote_id:
+            raise RuntimeError("Recovered submission has no valid remote_id")
+        return {
+            "remote_id": remote_id,
+            "directory": state.get("directory") or directory,
+            "output_file": state.get("output_file"),
+            "error_file": state.get("error_file"),
+        }
 
     def file_session(self, spec):
         return FileSession(FileContext(self.target, spec.staging), spec,

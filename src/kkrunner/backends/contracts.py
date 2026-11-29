@@ -7,7 +7,6 @@ operation, because the caller may have lost the submit reply and job identity.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
 import json
@@ -40,55 +39,6 @@ class SubmissionNotStarted(RuntimeError):
     def __init__(self, *args, status=None):
         super().__init__(*args)
         self.status = status
-
-
-class RecoveryDisposition(str, Enum):
-    FOUND = "found"
-    INDETERMINATE = "indeterminate"
-    UNSUPPORTED = "unsupported"
-
-
-@dataclass(frozen=True)
-class RecoveryResult:
-    """A proof about submission, not a guess from missing receipts.
-
-    Missing receipts cannot establish non-submission. INDETERMINATE and
-    UNSUPPORTED must not authorize a second submission.
-    """
-
-    disposition: RecoveryDisposition
-    backend_id: Optional[str] = None
-    message: Optional[str] = None
-    directory: Optional[str] = None
-    output_file: Optional[str] = None
-    error_file: Optional[str] = None
-
-    def __post_init__(self):
-        if not isinstance(self.disposition, RecoveryDisposition):
-            object.__setattr__(self, "disposition", RecoveryDisposition(self.disposition))
-        if (self.disposition == RecoveryDisposition.FOUND) != (self.backend_id is not None):
-            raise ValueError("Exactly FOUND requires a backend ID")
-        if self.backend_id is not None and (not isinstance(self.backend_id, str) or not self.backend_id):
-            raise ValueError("RecoveryResult.backend_id must be a nonempty string")
-        if self.disposition is not RecoveryDisposition.FOUND and any(
-            path is not None for path in (self.directory, self.output_file, self.error_file)
-        ):
-            raise ValueError("Only FOUND may describe recovered execution paths")
-
-    @classmethod
-    def found(cls, backend_id: str, *, directory=None, output_file=None, error_file=None) -> RecoveryResult:
-        return cls(
-            RecoveryDisposition.FOUND, backend_id, directory=directory,
-            output_file=output_file, error_file=error_file,
-        )
-
-    @classmethod
-    def indeterminate(cls, message: Optional[str] = None) -> RecoveryResult:
-        return cls(RecoveryDisposition.INDETERMINATE, message=message)
-
-    @classmethod
-    def unsupported(cls, message: Optional[str] = None) -> RecoveryResult:
-        return cls(RecoveryDisposition.UNSUPPORTED, message=message)
 
 
 def decode_job_status(reply):
@@ -195,6 +145,6 @@ class Backend:
 
 __all__ = [
     "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader",
-    "ObservationUnavailable", "RecoveryDisposition", "RecoveryResult",
+    "ObservationUnavailable",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
 ]
