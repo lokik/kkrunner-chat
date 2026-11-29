@@ -566,11 +566,8 @@ class RunManager:
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
-        lock = self._store_for(run).observation_lock(run)
-        if not lock.acquire(blocking=False):
-            raise ProcessingPending("Another client owns postprocessing")
-        try:
-            record = resolve_record(run, self._store_for(run))
+        with self._history_edit(run, busy_error=ProcessingPending("Another client owns postprocessing")) as store:
+            record = resolve_record(run, store)
             claimed = run_coro_sync(self._claim_processing_retry_async(record))
             try:
                 result = process_captured_outcome(claimed, process_result)
@@ -586,8 +583,6 @@ class RunManager:
             # belongs to explicit acknowledgement reconciliation.
             claimed.update_files(file_state=RunFileState.POSTPROCESSED)
             return result
-        finally:
-            lock.release()
 
     async def _acknowledge_receipts_async(self, record, *, submission=False, result=False, client=None):
         """Best-effort receipt cleanup using one client for the requested ACKs."""
@@ -721,20 +716,22 @@ class RunManager:
                 )
         return tuple(current[key] for key in keys if key in current)
 
-    def _claim_client_files(self, record):
+    def _claim_client_files(self, record, *, busy_error=None):
         """Select the history store and acquire its file ownership lock."""
         store = self._store_for(record)
         if store is None:
             raise RuntimeError("No run store is configured")
         owner = store.observation_lock(record)
         if not owner.acquire(blocking=False):
+            if busy_error is not None:
+                raise busy_error
             raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
         return store, owner
 
     @contextmanager
-    def _history_edit(self, run):
+    def _history_edit(self, run, *, busy_error=None):
         """Hold file ownership for manual history edits; the operation reads its record."""
-        store, owner = self._claim_client_files(run)
+        store, owner = self._claim_client_files(run, busy_error=busy_error)
         try:
             yield store
         finally:

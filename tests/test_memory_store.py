@@ -589,13 +589,14 @@ def test_reservation_binds_local_record_only_on_success(tmp_path, memory):
     assert store.get(saved.id) == saved
 
 
-@pytest.mark.parametrize("operation", ["attach", "forget", "mark_failed"])
+@pytest.mark.parametrize("operation", ["attach", "forget", "mark_failed", "retry_postprocessing"])
 @pytest.mark.parametrize("by_id", [False, True])
 def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
     manager = RunManager()
     record = RunRecord.new(directory=tmp_path)
     with pytest.raises(RuntimeError, match="No run store is configured"):
-        getattr(manager, operation)(record.id if by_id else record)
+        args = (lambda outcome: outcome,) if operation == "retry_postprocessing" else ()
+        getattr(manager, operation)(record.id if by_id else record, *args)
 
 
 @pytest.mark.parametrize("memory", [False, True])
