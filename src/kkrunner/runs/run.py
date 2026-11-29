@@ -214,9 +214,10 @@ class Run:
             or (self._settled and record.file_state != RunFileState.NEW)
         ):
             return record
-        if record is not None and record.state != RunState.NEW and not self._job.state.is_terminal:
+        status = self._job.status()
+        if record is not None and record.state != RunState.NEW and not status.state.is_terminal:
             return record
-        return self._job
+        return status
 
     @property
     def failure_phase(self):
@@ -224,8 +225,7 @@ class Run:
 
     @property
     def failure_message(self):
-        source = self._native_source()
-        return source.failure_message if source is self._job else source.message
+        return self._native_source().message
 
     @property
     def return_code(self):

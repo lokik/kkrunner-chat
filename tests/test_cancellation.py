@@ -113,7 +113,7 @@ def test_cancel_during_submit_is_dispatched_after_submission():
     try:
         assert execution.entered.wait(5)
         assert job.state == RunState.SUBMITTING
-        assert job.status() == ExecutionStatus(RunState.UNKNOWN)
+        assert job.status() == ExecutionStatus(RunState.SUBMITTING)
         future = job.cancel()
     finally:
         execution.release.set()
