@@ -7,11 +7,8 @@ from subprocess import SubprocessError
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
-from uuid import uuid4
 
-from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition, UnsupportedCapability
-from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
@@ -20,7 +17,7 @@ from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
-from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.processing import ProcessingPending, collection_fields, process_captured_outcome
 from kkrunner.runs.records import RunRecord
 from kkrunner.execution import NO_EXECUTION_FAILURES
@@ -112,8 +109,8 @@ class RunManager:
                                   output_sync=FileSyncPolicy.MISSING)
             # This is a temporary reservation, not a new project calculation.
             # An unbound project manager can restore any historical record.
-            scope = RunManager.new_record(
-                self,
+            scope = RunRecord.new(
+                store=_TEMPORARY_RESERVATIONS,
                 directory=execution.directory.local,
                 remote_directory=execution.directory.remote,
                 target=execution.target,
@@ -131,42 +128,9 @@ class RunManager:
         with self._history_edit(run) as (_, record):
             return await run_files.retrieve_result_files(record, reserve=reserve)
 
-    def new_record(
-        self,
-        *,
-        directory,
-        target=None,
-        backend=None,
-        remote_directory=None,
-        files=None,
-        run_id=None,
-        project_id=None,
-        metadata=None,
-        processing_required=False,
-        submission_key=None,
-        detached=False,
-    ):
-        now = _now()
-        local = os.path.abspath(os.fspath(directory))
-        return RunRecord(
-            id=run_id or uuid4().hex,
-            state=RunState.NEW,
-            file_state=RunFileState.NEW,
-            created_at=now,
-            updated_at=now,
-            metadata={} if metadata is None else metadata,
-            processing_required=processing_required,
-            execution=ExecutionMetadata(
-                LocalTarget() if target is None else target,
-                WorkingDirectory(local, remote_directory),
-                submission_key=submission_key,
-                backend=backend or BackendConfig(),
-            ),
-            files=files if files is not None else FileManifest(),
-            project_id=project_id,
-            detached=detached,
-            store=self.store,
-        )
+    def new_record(self, **kwargs):
+        """Construct an unreserved record for this manager's store."""
+        return RunRecord.new(store=self.store, **kwargs)
 
     def transition(
         self, record, *, file_state=None, files=_UNCHANGED,
@@ -398,8 +362,8 @@ class RunManager:
     @contextmanager
     def preprocessing_reservation(self, spec):
         """Reserve save-only preprocessing paths; the writer owns file durability."""
-        record = RunManager.new_record(
-            self, directory=spec.directory, files=FileManifest.from_spec(spec),
+        record = RunRecord.new(
+            store=_TEMPORARY_RESERVATIONS, directory=spec.directory, files=FileManifest.from_spec(spec),
         )
         with self._scoped_reservation(record):
             yield
@@ -408,7 +372,6 @@ class RunManager:
     def _scoped_reservation(self, record, *, conflict_stores=()):
         """Reserve a synchronous scope in the internal store, never in run history."""
         store = _TEMPORARY_RESERVATIONS
-        record = replace(record, store=store)
         with store.observation_lock(record):
             reserved = self._reserve(record, lambda: store.save(
                 replace(record, file_state=RunFileState.PREPROCESSING, updated_at=_now()),
@@ -492,8 +455,8 @@ class RunManager:
             if any(entry.local_path is None or entry.remote_path is not None
                    or not os.path.isabs(entry.local_path) for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
-            scope = RunManager.new_record(
-                self, directory=os.getcwd(), files=FileManifest(outputs=entries),
+            scope = RunRecord.new(
+                store=_TEMPORARY_RESERVATIONS, directory=os.getcwd(), files=FileManifest(outputs=entries),
             )
             conflict_stores = ()
         else:
@@ -505,8 +468,9 @@ class RunManager:
             if any(entry.remote_path is None or entry.local_path is not None
                    for entry in entries):
                 raise ValueError("Remote file mutation requires remote-only paths")
-            scope = RunManager.new_record(
-                self, directory=execution.directory.local, remote_directory=execution.directory.remote,
+            scope = RunRecord.new(
+                store=_TEMPORARY_RESERVATIONS, directory=execution.directory.local,
+                remote_directory=execution.directory.remote,
                 target=execution.target,
                 files=FileManifest(outputs=entries, mapping=remote_of.files.mapping),
             )

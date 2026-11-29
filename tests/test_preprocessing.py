@@ -414,12 +414,22 @@ def test_unbound_project_manager_can_reserve_save_only_files(tmp_path):
     from kkrunner.projects import ProjectRepository, ProjectRunManager
 
     store = RunStore(tmp_path / "runs")
-    manager = ProjectRunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=store))
+    projects = ProjectRepository(tmp_path / "projects", run_store=store)
+    manager = ProjectRunManager(project_repository=projects)
+    bound = manager.for_project(projects.create("test"))
     spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    proposed = bound.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
+    assert proposed.project_id == bound.project_id
     with manager.preprocessing_reservation(spec):
         assert not store.runs()
+        reservation, = bound.conflicts(proposed)
+        assert reservation.project_id is None
+        assert not reservation.store.durable
+        with pytest.raises(DuplicateSubmissionError):
+            bound.reserve(proposed)
         (tmp_path / "input").write_text("prepared")
     assert not store.runs()
+    assert not bound.conflicts(proposed)
 
 
 

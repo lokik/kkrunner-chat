@@ -7,7 +7,8 @@ import os
 import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime
+from datetime import datetime, timezone
+from uuid import uuid4
 from pathlib import Path
 from threading import RLock
 from typing import Optional, TYPE_CHECKING
@@ -18,7 +19,9 @@ if TYPE_CHECKING:
 from kkrunner.files.manifest import FileManifest
 from kkrunner.execution import FailurePhase, RunFileState, RunState
 from kkrunner.runs.metadata import freeze_metadata
-from kkrunner.runs.model import ExecutionMetadata
+from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+from kkrunner.backends.config import BackendConfig
+from kkrunner.targets import LocalTarget
 from kkrunner.support.durability import (
     durable_mkdir, durable_replace, durable_unlink, durable_write_json, durable_write_text,
 )
@@ -73,6 +76,46 @@ class RunRecord:
     detached: bool = False
     # Runtime owner, not part of record identity or serialized data.
     store: Optional[RunStoreProtocol] = field(default=None, compare=False, repr=False)
+
+    @classmethod
+    def new(
+        cls,
+        *,
+        directory,
+        target=None,
+        backend=None,
+        remote_directory=None,
+        files=None,
+        run_id=None,
+        project_id=None,
+        metadata=None,
+        processing_required=False,
+        submission_key=None,
+        detached=False,
+        store=None,
+    ):
+        """Construct an unreserved record without consulting any store."""
+        now = datetime.now(timezone.utc).isoformat()
+        local = os.path.abspath(os.fspath(directory))
+        return cls(
+            id=run_id or uuid4().hex,
+            state=RunState.NEW,
+            file_state=RunFileState.NEW,
+            created_at=now,
+            updated_at=now,
+            metadata={} if metadata is None else metadata,
+            processing_required=processing_required,
+            execution=ExecutionMetadata(
+                LocalTarget() if target is None else target,
+                WorkingDirectory(local, remote_directory),
+                submission_key=submission_key,
+                backend=backend or BackendConfig(),
+            ),
+            files=files if files is not None else FileManifest(),
+            project_id=project_id,
+            detached=detached,
+            store=store,
+        )
 
     def __post_init__(self):
         validate_run_id(self.id)
