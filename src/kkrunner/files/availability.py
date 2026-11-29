@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import cache
 
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.manifest import CacheEntry, FileEntry
@@ -217,20 +218,23 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
                 and entry.source_pattern is None and entry.availability_state in (None, "pending")):
             (patterns if files.is_pattern(entry) else exact).append((kind, entry))
 
+    @cache
+    def exists(path, kind):
+        return os.path.isdir(path) if kind == "directory" else os.path.isfile(path)
+
     # Publish exact observations together so patterns see existing status.
     changes = {}
     for kind, entry in exact:
         path = entry.local_path
-        exists = os.path.isdir(path) if entry.kind == "directory" else os.path.isfile(path)
         changes[path] = _local_availability(
-            kind, entry, "available" if exists else "skipped", require_outputs,
+            kind, entry, "available" if exists(path, entry.kind) else "skipped", require_outputs,
         )
     files = files.with_file_availabilities(changes)
     if not patterns:
         return files
     observations = (
         (kind, entry, tuple(path for path in expand_local_candidates(entry.local_path)
-                            if os.path.isfile(path)))
+                            if exists(path, "file")))
         for kind, entry in patterns
     )
     return record_result_patterns(files, observations, require_outputs=require_outputs)
