@@ -109,9 +109,13 @@ def _update_artifact_availabilities(store, record, changes):
     def update(latest):
         if latest.is_active and latest.files.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        files = latest.files
-        for path, state, message in changes:
-            files = files.with_file_availability(path, state.value, message)
+        updates = {os.fspath(path): (state.value, message) for path, state, message in changes}
+        known = {entry.local_path for entry in latest.files.artifacts}
+        files = latest.files.with_artifact_availabilities(updates)
+        # Captured versions can identify a file without an existing artifact entry.
+        for path, (state, message) in updates.items():
+            if path not in known:
+                files = files.with_file_availability(path, state, message)
         if files == latest.files:
             return latest
         return replace(latest, updated_at=datetime.now(timezone.utc).isoformat(), files=files)
