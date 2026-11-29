@@ -19,7 +19,7 @@ from kkrunner.runs.base import (
     RunStatus,
     SubmissionNotStarted,
 )
-from kkrunner.runs.processing import ProcessingPending, captured_outcome
+from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
 from kkrunner.execution import NO_EXECUTION_FAILURES
 from kkrunner.runs.stores import resolve_record, store_for
 
@@ -358,21 +358,16 @@ class Run:
                 self._pending_exception = ProcessingPending("Backend output is still being published")
                 self.result = None
                 return
-            if status.file_error is not None:
-                self._fail_files(FailurePhase.OUTPUT, OSError(status.file_error))
-                return
-            if status.failure_phase in NO_EXECUTION_FAILURES:
-                await self._file_session.finalize_async(status)
-                self.result = captured_outcome(self._file_session.files, outcome)
-                self._file_state = RunFileState.DONE
-                return
-
             if self.file_state == RunFileState.POSTPROCESSING:
                 self._pending_exception = ProcessingPending("Interrupted processing requires explicit retry")
                 return
 
+            required = (self._process_result is not None if self._record is None
+                        else self._record.processing_required)
+            error = None
             if self.file_state != RunFileState.READY:
-                self._set_file_state(RunFileState.COLLECTING)
+                if status.file_error is None and status.failure_phase not in NO_EXECUTION_FAILURES:
+                    self._set_file_state(RunFileState.COLLECTING)
                 try:
                     def persist_plan(files):
                         with self._completion_lock:
@@ -381,17 +376,23 @@ class Run:
                     await self._file_session.finalize_async(
                         status, on_resolved=persist_plan if self.manager is not None else None,
                     )
-                    if self._file_session.files.failed_artifacts:
-                        raise OSError(self._file_session.files.availability_message or "File collection failed")
                 except Exception as exc:
-                    self._fail_files(self._file_failure_phase_for_target(), exc)
-                    return
+                    error = exc
 
-            required = (self._process_result is not None if self._record is None
-                        else self._record.processing_required)
-            if not required:
+            fields = collection_fields(
+                self._file_session.files, processing_required=required,
+                failure_phase=status.failure_phase, file_error=status.file_error,
+                collection_error=error, collection_failure_phase=self._file_failure_phase_for_target(),
+            )
+            state = fields["file_state"]
+            if state == RunFileState.FAILED:
+                self._fail_files(fields["file_failure_phase"], error or OSError(fields["file_message"]))
+                return
+            if state == RunFileState.COLLECTING:
+                raise RuntimeError("Successful file collection did not capture its artifacts")
+            if state == RunFileState.DONE:
                 self.result = captured_outcome(self._file_session.files, outcome)
-                self._file_state = RunFileState.DONE
+                self._file_state = state
                 return
             self._set_file_state(RunFileState.READY, files=self._file_session.files)
             if self._process_result is None:

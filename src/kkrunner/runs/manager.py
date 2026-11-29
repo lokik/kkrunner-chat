@@ -29,7 +29,7 @@ from kkrunner.files.availability import capture_result_files, sync_result_files
 from kkrunner.runs.files import RunFiles
 from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-from kkrunner.runs.processing import ProcessingPending, captured_outcome
+from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
 from kkrunner.runs.records import RunRecord
 from kkrunner.execution import NO_EXECUTION_FAILURES
 from kkrunner.runs.stores import resolve_record, store_for
@@ -728,25 +728,11 @@ class RunManager:
         files = (self._merged_result_files(current, status.files)
                  if current.file_state == record.file_state and current.files == record.files
                  else current.files)
-        if status.file_error is not None:
-            return self._commit(
-                current, file_state=RunFileState.FAILED,
-                file_failure_phase=FailurePhase.OUTPUT, file_message=status.file_error,
-                files=files.fail_pending_artifacts(status.file_error),
-            )
-        if current.failure_phase in NO_EXECUTION_FAILURES:
-            return self._commit(current, file_state=RunFileState.DONE,
-                                   files=files.skip_pending_artifacts())
-        if files.failed_artifacts:
-            return self._commit(
-                current, file_state=RunFileState.FAILED,
-                file_failure_phase=self._collection_failure_phase(current, files),
-                file_message=files.availability_message, files=files,
-            )
-        phase = RunFileState.COLLECTING
-        if files.captured_at is not None:
-            phase = RunFileState.READY if current.processing_required else RunFileState.DONE
-        return self._commit(current, file_state=phase, files=files)
+        return self._commit(current, **collection_fields(
+            files, processing_required=current.processing_required,
+            failure_phase=current.failure_phase, file_error=status.file_error,
+            collection_failure_phase=self._collection_failure_phase(current, files),
+        ))
 
     def update(self, record, status: RunStatus):
         """Apply supplied facts; never query the backend or collect files."""
@@ -789,19 +775,13 @@ class RunManager:
             current, self._native_status(current),
             on_resolved=lambda manifest: self._commit(current, files=manifest),
         )
-        if error is not None:
-            fields = self.completion_fields(
-                current, files=files, file_state=RunFileState.FAILED,
-                file_failure_phase=self._collection_failure_phase(current, files),
-                file_message=str(error),
-            )
-        else:
-            if files.captured_at is None:
-                raise RuntimeError("Successful file collection did not capture its artifacts")
-            fields = self.completion_fields(
-                current, files=files,
-                file_state=RunFileState.READY if current.processing_required else RunFileState.DONE,
-            )
+        fields = collection_fields(
+            files, processing_required=current.processing_required,
+            failure_phase=current.failure_phase, collection_error=error,
+            collection_failure_phase=self._collection_failure_phase(current, files),
+        )
+        if fields["file_state"] == RunFileState.COLLECTING:
+            raise RuntimeError("Successful file collection did not capture its artifacts")
         return self._commit(current, **fields), True
 
     def completion_fields(

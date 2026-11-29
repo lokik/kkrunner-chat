@@ -228,6 +228,8 @@ class _Files:
             if self.error is not None:
                 self.files = self.files.fail_pending_artifacts(str(self.error))
                 raise self.error
+            from kkrunner.files.availability import snapshot_result_files
+            self.files = snapshot_result_files(self.files.skip_pending_artifacts())
         finally:
             self.close()
 
