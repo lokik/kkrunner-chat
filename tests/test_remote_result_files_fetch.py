@@ -1836,3 +1836,46 @@ def test_historical_exact_file_discovery_batches_without_losing_literal_names(tm
         assert entry.local_path == str(path)
         assert entry.remote_path == str(remote / path.name)
     assert groups[paths[2]] == ()
+
+
+@pytest.mark.parametrize("outcome", ("available", "missing", "error"))
+def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outcome):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    source = remote / "result.dat"
+    if outcome == "available":
+        source.write_text("result")
+    paths = (local / "first.dat", local / "second.dat")
+    target = SshTarget("loopback")
+    record = RunRecord(
+        id="alias-batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        created_at="2026-10-13T08:00:00+00:00",
+        updated_at="2026-10-13T08:00:00+00:00",
+        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
+        files=FileManifest(
+            outputs=tuple(FileEntry(path, source) for path in paths),
+            mapping=FileMapping(local, remote),
+        ),
+    )
+    calls = []
+    error = PermissionError("cannot inspect result")
+
+    async def query(self, sources, *, root=None, digest=False):
+        calls.append(sources)
+        if outcome == "error":
+            raise error
+        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
+
+    monkeypatch.setattr(SshTarget, "query_files", query)
+    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, paths))
+    assert calls == [str(source)]
+    for path in paths:
+        if outcome == "error":
+            assert groups[path] is error
+        elif outcome == "missing":
+            assert groups[path] == ()
+        else:
+            entry, = groups[path]
+            assert entry.local_path == str(path)
+            assert entry.remote_path == str(source)

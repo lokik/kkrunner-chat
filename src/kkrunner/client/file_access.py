@@ -133,12 +133,15 @@ class FileAccess:
         # Exact names have an unambiguous owner in the combined reply. A
         # wildcard can overlap another declaration and is still queried alone.
         batch = None
-        if len(exact) > 1:
+        if exact:
+            sources = next(iter(exact)) if len(exact) == 1 else tuple(exact)
             try:
-                observed = await self.target.query_files(tuple(exact), root=remote_root)
-            except (OSError, SubprocessError):
-                # Isolate a failing declaration using the original queries.
-                pass
+                observed = await self.target.query_files(sources, root=remote_root)
+            except (OSError, SubprocessError) as exc:
+                # Only a failed multi-source query needs isolation. A single
+                # exact source has one outcome even when several names map to it.
+                if len(exact) == 1:
+                    batch = exc
             else:
                 batch = {item["path"]: item for item in observed}
 
@@ -146,6 +149,8 @@ class FileAccess:
             pairs = {}
             try:
                 if batch is not None and not wildcard and source in exact:
+                    if isinstance(batch, Exception):
+                        raise batch
                     item = batch.get(exact[source])
                     observed = () if item is None else (item,)
                 else:
