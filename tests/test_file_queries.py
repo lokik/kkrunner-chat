@@ -261,7 +261,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         # Patterns need local candidates for input staging even under NEVER.
         for name in ("one.pot", "two.pot", "three.cache"):
             (local / name).write_bytes(b"cache")
-        files.prepare_submission()
+        asyncio.run(files.prepare_submission_async())
         caches = {cache.file.remote_path: cache.before for cache in files.files.caches}
         assert calls == [
             ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
@@ -311,9 +311,9 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
     )
     session = client.file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         calls.clear()
-        files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
         versions = {version.path.name: version for version in files.cache_versions}
         assert set(versions) == {*names, "tree"}
         for name in names:
@@ -374,10 +374,10 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     )
     session = ExecutionClient(target=Observed()).file_session(spec)
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         calls.clear()
         hashes.clear()
-        files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
         assert {entry.availability_state for entry in files.artifacts} == {"skipped"}
         assert {version.path.name for version in files.cache_versions} == {*names, "tree"}
         assert [sources for sources, root, digest in calls if root is None and not digest] == [

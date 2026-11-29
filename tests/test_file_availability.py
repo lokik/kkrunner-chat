@@ -1,5 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
+import asyncio
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
 
 
@@ -327,7 +328,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         ("true",), directory=tmp_path, input_files=("input-*.dat",),
     ))
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         assert tuple(version.path for version in session.files.input_versions) == (original,)
         assert synced == [str(original)]
         assert later.exists()
@@ -417,7 +418,7 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
         ("true",), directory=tmp_path, input_file=source, stdin=source,
     ))
     try:
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         assert tuple(version.path for version in session.files.input_versions) == (source,)
     finally:
         session.close()

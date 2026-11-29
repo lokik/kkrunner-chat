@@ -118,7 +118,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec)
-    session.prepare_submission()
+    asyncio.run(session.prepare_submission_async())
     request = session.prepare_job()
     try:
         assert request["output_files"] == [
@@ -252,7 +252,7 @@ def test_prepare_job_requires_explicit_file_staging(tmp_path):
     try:
         with pytest.raises(SubmissionNotStarted, match="Files must be staged"):
             session.prepare_job()
-        session.prepare_submission()
+        asyncio.run(session.prepare_submission_async())
         assert session.prepare_job()["directory"] == str(tmp_path)
     finally:
         session.close()

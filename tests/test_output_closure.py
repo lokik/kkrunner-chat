@@ -40,7 +40,7 @@ def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backen
     # Creating an unstarted session only borrows application streams.
     assert stdout.close_calls == stderr.close_calls == 0
     if acquire:
-        part_files.prepare_submission()
+        asyncio.run(part_files.prepare_submission_async())
         part_files.prepare_job()
         part_files.prepare_job()
         assert stdout.close_calls == stderr.close_calls == 0
@@ -80,7 +80,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     output = _TrackedOutput(str(tmp_path / "output.out"))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output, error_file=output)
     files = ExecutionClient().file_session(spec)
-    files.prepare_submission()
+    asyncio.run(files.prepare_submission_async())
     job = _managed_job()
 
     async def disconnected(_on_output, *, output_requested=None):
@@ -164,7 +164,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
     client = ExecutionClient(SupervisedBackend)
     files = client.file_session(spec)
-    files.prepare_submission()
+    asyncio.run(files.prepare_submission_async())
     job = _managed_job()
 
     async def finished(*args, **kwargs):
@@ -197,7 +197,7 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
 
     monkeypatch.setattr(FileSession, "_flush_declared_handles", fail)
     with pytest.raises(SubmissionNotStarted, match="flush failed"):
-        part_files.prepare_submission()
+        asyncio.run(part_files.prepare_submission_async())
     part_files.close()
     part_files.close()
     assert output.close_calls == 1

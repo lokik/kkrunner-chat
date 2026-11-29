@@ -198,11 +198,8 @@ class _Files:
         self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"))).initialize_availability()
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
 
-    def prepare_submission(self):
-        self.events.append("stage")
-
     async def prepare_submission_async(self):
-        self.prepare_submission()
+        self.events.append("stage")
 
     def prepare_job(self):
         self.events.append("prepare")
@@ -213,9 +210,6 @@ class _Files:
                 "stream_paths": (None, None)}
 
     async def finalize_async(self, status, *, on_resolved=None):
-        return self.finalize(status)
-
-    def finalize(self, status, *, on_resolved=None):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         try:
