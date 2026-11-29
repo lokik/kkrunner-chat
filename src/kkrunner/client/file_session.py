@@ -143,7 +143,7 @@ class FileSession:
                         if required:
                             raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
                         continue
-                used[target] = entry.local_path
+                used[target] = None
             return used
 
         # A disjoint directory does not affect pending regular-file work.
@@ -160,8 +160,14 @@ class FileSession:
                    for path in regular):
                 used.update(await self._stage_regular_inputs(regular, remote_root))
                 regular.clear()
-            if await self._stage_directory(entry, required=required):
-                used[target] = entry.local_path
+            exists, transferred = await self._stage_directory(entry, required=required)
+            if transferred:
+                # A published tree replaces any earlier member observation.
+                for path, digest in used.items():
+                    if digest is not None and directory in PurePosixPath(path).parents:
+                        used[path] = None
+            if exists:
+                used[target] = None
         if regular:
             used.update(await self._stage_regular_inputs(regular, remote_root))
         return {target: used[target] for target in plan if target in used}
@@ -173,7 +179,7 @@ class FileSession:
         used = {}
         local_values = {}
         queries = {False: [], True: []}
-        for target, (entry, required, _, _) in plan.items():
+        for target, (entry, required, is_input, _) in plan.items():
             value = local_file_signature(entry.local_path)
             local_values[target] = value
             if policy == FileSyncPolicy.ALWAYS:
@@ -181,22 +187,25 @@ class FileSession:
                     continue
                 if required:
                     raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-            queries[policy == FileSyncPolicy.CHANGED and value is not None].append(target)
+            # A retained input needs its digest anyway. Cache-only entries
+            # need it only for content-based transfer decisions.
+            queries[is_input or (policy == FileSyncPolicy.CHANGED and value is not None)].append(target)
 
-        remote_values = {}
+        remote_files = {}
         for digest, paths in queries.items():
             if paths:
                 observed = await transport.query_files(paths, digest=digest)
-                remote_values.update(
-                    (item["path"], item["digest"] if digest else (item["size"], item["mtime_ns"]))
-                    for item in observed if item["status"] == "ok" and item["type"] == "file"
+                remote_files.update(
+                    (item["path"], item) for item in observed
+                    if item["status"] == "ok" and item["type"] == "file"
                 )
 
         uploads = []
         for target, (entry, required, _, batch) in plan.items():
             source = entry.local_path
             local_value = local_values[target]
-            remote_value = remote_values.get(target)
+            remote = remote_files.get(target)
+            remote_value = None if remote is None else remote.get("digest", True)
             if policy == FileSyncPolicy.CHANGED and local_value is not None and remote_value is not None:
                 local_value = file_digest(source, missing_ok=True)
             if local_value is None and remote_value is None:
@@ -206,15 +215,17 @@ class FileSession:
             if policy.should_transfer(local_value, remote_value):
                 if batch:
                     uploads.append((source, target))
+                    used[target] = None
                 else:
-                    await transport.put_file(source, target)
-            used[target] = source
+                    used[target] = await transport.put_file(source, target)
+            else:
+                used[target] = remote.get("digest") if remote is not None else None
 
         if uploads:
-            await transport.put_files(
+            used.update(await transport.put_files(
                 uploads, source_directory=self.context.local_root,
                 destination_directory=remote_root,
-            )
+            ))
         return used
 
     async def _stage_directory(self, entry, *, required):
@@ -223,6 +234,7 @@ class FileSession:
         policy = self.context.input_files
         local_exists = _local_directory_exists(source, role="input")
         transport = self.context.target
+        transferred = False
         if policy == FileSyncPolicy.ALWAYS and local_exists:
             # Publication validates the destination; no preliminary query
             # can change an unconditional upload decision.
@@ -245,10 +257,10 @@ class FileSession:
                     raise ValueError(f"Cannot compare directory input contents: {source} -> {target}")
             if policy.should_transfer(local_digest, remote_digest):
                 await transport.put_directory(source, target)
-                remote_exists = True
+                remote_exists = transferred = True
         if not remote_exists and required:
             raise FileNotFoundError(f"Required directory exists neither locally nor on target: {source}")
-        return remote_exists
+        return remote_exists, transferred
 
     async def _cache_baselines(self, manifest):
         """Observe target cache contents after all input staging is complete."""
@@ -608,15 +620,16 @@ class FileSession:
         caches = await self._cache_baselines(manifest)
         request = target_request(
             self.spec, remote_directory, manifest,
-            path=lambda entry: entry.remote_path, staged_paths=used,
+            path=lambda entry: entry.remote_path,
+            staged_paths={target: plan[target][0].local_path for target in used},
         )
         versions = await self._input_versions(plan, used)
         return request, replace(manifest, caches=caches, input_versions=versions)
 
     async def _input_versions(self, plan, used):
         paths = {
-            target: (local, plan[target][0].kind)
-            for target, local in used.items() if plan[target][2]
+            target: (plan[target][0].local_path, plan[target][0].kind)
+            for target in used if plan[target][2]
         }
         if not self.context.transfers_files:
             # Shared input staging already selected and validated exact members.
@@ -625,9 +638,12 @@ class FileSession:
                          for local, kind in sorted(paths.values()))
 
         transport = self.context.target
-        files = [target for target, (_, kind) in paths.items() if kind == "file"]
-        observed = await transport.query_files(files, digest=True) if files else ()
-        digests = {item["path"]: item["digest"] for item in observed if "digest" in item}
+        digests = {target: used[target] for target in paths if used[target] is not None}
+        files = [target for target, (_, kind) in paths.items()
+                 if kind == "file" and target not in digests]
+        if files:
+            observed = await transport.query_files(files, digest=True)
+            digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
         directories = [target for target, (_, kind) in paths.items() if kind == "directory"]
         if directories:
             digests.update(await transport.call(Operation.standalone(directory_digests), directories))
