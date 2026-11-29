@@ -361,9 +361,9 @@ class SshTarget(Target):
         consumer = self._archive_command(receive_archive, destination_root, compression, remote=upload)
         # A file descriptor supplies even very large manifests without ARG_MAX
         # or buffering the actual archive. Identical relative paths occur once.
-        with tempfile.TemporaryFile() as manifest:
-            manifest.write(json.dumps([source if source == target else (source, target)
-                                       for source, target in pairs]).encode("utf-8"))
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
+            json.dump([source if source == target else (source, target)
+                       for source, target in pairs], manifest)
             manifest.seek(0)
             with _transport_errors("file transfer"):
                 await self._transfer_tar(producer, consumer, producer_input=manifest)

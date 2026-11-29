@@ -638,19 +638,26 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     source, remote = tmp_path / "source", tmp_path / "remote"
     transport = _LoopbackSshTransport()
     names = ["TAU/" + str(i).zfill(8) + "x" * 100 for i in range(3000)]
+    names.append("TAU/žluťoučký.dat")
+    renamed = ("TAU/zdroj.dat", "TAU/cíl.dat")
     calls = []
 
     async def transfer(producer, consumer, *, producer_input):
         calls.append((producer, consumer))
-        assert json.load(producer_input) == names
+        # Read through the descriptor just as the archive subprocess does,
+        # not through the parent's Python text buffer.
+        import os
+        with os.fdopen(os.dup(producer_input.fileno()), "rb") as stream:
+            assert json.load(stream) == [*names, list(renamed)]
         assert all(names[0] not in argument for argument in (*producer, *consumer))
 
     transport._transfer_tar = transfer
     result = asyncio.run(transport.put_files(
-        names, source_directory=source, destination_directory=remote,
+        [*names, renamed], source_directory=source, destination_directory=remote,
     ))
     assert len(calls) == 1
-    assert len(result) == len(names)
+    assert len(result) == len(names) + 1
+    assert result[-1] == (str(source / renamed[0]), str(remote / renamed[1]))
 
 
 @pytest.mark.parametrize("factory", [_LoopbackSshTransport])
