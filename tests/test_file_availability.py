@@ -695,3 +695,29 @@ def test_collection_reports_first_failed_file(tmp_path, message, transfers):
     assert fields["file_state"] == RunFileState.FAILED
     assert fields["file_failure_phase"] == (FailurePhase.DOWNLOAD if transfers else FailurePhase.FILES)
     assert fields["file_message"] == (message or "File collection failed")
+
+
+def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_path):
+    from kkrunner.files.availability import snapshot_result_files
+
+    stream = tmp_path / "stdout[1].log"
+    result = tmp_path / "result[1].dat"
+    skipped = tmp_path / "result2.dat"
+    uncollected = tmp_path / "scratch.dat"
+    for path in (stream, result, skipped, uncollected):
+        path.write_text(path.name)
+    pattern = FileEntry(tmp_path / "result*.dat", availability_state="available")
+    named = FileEntry(stream, availability_state="available")
+    manifest = FileManifest(
+        stdout=named, stderr=named,
+        outputs=(
+            pattern,
+            FileEntry(result, source_pattern=pattern.local_path, availability_state="available"),
+            FileEntry(skipped, availability_state="skipped"),
+            FileEntry(uncollected, collect=False),
+        ),
+        remote_patterns_resolved=True,
+    )
+    captured = snapshot_result_files(manifest, sync=False)
+    assert tuple(version.path for version in captured.output_versions) == (result, stream)
+    assert all(version.is_current() for version in captured.output_versions)
