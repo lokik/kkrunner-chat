@@ -12,7 +12,7 @@ from tests._helpers import local_execution_request
 from kkrunner.runs.base import ExecutionSpec
 
 
-def mapped_request(spec):
+def mapped_request(spec, *, staged_paths=None):
     """Exercise the actual remote manifest mapping without staging or SSH I/O."""
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.staging import StagingSpec
@@ -26,7 +26,8 @@ def mapped_request(spec):
     async def resolve():
         files = await context.map_manifest(FileManifest.from_spec(spec))
         directory = context._map_path(spec.directory, files.mapping.remote_root)
-        return target_request(spec, directory, files, path=lambda entry: entry.remote_path)
+        return target_request(spec, directory, files, path=lambda entry: entry.remote_path,
+                              staged_paths=staged_paths)
 
     return asyncio.run(resolve())
 
@@ -55,12 +56,16 @@ def test_anonymous_streams_fail_before_submission(tmp_path, stream):
 
 def test_remote_paths_are_never_guessed(tmp_path):
     spec = ExecutionSpec(
-        ("true",), directory=str(tmp_path),
+        ("true", "input.dat", "unmapped.dat"), directory=str(tmp_path),
+        mpi_argv=("parallel", str(tmp_path / "input.dat")),
         input_file="input.dat", output_file="output.dat",
     )
-    target = mapped_request(spec)
+    target = mapped_request(spec, staged_paths={"/remote/job/input.dat": str(tmp_path / "input.dat")})
     assert target["input_file"] == "/remote/job/input.dat"
     assert target["output_file"] == "/remote/job/output.dat"
+    assert target["argv"] == ["true", "/remote/job/input.dat", "unmapped.dat"]
+    assert target["mpi_argv"] == ["parallel", "/remote/job/input.dat"]
+    assert spec.argv == ("true", "input.dat", "unmapped.dat")
     assert spec.input_file == "input.dat"
 
 

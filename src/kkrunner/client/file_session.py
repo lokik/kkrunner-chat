@@ -551,16 +551,6 @@ class FileSession:
         if patterns:
             await self._sync_patterns(patterns, kind="cache", seen_remote=exact)
 
-    def _remote_argv(self, argv, staged):
-        out = []
-        for arg in argv:
-            value = os.fspath(arg)
-            # Match the path identity used when staging; never flush command
-            # arguments or reinterpret non-path arguments as file handles.
-            replacement = staged.get(file_path(value, self.spec.directory))
-            out.append(replacement or value)
-        return out
-
     async def _prepare_request(self, remote_directory, manifest, *, sync):
         from kkrunner.support.durability import sync_file
 
@@ -605,12 +595,10 @@ class FileSession:
 
         inputs = dict(used)
         caches = await self._prepare_cache_files(used, manifest, input_patterns)
-        staged = {source: target for target, source in used.items()}
 
         request = target_request(
             self.spec, remote_directory, manifest,
             path=lambda entry: entry.remote_path, staged_paths=used,
-            transform=lambda args: self._remote_argv(args, staged),
         )
         versions = await self._input_versions(manifest, inputs)
         return request, replace(manifest, caches=caches, input_versions=versions)
