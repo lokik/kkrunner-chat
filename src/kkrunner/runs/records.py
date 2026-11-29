@@ -264,13 +264,14 @@ class RunStore:
                                    "duplicate run identity across date shards")
         return paths[0]
 
-    def observation_lock(self, record):
+    def observation_lock(self, run):
         """Own client file access from reservation through final resource cleanup.
 
         After client death the operating system releases the lock, permitting
         independent recovery. This is not a native execution lock.
         """
-        return FileLock(self._run_lock_path(record.id).with_suffix(".observation.lock"))
+        run_id = run if isinstance(run, str) else run.id
+        return FileLock(self._run_lock_path(run_id).with_suffix(".observation.lock"))
 
     def _decode(self, path):
         try:

@@ -197,7 +197,8 @@ def test_file_operations_follow_record_owner(tmp_path):
 
 
 
-def test_history_retrieval_reads_current_bound_record_under_ownership(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("by_id", [False, True])
+def test_history_retrieval_reads_current_bound_record_under_ownership(store, tmp_path, monkeypatch, by_id):
     manager = RunManager(store)
     record = manager.store.save(manager.new_record(directory=tmp_path))
     stale = manager.transition(record, state=RunState.RUNNING,
@@ -213,7 +214,7 @@ def test_history_retrieval_reads_current_bound_record_under_ownership(store, tmp
         return original_get(run_id)
 
     monkeypatch.setattr(store, "get", get)
-    assert manager.retrieve_result_files(stale) == current
+    assert manager.retrieve_result_files(stale.id if by_id else stale) == current
     assert reads == [stale.id]
 
 

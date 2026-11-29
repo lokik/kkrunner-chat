@@ -765,12 +765,11 @@ class RunManager:
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
-        record = resolve_record(run, self.store) if isinstance(run, str) else run
-        lock = self._store_for(record).observation_lock(record)
+        lock = self._store_for(run).observation_lock(run)
         if not lock.acquire(blocking=False):
             raise ProcessingPending("Another client owns postprocessing")
         try:
-            claimed = run_coro_sync(self._begin_processing_async(record, retry=True))
+            claimed = run_coro_sync(self._begin_processing_async(run, retry=True))
             try:
                 result = process_captured_outcome(claimed, process_result)
             except ProcessingPending:
@@ -934,12 +933,9 @@ class RunManager:
         store = store_for(run, self.store)
         if store is None:
             raise RuntimeError("No run store is configured")
-        # A supplied record already identifies its observation lock. Read
-        # the current contents only after claiming that lock.
-        record = store.get(run) if isinstance(run, str) else run
-        owner = self._claim_client_files(record)
+        owner = self._claim_client_files(run)
         try:
-            yield store, resolve_record(record, store)
+            yield store, resolve_record(run, store)
         finally:
             owner.release()
 
@@ -987,11 +983,10 @@ class RunManager:
     ):
         """Open a tracked Run without resubmitting or observing its backend job."""
         from kkrunner.runs.run import Run
-        record = resolve_record(run, self.store) if isinstance(run, str) else run
-        owner = self._claim_client_files(record)
+        owner = self._claim_client_files(run)
         files = None
         try:
-            record = resolve_record(record, self.store)
+            record = resolve_record(run, self.store)
             if not record.is_active:
                 raise RuntimeError("Run files are already finalized; use explicit retry")
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
