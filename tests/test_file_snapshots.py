@@ -231,22 +231,29 @@ def test_snapshot_rejects_nonregular_source(tmp_path, remote):
     assert destination.read_bytes() == b"previous"
 
 
-def test_shared_snapshot_respects_mapped_root_for_both_apis(tmp_path):
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("explicit_remote", [False, True])
+def test_snapshot_respects_mapped_root_for_both_apis(tmp_path, shared, explicit_remote):
     manager, run, local, _ = running_run(tmp_path, remote=True)
     access = FileAccess(run.execution.target)
     outside = tmp_path / "outside.dat"
     outside.write_bytes(b"outside")
     source = local / "result.dat"
     source.symlink_to(outside)
-    files = replace(run.files, mapping=replace(run.files.mapping, shared_filesystem=True))
+    entry = run.files.outputs[0]
+    if not explicit_remote:
+        entry = replace(entry, remote_path=None)
+    files = replace(run.files, outputs=(entry,), mapping=replace(run.files.mapping, shared_filesystem=shared))
     run = manager.store.update(run, lambda latest: replace(latest, files=files))
     for snapshot in (snapshot_file, access.snapshot_file):
         with pytest.raises(ValueError, match="outside mapped root"):
             snapshot(run, "result.dat")
     source.unlink()
     source.write_bytes(b"shared result")
+    if not shared:
+        Path(run.execution.directory.remote, "result.dat").write_bytes(b"remote result")
     for snapshot in (snapshot_file, access.snapshot_file):
-        assert snapshot(run, "result.dat") == b"shared result"
+        assert snapshot(run, "result.dat") == (b"shared result" if shared else b"remote result")
 
 
 def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
