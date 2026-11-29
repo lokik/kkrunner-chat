@@ -44,7 +44,6 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     request, manifest = asyncio.run(part_files._prepare_async())
     request = part_job.execution._submission_request(request)
     remote_directory = remote_root / "calculation"
-    assert request["backend"] == "psij"
     assert request["backend_options"] == {"executor_name": "slurm", "url": None}
     assert request["submission_key"] == "test-run"
     assert request["argv"] == ["program"]
@@ -84,7 +83,6 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
     request, _manifest = asyncio.run(part_files._prepare_async())
     complete = part_job.execution._submission_request(request)
     assert complete["submission_key"] is None
-    assert complete["backend"] == "psij"
 
 
 def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
@@ -125,7 +123,6 @@ def test_submission_binding_owns_effective_detachment(tmp_path, backend, detache
     prepared = asyncio.run(part_files.prepare_submission_async())
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
     request = part_job.execution._submission_request(prepared)
-    assert request["backend"] == client.backend.name
     assert request["backend_options"] == dict(client.backend.options)
     assert request["submission_key"] == "native-submission"
     assert request["detached"] is detached

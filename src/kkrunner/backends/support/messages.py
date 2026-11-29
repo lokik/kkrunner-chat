@@ -32,7 +32,6 @@ class _DirectoryRequest(TypedDict):
 
 
 class RecoveryRequest(_DirectoryRequest, total=False):
-    backend: str
     backend_options: BackendOptions
 
 

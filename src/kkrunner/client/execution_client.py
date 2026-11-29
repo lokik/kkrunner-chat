@@ -257,7 +257,7 @@ class ExecutionClient:
         try:
             state = await self._invoke(
                 "recover", execution.submission_key,
-                {"backend": self.backend.name, "backend_options": dict(self.backend.options), "directory": directory},
+                {"backend_options": dict(self.backend.options), "directory": directory},
                 submitted_at=submitted_at,
             )
         except NotImplementedError as exc:

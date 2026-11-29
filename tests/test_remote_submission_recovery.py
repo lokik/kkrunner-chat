@@ -10,7 +10,7 @@ from kkrunner.backends.implementations.psij import backend as scheduler_operatio
 
 def test_direct_remote_process_without_pending_identity_returns_none(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    assert SupervisedBackend.recover("a" * 32, {"backend": "kkrunner", "directory": "/scratch/case"}) is None
+    assert SupervisedBackend.recover("a" * 32, {"directory": "/scratch/case"}) is None
 
 
 def test_psij_recovery_uses_backend_native_identity(monkeypatch):
@@ -30,7 +30,7 @@ def test_psij_recovery_uses_backend_native_identity(monkeypatch):
     monkeypatch.setattr(scheduler_operations.slurm, "recover", recover)
     recovered = scheduler_operations.PsijBackend.recover(
         "client-run",
-        {"backend": "psij", "backend_options": {"executor_name": "slurm", "url": None}, "directory": "/scratch/case"},
+        {"backend_options": {"executor_name": "slurm", "url": None}, "directory": "/scratch/case"},
         submitted_at="2026-10-13T08:00:00+02:00",
     )
     assert calls == [("client-run", "/scratch/case", "2026-10-13T08:00:00+02:00")]
@@ -47,7 +47,7 @@ def test_psij_recovery_returns_none_when_backend_has_no_match(monkeypatch):
     monkeypatch.setattr(scheduler_operations.slurm, "recover", lambda *args, **kwargs: None)
     assert (
         scheduler_operations.PsijBackend.recover(
-            "client-run", {"backend": "psij", "backend_options": {"executor_name": "slurm"}, "directory": "/scratch/case"}
+            "client-run", {"backend_options": {"executor_name": "slurm"}, "directory": "/scratch/case"}
         )
         is None
     )
@@ -60,7 +60,7 @@ def test_slurm_accounting_delay_keeps_recovery_retryable(monkeypatch):
     accounting = []
     monkeypatch.setattr(slurm, "_slurm_accounting_matches", lambda key, since: accounting)
 
-    request = {"backend": "psij", "directory": "/scratch/case"}
+    request = {"directory": "/scratch/case"}
     since = "2026-10-13T08:00:00+02:00"
     assert scheduler_operations.PsijBackend.recover(
         "client-run", request, submitted_at=since,

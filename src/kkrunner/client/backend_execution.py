@@ -38,7 +38,7 @@ class _Execution:
     def _submission_request(self, prepared):
         """Add the selected native execution configuration to staged files."""
         return dict(
-            prepared, submission_key=self._submission_key, backend=self.backend.name,
+            prepared, submission_key=self._submission_key,
             backend_options=dict(self.backend.options), detached=self._detached,
         )
 
