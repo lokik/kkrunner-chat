@@ -489,3 +489,31 @@ def test_one_shot_operation_script_preserves_definition_order(framed):
     expected = "".join(source for _, source in expected_definitions) + f"{bootstrap}({entry}{options})\n"
     assert command == (sys.executable, *(("-u",) if framed else ()), "-c", expected)
     compile(command[-1], "<one-shot SSH operation>", "exec")
+
+
+def test_close_all_retires_each_registered_target(loopback):
+    from dataclasses import replace
+
+    targets = (
+        replace(loopback, host="close-all-first", pool_idle_seconds=30),
+        replace(loopback, host="close-all-second", pool_idle_seconds=30),
+    )
+    operation = Operation.standalone(_remote_pid)
+
+    async def exercise():
+        await asyncio.gather(*(target.call(operation) for target in targets))
+        with sessions._CHANGED:
+            pools = [sessions._POOLS[target] for target in targets]
+            workers = [pool._idle[0][1] for pool in pools]
+        sessions._close_all()
+        assert all(_registered(target) is None for target in targets)
+        assert all(worker.process.poll() is not None for worker in workers)
+        await asyncio.gather(*(target.call(operation) for target in targets))
+        assert all(_registered(target) is not pool
+                   for target, pool in zip(targets, pools))
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        for target in targets:
+            target.close()
