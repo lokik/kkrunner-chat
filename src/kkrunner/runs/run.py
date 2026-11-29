@@ -81,8 +81,6 @@ class Run:
         self._lock = Lock()
         self._completion_lock = Lock()
         self._observation_lock = observation_lock
-        # Baseline for late nonterminal observations, not current Run state.
-        self._monitor_record = record
 
     @classmethod
     def create(
@@ -274,7 +272,6 @@ class Run:
             with self._completion_lock:
                 self._record = self.manager._record_execution(
                     self._record, RunStatus.from_job_status(status, backend_id=self.backend_id),
-                    observed_from=self._monitor_record,
                 )
                 from dataclasses import replace
                 pending = status.output_pending or (
@@ -556,7 +553,6 @@ class Run:
 
             if manager is not None:
                 self._record = manager._begin_submission_owned(self._record)
-                self._monitor_record = self._record
             self._file_state = RunFileState.WAITING
             submitted = True
 
@@ -568,7 +564,6 @@ class Run:
                         return_code=self._job.return_code, message=self._job.failure_message,
                         failure_phase=self._job.failure_phase,
                     )
-                    self._monitor_record = self._record
                 self._started = True
                 if manager is not None:
                     await manager._acknowledge_submission_async(self._record, client=self.client)
@@ -632,7 +627,6 @@ class Run:
                         self._record = manager._commit(
                             self._record, state=state, message=str(exc),
                             execution=self.execution, failure_phase=None,
-                            observed_from=self._monitor_record,
                         )
 
             finally:
@@ -742,7 +736,6 @@ class Run:
             try:
                 if self.manager is not None:
                     self._record = resolve_record(self._record, self.manager.store)
-                    self._monitor_record = self._record
                     self._file_state = self._record.file_state
                     if self._record.is_active and (
                         self._record.files != self._file_session.files

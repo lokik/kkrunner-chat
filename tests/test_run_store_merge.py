@@ -296,33 +296,16 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     assert saved.file_state == RunFileState.DONE
 
 
-def test_long_observation_disconnect_after_file_only_update(tmp_path):
+def test_disconnected_client_cannot_replace_another_clients_newer_status(tmp_path):
     from kkrunner.runs import RunStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
-                                 file_state=RunFileState.WAITING)
-    released = manager.mark_failed(running, message="manual release")
-    lost = manager._record_execution(
-        released, RunStatus(RunState.UNKNOWN, message="connection lost"),
-        observed_from=running,
-    )
-    assert lost.state == RunState.UNKNOWN
-    assert lost.file_state == released.file_state
-    assert lost.file_message == released.file_message
-
-
-def test_long_observation_disconnect_cannot_erase_newer_native_facts(tmp_path):
-    from kkrunner.runs import RunStatus
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    peer = RunManager(RunStore(manager.store.directory))
     running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = manager.update(running, RunStatus(RunState.QUEUED))
-    lost = manager._record_execution(
-        queued, RunStatus(RunState.UNKNOWN, message="old observer lost connection"),
-        observed_from=running,
-    )
-    assert lost == queued
+    queued = peer.update(running, RunStatus(RunState.QUEUED))
+    # A scheduler may requeue a job. An older client losing its connection
+    # has no evidence that the peer's observation was incorrect.
+    assert manager.update(running, RunStatus(RunState.UNKNOWN, message="connection lost")) == queued
 
 
 def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):
