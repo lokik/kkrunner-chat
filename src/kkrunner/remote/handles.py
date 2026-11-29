@@ -5,11 +5,8 @@ execution host.  Job handles do not define client Run identity.
 """
 
 import base64
-import binascii
 import json
 import re
-
-from kkrunner.support.process_identity import ProcessIdentity
 
 
 def encode_handle(data):
@@ -25,7 +22,7 @@ def decode_handle(value, *, expected_kind=None):
     try:
         payload = base64.b64decode(value + padding, altchars=b"-_", validate=True)
         data = json.loads(payload.decode("utf8"))
-    except (binascii.Error, UnicodeError, ValueError, TypeError) as exc:
+    except (ValueError, TypeError) as exc:
         raise ValueError("Invalid remote execution id") from exc
     if not isinstance(data, dict):
         raise ValueError("Invalid remote execution id")
@@ -33,6 +30,8 @@ def decode_handle(value, *, expected_kind=None):
     if expected_kind is not None and kind != expected_kind:
         raise ValueError(f"Invalid remote execution id for {expected_kind} backend")
     if kind == "kkrunner":
+        from kkrunner.support.process_identity import ProcessIdentity
+
         try:
             ProcessIdentity.from_dict(data.get("identity"))
         except ValueError as exc:
