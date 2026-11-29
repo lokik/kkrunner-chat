@@ -316,7 +316,8 @@ def test_ssh_batch_tar_cancellation_reaps_both_processes(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
-def test_ssh_get_file_cancellation_reaps_process_and_removes_temp(tmp_path):
+@pytest.mark.parametrize("method", ["get_file", "snapshot_file"])
+def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path, method):
     pid_file = tmp_path / "download.pid"
     source = tmp_path / "source"
     destination = tmp_path / "downloaded"
@@ -334,7 +335,7 @@ def test_ssh_get_file_cancellation_reaps_process_and_removes_temp(tmp_path):
             return super()._command(argv, cwd)
 
     async def check():
-        task = asyncio.create_task(SlowDownloadTransport().get_file(source, destination))
+        task = asyncio.create_task(getattr(SlowDownloadTransport(), method)(source, destination=destination))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -355,7 +356,8 @@ def test_ssh_get_file_cancellation_reaps_process_and_removes_temp(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell tools")
-def test_ssh_get_file_reports_transport_io_failure(tmp_path):
+@pytest.mark.parametrize("method", ["get_file", "snapshot_file"])
+def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
     source = tmp_path / "source"
     source.write_bytes(b"source bytes")
     destination = tmp_path / "downloaded"
@@ -367,7 +369,7 @@ def test_ssh_get_file_reports_transport_io_failure(tmp_path):
             return super()._command(argv, cwd)
 
     with pytest.raises(OSError, match="exit status 17.*download failed") as failure:
-        asyncio.run(FailingDownloadTransport().get_file(source, destination))
+        asyncio.run(getattr(FailingDownloadTransport(), method)(source, destination=destination))
     assert isinstance(failure.value.__cause__, subprocess.CalledProcessError)
     assert not destination.exists()
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
