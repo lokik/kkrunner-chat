@@ -97,9 +97,7 @@ class SupervisedBackend(Backend, ManagedOperations):
 
     @staticmethod
     def status(remote_id: str) -> StatusReply:
-        handle = decode_handle(remote_id)
-        if handle["kind"] != "kkrunner":
-            raise ValueError("Not a KKRunner supervisor job reference")
+        handle = decode_handle(remote_id, expected_kind="kkrunner")
         outcome = mailbox.read_outcome(handle["receipt_id"])
         if outcome is None:
             active = Path(handle["socket_path"]).with_name("active")
@@ -125,9 +123,7 @@ class SupervisedBackend(Backend, ManagedOperations):
 
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
-        handle = decode_handle(remote_id)
-        if handle["kind"] != "kkrunner":
-            raise ValueError("Not a KKRunner supervisor job reference")
+        handle = decode_handle(remote_id, expected_kind="kkrunner")
         status = SupervisedBackend.status(remote_id)
         if RunState(status["state"]).is_terminal:
             # Native termination precedes output publication. There is
@@ -155,9 +151,7 @@ class SupervisedBackend(Backend, ManagedOperations):
 
     @staticmethod
     def acknowledge(remote_id: str) -> AcknowledgeReply:
-        handle = decode_handle(remote_id)
-        if handle["kind"] != "kkrunner":
-            raise ValueError("Not a KKRunner supervisor job reference")
+        handle = decode_handle(remote_id, expected_kind="kkrunner")
         # Acknowledgement can race with the worker's retirement after publication.
         if mailbox.read_outcome(handle["receipt_id"]) is None:
             return {"acknowledged": False}
@@ -185,19 +179,14 @@ class SupervisedBackend(Backend, ManagedOperations):
         control=None,
     ):
         """Wait for a supervisor; request output only when explicitly selected."""
-        handle = decode_handle(remote_id)
+        handle = decode_handle(remote_id, expected_kind="kkrunner")
         offsets = {"out": stdout_offset, "err": stderr_offset}
         paths = {
             "out": stdout_path,
             "err": stderr_path,
         }
 
-        if handle["kind"] != "kkrunner":
-            raise ValueError("Unknown execution backend")
-
-        path = handle.get("socket_path")
-        if path is None:
-            raise RuntimeError("Backend handle contains no follow socket")
+        path = handle["socket_path"]
 
         on_chunk = output_callback(
             stdout, stderr, offsets,

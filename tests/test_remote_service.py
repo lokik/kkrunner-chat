@@ -114,6 +114,24 @@ def test_malformed_remote_id_is_rejected_at_decode_boundary(payload):
         decode_handle(payload)
 
 
+@pytest.mark.parametrize("kind", ["psij", "kkrunner"])
+def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
+    _, supervisor_id, _ = _process_handle(tmp_path)
+    _, psij_id = _psij_handle(tmp_path)
+    backend, wrong_id = (
+        (scheduler_operations.PsijBackend, supervisor_id) if kind == "psij"
+        else (process_operations.SupervisedBackend, psij_id)
+    )
+    for operation in (backend.status, backend.cancel):
+        with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
+            operation(wrong_id)
+    with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
+        asyncio.run(backend.follow(wrong_id, None, None))
+    if kind == "kkrunner":
+        with pytest.raises(ValueError, match="Invalid remote execution id for kkrunner backend"):
+            backend.acknowledge(wrong_id)
+
+
 def test_remote_id_rejects_wrong_field_types():
     for handle in (
         {

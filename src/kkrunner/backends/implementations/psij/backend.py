@@ -104,9 +104,7 @@ class PsijBackend(Backend, ManagedOperations):
 
     @staticmethod
     def status(remote_id: str) -> StatusReply:
-        handle = decode_handle(remote_id)
-        if handle["kind"] != "psij":
-            raise ValueError("Not a PSI/J job reference")
+        handle = decode_handle(remote_id, expected_kind="psij")
         facts = job_status(handle, attached=True)
         return status_reply(
             facts.state, facts.return_code,
@@ -115,9 +113,7 @@ class PsijBackend(Backend, ManagedOperations):
 
     @staticmethod
     def cancel(remote_id: str) -> StatusReply:
-        handle = decode_handle(remote_id)
-        if handle["kind"] != "psij":
-            raise ValueError("Not a PSI/J job reference")
+        handle = decode_handle(remote_id, expected_kind="psij")
         job = _attach_job(handle)
         job.cancel()
         facts = job_status(handle, native=job.status, attached=True)
@@ -157,9 +153,7 @@ class PsijBackend(Backend, ManagedOperations):
         remote_id, stdout, stderr, *, stdout_offset=0, stderr_offset=0,
         poll_interval=0.1, stdout_path=None, stderr_path=None, output=True, control=None,
     ):
-        handle = decode_handle(remote_id)
-        if handle["kind"] != "psij":
-            raise ValueError("Not a PSI/J job reference")
+        handle = decode_handle(remote_id, expected_kind="psij")
         offsets = {"out": stdout_offset, "err": stderr_offset}
         paths = {"out": stdout_path, "err": stderr_path}
         streams = {"out": stdout, "err": stderr}
