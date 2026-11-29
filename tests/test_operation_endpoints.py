@@ -157,12 +157,11 @@ def test_installed_backend_operation_receives_only_explicit_json_arguments(endpo
         # The installed target operation has the same explicit JSON arguments
         # locally and over SSH, without shipping a function's module globals.
         request = {
-            "argv": [], "mpi_argv": [],
-            "mpi": {"required": True, "launcher": ["mpiexec", "--bind"], "process_count": 2},
+            "argv": [sys.executable], "mpi_argv": [sys.executable],
+            "mpi": {"required": True, "launcher": [sys.executable, "--bind"], "process_count": 2},
         }
-        result = await endpoint.call(operation, request, resolve_only=True)
-        assert result["launcher"] == ["mpiexec", "--bind", "-np", "2"]
-        assert result["request"]["argv"] == ["mpiexec", "--bind", "-np", "2"]
+        result = await endpoint.call(operation, request)
+        assert result["request"]["argv"] == [sys.executable, "--bind", "-np", "2", sys.executable]
     asyncio.run(verify())
 
 
