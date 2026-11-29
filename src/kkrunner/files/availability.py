@@ -128,6 +128,83 @@ def prepare_target_outputs(request):
             os.unlink(path)
 
 
+def _local_availability(kind, entry, state, required):
+    if state == "skipped" and kind == "output" and required and not entry.optional:
+        return "failed", f"Required output file is missing: {entry.local_path}"
+    return state, None
+
+
+def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
+    """Turn observed regular-file paths into concrete entries and membership.
+
+    Discovery on either filesystem supplies observations in declaration order.
+    A concrete file has one entry, but may belong to multiple declarations.
+    Local discovery publishes the observed files immediately; remote discovery
+    leaves them pending until synchronization. No filesystem discovery occurs
+    here, other than mapping and the declaration's exclusion policy.
+    """
+    remote = remote_to_local is not None
+    known = {entry.local_path: entry.availability_state for entry in files.result_files}
+    concrete = {
+        (kind, entry.local_path): entry.remote_path if remote else entry.local_path
+        for kind, entries in (
+            ("output", (files.stdout, files.stderr, *files.outputs)),
+            ("cache", (cache.file for cache in files.caches)),
+        )
+        for entry in entries
+        if entry is not None and entry.collect and entry.kind == "file"
+        and entry.local_path is not None and (not remote or entry.remote_path is not None)
+        and not files.is_pattern(entry)
+    }
+    mapped = {}
+    membership = {(kind, pattern): members
+                  for kind, pattern, members in files.result_pattern_members}
+    new_outputs, new_caches, changes = [], [], {}
+    for kind, declaration, matches in observations:
+        pattern = declaration.local_path
+        members = {}
+        matched = collected = False
+        local_available = False
+        for path in matches:
+            matched = True
+            if kind == "output" and files.output_excluded(path, remote=remote):
+                continue
+            collected = True
+            if path not in mapped:
+                mapped[path] = os.fspath(remote_to_local(path)) if remote else path
+            local = mapped[path]
+            if local not in known:
+                state = "pending" if remote else "available"
+                member = FileEntry(local_path=local, remote_path=path if remote else None,
+                                   availability_state=state, source_pattern=pattern)
+                known[local] = state
+                concrete[kind, local] = path
+                if kind == "output":
+                    new_outputs.append(member)
+                else:
+                    new_caches.append(CacheEntry(member))
+            if concrete.get((kind, local)) == path:
+                members[local] = None
+            if not remote and known[local] == "available":
+                local_available = True
+
+        membership[kind, pattern] = tuple(members)
+        if not remote:
+            # Excluded matches are not missing mandatory outputs. Preserve
+            # existing explicit/stream availability, never republish it here.
+            state = "available" if local_available else "skipped"
+            result = (("skipped", None) if matched and not collected else
+                      _local_availability(kind, declaration, state, require_outputs))
+            changes[pattern] = result
+            known[pattern] = result[0]
+
+    return replace(
+        files, outputs=(*files.outputs, *new_outputs), caches=(*files.caches, *new_caches),
+        result_pattern_members=tuple((kind, pattern, members)
+                                     for (kind, pattern), members in membership.items()),
+    ).with_file_availabilities(changes)
+
+
 def discover_local_files(files, *, include_streams=True, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
     declarations = []
@@ -142,54 +219,23 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
                 and entry.source_pattern is None and entry.availability_state in (None, "pending")):
             (patterns if files.is_pattern(entry) else exact).append((kind, entry))
 
-    def availability(kind, entry, state):
-        if state == "skipped" and kind == "output" and require_outputs and not entry.optional:
-            return "failed", f"Required output file is missing: {entry.local_path}"
-        return state, None
-
-    # Publish exact observations together before resolving any wildcard.
-    # A wildcard must see the availability of existing concrete declarations.
+    # Publish exact observations together so patterns see existing status.
     changes = {}
     for kind, entry in exact:
         path = entry.local_path
         exists = os.path.isdir(path) if entry.kind == "directory" else os.path.isfile(path)
-        changes[path] = availability(kind, entry, "available" if exists else "skipped")
-    files = files.with_file_availabilities(changes)
-
-    known = None
-    for kind, entry in patterns:
-        path = entry.local_path
-        matches = tuple(candidate for candidate in expand_local_candidates(path) if os.path.isfile(candidate))
-        collected = tuple(
-            concrete for concrete in matches
-            if kind != "output" or not files.output_excluded(concrete)
+        changes[path] = _local_availability(
+            kind, entry, "available" if exists else "skipped", require_outputs,
         )
-        if not collected:
-            # Excluded matches are not missing required outputs.
-            result = ("skipped", None) if matches else availability(kind, entry, "skipped")
-        else:
-            # Preserve existing declarations (including failed stdout) and
-            # maintain one index of the members discovered by all patterns.
-            if known is None:
-                known = {item.local_path: item.availability_state for item in files.result_files}
-            members = tuple(
-                FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
-                for concrete in dict.fromkeys(collected) if concrete not in known
-            )
-            if members:
-                if kind == "output":
-                    files = replace(files, outputs=(*files.outputs, *members))
-                else:
-                    files = replace(files, caches=(*files.caches, *(CacheEntry(member) for member in members)))
-                known.update((member.local_path, member.availability_state) for member in members)
-            state = "available" if members or any(
-                known.get(concrete) == "available" for concrete in collected
-            ) else "skipped"
-            result = availability(kind, entry, state)
-        files = files.with_file_availabilities({path: result})
-        if known is not None:
-            known[path] = result[0]
-    return files
+    files = files.with_file_availabilities(changes)
+    if not patterns:
+        return files
+    observations = (
+        (kind, entry, tuple(path for path in expand_local_candidates(entry.local_path)
+                            if os.path.isfile(path)))
+        for kind, entry in patterns
+    )
+    return record_result_patterns(files, observations, require_outputs=require_outputs)
 
 
 def local_manifest(files, status):

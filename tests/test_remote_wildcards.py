@@ -364,6 +364,8 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
                       source_pattern=str(pattern), availability_state="pending"),
         ),
         mapping=FileMapping(str(local), str(remote)), remote_patterns_resolved=True,
+        result_pattern_members=(("output", str(pattern),
+                                 (str(stale), str(local / "result-new.dat"))),),
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
     staging = StagingSpec.from_mapping(files.mapping)

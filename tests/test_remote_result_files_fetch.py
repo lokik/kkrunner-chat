@@ -1181,6 +1181,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
             ),
             mapping=FileMapping(local, remote),
             remote_patterns_resolved=True,
+            result_pattern_members=(("output", str(pattern), (str(local / "missing.dat"),)),),
         ),
     )
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
@@ -1544,7 +1545,8 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=(
         *declared.outputs, FileEntry(concrete, remote / concrete.name, "pending", source_pattern=pattern),
-    ), remote_patterns_resolved=True)
+    ), remote_patterns_resolved=True,
+        result_pattern_members=(("output", str(pattern), (str(concrete),)),))
     stale = record
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
@@ -2065,3 +2067,65 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
     monkeypatch.setattr(Path, "stat", stat)
     assert _missing_result_files(files) == (() if exists else (str(path),))
     assert calls == [path]
+
+
+def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+    from kkrunner.execution import ExecutionStatus
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    for name in ("result.dat", "result-1.dat", "other.dat"):
+        (remote / name).write_text(name)
+    target = SshTarget("loopback")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=target,
+        files=FileManifest(
+            outputs=tuple(FileEntry(local / name, remote / name, availability_state="pending")
+                          for name in ("result.dat", "*.dat", "result*.dat")),
+            mapping=FileMapping(local, remote, output_sync="always"),
+        ),
+    ))
+    session = FileSession.from_attachment(target, record.execution, record.files)
+    asyncio.run(session._resolve_result_patterns(True, None))
+    frozen = session.files
+    expected = (
+        ("output", str(local / "*.dat"), tuple(str(local / name) for name in
+            ("other.dat", "result-1.dat", "result.dat"))),
+        ("output", str(local / "result*.dat"), tuple(str(local / name) for name in
+            ("result-1.dat", "result.dat"))),
+    )
+    assert frozen.result_pattern_members == expected
+    record = manager.store.update(record, lambda current: replace(current, files=frozen))
+    record = manager.store.get(record.id)
+    assert record.files.result_pattern_members == expected
+    (remote / "result-later.dat").write_text("not in frozen plan")
+    calls = []
+
+    async def exact_queries(self, sources, *, root=None, digest=False):
+        assert root is None
+        return await LocalTarget.query_files(self, sources, digest=digest)
+
+    async def download(self, source, destination, **kwargs):
+        calls.append(str(source))
+        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+
+    async def download_batch(self, pairs, source_directory, destination_directory):
+        for source, destination in pairs:
+            await download(self, source, destination)
+
+    monkeypatch.setattr(SshTarget, "query_files", exact_queries)
+    monkeypatch.setattr(SshTarget, "get_file", download)
+    monkeypatch.setattr(SshTarget, "get_files", download_batch)
+    fields, error = asyncio.run(collect_result_files(
+        record, ExecutionStatus(RunState.FINISHED, return_code=0),
+    ))
+    assert error is None
+    assert sorted(calls) == sorted(str(remote / name) for name in
+        ("result.dat", "result-1.dat", "other.dat"))
+    assert not (local / "result-later.dat").exists()
+    assert {entry.availability_state for entry in fields["files"].result_files} == {"available"}

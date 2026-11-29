@@ -161,6 +161,8 @@ class FileManifest:
     # None: not attempted; True: complete membership frozen; False: discovery failed.
     remote_patterns_resolved: Optional[bool] = None
     input: Optional[FileEntry] = None
+    # (role, declaration local path, concrete local paths), in discovery order.
+    result_pattern_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
     @classmethod
     def from_spec(cls, spec):
@@ -267,6 +269,11 @@ class FileManifest:
                 self, name,
                 tuple(item if isinstance(item, cls) else cls(**item) for item in items),
             )
+        if type(self.result_pattern_members) is not tuple:
+            object.__setattr__(self, "result_pattern_members", tuple(
+                (kind, pattern, tuple(members))
+                for kind, pattern, members in self.result_pattern_members
+            ))
         for name in ("input", "stdout", "stderr", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):
