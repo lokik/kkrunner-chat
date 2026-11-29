@@ -496,3 +496,33 @@ def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
         record = manager.store.get(run.id)
         assert record.failure_phase == FailurePhase.LAUNCH
         assert record.message == run.failure_message
+
+
+def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monkeypatch):
+    from kkrunner.backends import PsijBackend
+
+    calls = []
+
+    def submit(request):
+        return {"remote_id": "native-job", "state": "finished", "return_code": None}
+
+    def status(remote_id):
+        assert remote_id == "native-job"
+        calls.append(remote_id)
+        return {"state": "failed", "return_code": 7, "failure_phase": "execution"}
+
+    monkeypatch.setattr(PsijBackend, "submit", staticmethod(submit))
+    monkeypatch.setattr(PsijBackend, "status", staticmethod(status))
+    run = ExecutionClient(PsijBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+    )
+    try:
+        run.submit()
+        assert run.state == kkrunner.RunState.FINISHED
+        assert run.return_code is None
+        assert run.refresh() == kkrunner.RunState.FAILED
+        assert run.return_code == 7
+        assert run.refresh() == kkrunner.RunState.FAILED
+        assert calls == ["native-job"]
+    finally:
+        run.close()
