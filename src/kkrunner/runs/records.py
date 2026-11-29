@@ -149,6 +149,23 @@ class RunRecord:
         return data
 
 
+def validate_record_identity(current, reference):
+    """Reject a stale reference to a different incarnation of the same run ID."""
+    if not isinstance(reference, str) and current.created_at != reference.created_at:
+        raise ValueError("Run id already belongs to a different persistent identity")
+
+
+def validate_forget(current, reference, *, force):
+    """Apply identical deletion policy to records from either store."""
+    validate_record_identity(current, reference)
+    if current.is_active and not force:
+        raise ActiveRunDeletionError(
+            f"Run {current.id!r} is {current.state.value}; its process may "
+            "still be active. Use force=True to forget it without "
+            "stopping the execution."
+        )
+
+
 def validate_update(latest, updated):
     """Enforce the same immutable identity rules in every store."""
     if (
@@ -332,8 +349,7 @@ class RunStore:
         with self._lock, FileLock(self._run_lock_path(record.id)):
             previous_path = self._path_for_id(record.id)
             latest = replace(self._decode(previous_path), store=self)
-            if latest.created_at != record.created_at:
-                raise ValueError("Run id already belongs to a different persistent identity")
+            validate_record_identity(latest, record)
             updated = updater(latest)
             validate_update(latest, updated)
             if updated is latest:
@@ -396,14 +412,7 @@ class RunStore:
         with self._lock, FileLock(self._run_lock_path(run_id)):
             path = self._path_for_id(run_id)
             record = replace(self._decode(path), store=self)
-            if not isinstance(run, str) and record.created_at != run.created_at:
-                raise ValueError("Run id already belongs to a different persistent identity")
-            if record.is_active and not force:
-                raise ActiveRunDeletionError(
-                    f"Run {run_id!r} is {record.state.value}; its process may "
-                    "still be active. Use force=True to forget it without "
-                    "stopping the execution."
-                )
+            validate_forget(record, run, force=force)
             path.unlink()
             fsync_directory(path.parent)
             return record
