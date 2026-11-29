@@ -297,16 +297,16 @@ class _FakeFollowerWriter:
         self.transport.buffered += len(data)
 
 
-def test_live_only_channel_is_delivered_during_other_channel_replay():
+@pytest.mark.parametrize("named_stderr", [False, True])
+def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
 
     async def run():
-        streams = SupervisorStreams("saved-stdout", None)
+        streams = SupervisorStreams("saved-stdout", "saved-stderr" if named_stderr else None)
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
-        follower = _Follower(writer, {"out": 0, "err": 0}, replay=True)
+        follower = _Follower(writer, {"out": 0, "err": 0})
         streams._followers.add(follower)
         await streams.publish("err", b"live stderr")
-        assert follower.replay
         assert writer.frames == [frame("err", 0, b"live stderr")]
         assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
         assert not writer.transport.aborted
@@ -325,14 +325,15 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
         wire = frame(kind, 0, data)
         buffered = _HIGH if already_full else _HIGH - len(wire) + 1
         writer = _FakeFollowerWriter(buffered=buffered)
-        follower = _Follower(writer, {"out": 0, "err": 0}, replay=replaying)
+        if replaying:
+            await streams.publish("out", b"previous stdout")
+        follower = _Follower(writer, {"out": 0, "err": 0})
         streams._followers.add(follower)
         await streams.publish(kind, data)
         assert writer.frames == ([] if already_full else [wire])
         assert follower.offsets[kind] == (0 if already_full else len(data))
         if spooled:
-            assert follower.replay
-            assert follower.wake.is_set()
+            assert follower.wake.is_set() == already_full
             assert not writer.transport.aborted
         else:
             assert writer.transport.aborted
@@ -344,8 +345,9 @@ def test_replaying_saved_channel_does_not_send_live_duplicates():
 
     async def check():
         streams = SupervisorStreams("saved-stdout", None)
-        writer = _FakeFollowerWriter(buffered=_HIGH)
-        follower = _Follower(writer, {"out": 0, "err": 0}, replay=True)
+        await streams.publish("out", b"previous stdout")
+        writer = _FakeFollowerWriter()
+        follower = _Follower(writer, {"out": 0, "err": 0})
         streams._followers.add(follower)
         await streams.publish("out", b"to be replayed")
         assert writer.frames == []
@@ -717,3 +719,64 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, monkeypatch):
+    import os
+    import socket
+
+    from kkrunner.backends.implementations.supervised.streams import receive
+
+    def unexpected_read(*args):
+        pytest.fail("A current observer must receive the first chunk from memory")
+
+    monkeypatch.setattr(os, "pread", unexpected_read)
+
+    async def check():
+        streams = SupervisorStreams(tmp_path / "out", None)
+        await streams.start()
+        client, supervisor = socket.socketpair()
+        await streams.attach_initial(supervisor)
+        reader, writer = await asyncio.open_unix_connection(sock=client)
+        try:
+            # Exercise registration before the follower's replay loop runs.
+            await streams.publish("out", b"first")
+            streams.terminal({"state": "finished", "return_code": 0})
+            async def collect():
+                return [item async for item in receive(reader)]
+
+            frames = await asyncio.wait_for(collect(), 2)
+            assert frames == [
+                ("out", 0, b"first"),
+                ("terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True}),
+            ]
+            assert (tmp_path / "out").read_bytes() == b"first"
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            await streams.finish()
+
+    asyncio.run(check())
+
+
+def test_attached_backpressure_waits_after_distributing_to_other_followers():
+    async def check():
+        streams = SupervisorStreams(None, None, detached=False)
+        other = _FakeFollowerWriter()
+
+        class Owner(_FakeFollowerWriter):
+            async def drain(self):
+                assert other.frames == [frame("out", 0, b"chunk")]
+                assert other_follower.offsets["out"] == len(b"chunk")
+
+        owner = Owner(buffered=_HIGH)
+        owner_follower = _Follower(owner, {"out": 0, "err": 0})
+        other_follower = _Follower(other, {"out": 0, "err": 0})
+        streams._session_follower = owner_follower
+        # Force the owner to be visited first, independently of set order.
+        streams._followers = dict.fromkeys((owner_follower, other_follower))
+        await streams.publish("out", b"chunk")
+        assert owner.frames == other.frames
+        assert not other.transport.aborted
+
+    asyncio.run(check())
