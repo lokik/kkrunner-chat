@@ -157,22 +157,25 @@ class FileAccess:
         self._validate_target(run)
         if not self.target.transfers_files(shared_filesystem=run.files.shared_filesystem):
             raise ValueError("Remote-file cleanup requires a separate target filesystem")
+        paths = tuple(paths)
+        if not paths:
+            return ()
+        selected = set(paths)
         declared = {}
-        for entry in run.files.concrete_entries:
-            if entry.remote_path is None:
+        for entry in run.files.entries:
+            if entry.remote_path is None or entry.remote_path not in selected or run.files.is_pattern(entry):
                 continue
             previous = declared.setdefault(entry.remote_path, entry.kind)
             if previous != entry.kind:
                 raise ValueError(f"Contradictory declared kinds for {entry.remote_path}")
-        paths = tuple(paths)
-        if not set(paths).issubset(declared) or len(paths) != len(set(paths)):
+        if selected != declared.keys() or len(paths) != len(selected):
             raise ValueError("Only distinct, declared remote manifest paths may be inspected or deleted")
         # Authorization uses the persisted names. Only the target resolves
         # those names to filesystem paths; confirmation keys remain unchanged.
         replies = await asyncio.wait_for(
             self.target.call(
                 Operation.standalone(remote_file_cleanup),
-                paths, expected=expected, kinds={path: declared[path] for path in paths},
+                paths, expected=expected, kinds=declared,
             ),
             timeout=45 if expected is not None else 15,
         )
