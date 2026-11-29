@@ -4,15 +4,13 @@ import json
 import sys
 
 help = "Control KKRunner execution on this machine."
-description = "Submit, inspect, follow and cancel remote execution handles."
+description = "Inspect, follow and cancel remote execution handles."
 
 
 def parser(argument_parser):
     argument_parser.add_argument("--protocol-version", type=int, required=True,
                                 help="control protocol version supplied by an execution client")
     actions = argument_parser.add_subparsers(dest="remote_action", required=True)
-    submit = actions.add_parser("submit")
-    submit.add_argument("directory")
     status = actions.add_parser("status")
     status.add_argument("remote_id")
     cancel = actions.add_parser("cancel")
@@ -27,18 +25,6 @@ def parser(argument_parser):
     follow.add_argument("--live-stdout", action="store_true")
     follow.add_argument("--live-stderr", action="store_true")
     follow.add_argument("--framed", action="store_true")
-    recover = actions.add_parser("recover")
-    recover.add_argument("directory")
-    recover.add_argument("run_id")
-    ack_submit = actions.add_parser("ack-submit")
-    ack_submit.add_argument("backend")
-    ack_submit.add_argument("run_id")
-    ack = actions.add_parser("ack")
-    ack.add_argument("remote_id")
-    actions.add_parser("resolve-mpi")
-    actions.add_parser("query-files")
-    actions.add_parser("finalize-upload")
-
 
 
 def _print_json(value):
@@ -50,33 +36,9 @@ def run(args, global_args=None):
     from kkrunner.remote.protocol import check_control_protocol
 
     check_control_protocol(args.protocol_version)
-    if args.remote_action == "query-files":
-        from kkrunner.files.queries import query_files
+    from kkrunner.remote.service import cancel_remote, follow_remote, status_remote
 
-        request = json.load(sys.stdin)
-        _print_json(query_files(request["paths"], root=request.get("root"), digest=request.get("digest", False)))
-        return
-    if args.remote_action == "finalize-upload":
-        from kkrunner.files.queries import finalize_upload
-
-        finalize_upload(**json.load(sys.stdin))
-        _print_json({"published": True})
-        return
-    from kkrunner.remote.service import (
-        acknowledge_remote,
-        acknowledge_submission,
-        cancel_remote,
-        follow_remote,
-        recover_remote,
-        status_remote,
-        submit_remote,
-    )
-
-    if args.remote_action == "submit":
-        request = json.load(sys.stdin)
-        request["directory"] = args.directory
-        _print_json(submit_remote(request))
-    elif args.remote_action == "status":
+    if args.remote_action == "status":
         _print_json(status_remote(args.remote_id))
     elif args.remote_action == "cancel":
         _print_json(cancel_remote(args.remote_id))
@@ -107,30 +69,6 @@ def run(args, global_args=None):
 
             stream.write(encode_terminal_frame(outcome))
             stream.flush()
-    elif args.remote_action == "recover":
-        request = json.load(sys.stdin)
-        request["directory"] = args.directory
-        submitted_at = request.pop("submitted_at", None)
-        try:
-            result = recover_remote(
-                args.run_id,
-                request,
-                submitted_at=submitted_at,
-            )
-        except NotImplementedError as exc:
-            result = {"unsupported": True, "error": str(exc)}
-        _print_json(result)
-    elif args.remote_action == "ack-submit":
-        _print_json(acknowledge_submission(args.backend, args.run_id))
-    elif args.remote_action == "ack":
-        _print_json(acknowledge_remote(args.remote_id))
-    elif args.remote_action == "resolve-mpi":
-        from kkrunner.backends.support.process import resolve_mpi_command
-        from kkrunner.execution import MpiSpec
-
-        request = json.load(sys.stdin)
-        mpi = MpiSpec.from_value(request.get("mpi"))
-        _print_json({"mpi": resolve_mpi_command(mpi)})
     else:
         raise ValueError("Unknown remote action: {}".format(args.remote_action))
 

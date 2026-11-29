@@ -46,14 +46,13 @@ internal operation requires an explicit protocol version. For example:
 .. code-block:: console
 
    kkrunner-agent --protocol-version VERSION status HANDLE
-   kkrunner-agent --protocol-version VERSION submit DIRECTORY
-   kkrunner-agent --protocol-version VERSION query-files
+   kkrunner-agent --protocol-version VERSION cancel HANDLE
+   kkrunner-agent --protocol-version VERSION follow HANDLE --framed
 
-Additional internal operations are ``follow``, ``cancel``, ``recover``,
-``ack-submit``, ``ack``, ``resolve-mpi`` and ``finalize-upload``.
-Submission and recovery read JSON requests from stdin; status and acknowledgments
-return JSON. The framed follow protocol carries both output channels and terminal
-status. Human-facing clients should use ``kkrunner`` or the Python API,
+Only the explicit-handle client commands use the agent. Status and cancellation
+return JSON; framed follow carries both output channels and terminal status.
+Submission, recovery, acknowledgements and file operations use the standard
+target operation interface instead. Human-facing clients should use ``kkrunner`` or the Python API,
 not construct agent protocol messages manually.
 
 Help and parser construction for both commands remain lightweight. The former

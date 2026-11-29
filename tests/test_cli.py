@@ -1,5 +1,4 @@
 import argparse
-import io
 import json
 from types import SimpleNamespace
 
@@ -34,46 +33,12 @@ def test_status_command_forwards_opaque_remote_handle(monkeypatch):
     assert output == [{"state": "running"}]
 
 
-def test_submit_command_passes_complete_request_to_stateless_service(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        remote_service,
-        "submit_remote",
-        lambda request: calls.append(dict(request)) or {"remote_id": "opaque", "state": "running"},
-    )
-    monkeypatch.setattr(
-        remote_command.sys,
-        "stdin",
-        io.StringIO(json.dumps({"id": "run-1", "argv": ["true"]})),
-    )
-    output = []
-    monkeypatch.setattr(remote_command, "_print_json", output.append)
-
-    remote_command.run(
-        remote_args(remote_action="submit", directory="/remote/work"),
-        None,
-    )
-
-    assert calls == [{"id": "run-1", "argv": ["true"], "directory": "/remote/work"}]
-    assert output == [{"remote_id": "opaque", "state": "running"}]
-
-
-def test_resolve_mpi_command_preserves_integer_process_count(monkeypatch):
-    monkeypatch.delenv("SLURM_NODELIST", raising=False)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/mpirun" if name == "mpirun" else None)
-    monkeypatch.setattr(remote_command.sys, "stdin", io.StringIO('{"mpi": 4}'))
-    output = []
-    monkeypatch.setattr(remote_command, "_print_json", output.append)
-
-    remote_command.run(remote_args(remote_action="resolve-mpi"), None)
-
-    assert output == [{"mpi": ("mpirun", "-np", "4")}]
-
-
-@pytest.mark.parametrize("action", ["submit", "query-files", "finalize-upload"])
-def test_incompatible_protocol_rejected_before_request_is_read(monkeypatch, action):
-    monkeypatch.setattr(remote_command.sys, "stdin", io.StringIO("not JSON"))
-    args = SimpleNamespace(remote_action=action, protocol_version=CONTROL_PROTOCOL_VERSION + 1)
+@pytest.mark.parametrize("action", ["status", "cancel", "follow"])
+def test_incompatible_protocol_rejected_before_backend_operation(monkeypatch, action):
+    for name in ("status_remote", "cancel_remote", "follow_remote"):
+        monkeypatch.setattr(remote_service, name, lambda *args, **kwargs: pytest.fail("Backend called"))
+    args = SimpleNamespace(remote_action=action, protocol_version=CONTROL_PROTOCOL_VERSION + 1,
+                           remote_id="opaque")
     with pytest.raises(ValueError, match="Unsupported remote control protocol"):
         remote_command.run(args, None)
 
@@ -116,23 +81,15 @@ def test_agent_exposes_only_protocol_actions():
 
 
 
-def test_file_query_cli_does_not_import_remote_execution():
-    import subprocess
-    import sys
+@pytest.mark.parametrize("action", [
+    "submit", "recover", "ack", "ack-submit", "resolve-mpi", "query-files", "finalize-upload",
+])
+def test_agent_rejects_retired_actions(action):
+    parser = argparse.ArgumentParser()
+    remote_command.parser(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--protocol-version", str(CONTROL_PROTOCOL_VERSION), action])
 
-    code = """\
-import io
-import sys
-sys.stdin = io.StringIO('{"paths": []}')
-from kkrunner_cli.main import main
-main(["--protocol-version", "1", "query-files"])
-assert "kkrunner.remote.service" not in sys.modules
-assert "kkrunner.remote.executor" not in sys.modules
-assert "kkrunner.backends.pool" not in sys.modules
-assert "kkrunner.runs.manager" not in sys.modules
-"""
-    proc = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
-    assert json.loads(proc.stdout) == []
 
 def test_client_parser_uses_persisted_run_id_or_explicit_handle():
     from kkrunner_cli.client import parser

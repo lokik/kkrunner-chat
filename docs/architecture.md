@@ -282,8 +282,7 @@ the application, not by FileOperations.
 
 ## Portable remote file operations
 
-File metadata and discovery use the portable `query_files()` operation. The
-installed agent also exposes it as `kkrunner-agent query-files`. A
+File metadata and discovery use the portable `query_files()` operation. A
 request contains `paths`, an optional `root`, and an optional `digest` flag.
 Without `root`, paths are literal, including wildcard characters in filenames.
 With `root`, paths are root-confined Python glob patterns (`**` is recursive),
@@ -306,9 +305,8 @@ query all patterns and exact paths together in one request instead of probing
 each match. File queries and execution share the command configured on the SSH
 transport or its `ExecutionClient`, including custom Python environments.
 
-Single-file uploads retain temporary-file staging and atomic replacement. The
-`finalize-upload` operation uses `os.utime(ns=...)` and `os.replace()` to publish
-the temporary file while preserving timestamp precision. Downloads still verify
+Single-file uploads retain temporary-file staging and atomic publication
+through the target's file-transfer implementation. Downloads still verify
 source signatures before and after copying. No GNU `stat`, `sha256sum`, or
 `touch -d` commands are needed. Bulk transfers retain the existing tar pipeline.
 
