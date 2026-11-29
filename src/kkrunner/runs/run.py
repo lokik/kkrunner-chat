@@ -125,11 +125,10 @@ class Run:
         if type(detached) is not bool:
             raise TypeError("detached must be None or bool")
 
+        submission_key = None
         if manager is None:
             if metadata is not None or processing_required is not None or run_id is not None:
                 raise ValueError("Record metadata requires a RunManager")
-            job, file_session = client.create_run_parts(spec)
-            record = None
         else:
             if manager.store is None:
                 raise ValueError("A tracked Run requires a RunManager with a store")
@@ -137,7 +136,12 @@ class Run:
                 raise ValueError("A result callback requires processing_required=True")
             config = require_persistable_target(client.target)
             submission_key = uuid4().hex
+
+        job, file_session = client.create_run_parts(spec, submission_key=submission_key)
+        record = None
+        if manager is not None:
             record = manager.new_record(
+                files=file_session.files,
                 metadata=metadata,
                 processing_required=process_result is not None if processing_required is None else processing_required,
                 directory=spec.directory,
@@ -147,11 +151,6 @@ class Run:
                 submission_key=submission_key,
                 detached=detached,
             )
-            from dataclasses import replace
-
-            job, file_session = client.create_run_parts(spec, submission_key=submission_key)
-            record = replace(record, files=file_session.files)
-
         job.configure_detached(detached)
         if output_listener is not None:
             job.add_output_listener(output_listener)

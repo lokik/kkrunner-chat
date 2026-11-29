@@ -142,14 +142,18 @@ def test_project_binding_and_version_one_serialization(tmp_path):
     manager = ProjectRunManager(project_repository=projects).for_project(project)
     client = ExecutionClient()
     run = client.create_run(
-        ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
+        ExecutionSpec([sys.executable, "-c", "print(42)"], directory=tmp_path,
+                      output_file="project.out"),
         tracked=manager,
     )
     assert run.record.project_id == project.id
+    assert run.record.files.output_file == str(tmp_path / "project.out")
+    assert run.record.files == run.files
     assert run.record.to_dict()["execution"]["transport"] == {"kind": "local"}
     assert "target" not in run.record.to_dict()["execution"]
     assert run.run().return_code == 0
     assert manager.store.get(run.id).execution.target == LocalTarget()
+    assert (tmp_path / "project.out").read_text() == "42\n"
 
 
 def test_factory_output_listener(tmp_path):
