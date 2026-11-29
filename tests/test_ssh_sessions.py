@@ -468,3 +468,24 @@ def test_rpc_reconstructs_only_supported_error_types(kind, number):
     del reply["error"]["type"]
     with pytest.raises(RemoteOperationError, match="Invalid backend operation error"):
         operation_reply_value(reply)
+
+
+@pytest.mark.parametrize("framed", [None, "execute", "follow", "observe"])
+def test_one_shot_operation_script_preserves_definition_order(framed):
+    from kkrunner.targets.implementations.ssh import rpc
+
+    operation = Operation.standalone(_add_one)
+    command = rpc.operation_command(operation, python=(sys.executable,), framed=framed)
+    entry, definitions = portable_bundle(_add_one)
+    bootstrap, bootstrap_definitions = portable_bundle(rpc._framed_call if framed else rpc._json_call)
+    options = ""
+    if framed:
+        from kkrunner.remote.stream import stream_protocol
+        protocol, protocol_definitions = portable_bundle(stream_protocol)
+        expected_definitions = (*definitions, *bootstrap_definitions, *protocol_definitions)
+        options = f", {protocol}, {framed!r}"
+    else:
+        expected_definitions = (*definitions, *bootstrap_definitions)
+    expected = "".join(source for _, source in expected_definitions) + f"{bootstrap}({entry}{options})\n"
+    assert command == (sys.executable, *(("-u",) if framed else ()), "-c", expected)
+    compile(command[-1], "<one-shot SSH operation>", "exec")
