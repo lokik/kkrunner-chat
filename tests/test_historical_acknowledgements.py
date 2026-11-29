@@ -393,3 +393,30 @@ def test_one_shot_completion_uses_common_receipt_operation(tmp_path, monkeypatch
     result = client.run((sys.executable, "-c", "pass"), directory=tmp_path)
     assert result.return_code == 0
     assert len(acknowledged) == 1
+
+
+@pytest.mark.parametrize("operation, method, field", [
+    ("acknowledge", "acknowledge_async", "backend_id"),
+    ("acknowledge_submission", "acknowledge_submission_async", "submission_key"),
+])
+@pytest.mark.parametrize("supported", [True, False])
+@pytest.mark.parametrize("present", [True, False])
+def test_acknowledgement_dispatches_only_supported_saved_identity(
+    tmp_path, monkeypatch, operation, method, field, supported, present,
+):
+    from dataclasses import replace
+
+    client = ExecutionClient("kkrunner" if supported else "direct")
+    execution = RunManager().new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+        submission_key="submission",
+    ).execution.submitted("native")
+    if not present:
+        execution = replace(execution, **{field: None})
+    invoke = AsyncMock(return_value=True)
+    monkeypatch.setattr(client, "_invoke", invoke)
+    assert asyncio.run(getattr(client, method)(execution)) is (supported and present)
+    if supported and present:
+        invoke.assert_awaited_once_with(operation, getattr(execution, field))
+    else:
+        invoke.assert_not_awaited()
