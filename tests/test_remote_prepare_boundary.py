@@ -145,10 +145,8 @@ def test_postprocessing_rejected_submit_preserves_error_and_does_not_monitor(tmp
     def rejected():
         raise failure
 
-    if method == "submit":
-        monkeypatch.setattr(run._file_session, "prepare_submission", rejected)
-    else:
-        monkeypatch.setattr(run._job, "start", rejected)
+    # For a new Run both entry points share the same submission path.
+    monkeypatch.setattr(run._file_session, "prepare_submission", rejected)
     with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
         getattr(run, method)()
     assert caught.value is failure

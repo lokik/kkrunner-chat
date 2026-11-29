@@ -479,4 +479,8 @@ def test_remote_named_stdout_is_transferred_and_captured_literally(tmp_path):
     assert run.run().return_code == 0
     assert source.read_text() == "literal stream\n"
     assert (workdir / "stdout1.log").read_text() == "unrelated"
-    assert tuple(version.path for version in run.files.output_versions) == (source,)
+    assert run.state.value == "finished", (run.failure_phase, run.failure_message)
+    assert run.files.stdout.local_path == str(source), run.files
+    assert run.files.stdout.availability_state == "available", run.files
+    assert run.files.captured_at is not None, run.files
+    assert tuple(version.path for version in run.files.output_versions) == (source,), run.files

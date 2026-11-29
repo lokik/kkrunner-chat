@@ -468,3 +468,17 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     assert uncollected not in files.artifacts
     assert cache not in files.artifacts
     assert FileManifest().entries == ()
+
+
+def test_capture_named_stream_with_literal_glob_characters(tmp_path):
+    from kkrunner.files.availability import capture_result_files
+
+    stream = tmp_path / "stdout[1].log"
+    stream.write_text("literal stream")
+    unrelated = tmp_path / "stdout1.log"
+    unrelated.write_text("unrelated")
+    for availability in ("pending", "available"):
+        manifest = FileManifest(stdout=FileEntry(str(stream), availability_state=availability))
+        captured = capture_result_files(manifest)
+        assert captured.stdout.availability_state == "available"
+        assert tuple(version.path for version in captured.output_versions) == (stream,)
