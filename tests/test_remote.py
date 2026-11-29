@@ -816,8 +816,8 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
     names = ("input", "part-1.dat", "part-2.dat")
     for name in names:
         (local / name).write_text("new " + name)
-    for name in names[:2]:
-        (remote / name).write_text("old " + name)
+    (remote / names[0]).write_text("old " + names[0])
+    (remote / names[1]).write_text("older " + names[1])
 
     class Target(_OperationLoopbackTransport):
         def __init__(self):
@@ -853,7 +853,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
     try:
         asyncio.run(session.prepare_submission_async())
         expected_uploads = set(names[2:] if policy == FileSyncPolicy.MISSING else names)
-        assert set(local_hashes) == (set(names[:2]) if policy == FileSyncPolicy.CHANGED else set())
+        assert set(local_hashes) == ({names[0]} if policy == FileSyncPolicy.CHANGED else set())
         assert len(local_hashes) == len(set(local_hashes))
         assert set(target.uploads) == expected_uploads
         hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
@@ -866,9 +866,50 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             assert uploads == ()
         for name in names:
             version = session.files.input_version(local / name)
-            expected = "new " if name in expected_uploads else "old "
+            expected = "new " if name in expected_uploads else ("older " if name == names[1] else "old ")
             assert (remote / name).read_text() == expected + name
             assert version.digest == file_digest(remote / name)
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("change", ("disappear", "equal-size"))
+def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypatch, change):
+    from kkrunner.client import file_session
+    from kkrunner.files.versions import file_digest
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    source, target = local / "input.dat", remote / "input.dat"
+    source.write_text("different size")
+    target.write_text("same")
+    hashes = []
+
+    class Target(_OperationLoopbackTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            result = await super().query_files(sources, root=root, digest=digest)
+            if str(target) in sources:
+                if change == "disappear":
+                    source.unlink()
+                else:
+                    source.write_text("same")
+            return result
+
+    def observe_hash(path, **kwargs):
+        hashes.append(Path(path))
+        return file_digest(path, **kwargs)
+
+    monkeypatch.setattr(file_session, "file_digest", observe_hash)
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local, input_files=("input.dat",),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert target.read_text() == "same"
+        assert hashes == ([source] if change == "equal-size" else [])
+        assert session.files.input_version(source).digest == file_digest(target)
     finally:
         session.close()
 
