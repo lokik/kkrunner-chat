@@ -531,3 +531,36 @@ def test_directory_cleanup_does_not_repeat_confirmed_tree_scan(tmp_path, monkeyp
     assert reply["status"] == "deleted"
     assert visits == [str(root), str(nested)]
     assert removed == [str(root)]
+
+
+def test_directory_cleanup_rejects_incomplete_tree_and_preserves_link_identity(tmp_path, monkeypatch):
+    import os
+
+    root = tmp_path / "tree"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "data").write_text("data")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("keep")
+    (root / "alias").symlink_to(outside, target_is_directory=True)
+    (root / "z").touch()
+    kinds = {str(root): "directory"}
+
+    preview, = remote_file_cleanup((str(root),), kinds=kinds)
+    assert [(os.path.relpath(item["path"], root), item["kind"]) for item in preview["contents"]] == [
+        ("alias", "symlink"), ("nested", "directory"),
+        (os.path.join("nested", "data"), "file"), ("z", "file"),
+    ]
+
+    scandir = os.scandir
+    def unreadable(path):
+        if path == str(nested):
+            raise PermissionError("cannot read nested directory")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", unreadable)
+    reply, = remote_file_cleanup((str(root),), kinds=kinds, expected={str(root): preview})
+    assert reply["status"] == "skipped"
+    assert (nested / "data").read_text() == "data"
+    assert (outside / "keep").read_text() == "keep"
