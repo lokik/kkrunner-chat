@@ -44,7 +44,6 @@ class FileSession:
         self._remote_directory = remote_directory
         self._prepared = None
         self._streams = None
-        self._closed = False
         if spec is not None and not context.target.is_local:
             for value, entry in (
                 (spec.input_file, self._files.input),
@@ -851,9 +850,6 @@ class FileSession:
 
     def close(self):
         """Release owned streams once, even if cleanup itself raises."""
-        if self._closed:
-            return
-        self._closed = True
         streams, self._streams = self._streams, None
         if streams is not None:
             streams.close()
