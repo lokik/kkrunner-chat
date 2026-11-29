@@ -12,8 +12,8 @@ from kkrunner.client.job import Job
 
 def test_direct_local_and_direct_remote_share_job_class(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "print('ready')"), directory=str(tmp_path))
-    local = ExecutionClient(DirectBackend).create_run_parts(spec).job
-    remote = ExecutionClient(DirectBackend, target=SshTarget("cluster")).create_run_parts(spec).job
+    local = ExecutionClient(DirectBackend).create_run_parts(spec)[0]
+    remote = ExecutionClient(DirectBackend, target=SshTarget("cluster")).create_run_parts(spec)[0]
     assert type(local) is type(remote) is Job
     assert local.state is remote.state is RunState.NEW
     assert local.execution.target.is_local
@@ -22,7 +22,7 @@ def test_direct_local_and_direct_remote_share_job_class(tmp_path):
 
 def test_direct_cancel_before_submit_is_final(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=str(tmp_path))
-    job = ExecutionClient(DirectBackend).create_run_parts(spec).job
+    job = ExecutionClient(DirectBackend).create_run_parts(spec)[0]
     job.cancel()
     assert job.state is RunState.CANCELLED
     assert job.wait().return_code is None
@@ -33,10 +33,10 @@ def test_direct_cancel_before_submit_is_final(tmp_path):
 def test_direct_failed_launch_retains_launch_failure(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted, FailurePhase
     spec = ExecutionSpec(("this-command-does-not-exist-kkrunner",), directory=str(tmp_path))
-    parts = ExecutionClient(DirectBackend).create_run_parts(spec)
-    parts.files.prepare_submission()
-    parts.prepare_job()
-    job = parts.job
+    part_job, part_files = ExecutionClient(DirectBackend).create_run_parts(spec)
+    part_files.prepare_submission()
+    part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
+    job = part_job
     with pytest.raises(SubmissionNotStarted):
         job.run()
     assert job.state is RunState.FAILED

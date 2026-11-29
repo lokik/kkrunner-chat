@@ -253,7 +253,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         cache_files=("*.pot", "*.cache", "exact", "missing"),
         staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never"),
     )
-    files = client.create_run_parts(spec).files
+    files = client.file_session(spec)
     try:
         # Patterns need local candidates for input staging even under NEVER.
         for name in ("one.pot", "two.pot", "three.cache"):

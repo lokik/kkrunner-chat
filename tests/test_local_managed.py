@@ -65,15 +65,15 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
 def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
     """Prepare one client session without introducing an alternate Job implementation."""
     client = ExecutionClient(backend, backend_options=backend_options)
-    parts = client.create_run_parts(spec, submission_key=submission_key)
-    parts.files.prepare_submission()
-    parts.prepare_job()
-    return parts
+    part_job, part_files = client.create_run_parts(spec, submission_key=submission_key)
+    part_files.prepare_submission()
+    part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
+    return part_job, part_files
 
 
 def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
     return _managed_parts(spec, submission_key=submission_key,
-                          backend=backend, backend_options=backend_options).job
+                          backend=backend, backend_options=backend_options)[0]
 
 
 def _attachment(record):
@@ -319,8 +319,8 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
         input_files=(None, inp, "b.inp"),
         cache_files=(None, cache),
     )
-    parts = _managed_parts(spec, submission_key=RUN_ID)
-    request = parts.job._request
+    part_job, part_files = _managed_parts(spec, submission_key=RUN_ID)
+    request = part_job._request
     assert request["output_files"] == [output.name, str(tmp_path / "a.dat")]
     assert request["protected_files"] == [inp.name, str(tmp_path / "b.inp"), cache.name]
     assert request["protected_patterns"] == []
@@ -354,8 +354,8 @@ def test_local_project_request_uses_common_command_fields(tmp_path):
     spec = replace(
         _spec(tmp_path), mpi_argv=("mpi-program", "input.inp"), mpi_uses_stdin=False, mpi=MpiSpec.from_value(3)
     )
-    parts = _managed_parts(spec, submission_key=RUN_ID)
-    request = parts.job._request
+    part_job, part_files = _managed_parts(spec, submission_key=RUN_ID)
+    request = part_job._request
     for key, value in execution_request(spec).items():
         assert request[key] == __import__("json").loads(__import__("json").dumps(value))
     assert request["mpi_uses_stdin"] is False

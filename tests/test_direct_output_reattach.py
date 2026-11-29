@@ -42,17 +42,17 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         ),
         FileManifest(stdout=FileEntry(local_path=str(output))),
     )
-    parts = endpoint.open_run_parts(attachment)
+    part_job, part_files = endpoint.open_run_parts(attachment)
     try:
-        assert parts.job.backend_id == "legacy-opaque-id"
-        assert parts.job.spec.argv is None
-        assert parts.files.spec.output_file == str(output)
-        parts.configure_observation()
-        status = asyncio.run(asyncio.wait_for(parts.job.wait_async(), timeout=3))
+        assert part_job.backend_id == "legacy-opaque-id"
+        assert part_job.spec.argv is None
+        assert part_files.spec.output_file == str(output)
+        part_job.configure_observation(**part_files.observation())
+        status = asyncio.run(asyncio.wait_for(part_job.wait_async(), timeout=3))
         assert status.state.value == "unknown"
         assert "identity" in status.message
     finally:
-        parts.close()
+        part_files.close()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")

@@ -36,8 +36,8 @@ def test_explicit_and_contextual_persistence(tmp_path):
     # A backend's natural recovery capability never forces tracked records.
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)
     assert untracked_supervised.record is None
-    assert untracked_supervised._parts.job.execution._submission_request({})["submission_key"] is None
-    assert tracked._parts.job.execution._submission_request({})["submission_key"] == tracked.record.execution.submission_key
+    assert untracked_supervised._job.execution._submission_request({})["submission_key"] is None
+    assert tracked._job.execution._submission_request({})["submission_key"] == tracked.record.execution.submission_key
 
 
 def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
@@ -148,10 +148,9 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
 
 
 def test_supervised_job_never_owns_client_manifest(tmp_path):
-    job = ExecutionClient(SupervisedBackend).create_run_parts(
+    job, _ = ExecutionClient(SupervisedBackend).create_run_parts(
         ExecutionSpec((sys.executable, "-c", "print('ok')"), directory=str(tmp_path)),
     )
-    job = job.job
     assert not hasattr(job, "set_manifest")
     assert not hasattr(job, "files")
 

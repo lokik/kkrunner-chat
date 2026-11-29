@@ -313,8 +313,8 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
 def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_path, monkeypatch):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.run_parts import RunParts
     from kkrunner.client.file_session import FileSession
+    from kkrunner.client.job import Job
 
     store = MemoryRunStore()
     manager = RunManager(store)
@@ -331,7 +331,7 @@ def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_pat
         assert identity == record.execution.backend_id
         return {"state": "running", "return_code": None}
 
-    def fail(self):
+    def fail(self, **kwargs):
         raise OSError("observer configuration failed")
 
     def close(self):
@@ -340,7 +340,7 @@ def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_pat
         closed.append(True)
 
     monkeypatch.setattr(client, "_invoke", invoke)
-    monkeypatch.setattr(RunParts, "configure_observation", fail)
+    monkeypatch.setattr(Job, "configure_observation", fail)
     monkeypatch.setattr(FileSession, "close", close)
     run = manager.attach(record, client=client)
     assert closed == []

@@ -5,7 +5,6 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase, RunStatus
 from kkrunner.client.contracts import JobAttachment
-from kkrunner.client.run_parts import RunParts
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobStatus
@@ -91,9 +90,9 @@ class _Executor(ExecutionClient):
         runner = _RawRunner(on_submit=self.on_submit)
         runner.spec = spec
         self.runners.append(runner)
-        parts = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
-        parts.job = runner
-        return parts
+        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+        part_job = runner
+        return part_job, part_files
 
     async def acknowledge_submission_async(self, record):
         pass

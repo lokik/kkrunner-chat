@@ -123,9 +123,9 @@ def test_local_process_backend_selects_one_execution_strategy(tmp_path):
 
     client = ExecutionClient()
     spec = ExecutionSpec(argv=("dummy",), directory=str(tmp_path), input_file=None)
-    assert isinstance(client.create_run_parts(spec).job, Job)
-    assert isinstance(client.create_run_parts(spec, submission_key="run-1").job, Job)
-    assert isinstance(ExecutionClient(SupervisedBackend).create_run_parts(spec, submission_key="run-1").job, Job)
+    assert isinstance(client.create_run_parts(spec)[0], Job)
+    assert isinstance(client.create_run_parts(spec, submission_key="run-1")[0], Job)
+    assert isinstance(ExecutionClient(SupervisedBackend).create_run_parts(spec, submission_key="run-1")[0], Job)
 
 
 def test_remote_process_service_reuses_supervised_backend_operations():

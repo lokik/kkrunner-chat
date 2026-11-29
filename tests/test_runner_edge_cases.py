@@ -10,7 +10,7 @@ from kkrunner.runs.base import SubmissionNotStarted
 
 def test_managed_cancel_before_submit_never_contacts_backend(tmp_path, monkeypatch):
     spec = ExecutionSpec(argv=(), directory=str(tmp_path))
-    job = ExecutionClient(SupervisedBackend).create_run_parts(spec).job
+    job = ExecutionClient(SupervisedBackend).create_run_parts(spec)[0]
 
     def unexpected_cancel(*args, **kwargs):
         pytest.fail("Cancellation of an unsubmitted Job must not reach the backend")

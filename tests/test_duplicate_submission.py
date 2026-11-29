@@ -89,12 +89,12 @@ class _Executor(ExecutionClient):
         pass
 
     def create_run_parts(self, spec, *, submission_key=None, callback=None):
-        parts = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
         runner = _Runner(callback)
         runner.spec = spec
         self.runners.append(runner)
-        parts.job = runner
-        return parts
+        part_job = runner
+        return part_job, part_files
 
 
 def _run(manager, executor, directory, *, task="DOS", dataset="case"):

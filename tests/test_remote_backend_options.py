@@ -40,9 +40,9 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
         stdin=input_file,
         input_files=(input_file, potential),
     )
-    parts = client.create_run_parts(spec, submission_key="test-run")
-    request, manifest = asyncio.run(parts.files._prepare_async())
-    request = parts.job.execution._submission_request(request)
+    part_job, part_files = client.create_run_parts(spec, submission_key="test-run")
+    request, manifest = asyncio.run(part_files._prepare_async())
+    request = part_job.execution._submission_request(request)
     remote_directory = remote_root / "calculation"
     assert request["backend"] == "psij"
     assert request["backend_options"] == {"executor_name": "slurm", "url": None}
@@ -77,12 +77,12 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
     directory.mkdir(parents=True)
     remote_root.mkdir()
     client = ExecutionClient(PsijBackend(), target=_LoopbackSshTransport())
-    parts = client.create_run_parts(ExecutionSpec(
+    part_job, part_files = client.create_run_parts(ExecutionSpec(
         argv=("program",), directory=directory,
         staging=StagingSpec(local_root=root, remote_root=remote_root),
     ))
-    request, _manifest = asyncio.run(parts.files._prepare_async())
-    complete = parts.job.execution._submission_request(request)
+    request, _manifest = asyncio.run(part_files._prepare_async())
+    complete = part_job.execution._submission_request(request)
     assert complete["submission_key"] is None
     assert complete["backend"] == "psij"
 
@@ -102,9 +102,9 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
         cache_files=(cache,),
         staging=StagingSpec(local_root=root, remote_root=remote_root),
     )
-    parts = client.create_run_parts(spec)
-    request, manifest = asyncio.run(parts.files._prepare_async())
-    complete = parts.job.execution._submission_request(request)
+    part_job, part_files = client.create_run_parts(spec)
+    request, manifest = asyncio.run(part_files._prepare_async())
+    complete = part_job.execution._submission_request(request)
     remote_dir = remote_root / "work"
     assert complete["output_files"] == [str(remote_dir / "plot-*.dat")]
     assert complete["protected_files"] == [str(remote_dir / "restart.dat")]
@@ -119,15 +119,15 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
 @pytest.mark.parametrize("backend,detached", [(DirectBackend, True), (SupervisedBackend, False)])
 def test_submission_binding_owns_effective_detachment(tmp_path, backend, detached):
     client = ExecutionClient(backend)
-    parts = client.create_run_parts(ExecutionSpec(("true",), directory=tmp_path),
+    part_job, part_files = client.create_run_parts(ExecutionSpec(("true",), directory=tmp_path),
                                     submission_key="native-submission")
-    parts.configure_detached(detached)
-    parts.files.prepare_submission()
-    prepared = parts.files.prepare_job()
+    part_job.configure_detached(detached)
+    part_files.prepare_submission()
+    prepared = part_files.prepare_job()
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
-    request = parts.job.execution._submission_request(prepared)
+    request = part_job.execution._submission_request(prepared)
     assert request["backend"] == client.backend.name
     assert request["backend_options"] == dict(client.backend.options)
     assert request["submission_key"] == "native-submission"
     assert request["detached"] is detached
-    parts.close()
+    part_files.close()

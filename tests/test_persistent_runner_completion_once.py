@@ -44,8 +44,8 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )
-    parts = client.create_run_parts(spec)
-    job = parts.job
+    part_job, part_files = client.create_run_parts(spec)
+    job = part_job
     assert type(job) is Job
     job.execution.ref = JobRef("kkrunner", record.execution.backend_id)
     job._apply_status(JobStatus(RunState.RUNNING))
@@ -66,7 +66,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
     job.wait_async = wait_for_backend
     job.finish = finish
     run = Run(
-        parts, client=client, manager=manager, record=record, callback=callback,
+        part_job, part_files, client=client, manager=manager, record=record, callback=callback,
     )
     return run, job, manager, client
 

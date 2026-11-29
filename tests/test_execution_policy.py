@@ -7,7 +7,6 @@ from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.client.execution_request import command_request, execution_request
-from kkrunner.client.run_parts import RunParts
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import ArtifactAvailabilityState, FileEntry, FileManifest
 from kkrunner.files.paths import file_path
@@ -105,9 +104,9 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     processed = []
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), directory=".")
-    parts = client.create_run_parts(spec)
-    parts.job = raw
-    runner = Run(parts, client=client,
+    part_job, part_files = client.create_run_parts(spec)
+    part_job = raw
+    runner = Run(part_job, part_files, client=client,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None
@@ -150,13 +149,13 @@ def _project_wrapper(tmp_path, runner):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), directory=str(tmp_path))
-    parts = client.create_run_parts(spec)
-    parts.job = runner
+    part_job, part_files = client.create_run_parts(spec)
+    part_job = runner
     record = manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
         metadata={"test": {"task": "SCF"}}, processing_required=True,
     )
-    return manager, Run(parts, client=client, manager=manager, record=record)
+    return manager, Run(part_job, part_files, client=client, manager=manager, record=record)
 
 
 def test_definite_pre_submit_failure_becomes_submission_failure(tmp_path):

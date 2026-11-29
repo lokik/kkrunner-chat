@@ -2,6 +2,6 @@
 
 
 def open_job(endpoint, attachment, **options):
-    parts = endpoint.open_run_parts(attachment, **options)
-    parts.configure_observation()
-    return parts.job
+    part_job, part_files = endpoint.open_run_parts(attachment, **options)
+    part_job.configure_observation(**part_files.observation())
+    return part_job

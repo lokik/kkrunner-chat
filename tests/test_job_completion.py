@@ -18,24 +18,24 @@ def test_job_callback_receives_native_outcome_once(tmp_path, fails):
         if fails:
             raise ValueError("callback failed")
 
-    parts = ExecutionClient().create_run_parts(
+    part_job, part_files = ExecutionClient().create_run_parts(
         ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
         callback=callback,
     )
     try:
-        parts.files.prepare_submission()
-        parts.prepare_job()
+        part_files.prepare_submission()
+        part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
         if fails:
             with pytest.raises(ValueError, match="callback failed"):
-                parts.job.run()
+                part_job.run()
             with pytest.raises(ValueError, match="callback failed"):
-                parts.job.wait()
+                part_job.wait()
         else:
-            assert parts.job.run() == parts.job.wait()
-        assert parts.job.state == RunState.FINISHED
-        assert outcomes == [parts.job.status()]
+            assert part_job.run() == part_job.wait()
+        assert part_job.state == RunState.FINISHED
+        assert outcomes == [part_job.status()]
     finally:
-        parts.close()
+        part_files.close()
 
 
 def test_job_execution_error_has_priority_over_callback_error(tmp_path):
@@ -45,22 +45,22 @@ def test_job_execution_error_has_priority_over_callback_error(tmp_path):
         outcomes.append(result)
         raise ValueError("callback failed")
 
-    parts = ExecutionClient().create_run_parts(
+    part_job, part_files = ExecutionClient().create_run_parts(
         ExecutionSpec([str(tmp_path / "missing-executable")], directory=tmp_path),
         callback=callback,
     )
     try:
-        parts.files.prepare_submission()
-        parts.prepare_job()
+        part_files.prepare_submission()
+        part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
         with pytest.raises(SubmissionNotStarted) as original:
-            parts.job.run()
+            part_job.run()
         with pytest.raises(SubmissionNotStarted) as repeated:
-            parts.job.wait()
+            part_job.wait()
         assert repeated.value is original.value
         assert len(outcomes) == 1
         assert outcomes[0].state == RunState.FAILED
     finally:
-        parts.close()
+        part_files.close()
 
 
 @pytest.mark.parametrize("level", ["job", "run"])
@@ -79,11 +79,11 @@ def test_result_is_not_published_before_completion_callback_finishes(tmp_path, l
     client = ExecutionClient()
     spec = ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path)
     if level == "job":
-        parts = client.create_run_parts(spec, callback=callback)
-        parts.files.prepare_submission()
-        parts.prepare_job()
-        handle = parts.job
-        close = parts.close
+        part_job, part_files = client.create_run_parts(spec, callback=callback)
+        part_files.prepare_submission()
+        part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
+        handle = part_job
+        close = part_files.close
     else:
         handle = client.create_run(spec, callback=callback)
         close = handle.close

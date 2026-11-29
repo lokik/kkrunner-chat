@@ -76,7 +76,7 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert callable(endpoint.create_run_parts)
         job = endpoint.create_run_parts(
             ExecutionSpec(("true",), directory=str(tmp_path))
-        ).job
+        )[0]
         assert type(job) is Job
         assert job.execution.backend is endpoint.backend
         assert job.execution.target is endpoint.target
@@ -105,8 +105,8 @@ def test_local_and_ssh_managed_endpoints_use_one_client_job_class(tmp_path):
         ("true",), directory=str(tmp_path),
         staging=StagingSpec(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
     )
-    local = ExecutionClient(SupervisedBackend).create_run_parts(spec).job
-    remote = ExecutionClient(SupervisedBackend, target=SshTarget("example")).create_run_parts(spec).job
+    local = ExecutionClient(SupervisedBackend).create_run_parts(spec)[0]
+    remote = ExecutionClient(SupervisedBackend, target=SshTarget("example")).create_run_parts(spec)[0]
     assert type(local) is type(remote) is Job
     assert local.execution.target.is_local
     assert not remote.execution.target.is_local
@@ -118,12 +118,12 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.runs.base import ExecutionSpec
 
-    parts = ExecutionClient(PsijBackend).create_run_parts(
+    part_job, part_files = ExecutionClient(PsijBackend).create_run_parts(
         ExecutionSpec(("true",), directory=str(tmp_path))
     )
-    parts.configure_detached(True)
+    part_job.configure_detached(True)
     with pytest.raises(ValueError, match="fixed by the selected backend"):
-        parts.configure_detached(False)
+        part_job.configure_detached(False)
 
 
 def test_client_execution_binding_provides_backend_identity_for_job_ref(tmp_path):

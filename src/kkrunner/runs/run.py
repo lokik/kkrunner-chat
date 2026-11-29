@@ -43,7 +43,7 @@ class Run:
     """
 
     def __init__(
-        self, parts, *, client, manager=None, record=None,
+        self, job, file_session, *, client, manager=None, record=None,
         process_result=None, callback=None, owned_resources=None,
         preprocess=None, detached=False, observation_lock=None,
     ):
@@ -53,12 +53,11 @@ class Run:
             raise ValueError("Result processing was not declared in RunRecord")
         if owned_resources is not None and not isinstance(owned_resources, ExecutionResources):
             raise TypeError("owned_resources must be ExecutionResources or None")
-        self._parts = parts
         self._owned_resources = owned_resources
         self._busy = False
         self._closed = False
-        self._job = parts.job
-        self._file_session = parts.files
+        self._job = job
+        self._file_session = file_session
         self.client = client
         self.detached = detached if record is None else record.detached
         self.manager = manager
@@ -136,7 +135,7 @@ class Run:
         if manager is None:
             if metadata is not None or processing_required is not None or run_id is not None:
                 raise ValueError("Record metadata requires a RunManager")
-            parts = client.create_run_parts(spec)
+            job, file_session = client.create_run_parts(spec)
             record = None
         else:
             if manager.store is None:
@@ -158,15 +157,15 @@ class Run:
             )
             from dataclasses import replace
 
-            parts = client.create_run_parts(spec, submission_key=submission_key)
-            record = replace(record, files=parts.files.files)
+            job, file_session = client.create_run_parts(spec, submission_key=submission_key)
+            record = replace(record, files=file_session.files)
             manager.register_client(client)
 
-        parts.configure_detached(detached)
+        job.configure_detached(detached)
         if output_listener is not None:
-            parts.job.add_output_listener(output_listener)
+            job.add_output_listener(output_listener)
         return cls(
-            parts, client=client, manager=manager, record=record,
+            job, file_session, client=client, manager=manager, record=record,
             process_result=process_result, callback=callback, detached=detached,
             owned_resources=owned_resources, preprocess=preprocess,
         )
@@ -431,7 +430,7 @@ class Run:
         """Release resources, publish completion, and then release file ownership."""
         receipt = None
         try:
-            self._parts.close()
+            self._file_session.close()
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
@@ -478,7 +477,7 @@ class Run:
     def _close_files_after_failed_submission(self):
         """Cleanup must not replace the submission error or skip its record."""
         try:
-            self._parts.close()
+            self._file_session.close()
         except BaseException as cleanup_error:
             import logging
             logging.getLogger(__name__).warning(
@@ -556,7 +555,12 @@ class Run:
 
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
-            self._parts.prepare_job()
+            try:
+                self._job.configure_submission(self._file_session.prepare_job(), **self._file_session.observation())
+            except SubmissionNotStarted:
+                raise
+            except Exception as exc:
+                raise SubmissionNotStarted(str(exc)) from exc
             if validate_inputs is not None:
                 validate_inputs(self.files)
                 if self._job.state == RunState.CANCELLED:
@@ -595,7 +599,7 @@ class Run:
             else:
                 await self._job.submit_async(on_submitted=accepted)
                 self._publish_execution()
-                self._parts.close()
+                self._file_session.close()
                 self._release_observation()
         except BaseException as exc:
             # A preflight error is provably before Job.submit(). Once the
@@ -764,19 +768,19 @@ class Run:
                         # Resume that manifest, not the submission snapshot.
                         from kkrunner.client.file_session import FileSession
 
-                        self._parts.close()
-                        self._parts.files = self._file_session = FileSession.from_attachment(
+                        self._file_session.close()
+                        self._file_session = FileSession.from_attachment(
                             self.client.target, self._record,
                         )
                 if (self._record is None or not self._record.state.is_terminal
                         or self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)):
-                    self._parts.configure_observation()
+                    self._job.configure_observation(**self._file_session.observation())
                 self._started = True
                 await self._finish_async()
             except BaseException:
                 if not self._settled:
                     try:
-                        self._parts.close()
+                        self._file_session.close()
                     finally:
                         try:
                             self._release_resources(preserve=True, suppress_errors=True)
@@ -837,7 +841,7 @@ class Run:
                 raise RuntimeError(f"Cannot close resources while Run is {self.state.value}")
             self._closed = True
         try:
-            self._parts.close()
+            self._file_session.close()
         finally:
             try:
                 self._release_resources(preserve=self.backend_id is not None)

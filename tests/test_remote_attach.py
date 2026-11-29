@@ -56,7 +56,7 @@ def _processed(raw, client):
             error=b"" if outcome.error_file is None else Path(outcome.error_file).read_bytes(),
         )
 
-    return Run(raw, client=client, process_result=process)
+    return Run(*raw, client=client, process_result=process)
 
 
 def _wait_for_state(runner, expected, timeout=5):
@@ -232,12 +232,12 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
         return {"state": "running"}
 
     monkeypatch.setattr(endpoint, "_invoke", status)
-    parts = endpoint.open_run_parts(JobAttachment(run.execution, run.files))
-    assert parts.files.spec.is_partial
-    assert parts.files.spec.argv is None
-    assert parts.files.spec.output_file == str(local_output)
-    assert parts.files.observation()["stream_offsets"]["out"] == 0
-    parts.files.close()
+    part_job, part_files = endpoint.open_run_parts(JobAttachment(run.execution, run.files))
+    assert part_files.spec.is_partial
+    assert part_files.spec.argv is None
+    assert part_files.spec.output_file == str(local_output)
+    assert part_files.observation()["stream_offsets"]["out"] == 0
+    part_files.close()
     assert local_output.read_bytes() == b"partial"
 
 

@@ -11,7 +11,7 @@ def test_psij_local_client_does_not_construct_target_runtime(tmp_path):
     job = client.create_run_parts(
         ExecutionSpec(("true",), directory=str(tmp_path)),
         submission_key="request",
-    ).job
+    )[0]
     assert type(job) is Job
     assert job.execution.target == client.target
     assert isinstance(job.execution.backend, PsijBackend)
