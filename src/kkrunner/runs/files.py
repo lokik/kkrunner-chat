@@ -17,7 +17,6 @@ from kkrunner.files.manifest import ArtifactAvailabilityState
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.files.versions import file_digest
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
-from kkrunner.support.async_utils import run_coro_sync
 
 
 class HistoricalFileMismatchError(OSError):
@@ -132,7 +131,7 @@ def snapshot_file(record, file, *, destination=None):
     return FileAccess(record.execution.target).snapshot_file(record, file, destination=destination)
 
 
-def retrieve_result_files(record, *, reserve):
+async def retrieve_result_files(record, *, reserve):
     """Restore files of the current record under its caller's history ownership."""
     if record.is_active or not record.state.is_terminal:
         raise RuntimeError(f"Run {record.id} is not finished")
@@ -170,7 +169,7 @@ def retrieve_result_files(record, *, reserve):
     errors = {}
     by_destination = {}
     try:
-        groups = access.resolve_result_groups(record, missing)
+        groups = await access.resolve_result_groups_async(record, missing)
     except (OSError, SubprocessError) as exc:
         # A context-level failure affects every requested declaration.
         groups = dict.fromkeys(missing, exc)
@@ -198,7 +197,9 @@ def retrieve_result_files(record, *, reserve):
         except (OSError, SubprocessError) as exc:
             errors[path] = str(exc)
 
-    async def restore():
+    from contextlib import nullcontext
+    scope = reserve(record, tuple(by_destination.values())) if by_destination else nullcontext()
+    with scope:
         # Transfer each reserved destination once, regardless of how
         # many declarations refer to it. One failed member must not
         # prevent the remaining members of a wildcard from being restored.
@@ -209,12 +210,6 @@ def retrieve_result_files(record, *, reserve):
                 await access.download_result_file(entry, verify=verify)
             except (OSError, SubprocessError, RuntimeError) as exc:
                 failures[path] = str(exc)
-        return failures
-
-    from contextlib import nullcontext
-    scope = reserve(record, tuple(by_destination.values())) if by_destination else nullcontext()
-    with scope:
-        failures = run_coro_sync(restore()) if by_destination else {}
         for path, entries in planned.items():
             message = next((failures[entry.local_path] for entry in entries
                             if entry.local_path in failures), None)

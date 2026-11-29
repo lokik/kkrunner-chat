@@ -97,8 +97,9 @@ class FileAccess:
             raise ValueError("Unsupported transport; only local history is available")
         return _run_sync(self._snapshot_file(run, file, destination=destination))
 
-    async def _resolve_result_groups(self, run, files):
+    async def resolve_result_groups_async(self, run, files):
         """Read-only discovery of exact pairs or an I/O failure per declaration."""
+        self._validate_target(run)
         groups = {}
         context = FileContext(self.target, run.files.mapping)
         if not context.transfers_files:
@@ -140,12 +141,6 @@ class FileAccess:
             else:
                 groups[value] = tuple(pairs.values())
         return groups
-
-    def resolve_result_groups(self, run, files):
-        """Resolve a history selection in one context, retaining per-path errors."""
-        self._validate_target(run)
-
-        return _run_sync(self._resolve_result_groups(run, files))
 
     async def download_result_file(self, entry, *, verify=None):
         """Publish one exact pair without replacing an existing destination."""
