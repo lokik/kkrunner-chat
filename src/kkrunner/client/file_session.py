@@ -29,17 +29,24 @@ class FileSession:
     """Own mapped files and local streams for exactly one client Run."""
 
     def __init__(
-        self, context, spec, *, files=None, remote_directory=None, allow_live_streams=False,
+        self, context, spec, *, files=None, local_directory=None, remote_directory=None,
+        allow_live_streams=False,
     ):
         self.context = context
         self.spec = spec
         self._allow_live_streams = allow_live_streams
+        if spec is None:
+            if files is None or local_directory is None:
+                raise ValueError("An observation session requires saved files and working directory")
+        else:
+            local_directory = spec.directory
+        self._local_directory = local_directory
         self._files = FileManifest.from_spec(spec) if files is None else files
         self._remote_directory = remote_directory
         self._prepared = None
         self._streams = None
         self._closed = False
-        if not context.target.is_local:
+        if spec is not None and not context.target.is_local:
             for value, entry in (
                 (spec.input_file, self._files.input),
                 (spec.stdin, self._files.stdin),
@@ -705,32 +712,26 @@ class FileSession:
         """Restore file declarations and their mapping without target I/O."""
         from kkrunner.client.file_context import FileContext
         from kkrunner.client.staging import StagingSpec
-        from kkrunner.runs.base import ExecutionSpec
-
         if not target.is_local and execution.directory.remote is None:
             raise ValueError("Remote run lacks working directory")
-        spec = ExecutionSpec(
-            argv=None, directory=execution.directory.local, input_file=files.input_file,
-            output_file=files.output_file, error_file=None if files.stderr is None else files.stderr.local_path,
-            staging=StagingSpec.from_mapping(files.mapping),
-        )
-        context = FileContext(target, spec.staging)
-        return cls(context, spec, files=files, remote_directory=execution.directory.target)
+        context = FileContext(target, StagingSpec.from_mapping(files.mapping))
+        return cls(context, None, files=files, local_directory=execution.directory.local,
+                   remote_directory=execution.directory.target)
 
     @property
     def working_directory(self):
         from kkrunner.runs.model import WorkingDirectory
-        return WorkingDirectory(os.path.abspath(self.spec.directory),
+        return WorkingDirectory(os.path.abspath(self._local_directory),
                                 None if self.is_local else self._remote_directory)
 
     async def _resolve_footprint(self):
         if self._remote_directory is None:
             if self.is_local:
-                self._remote_directory = os.path.abspath(self.spec.directory)
+                self._remote_directory = os.path.abspath(self._local_directory)
             else:
                 manifest = await self.context.map_manifest(self._files)
                 self._remote_directory = self.context._map_path(
-                    self.spec.directory, manifest.mapping.remote_root,
+                    self._local_directory, manifest.mapping.remote_root,
                 )
                 self._files = manifest
         return self.working_directory, self._files
@@ -747,6 +748,8 @@ class FileSession:
 
     async def prepare_submission_async(self):
         """Stage files before backend submit; persistent Run records the manifest."""
+        if self.spec is None:
+            raise SubmissionNotStarted("An observation-only file session cannot submit")
         if self._prepared is None:
             # Run has acquired its reservation before entering this method.
             # Borrowed output handles become owned together, before any flush
@@ -797,7 +800,7 @@ class FileSession:
         paths = self.stream_paths
         return {
             "stream_offsets": {
-                kind: None if self.spec.is_partial and path is None else 0
+                kind: None if self.spec is None and path is None else 0
                 for kind, path in zip(("out", "err"), paths)
             },
             "stream_paths": paths,

@@ -180,6 +180,7 @@ class Run:
 
     @property
     def spec(self):
+        """Original submission declaration, or None for a restored run."""
         return self._file_session.spec
 
     @property
