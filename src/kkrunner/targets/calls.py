@@ -25,7 +25,8 @@ class OutputSink:
 
 
 class _Call:
-    def __init__(self):
+    def __init__(self, *, output=True):
+        self._output_enabled = output
         self._accepted = asyncio.get_running_loop().create_future()
         self._task = None
 
@@ -49,13 +50,13 @@ class _Call:
         return await asyncio.shield(self._task)
 
 
-    async def wait_with_output(self, subscription, enabled):
+    async def wait_with_output(self, subscription):
         """Forward subscription changes on the existing invocation."""
         waiting = asyncio.shield(self._task)
         changed = None
         try:
             while not waiting.done():
-                changed = asyncio.create_task(subscription.wait_for_change(enabled))
+                changed = asyncio.create_task(subscription.wait_for_change(self._output_enabled))
                 done, _ = await asyncio.wait(
                     (waiting, changed), return_when=asyncio.FIRST_COMPLETED,
                 )
@@ -64,6 +65,7 @@ class _Call:
                 enabled = changed.result()
                 try:
                     await self.set_output(enabled)
+                    self._output_enabled = enabled
                 except (ConnectionError, OSError):
                     # An execution can finish concurrently with a control write.
                     # Its terminal reply, rather than that write, owns the result.

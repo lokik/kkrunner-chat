@@ -33,7 +33,6 @@ class _Execution:
             "stdout_path": None, "stderr_path": None,
         }
         self._call = None
-        self._initial_output = True
 
     def _submission_request(self, prepared):
         """Add the selected native execution configuration to staged files."""
@@ -92,7 +91,7 @@ class _Execution:
         elif output_requested is None:
             facts = await self._call.wait()
         else:
-            facts = await self._call.wait_with_output(output_requested, self._initial_output)
+            facts = await self._call.wait_with_output(output_requested)
         status = self._decode_reply(facts)
         if facts.get("output_error") is not None:
             self.output_error = OSError(facts["output_error"])
@@ -156,13 +155,13 @@ class DirectExecution(_Execution):
             request = prepared["request"]
             # Attached Direct streams retain their native session semantics.
             # Detached processes write files; tail only on explicit request.
-            self._initial_output = (
+            output = (
                 not self._detached or (
                     not submit_only and (output_requested is None or output_requested.enabled)
                 )
             )
             facts = await self._open_call(
-                "stream", request, on_output, output=self._initial_output,
+                "stream", request, on_output, output=output,
                 local_io=None if self._local_io is None else partial(
                     self._local_io, self._detached, use_stdin=prepared["use_stdin"],
                 ),
@@ -210,10 +209,9 @@ class ManagedExecution(_Execution):
     async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
         request = self._submission_request(request)
         if not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
-            self._initial_output = output_requested is None or output_requested.enabled
             facts = await self._open_call(
                 "submit_and_follow", request, on_output, observe_only=True,
-                output=self._initial_output,
+                output=output_requested is None or output_requested.enabled,
             )
         else:
             facts = await self.target.call(self._operation("submit"), request)

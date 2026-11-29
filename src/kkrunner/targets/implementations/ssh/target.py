@@ -58,7 +58,7 @@ class SshTarget(Target):
             (*command, operation_payload((request,), {} if output else {"output": False})),
             stdin=asyncio.subprocess.PIPE,
         )
-        return SshCall(process, on_output, observe_only=observe_only)
+        return SshCall(process, on_output, observe_only=observe_only, output=output)
 
     async def follow(self, operation, identity, on_output, *, subscription=None, **options):
         from .follow import follow_framed_command
@@ -74,9 +74,9 @@ class SshTarget(Target):
         if subscription is None:
             return await follow_framed_command(process, on_output)
         from .call import SshCall
-        call = SshCall(process, on_output, observe_only=True)
+        call = SshCall(process, on_output, observe_only=True, output=enabled)
         try:
-            return await call.wait_with_output(subscription, enabled)
+            return await call.wait_with_output(subscription)
         finally:
             await call.close()
 

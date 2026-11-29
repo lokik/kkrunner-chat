@@ -8,8 +8,8 @@ from .follow import follow_framed_command
 class SshCall(_Call):
     """Frame delivery and the SSH command's control/cleanup, without exit-code inference."""
 
-    def __init__(self, process, on_output, *, observe_only=False):
-        super().__init__()
+    def __init__(self, process, on_output, *, observe_only=False, output=True):
+        super().__init__(output=output)
         self._process = process
         self._observe_only = observe_only
         self._start(follow_framed_command(

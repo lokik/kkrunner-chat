@@ -54,7 +54,7 @@ class LocalTarget(Target):
         call = LocalCall(function, identity, on_output, observe_only=True,
                          output=enabled, follow_options=options)
         try:
-            return await call.wait_with_output(subscription, enabled)
+            return await call.wait_with_output(subscription)
         finally:
             await call.close()
 
