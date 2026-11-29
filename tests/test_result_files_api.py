@@ -112,7 +112,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
     files = capture_result_files(FileManifest(stdout=FileEntry(str(output))))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.new_record(directory=tmp_path, target=LocalTarget(), files=files)
+    record = manager.store.save(manager.new_record(directory=tmp_path, target=LocalTarget(), files=files))
     record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
                                 execution=record.execution.submitted("historical"))
     output.unlink()

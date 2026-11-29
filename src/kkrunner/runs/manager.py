@@ -405,7 +405,7 @@ class RunManager:
         store = self._store_for(record)
         lock = store.observation_lock(record)
         if not lock.acquire(blocking=False):
-            return store.get(record.id)
+            return resolve_record(record, store)
         try:
             recovered, acknowledge = await self._recover_submitting(record)
         finally:
@@ -482,9 +482,9 @@ class RunManager:
         store = self._store_for(record)
         lock = store.observation_lock(record)
         if not lock.acquire(blocking=False):
-            return store.get(record.id)
+            return resolve_record(record, store)
         try:
-            latest = store.get(record.id)
+            latest = resolve_record(record, store)
             if latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return self._commit(
@@ -573,12 +573,11 @@ class RunManager:
         state = RunState.NEW if preprocessing else RunState.SUBMITTING
         file_state = RunFileState.PREPROCESSING if preprocessing else RunFileState.WAITING
 
-        def activate(latest):
-            if latest != record or latest.state != RunState.NEW or latest.file_state != RunFileState.NEW:
-                raise ValueError(f"Run id {record.id!r} already exists; use attach()")
-            return replace(latest, state=state, file_state=file_state, updated_at=_now())
-
-        return self._reserve(record, lambda: self.store.update(record, activate))
+        if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
+            raise ValueError("Only a new run can be reserved; use attach()")
+        return self._reserve(record, lambda: self.store.save(
+            replace(record, state=state, file_state=file_state, updated_at=_now()),
+        ))
 
     async def reserve_async(self, record, *, preprocessing=False, recover_conflicts=False):
         def attempt():
@@ -862,16 +861,10 @@ class RunManager:
         return run_coro_sync(self.complete_async(record, expected_record=expected_record, **kwargs))
 
     async def complete_async(self, record, *, expected_record=None, **kwargs):
-        """Record explicit completion, optionally importing existing local artifacts."""
+        """Complete an existing record, optionally capturing local artifacts."""
         owner = self._claim_client_files(record)
         try:
-            try:
-                current = resolve_record(record, self.store)
-            except FileNotFoundError:
-                # An explicit completion may import a new record.
-                if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
-                    raise
-                current = record
+            current = resolve_record(record, self.store)
             if current.file_state.is_terminal:
                 # The file transaction is over, but a delayed native exit
                 # may still refine the independent calculation outcome.
@@ -942,7 +935,7 @@ class RunManager:
     async def _begin_processing_async(self, record, *, retry=False):
         """Enter processing under the caller's existing observation lock."""
         store = self._store_for(record)
-        latest = store.get(record.id)
+        latest = resolve_record(record, store)
         if not latest.processing_required or not latest.state.is_terminal:
             raise ValueError("Processing requires an ended calculation and a declared processor")
         if retry:
@@ -1013,7 +1006,7 @@ class RunManager:
         if record.files.failed_artifacts:
             raise OSError(record.files.availability_message or "Output artifacts unavailable")
         result = process_result(self._result_outcome(record, outcome))
-        latest = self._store_for(record).get(record.id)
+        latest = resolve_record(record, self.store)
         if latest.files.failed_artifacts:
             raise OSError(latest.files.availability_message or "Output artifacts unavailable")
         if any(v.state() is not FileState.CURRENT for v in latest.files.output_versions):
@@ -1196,7 +1189,7 @@ class RunManager:
         record = store.get(run) if isinstance(run, str) else run
         owner = self._claim_client_files(record)
         try:
-            yield store, store.get(record.id)
+            yield store, resolve_record(record, store)
         finally:
             owner.release()
 

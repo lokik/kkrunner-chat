@@ -31,10 +31,6 @@ class ActiveRunDeletionError(RuntimeError):
     """Removing active history requires an explicit dangerous override."""
 
 
-class ForgottenRunError(RuntimeError):
-    """An old observer cannot recreate deliberately removed history."""
-
-
 class CorruptRunRecord(RuntimeError):
     """A persisted run record cannot be decoded or validated."""
 
@@ -225,8 +221,6 @@ class RunStore:
             return
         for day in self._day_directories(newest=False):
             for path in day.glob("*.json"):
-                if self._forgotten_path(path.stem).is_file():
-                    continue
                 with FileLock(self._run_lock_path(path.stem)):
                     record = self._decode(path)
                     if not record.is_active:
@@ -250,17 +244,8 @@ class RunStore:
         validate_run_id(run_id)
         return self.directory / ".locks" / f"{run_id}.lock"
 
-    def _forgotten_path(self, run_id):
-        return self.directory / ".forgotten" / f"{run_id}.json"
-
-    def _assert_not_forgotten(self, run_id):
-        if self._forgotten_path(run_id).exists():
-            raise ForgottenRunError(f"Run {run_id!r} was deliberately removed")
-
     def _path_for_id(self, run_id):
         validate_run_id(run_id)
-        if self._forgotten_path(run_id).is_file():
-            raise FileNotFoundError(run_id)
         filename = f"{run_id}.json"
         paths = tuple(folder / filename
                       for folder in (self._active_directory, *self._day_directories(newest=True))
@@ -351,44 +336,26 @@ class RunStore:
             yield
 
     def save(self, record: RunRecord):
-        """Create a record, allowing only an identical idempotent repeat.
-
-        Existing records can change only through update(), under their global
-        per-ID lock. An ID is unique across all date shards of this store.
-        """
+        """Create a new record; existing records can change only through update()."""
         self._ensure_layout()
         with self._lock, FileLock(self._run_lock_path(record.id)):
-            self._assert_not_forgotten(record.id)
             try:
-                path = self._path_for_id(record.id)
+                self._path_for_id(record.id)
             except FileNotFoundError:
                 return self._write_unlocked(record)
-            latest = replace(self._decode(path), store=self)
-            if latest != record:
-                raise ValueError("Run already exists; update cannot replace identity or metadata")
-            self._finish_move(latest, path)
-            return latest
+            raise ValueError(f"Run id {record.id!r} already exists")
 
     def update(self, record: RunRecord, updater):
+        """Update an existing record; a missing record is never recreated."""
         self._ensure_layout()
         with self._lock, FileLock(self._run_lock_path(record.id)):
-            self._assert_not_forgotten(record.id)
-            try:
-                previous_path = self._path_for_id(record.id)
-            except FileNotFoundError:
-                if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
-                    raise
-                latest = replace(record, store=self)
-                previous_path = None
-            else:
-                latest = replace(self._decode(previous_path), store=self)
+            previous_path = self._path_for_id(record.id)
+            latest = replace(self._decode(previous_path), store=self)
             if latest.created_at != record.created_at:
                 raise ValueError("Run id already belongs to a different persistent identity")
             updated = updater(latest)
             validate_update(latest, updated)
-            # Returning the authoritative record is an explicit no-op, not
-            # a request to repeat its durable publication.
-            if previous_path is not None and updated is latest:
+            if updated is latest:
                 self._finish_move(latest, previous_path)
                 return latest
             return self._write_unlocked(updated, previous_path=previous_path)
@@ -417,7 +384,7 @@ class RunStore:
                                         previous_path=previous_path)
 
     def discard(self, record):
-        """Remove an exact, owner-scoped reservation without a tombstone.
+        """Remove an exact, owner-scoped reservation.
 
         Its observation lock must still be held by the scope's owner.
         """
@@ -431,8 +398,7 @@ class RunStore:
     def forget(self, run, *, force=False):
         """Forget persisted metadata, never the running process or result files.
 
-        Active or unknown jobs require force=True. A durable tombstone prevents
-        a stale observer from recreating the removed record on completion.
+        Active or unknown jobs require force=True. Updates never recreate missing records.
         """
         with self.submission_lock():
             return self.forget_under_submission_lock(run, force=force)
@@ -449,18 +415,14 @@ class RunStore:
         with self._lock, FileLock(self._run_lock_path(run_id)):
             path = self._path_for_id(run_id)
             record = replace(self._decode(path), store=self)
+            if not isinstance(run, str) and record.created_at != run.created_at:
+                raise ValueError("Run id already belongs to a different persistent identity")
             if record.is_active and not force:
                 raise ActiveRunDeletionError(
                     f"Run {run_id!r} is {record.state.value}; its process may "
                     "still be active. Use force=True to forget it without "
                     "stopping the execution."
                 )
-            tombstone = self._forgotten_path(run_id)
-            durable_mkdir(tombstone.parent, parents=True, exist_ok=True, mode=0o700)
-            durable_write_json(
-                tombstone, {"run_id": run_id, "created_at": record.created_at},
-                mode=0o600, sort_keys=True,
-            )
             path.unlink()
             fsync_directory(path.parent)
             return record
@@ -487,8 +449,6 @@ class RunStore:
     def _records_in_directory(self, directory, *, newest, on_error=None):
         records = []
         for path in directory.glob("*.json"):
-            if self._forgotten_path(path.stem).is_file():
-                continue
             try:
                 records.append(replace(self._decode(path), store=self))
             except FileNotFoundError:

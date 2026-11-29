@@ -37,9 +37,9 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
 
     spec = ExecutionSpec(("true",), directory=str(tmp_path))
     if record is None:
-        record = manager.new_record(
+        record = manager.store.save(manager.new_record(
             directory=tmp_path, target=client.target, backend=client.backend_config,
-        )
+        ))
         record = manager.transition(
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),

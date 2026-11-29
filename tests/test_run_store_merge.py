@@ -6,9 +6,9 @@ from kkrunner.runs.manager import RunManager
 
 
 def _record(manager, tmp_path):
-    return manager.new_record(
+    return manager.store.save(manager.new_record(
         directory=tmp_path, target=LocalTarget(), metadata={"test": {"task": "DOS"}}, processing_required=True
-    )
+    ))
 
 
 def test_stale_transition_cannot_regress_newer_lifecycle_state(tmp_path):
@@ -52,12 +52,12 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_bytes(b"historical contents")
-    original = manager.new_record(
+    original = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
-    )
+    ))
     running = manager.transition(original, state=RunState.RUNNING)
     completed = manager.complete(running, state=RunState.FINISHED, return_code=0, artifacts_available=True)
     assert completed.files.captured_at is not None
@@ -115,8 +115,8 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(directory=tmp_path, target=SshTarget("cluster"),
-                                remote_directory="~/work")
+    record = manager.store.save(manager.new_record(directory=tmp_path, target=SshTarget("cluster"),
+                                remote_directory="~/work"))
     stale = manager.transition(record, state=RunState.SUBMITTING,
                                execution=record.execution.submitted("native"))
     recovered = manager.transition(stale, state=RunState.RUNNING,
@@ -131,8 +131,8 @@ def test_stale_status_manifest_cannot_fail_confirmed_collection(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = str(tmp_path / "out")
-    stale = manager.transition(manager.new_record(directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(output))), state=RunState.RUNNING,
+    stale = manager.transition(manager.store.save(manager.new_record(directory=tmp_path,
+        files=FileManifest(stdout=FileEntry(output)))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
     current = manager.update(stale, RunStatus(RunState.FINISHED, return_code=0))
     late = stale.files.with_file_availability(output, "failed", "old reply")
@@ -156,9 +156,9 @@ def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, mo
 def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(directory=tmp_path, files=FileManifest(
+    record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=(FileEntry(str(tmp_path / "missing")),),
-    ))
+    )))
     collecting = manager.transition(record, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
     saved = manager.complete(collecting, state=RunState.FAILED, return_code=7,
@@ -210,7 +210,7 @@ def test_public_artifact_availability_cannot_change_active_collection(tmp_path):
     from kkrunner.files import FileEntry, FileManifest, ArtifactAvailabilityState
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
-    record = manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path)))
+    record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path))))
     record = manager.transition(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     with pytest.raises(RuntimeError, match="collection owner"):
@@ -269,7 +269,7 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     from kkrunner.runs import FailurePhase
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(directory=tmp_path)
+    record = manager.store.save(manager.new_record(directory=tmp_path))
     failed = manager.transition(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
                                 file_state=RunFileState.COLLECTING, message="known failure")
     saved = manager.complete(failed, state=RunState.FINISHED, return_code=0, artifacts_available=True)
@@ -393,10 +393,10 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path, pha
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "result"
     output.write_text("answer")
-    original = manager.new_record(
+    original = manager.store.save(manager.new_record(
         directory=tmp_path, files=FileManifest(stdout=FileEntry(output)),
         processing_required=False,
-    )
+    ))
     collecting = manager.transition(original, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
     captured = capture_result_files(collecting.files)

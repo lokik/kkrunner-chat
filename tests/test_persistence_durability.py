@@ -99,13 +99,6 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     assert store.get(record.id) == running
 
 
-def test_first_unchanged_update_still_creates_record(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    record = RunManager(store).new_record(directory=tmp_path)
-    assert store.update(record, lambda current: current) == record
-    assert store.get(record.id) == record
-
-
 def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     input_file = tmp_path / "input.inp"
     input_file.write_text("input")

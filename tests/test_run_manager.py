@@ -179,12 +179,12 @@ def test_refresh_batches_status_queries(tmp_path):
     manager.register_client(executor)
     records = []
     for index in range(2):
-        record = manager.new_record(
+        record = manager.store.save(manager.new_record(
             directory=tmp_path / str(index),
             target=executor.target, backend=executor.backend_config,
             metadata={"test": {"task": "DOS"}},
             processing_required=True,
-        )
+        ))
         record = manager.transition(record, state=RunState.QUEUED, execution=record.execution.submitted(str(index)))
         records.append(record)
     # Duplicate input occurrences retain their positions in the result, but
@@ -220,9 +220,9 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     manager.register_client(client)
     records = []
     for identity in ("first", "unreachable", "last"):
-        record = manager.new_record(
+        record = manager.store.save(manager.new_record(
             directory=tmp_path / identity, target=client.target, backend=client.backend_config,
-        )
+        ))
         records.append(manager.transition(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
@@ -247,9 +247,9 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
     manager = _manager(tmp_path)
     client = ExecutionClient(SupervisedBackend)
     manager.register_client(client)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
-    )
+    ))
     record = manager.transition(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("native"))
 
@@ -288,9 +288,9 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     manager = _manager(tmp_path)
     executor = _Executor()
     manager.register_client(executor)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
-    )
+    ))
     stale = manager.transition(record, state=RunState.SUBMITTING)
     current = manager.transition(stale, state=RunState.QUEUED,
                                  execution=stale.execution.submitted("native"))
@@ -303,10 +303,10 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     manager = _manager(tmp_path)
     executor = _Executor()
     manager.register_client(executor)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
         processing_required=True,
-    )
+    ))
     stale = manager.transition(record, state=RunState.RUNNING,
                                execution=record.execution.submitted("native"))
     current = manager.complete(stale, state=RunState.FINISHED,

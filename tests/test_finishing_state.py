@@ -47,14 +47,14 @@ class _Executor(ExecutionClient):
 def _record(tmp_path, executor, state=RunState.RUNNING):
     manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
     manager.register_client(executor)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=str(tmp_path),
         target=executor.target,
         backend=executor.backend_config,
         remote_directory="/remote/job" if not executor.target.is_local else None,
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
-    )
+    ))
     record = manager.transition(
         record, state=state, execution=record.execution.submitted("job-1"),
     )

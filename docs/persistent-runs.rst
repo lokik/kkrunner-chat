@@ -150,8 +150,10 @@ backend ID and discovering a submission whose ID was never saved.
 Store and metadata contracts
 ------------------------------
 
-``RunStore.save`` creates a globally unique ID or repeats an identical save.
-Use its atomic update API for subsequent changes. A date shard does not create
+``RunStore.save`` creates a new record and rejects an existing ID.
+Use its atomic update API for subsequent changes. Updating or completing a
+missing record raises ``FileNotFoundError``; only explicit creation can
+reuse a forgotten ID. A date shard does not create
 a separate ID namespace. Invalid or duplicate records raise
 :class:`~kkrunner.runs.CorruptRunRecord`; they are not silently ignored.
 

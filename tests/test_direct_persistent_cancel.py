@@ -142,11 +142,11 @@ def test_restart_manager_cancels_saved_direct_job(tmp_path):
     child = _start_child()
     try:
         manager = RunManager(RunStore(tmp_path / "runs"))
-        record = manager.new_record(
+        record = manager.store.save(manager.new_record(
             directory=tmp_path,
             target=LocalTarget(),
             backend=BackendConfig("direct"),
-        )
+        ))
         record = manager.transition(
             record,
             state=RunState.RUNNING,

@@ -24,12 +24,12 @@ from kkrunner.runs.processing import ProcessingPending
 def pending(manager, directory):
     output = directory / "stdout.txt"
     output.write_text("answer")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=directory,
         processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
         metadata={"example": {"label": "answer", "tags": ["one"]}},
-    )
+    ))
     return manager.complete(
         record,
         state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
@@ -245,10 +245,10 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     manager.register_client(client)
     output = tmp_path / "stdout.txt"
     output.write_text("42")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, backend=client.backend_config,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
-    )
+    ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
     status = RunStatus(RunState.FINISHED, return_code=0)
