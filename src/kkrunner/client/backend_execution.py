@@ -123,7 +123,8 @@ class _Execution:
             return None
         return decode_job_status(await self.target.call(self._operation("status"), self.backend_id))
 
-    async def _cancel_native(self):
+    async def cancel(self):
+        """Cancel an independently addressable job through its native identity."""
         if self.backend_id is None or BackendCapability.CANCEL not in self.backend.supports:
             raise UnsupportedCapability("No independent cancellation is available for this execution")
         return decode_job_status(await self.target.call(self._operation("cancel"), self.backend_id))
@@ -187,7 +188,7 @@ class DirectExecution(_Execution):
     async def cancel(self):
         call = self._call
         if call is None:
-            return await self._cancel_native()
+            return await super().cancel()
         if not self._detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after
@@ -222,9 +223,6 @@ class ManagedExecution(_Execution):
                 raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
             raise ObservationUnavailable("Backend accepted no execution identity")
         return status
-
-    async def cancel(self):
-        return await self._cancel_native()
 
 
 def bind_execution(backend, transport, *, local_io=None, backend_id=None, submission_key=None):
