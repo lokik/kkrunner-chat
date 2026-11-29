@@ -166,10 +166,12 @@ def test_ssh_batch_tar_upload_and_download_share_pipeline(tmp_path):
     async def check():
         sent = await transport.put_files(("nested/one.dat", "nested/two.dat"), source, remote)
         assert len(sent) == 2
-        assert all((os.path.isfile(destination) for _, destination in sent))
+        assert sent == {str(remote / "nested" / name): file_digest(source / "nested" / name)
+                        for name in ("one.dat", "two.dat")}
         received = await transport.get_files(("nested/one.dat", "nested/two.dat"), remote, downloaded)
         assert len(received) == 2
-        assert all((os.path.isfile(destination) for _, destination in received))
+        assert received == {str(downloaded / "nested" / name): file_digest(source / "nested" / name)
+                            for name in ("one.dat", "two.dat")}
 
     asyncio.run(check())
     for name in ("one.dat", "two.dat"):
@@ -653,6 +655,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
         with os.fdopen(os.dup(producer_input.fileno()), "rb") as stream:
             assert json.load(stream) == [*names, list(renamed)]
         assert all(names[0] not in argument for argument in (*producer, *consumer))
+        return json.dumps({name: "0" * 64 for name in (*names, renamed[1])}).encode()
 
     transport._transfer_tar = transfer
     result = asyncio.run(transport.put_files(
@@ -660,7 +663,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     ))
     assert len(calls) == 1
     assert len(result) == len(names) + 1
-    assert result[-1] == (str(source / renamed[0]), str(remote / renamed[1]))
+    assert result[str(remote / renamed[1])] == "0" * 64
 
 
 @pytest.mark.parametrize("factory", [_LoopbackSshTransport])
@@ -1211,24 +1214,25 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
     transport = Target(compression=None)
 
     async def check():
-        await transport.get_file(source, destination)
+        expected = hashlib.sha256(b"stable result").hexdigest()
+        assert await transport.get_file(source, destination) == expected
         assert destination.read_bytes() == b"stable result"
         destination.unlink()
 
-        def mismatch(path):
-            assert path.read_bytes() == b"stable result"
-            raise OSError("digest mismatch")
-
-        with pytest.raises(OSError, match="digest mismatch"):
-            await transport.get_file(source, destination, verify=mismatch, overwrite=False)
+        with pytest.raises(OSError, match="overwritten"):
+            await transport.get_file(source, destination, expected_digest="wrong", overwrite=False)
         assert not destination.exists()
 
-        def concurrent_writer(path):
-            assert path.read_bytes() == b"stable result"
-            destination.write_bytes(b"another producer")
+        class RacingTarget(Target):
+            async def get_files(self, *args, **kwargs):
+                receipts = await super().get_files(*args, **kwargs)
+                destination.write_bytes(b"another producer")
+                return receipts
 
         with pytest.raises(FileExistsError):
-            await transport.get_file(source, destination, verify=concurrent_writer, overwrite=False)
+            await RacingTarget(compression=None).get_file(
+                source, destination, expected_digest=expected, overwrite=False,
+            )
         assert destination.read_bytes() == b"another producer"
         assert not list(tmp_path.glob(".*.tmp"))
 
