@@ -131,3 +131,28 @@ def test_status_reports_backend_facts_without_claiming_client_transfer(facts, ex
     assert status.failure_phase == (
         None if facts.get("failure_phase") is None else FailurePhase(facts["failure_phase"])
     )
+
+
+def test_read_only_status_keeps_native_and_file_failures_separate():
+    from dataclasses import replace
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.runs.observation import record_facts
+
+    record = replace(
+        _run("native"), state=RunState.FAILED, return_code=7,
+        failure_phase=FailurePhase.EXECUTION, message="execution failed",
+        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
+        file_message="download failed",
+    )
+    facts = record_facts(record)
+    assert facts == {
+        "state": "failed", "return_code": 7, "failure_phase": "execution",
+        "error": "execution failed", "file_state": "failed",
+        "file_failure_phase": "download", "file_error": "download failed",
+    }
+    observed = ExecutionStatus(RunState.FAILED, return_code=8,
+                               failure_phase=FailurePhase.OUTPUT, message="native observation",
+                               file_error="uncommitted publication failure")
+    assert record_facts(record, status=observed) == {
+        **facts, "return_code": 8, "failure_phase": "output", "error": "native observation",
+    }
