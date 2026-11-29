@@ -589,6 +589,12 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert [entry.file.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
     assert all(entry.file.availability_state == "available" for entry in found.caches)
     assert all(entry.file.source_pattern == cache_first for entry in found.caches[2:])
+    assert found.result_pattern_members == (
+        ("output", first, tuple(sorted((*outputs, exact, failed)))),
+        ("output", second, tuple(outputs)),
+        ("cache", cache_first, tuple(caches)),
+        ("cache", cache_second, tuple(caches)),
+    )
     assert discover_local_files(found, include_streams=False) == found
 
 

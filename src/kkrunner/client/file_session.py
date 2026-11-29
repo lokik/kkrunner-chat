@@ -73,9 +73,6 @@ class FileSession:
     def remote_directory(self):
         return self._remote_directory
 
-    def _set_file_availability(self, local, state, message=None):
-        self._files = self._files.with_file_availabilities({local: (state, message)})
-
     @property
     def is_local(self):
         return self.context.target.is_local
@@ -289,52 +286,24 @@ class FileSession:
             return
         if not patterns:
             return
+        from kkrunner.files.availability import record_result_patterns
+
         manifest = self._files
-        known_paths = {entry.local_path for entry in manifest.result_files}
-        concrete = {
-            (kind, entry.local_path): entry.remote_path
-            for kind, entries in (
-                ("output", (manifest.stdout, manifest.stderr, *manifest.outputs)),
-                ("cache", (cache.file for cache in manifest.caches)),
-            )
-            for entry in entries
-            if entry is not None and entry.collect and entry.kind == "file"
-            and entry.local_path is not None and entry.remote_path is not None
-            and not manifest.is_pattern(entry)
-        }
-        new_outputs, new_caches, membership = [], [], []
-        mapped = {}
         try:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
+            observations = []
             for kind, declaration in patterns:
                 pattern = declaration.remote_path
                 observed = await self.context.target.query_files([pattern], root=root)
-                matches = [item["path"] for item in observed
-                           if item["status"] == "ok" and item["type"] == "file"]
+                matches = tuple(item["path"] for item in observed
+                                if item["status"] == "ok" and item["type"] == "file")
                 if not matches and kind == "output" and required and not declaration.optional:
                     raise FileNotFoundError(f"Declared remote output pattern did not match any files: {pattern}")
-                members = {}
-                for remote in matches:
-                    if kind == "output" and manifest.output_excluded(remote, remote=True):
-                        continue
-                    if remote not in mapped:
-                        mapped[remote] = os.fspath(self.context._unmap_path(remote, root))
-                    local = mapped[remote]
-                    if local not in known_paths:
-                        known_paths.add(local)
-                        member = FileEntry(
-                            local_path=local, remote_path=remote, availability_state="pending",
-                            source_pattern=declaration.local_path,
-                        )
-                        concrete[kind, local] = remote
-                        if kind == "output":
-                            new_outputs.append(member)
-                        else:
-                            new_caches.append(CacheEntry(member))
-                    if concrete.get((kind, local)) == remote:
-                        members[local] = None
-                membership.append((kind, declaration.local_path, tuple(members)))
+                observations.append((kind, declaration, matches))
+            manifest = record_result_patterns(
+                manifest, observations, remote_to_local=lambda path: self.context._unmap_path(path, root),
+            )
         except Exception as exc:
             # Do not publish a partial expansion or perform any transfers.
             self._files = replace(self._files.fail_pending_files(str(exc)),
@@ -342,11 +311,7 @@ class FileSession:
             if on_resolved is not None:
                 on_resolved(self._files)
             raise
-        self._files = replace(
-            manifest, outputs=(*manifest.outputs, *new_outputs),
-            caches=(*manifest.caches, *new_caches), remote_patterns_resolved=True,
-            result_pattern_members=tuple(membership),
-        )
+        self._files = replace(manifest, remote_patterns_resolved=True)
         if on_resolved is not None:
             on_resolved(self._files)
 
@@ -460,78 +425,81 @@ class FileSession:
         manifest = self._files
         before = {cache.file.remote_path: cache.before for cache in manifest.caches
                   if cache.file.remote_path is not None and cache.file.source_pattern is None}
-        # Pre-run wildcard cache observations may have only a remote path.
-        for kind, entries in (
-            ("output", (manifest.stdout, manifest.stderr, *manifest.outputs)),
-            ("cache", tuple(cache.file for cache in manifest.caches)),
-        ):
-            concrete = {}
-            patterns = []
-            seen = set()
-            for entry in entries:
-                if (entry is None or not entry.collect
-                        or entry.local_path is None or entry.remote_path is None):
-                    continue
-                if manifest.is_pattern(entry):
-                    patterns.append(entry)
-                else:
-                    concrete[entry.local_path] = entry
-            available = {entry.local_path for entry in self._files.result_files
-                         if entry.availability_state == "available"}
-
-            async def collect(entries, *, mandatory, declaration=None):
-                candidates = []
+        progress = {}
+        available = {entry.local_path for entry in manifest.result_files
+                     if entry.availability_state == "available"}
+        try:
+            # Pre-run wildcard cache observations may have only a remote path.
+            for kind, entries in (
+                ("output", (manifest.stdout, manifest.stderr, *manifest.outputs)),
+                ("cache", tuple(cache.file for cache in manifest.caches)),
+            ):
+                concrete = {}
+                patterns = []
+                seen = set()
                 for entry in entries:
-                    if entry.remote_path in seen:
+                    if (entry is None or not entry.collect
+                            or entry.local_path is None or entry.remote_path is None):
                         continue
-                    seen.add(entry.remote_path)
-                    if self._published_locally(entry) or (
-                        declaration is not None and entry.availability_state == "skipped"
-                    ):
-                        continue
-                    candidates.append(entry)
-                if declaration is None and not candidates:
-                    return
-                changes = {}
-                try:
-                    if candidates and candidates[0].kind == "directory":
-                        entry = candidates[0]
-                        published = await self._collect_directory(
-                            entry, kind=kind, required=mandatory, before=before,
-                        )
-                        changes[entry.local_path] = ("available" if published else "skipped", None)
+                    if manifest.is_pattern(entry):
+                        patterns.append(entry)
                     else:
-                        # Required-pattern disappearance applies only when all
-                        # its members still need work, as on first collection.
-                        await self._collect_regular_files(
-                            candidates, kind=kind, before=before, changes=changes,
-                            required=mandatory, declaration=declaration,
-                            all_members=len(candidates) == len(entries),
-                        )
-                    available.difference_update(changes)
-                    available.update(path for path, (state, _) in changes.items() if state == "available")
-                    if declaration is not None:
-                        changes[declaration.local_path] = (
-                            "available" if any(entry.local_path in available for entry in entries)
-                            else "skipped", None,
-                        )
-                except Exception as exc:
-                    path = declaration.local_path if declaration is not None else entries[0].local_path
-                    changes[path] = ("failed", str(exc))
-                    raise
-                finally:
-                    self._files = self._files.with_file_availabilities(changes)
-
-            # Explicit paths take precedence over wildcard groups.
-            for entry in concrete.values():
-                if entry.source_pattern is None:
-                    await collect((entry,), mandatory=required and kind == "output" and not entry.optional)
-            membership = {pattern: members for role, pattern, members in manifest.result_pattern_members
-                          if role == kind}
-            for declaration in patterns:
-                members = tuple(concrete[path] for path in membership[declaration.local_path])
-                await collect(members, mandatory=required and kind == "output" and not declaration.optional,
-                              declaration=declaration)
+                        concrete[entry.local_path] = entry
+                async def collect(entries, *, mandatory, declaration=None):
+                    candidates = []
+                    for entry in entries:
+                        if entry.remote_path in seen:
+                            continue
+                        seen.add(entry.remote_path)
+                        if self._published_locally(entry) or (
+                            declaration is not None and entry.availability_state == "skipped"
+                        ):
+                            continue
+                        candidates.append(entry)
+                    if declaration is None and not candidates:
+                        return
+                    changes = {}
+                    try:
+                        if candidates and candidates[0].kind == "directory":
+                            entry = candidates[0]
+                            published = await self._collect_directory(
+                                entry, kind=kind, required=mandatory, before=before,
+                            )
+                            changes[entry.local_path] = ("available" if published else "skipped", None)
+                        else:
+                            # Required-pattern disappearance applies only when all
+                            # its members still need work, as on first collection.
+                            await self._collect_regular_files(
+                                candidates, kind=kind, before=before, changes=changes,
+                                required=mandatory, declaration=declaration,
+                                all_members=len(candidates) == len(entries),
+                            )
+                        available.difference_update(changes)
+                        available.update(path for path, (state, _) in changes.items() if state == "available")
+                        if declaration is not None:
+                            changes[declaration.local_path] = (
+                                "available" if any(entry.local_path in available for entry in entries)
+                                else "skipped", None,
+                            )
+                    except Exception as exc:
+                        path = declaration.local_path if declaration is not None else entries[0].local_path
+                        changes[path] = ("failed", str(exc))
+                        raise
+                    finally:
+                        progress.update(changes)
+    
+                # Explicit paths take precedence over wildcard groups.
+                for entry in concrete.values():
+                    if entry.source_pattern is None:
+                        await collect((entry,), mandatory=required and kind == "output" and not entry.optional)
+                membership = {pattern: members for role, pattern, members in manifest.result_pattern_members
+                              if role == kind}
+                for declaration in patterns:
+                    members = tuple(concrete[path] for path in membership[declaration.local_path])
+                    await collect(members, mandatory=required and kind == "output" and not declaration.optional,
+                                  declaration=declaration)
+        finally:
+            self._files = self._files.with_file_availabilities(progress)
 
     async def _query_output_candidates(self, candidates):
         """Hash a batch only when a local comparison can affect its decision."""
