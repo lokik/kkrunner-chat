@@ -380,18 +380,6 @@ class RunStore:
             return self._write_unlocked(replace(current, project_id=project_id),
                                         previous_path=previous_path)
 
-    def discard(self, record):
-        """Remove an exact, owner-scoped reservation.
-
-        Its observation lock must still be held by the scope's owner.
-        """
-        with self.submission_lock(), FileLock(self._run_lock_path(record.id)):
-            path = self._path_for_id(record.id)
-            if self._decode(path) != record:
-                raise ValueError("Cannot discard a changed scoped reservation")
-            path.unlink()
-            fsync_directory(path.parent)
-
     def forget(self, run, *, force=False):
         """Forget persisted metadata, never the running process or result files.
 
