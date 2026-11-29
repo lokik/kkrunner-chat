@@ -409,8 +409,6 @@ def test_slurm_accounting_recovers_identity_and_files(monkeypatch, tmp_path, std
     def output(argv):
         if argv[0] == "squeue":
             return ""
-        if argv[:3] == ("scontrol", "show", "config"):
-            return "AccountingStoreFlags = job_comment,job_env\n"
         if argv[0] == "sacct":
             return "456|" + slurm.submission_marker("run-2") + "|" + str(tmp_path) + "|out|" + stderr + "|\n"
         raise AssertionError(argv)
@@ -425,8 +423,6 @@ def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch, tmp
     def output(argv):
         if argv[0] == "squeue":
             return ""
-        if argv[:3] == ("scontrol", "show", "config"):
-            return "AccountingStoreFlags = job_comment\n"
         if argv[0] == "sacct":
             return ""
         raise AssertionError(argv)
@@ -449,8 +445,6 @@ def test_slurm_recovery_handles_job_disappearing_before_details(monkeypatch, tmp
             return "123|" + marker + "|" + str(tmp_path) + "\n"
         if argv[:4] == ("scontrol", "--oneliner", "show", "job"):
             raise subprocess.CalledProcessError(1, argv)
-        if argv[:3] == ("scontrol", "show", "config"):
-            return "AccountingStoreFlags = job_comment\n"
         if argv[0] == "sacct":
             return "123|" + marker + "|" + str(tmp_path) + "|out|err|\n"
         raise AssertionError(argv)
@@ -720,3 +714,16 @@ def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(m
         "state": "failed", "return_code": 7,
         "failure_phase": "execution", "error": "native failure",
     }
+
+
+def test_slurm_recovery_propagates_accounting_query_error(monkeypatch, tmp_path):
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        if argv[0] == "sacct":
+            raise subprocess.CalledProcessError(1, argv)
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    with pytest.raises(subprocess.CalledProcessError):
+        slurm.recover("run", str(tmp_path), submitted_at="2026-10-13T08:00:00+02:00")
