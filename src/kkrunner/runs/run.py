@@ -637,22 +637,22 @@ class Run:
                     record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
                 )
                 file_message = files.availability_message or file_message
-            fields = dict(files=files, file_state=file_state,
-                          file_failure_phase=file_failure_phase, file_message=file_message)
         except BaseException:
             self._release_resources(preserve=True, suppress_errors=True)
             raise
         preserve = (store_for(record, manager.store).durable
-                    or fields["file_failure_phase"] in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING))
+                    or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING))
         cleanup_error = None
         try:
             self._release_resources(preserve=preserve,
-                                    suppress_errors=fields["file_state"] == RunFileState.FAILED)
+                                    suppress_errors=file_state == RunFileState.FAILED)
         except BaseException as exc:
             cleanup_error = exc
-            fields.update(file_state=RunFileState.FAILED,
-                          file_failure_phase=FailurePhase.FILES, file_message=str(exc))
-        self._record = manager._finish_files_owned(record, status=status, **fields)
+            file_state, file_failure_phase, file_message = RunFileState.FAILED, FailurePhase.FILES, str(exc)
+        self._record = manager._finish_files_owned(
+            record, status=status, files=files, file_state=file_state,
+            file_failure_phase=file_failure_phase, file_message=file_message,
+        )
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
             cleanup_error = OSError(self._record.file_message or "Run file processing failed")
         return cleanup_error
