@@ -201,9 +201,6 @@ async def _run(spec):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-    except OSError as exc:
-        message = _exception_message(exc)
-        state, phase = RunState.FAILED, (FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION)
     except Exception as exc:
         message = _exception_message(exc)
         state, phase = RunState.FAILED, (FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION)
