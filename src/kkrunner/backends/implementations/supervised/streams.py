@@ -35,6 +35,15 @@ def stream_paths(stdout_path, stderr_path):
     return paths
 
 
+def validate_offsets(paths, offsets):
+    """Validate the FOLLOW cursor shape independently of available bytes."""
+    if not isinstance(offsets, dict) or offsets.keys() != paths.keys():
+        raise ValueError("Invalid stream offsets")
+    for kind, offset in offsets.items():
+        if offset is not None and (type(offset) is not int or offset < 0):
+            raise ValueError(f"Invalid {kind} output offset")
+
+
 def frame(kind, offset, data):
     return _HEADER.pack(_CODES[kind], offset, len(data)) + data
 
@@ -189,21 +198,20 @@ class SupervisorStreams:
         if offsets is None:
             offsets = dict.fromkeys(self.paths, 0)
             output = False
-        elif not isinstance(offsets, dict) or set(offsets) != set(self.paths):
-            raise ValueError("Invalid stream offsets")
+        validate_offsets(self.paths, offsets)
+        cursors = {}
         for kind, offset in offsets.items():
             if offset is None:
                 # from_bytes=None means observe only newly arriving bytes.
-                offsets[kind] = self._sizes[kind]
+                cursors[kind] = self._sizes[kind]
                 continue
-            if type(offset) is not int or offset < 0:
-                raise ValueError("Invalid stream offset")
             if self.paths[kind] is not None and offset > self._sizes[kind]:
                 raise ValueError("Offset is beyond the spool")
             if output and self.paths[kind] is None and offset != self._sizes[kind]:
                 raise ValueError("Requested live-only output is no longer available")
+            cursors[kind] = offset
         writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
-        follower = _Follower(writer, offsets.copy(), enabled=output)
+        follower = _Follower(writer, cursors, enabled=output)
         writer.write(MAGIC)
         self._followers.add(follower)
         return follower
