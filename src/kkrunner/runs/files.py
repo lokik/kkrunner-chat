@@ -19,10 +19,6 @@ from kkrunner.files.versions import file_digest
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 
 
-class HistoricalFileMismatchError(OSError):
-    """Restored contents differ from a run's captured SHA-256 digest."""
-
-
 def receipt_ready_to_acknowledge(run):
     """Retain receipts while output is pending or a download can be retried."""
     if not run.state.is_terminal:
@@ -158,7 +154,7 @@ async def retrieve_result_files(record, *, reserve):
     def verify(target, temporary):
         digest = expected.get(target)
         if digest is not None and file_digest(temporary) != digest:
-            raise HistoricalFileMismatchError(f"Historical result files have been overwritten: {target}")
+            raise OSError(f"Historical result files have been overwritten: {target}")
 
     # Resolve all concrete pairs before reserving anything. Expansion is
     # read-only; the exact same pairs are passed to the transfer below.

@@ -41,7 +41,6 @@ Execution and durable records
    RunRecord
    CorruptRunRecord
    DuplicateSubmissionError
-   HistoricalFileMismatchError
    ExecutionMetadata
    WorkingDirectory
 
