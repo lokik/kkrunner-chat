@@ -215,3 +215,31 @@ def test_unchanged_project_assignment_finishes_interrupted_archiving(tmp_path, m
     finished = peer.get(running.id)
     assert peer.reassign_project(finished.id, None, expected_project_id=None) == finished
     assert _records(peer) == {peer.directory / "2025-01-01" / "running.json"}
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_manager_forget_reads_history_once_under_ownership(tmp_path, monkeypatch, by_id):
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(_record(store, tmp_path, "same", RunState.FINISHED, "2025-01-01T10:00:00+00:00"))
+    reference = record.id if by_id else record
+    decoded = []
+    original = store._decode
+
+    def decode(path):
+        decoded.append(path)
+        return original(path)
+
+    monkeypatch.setattr(store, "_decode", decode)
+    with store.observation_lock(record):
+        with pytest.raises(RuntimeError, match="live client owns"):
+            manager.forget(reference)
+    assert not decoded
+    assert manager.forget(reference) == record
+    assert len(decoded) == 1
+    assert not _records(store)
+
+    replacement = store.save(_record(store, tmp_path, "same", RunState.FINISHED, "2025-01-02T10:00:00+00:00"))
+    with pytest.raises(ValueError, match="different persistent identity"):
+        manager.forget(record)
+    assert store.get(replacement.id) == replacement
