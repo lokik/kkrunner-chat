@@ -9,7 +9,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kkrunner.backends.support.process import pump_stream, stop_local_process
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 from kkrunner.backends.implementations.supervised.mailbox import publish_outcome
 from kkrunner.execution import FailurePhase, RunState
@@ -59,6 +58,35 @@ async def _start_process(spec, stdin, streams, exited):
         start_new_session=True,
     )
     return asyncio.subprocess.Process(transport, protocol, loop)
+
+
+async def _stop_process_group(pid, exited, *, timeout=1.0):
+    """Stop the producer's group without cancelling its existing exit observer."""
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        await exited
+        return
+
+    deadline = asyncio.get_running_loop().time() + timeout
+    try:
+        await asyncio.wait_for(asyncio.shield(exited), timeout)
+    except asyncio.TimeoutError:
+        pass
+    else:
+        # The group may outlive its leader. Give surviving children the
+        # remaining grace period before sending SIGKILL.
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return
+        await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
+
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    await exited
 
 
 def _set_active_state(active, state, return_code=None, **facts):
@@ -121,7 +149,8 @@ async def _run(spec):
 
         async def pump(source, kind):
             try:
-                await pump_stream(source, lambda data: streams.publish(kind, data))
+                while data := await source.read(65536):
+                    await streams.publish(kind, data)
             except Exception as exc:
                 if not output_error.done():
                     output_error.set_result(exc)
@@ -161,7 +190,7 @@ async def _run(spec):
                 streams.release_backpressure()
                 if not exited.done() and not output_error.done():
                     state, phase = RunState.CANCELLED, None
-                await stop_local_process(process, process_group=True, timeout=1.0, waiting=exited)
+                await _stop_process_group(process.pid, exited)
             state, return_code, phase, pump_results = await completion
             pump_error = (
                 output_error.result() if output_error.done() else
@@ -183,7 +212,7 @@ async def _run(spec):
         state, phase = RunState.FAILED, (FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION)
         if process is not None and process.returncode is None:
             streams.release_backpressure()
-            await stop_local_process(process, process_group=True, timeout=1.0, waiting=exited)
+            await _stop_process_group(process.pid, exited)
         return_code = process.returncode if process is not None else 127
     finally:
         if initial_socket is not None:

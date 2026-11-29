@@ -1,4 +1,4 @@
-"""SIGTERM/SIGKILL escalation shared by direct and supervisor runners."""
+"""Supervisor process-group SIGTERM/SIGKILL escalation."""
 
 import asyncio
 import os
@@ -9,12 +9,11 @@ import sys
 
 import pytest
 
-from kkrunner.backends.support.process import stop_local_process
+from kkrunner.backends.implementations.supervised.worker import _stop_process_group
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
-@pytest.mark.parametrize("process_group,reuse_wait", ((False, False), (False, True), (True, True)))
-def test_stop_ignoring_sigterm_escalates_without_cancelling_wait(process_group, reuse_wait):
+def test_stop_ignoring_sigterm_escalates_without_cancelling_wait():
 
     async def exercise():
         process = await asyncio.create_subprocess_exec(
@@ -25,17 +24,16 @@ def test_stop_ignoring_sigterm_escalates_without_cancelling_wait(process_group, 
             stdout=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
-        waiting = asyncio.create_task(process.wait()) if reuse_wait else None
+        waiting = asyncio.create_task(process.wait())
         try:
             assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
             await asyncio.wait_for(
-                stop_local_process(process, process_group=process_group, timeout=0.05, waiting=waiting), 5
+                _stop_process_group(process.pid, waiting, timeout=0.05), 5
             )
             assert process.returncode == -signal.SIGKILL
-            if waiting is not None:
-                assert waiting.done()
-                assert not waiting.cancelled()
-                assert waiting.result() == -signal.SIGKILL
+            assert waiting.done()
+            assert not waiting.cancelled()
+            assert waiting.result() == -signal.SIGKILL
         finally:
             if process.returncode is None:
                 process.kill()
@@ -58,14 +56,12 @@ def test_stop_process_group_signals_surviving_descendants():
         assert leader.stdout.readline() == b"ready\n"
         assert leader.wait(timeout=5) == 0
 
-        class FinishedLeader:
-            pid = leader.pid
-            returncode = 0
+        async def stop():
+            exited = asyncio.get_running_loop().create_future()
+            exited.set_result(None)
+            await _stop_process_group(leader.pid, exited, timeout=0.05)
 
-            async def wait(self):
-                return 0
-
-        asyncio.run(stop_local_process(FinishedLeader(), process_group=True, timeout=0.05))
+        asyncio.run(stop())
         assert select.select([leader.stdout], [], [], 5)[0], "descendant survived SIGTERM"
         assert leader.stdout.read(1) == b""
     finally:
