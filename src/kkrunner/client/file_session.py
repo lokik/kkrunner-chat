@@ -462,10 +462,18 @@ class FileSession:
             if entry["status"] != "ok" or entry["type"] != "directory":
                 raise ValueError(f"Declared directory output is not a directory: {remote}")
             return await self._sync_directory_output(local, remote)
-        entry = (await self.context.target.query_files(
-            [remote], digest=policy != FileSyncPolicy.ALWAYS,
-        ))[0]
-        available, transfer = self._output_file_action(local, remote, required, entry)
+        compare = policy == FileSyncPolicy.NEVER or (
+            policy != FileSyncPolicy.ALWAYS and os.path.lexists(local)
+        )
+        entry = (await self.context.target.query_files([remote], digest=compare))[0]
+        if (not compare and policy != FileSyncPolicy.ALWAYS
+                and entry["status"] == "ok" and entry["type"] == "file"
+                and os.path.lexists(local)):
+            # A local copy appeared during discovery. Apply the ordinary
+            # comparison rather than treating it as an absent destination.
+            compare = True
+            entry = (await self.context.target.query_files([remote], digest=True))[0]
+        available, transfer = self._output_file_action(local, remote, required, entry, compare=compare)
         if transfer:
             await self.context.target.get_file(remote, local)
         return available
@@ -491,14 +499,14 @@ class FileSession:
         await self.context.target.get_directory(remote, local)
         return True
 
-    def _output_file_action(self, local, remote, required, entry):
+    def _output_file_action(self, local, remote, required, entry, *, compare=True):
         """Decide availability and transfer using the same exact/pattern policy."""
         if entry["status"] != "ok" or entry["type"] != "file":
             if required:
                 raise FileNotFoundError(f"Declared remote output file was not created: {remote}")
             return False, False
         policy = self.context.output_files
-        if policy == FileSyncPolicy.ALWAYS:
+        if policy == FileSyncPolicy.ALWAYS or not compare:
             return True, True
         remote_digest = entry["digest"]
         local_digest = file_digest(local, missing_ok=True)
