@@ -335,13 +335,13 @@ class RunManager:
             # Persist identity and stream paths before asking the backend for
             # status. A failed observation must not lose the recovered identity.
             attached = self._commit(record, execution=execution, files=files)
-            await self._acknowledge_submission_async(attached, client=client)
+            await self._acknowledge_receipts_async(attached, submission=True, client=client)
             status, = await client.status_async(attached.execution)
             recovered, acknowledge = await self._record_observation_owned(attached, status)
         finally:
             lock.release()
         if acknowledge:
-            await self._acknowledge_result_async(recovered)
+            await self._acknowledge_receipts_async(recovered, result=True)
         return recovered
 
     def recover_preprocessing(self, record):
@@ -607,7 +607,7 @@ class RunManager:
                 record, status, retrieve_ended=retrieve_ended,
             )
         if acknowledge:
-            await self._acknowledge_result_async(current)
+            await self._acknowledge_receipts_async(current, result=True)
         return current
 
     async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
@@ -652,7 +652,7 @@ class RunManager:
                 current, status, retrieve_ended=True,
             )
         if acknowledge:
-            await self._acknowledge_result_async(updated)
+            await self._acknowledge_receipts_async(updated, result=True)
         return updated
 
     async def _reopen_download_owned_async(self, current):
@@ -699,7 +699,7 @@ class RunManager:
                 current, ExecutionStatus.from_record(current), retrieve_ended=True,
             )
         if acknowledge:
-            await self._acknowledge_result_async(current)
+            await self._acknowledge_receipts_async(current, result=True)
         return current
 
     async def _begin_processing_async(self, record, *, retry=False):
@@ -813,12 +813,6 @@ class RunManager:
             except (OSError, SubprocessError, RuntimeError, ValueError):
                 pass
         return False
-
-    async def _acknowledge_result_async(self, record):
-        return await self._acknowledge_receipts_async(record, result=True)
-
-    async def _acknowledge_submission_async(self, record, *, client=None):
-        await self._acknowledge_receipts_async(record, submission=True, client=client)
 
     def reconcile_acknowledgements(self, *, on_error=None):
         """Explicitly retry receipt ACKs; return IDs whose outcome receipts were removed."""

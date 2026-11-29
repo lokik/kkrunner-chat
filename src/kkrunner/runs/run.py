@@ -438,7 +438,7 @@ class Run:
             # already captured files for processing.
             if receipt is not None:
                 try:
-                    await self.manager._acknowledge_result_async(receipt)
+                    await self.manager._acknowledge_receipts_async(receipt, result=True)
                 except BaseException as exc:
                     if self._exception is None:
                         self._exception = exc
@@ -549,7 +549,7 @@ class Run:
                 self._publish_execution(accepted=True)
                 self._started = True
                 if manager is not None:
-                    await manager._acknowledge_submission_async(self._record, client=self.client)
+                    await manager._acknowledge_receipts_async(self._record, submission=True, client=self.client)
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:
