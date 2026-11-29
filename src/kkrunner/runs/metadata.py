@@ -16,25 +16,16 @@ def freeze_metadata(value):
     if not isinstance(value, dict) or any(not isinstance(k, str) for k in value):
         raise TypeError("Application metadata must be a mapping with string keys")
 
-    # Reject objects, non-finite numbers, and non-JSON key types before freezing.
-    def validate(item):
+    def freeze(item):
         if isinstance(item, dict):
             if any(not isinstance(k, str) for k in item):
                 raise TypeError("Metadata keys must be strings")
-            for v in item.values():
-                validate(v)
-        elif isinstance(item, (list, tuple)):
-            for v in item:
-                validate(v)
-
-    validate(value)
-    json.dumps(value, allow_nan=False)
-
-    def freeze(item):
-        if isinstance(item, dict):
             return FrozenMetadata((k, freeze(v)) for k, v in item.items())
         if isinstance(item, (list, tuple)):
             return tuple(freeze(v) for v in item)
         return item
 
-    return freeze(value)
+    frozen = freeze(value)
+    # Validate scalar JSON values (including non-finite floats) using the encoder.
+    json.dumps(frozen, allow_nan=False)
+    return frozen
