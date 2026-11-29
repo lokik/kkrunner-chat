@@ -443,3 +443,48 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
     assert access.delete_remote_files(record, {str(member): _identity(review[0])})[0]["status"] == "deleted"
     assert pattern.read_text() == "not a discovered member"
     assert not member.exists()
+
+
+def test_empty_remote_cleanup_does_not_contact_target():
+    from kkrunner.targets import SshTarget
+
+    class Offline(SshTarget):
+        async def call(self, *args, **kwargs):
+            raise ConnectionError("offline")
+
+    transport = Offline("unreachable")
+    access = FileAccess(transport)
+    record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=FileManifest())
+    assert access.inspect_remote_files(record, iter(())) == ()
+    assert access.delete_remote_files(record, {}) == ()
+
+
+def test_remote_cleanup_checks_kinds_of_selected_paths_only(tmp_path):
+    path = tmp_path / "selected"
+    path.write_text("result")
+    unrelated = str(tmp_path / "unrelated")
+    transport = LoopbackSshTransport()
+    access = FileAccess(transport)
+    record = SimpleNamespace(
+        execution=SimpleNamespace(target=transport),
+        files=FileManifest(outputs=(
+            FileEntry(remote_path=str(path)),
+            FileEntry(remote_path=unrelated),
+            FileEntry(remote_path=unrelated, kind="directory"),
+        )),
+    )
+    preview = access.inspect_remote_files(record, (str(path),))
+    assert preview[0]["status"] == "ok"
+    with pytest.raises(ValueError, match="Contradictory declared kinds"):
+        access.inspect_remote_files(record, (unrelated,))
+    assert access.delete_remote_files(record, {str(path): _identity(preview[0])})[0]["status"] == "deleted"
+    assert not path.exists()
+
+def test_remote_cleanup_rejects_missing_remote_identity(tmp_path):
+    transport = LoopbackSshTransport()
+    record = SimpleNamespace(
+        execution=SimpleNamespace(target=transport),
+        files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "local-only")),)),
+    )
+    with pytest.raises(ValueError, match="declared remote manifest"):
+        FileAccess(transport).inspect_remote_files(record, (None,))
