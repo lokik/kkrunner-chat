@@ -133,7 +133,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
         processing_required=True,
     )
     events = []
-    monkeypatch.setattr(run_files_module, "sync_file", lambda path: events.append(("sync", Path(path).name)))
+    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: events.append(("sync", Path(path).name)))
     reserved = manager.reserve(record)
     # Assert the observable persisted state, not the internal method used
     # to publish it. Reserving a pathname must not flush its contents.
@@ -156,7 +156,7 @@ def test_artifact_publication_syncs_outputs_before_terminal_record(tmp_path, mon
     store.save(record)
     record = manager.transition(record, state=RunState.RUNNING)
     events = []
-    monkeypatch.setattr(run_files_module, "sync_file", lambda path: events.append(("sync", Path(path).name)))
+    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: events.append(("sync", Path(path).name)))
     real_update = store.update
 
     def tracked_update(current, updater):
@@ -268,7 +268,7 @@ def test_run_syncs_artifact_provenance_only_for_tracked_history(tmp_path, monkey
     output = tmp_path / "output.txt"
     source.write_text("input")
     synced = []
-    monkeypatch.setattr(run_files_module, "sync_file", lambda path: synced.append(Path(path)))
+    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: synced.append(Path(path)))
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     run = ExecutionClient().create_run(
         ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
@@ -314,3 +314,30 @@ def test_durable_unlink_propagates_directory_barrier_failure(tmp_path, monkeypat
     with pytest.raises(FileNotFoundError, match="directory disappeared"):
         durability.durable_unlink(path, missing_ok=True)
     assert not path.exists()
+
+
+def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch):
+    from kkrunner.files.availability import snapshot_file_entries
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    paths = (tmp_path / "a", tmp_path / "b", nested / "c")
+    for path in paths:
+        path.write_text(path.name)
+    events = []
+    monkeypatch.setattr(run_files_module, "sync_file_data",
+                        lambda path: events.append(("file", Path(path))))
+    monkeypatch.setattr(run_files_module, "fsync_directory",
+                        lambda path: events.append(("directory", Path(path))))
+    entries = tuple(FileEntry(path) for path in paths)
+    versions = snapshot_file_entries(entries, sync=True)
+    assert {version.path for version in versions} == set(paths)
+    assert events == ([("file", path) for path in sorted(paths)] +
+                      [("directory", tmp_path), ("directory", nested)])
+
+    def fail(directory):
+        raise OSError("directory sync failed")
+
+    monkeypatch.setattr(run_files_module, "fsync_directory", fail)
+    with pytest.raises(OSError, match="directory sync failed"):
+        snapshot_file_entries(entries, sync=True)

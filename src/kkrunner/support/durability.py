@@ -180,12 +180,17 @@ def durable_unlink(path, *, missing_ok=False):
     return True
 
 
-def sync_file(path):
-    """Synchronize one existing file and the directory entry naming it."""
-    path = Path(path)
+def sync_file_data(path):
+    """Synchronize contents of one existing file."""
     descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def sync_file(path):
+    """Synchronize one existing file and the directory entry naming it."""
+    path = Path(path)
+    sync_file_data(path)
     fsync_directory(path.parent)

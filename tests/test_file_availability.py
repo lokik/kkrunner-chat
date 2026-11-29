@@ -315,7 +315,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
     original = tmp_path / "input-first.dat"
     original.write_text("first")
     later = tmp_path / "input-later.dat"
-    sync = availability.sync_file
+    sync = availability.sync_file_data
     synced = []
 
     def synchronize(path):
@@ -323,7 +323,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         synced.append(path)
         later.write_text("not selected during preparation")
 
-    monkeypatch.setattr(availability, "sync_file", synchronize)
+    monkeypatch.setattr(availability, "sync_file_data", synchronize)
     session = ExecutionClient().file_session(ExecutionSpec(
         ("true",), directory=tmp_path, input_files=("input-*.dat",),
     ))
