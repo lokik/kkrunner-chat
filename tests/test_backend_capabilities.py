@@ -109,7 +109,9 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_instance_options():
     ssh = ExecutionClient(backend, target=SshTarget("example.org"))
     assert Operation.for_backend(type(local.backend), "status").backend is PsijBackend
     assert Operation.for_backend(type(ssh.backend), "status").backend is PsijBackend
-    request = ssh.submission_request({}, submission_key="id")
+    from kkrunner.client.backend_execution import bind_execution
+    binding = bind_execution(ssh.backend, ssh.target, submission_key="id")
+    request = binding._submission_request({})
     assert request["backend"] == "psij"
     assert request["backend_options"] == {"executor_name": "pbs", "url": None}
     assert request["submission_key"] == "id"
