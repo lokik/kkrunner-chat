@@ -161,8 +161,8 @@ class ProjectRepository:
     """Persist generation-checked project JSON documents.
 
     Files remain authoritative. Every save performs its generation check
-    against the current on-disk document under the corresponding stable
-    sidecar lock.
+    against the current on-disk document under the repository hierarchy
+    lock, which serializes all project metadata mutations.
     """
 
     def __init__(self, directory: str | Path | None = None, *, run_store=None) -> None:
@@ -209,11 +209,10 @@ class ProjectRepository:
         with self._hierarchy_lock():
             if parent is not None:
                 self.project(parent)
-            with self._project_lock(project.id):
-                path = self._json_path(project.id)
-                if path.exists():
-                    raise ProjectRepositoryError(f"Generated project id already exists: {project.id}")
-                self._write(project)
+            path = self._json_path(project.id)
+            if path.exists():
+                raise ProjectRepositoryError(f"Generated project id already exists: {project.id}")
+            self._write(project)
         return project
 
     def save(
@@ -233,35 +232,18 @@ class ProjectRepository:
             raise TypeError("project must be a Project")
 
         canonical = _project_id(project.id)
-        with self._project_lock(canonical):
+        with self._hierarchy_lock():
             current = self._read_path(self._json_path(canonical))
             self._check_generation(
                 current,
                 expected_generation=expected_generation,
                 overwrite=overwrite,
             )
-            if project.parent_id == current.parent_id:
-                saved = self._save_locked(project, current)
-            else:
-                saved = None
-
-        if saved is None:
-            # Parent changes affect a cross-project invariant. Re-enter with the
-            # hierarchy lock first so create/delete/move all use one lock order.
-            with self._hierarchy_lock(), self._project_lock(canonical):
-                current = self._read_path(self._json_path(canonical))
-                self._check_generation(
-                    current,
-                    expected_generation=expected_generation,
-                    overwrite=overwrite,
-                )
+            if project.parent_id != current.parent_id:
                 projects = self._read_projects()
-                candidate = replace(project, generation=current.generation)
-                snapshot = tuple(candidate if item.id == canonical else item for item in projects)
+                snapshot = tuple(project if item.id == canonical else item for item in projects)
                 validate_hierarchy(snapshot)
-                saved = self._save_locked(project, current)
-
-        return saved
+            return self._save_locked(project, current)
 
     def reassign_runs(
         self,
@@ -304,7 +286,7 @@ class ProjectRepository:
     def delete(self, project_id: str, *, expected_generation: int) -> None:
         """Delete an inactive leaf project and its globally stored run history."""
         canonical = _project_id(project_id)
-        with self._hierarchy_lock(), self._project_lock(canonical):
+        with self._hierarchy_lock():
             current = self._read_path(self._json_path(canonical))
             self._check_generation(
                 current,
@@ -413,9 +395,6 @@ class ProjectRepository:
     def _json_path(self, project_id: str) -> Path:
         return self.directory / f"{project_id}.json"
 
-    def _lock_path(self, project_id: str) -> Path:
-        return self.directory / f"{project_id}.lock"
-
     @contextmanager
     def _file_lock(self, path: Path) -> Iterator[None]:
         lock = FileLock(path)
@@ -427,9 +406,6 @@ class ProjectRepository:
             yield
         finally:
             lock.release()
-
-    def _project_lock(self, project_id: str):
-        return self._file_lock(self._lock_path(project_id))
 
     def _hierarchy_lock(self):
         return self._file_lock(self.directory / _HIERARCHY_LOCK)
