@@ -307,10 +307,7 @@ class RunManager:
     def _needs_submission_recovery(record):
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
-    def recover_submitting(self, record):
-        return run_coro_sync(self.recover_submitting_async(record))
-
-    async def recover_submitting_async(self, record):
+    async def _recover_submitting_async(self, record):
         store = self._store_for(record)
         lock = store.observation_lock(record)
         if not lock.acquire(blocking=False):
@@ -911,7 +908,7 @@ class RunManager:
                 continue
             if record.execution.backend_id is None:
                 if record.is_active and self._needs_submission_recovery(record):
-                    current[key] = await self.recover_submitting_async(record)
+                    current[key] = await self._recover_submitting_async(record)
                 continue
             if record.state.is_terminal and not record.is_active:
                 continue

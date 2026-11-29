@@ -122,12 +122,12 @@ def test_recovery_waits_for_owner_not_elapsed_time(tmp_path):
     record = _record(manager, client, tmp_path)
     with manager.store.observation_lock(record):
         reserved = manager.reserve(record)
-        assert peer.recover_submitting(reserved) == reserved
+        assert peer.refresh((reserved,)) == (reserved,)
         assert client.recovery_calls == []
 
-    assert peer.recover_submitting(reserved) == reserved
+    assert peer.refresh((reserved,)) == (reserved,)
     client.recovered = "late-job"
-    recovered = peer.recover_submitting(reserved)
+    recovered, = peer.refresh((reserved,))
     assert recovered.execution.backend_id == "late-job"
     assert recovered.state == RunState.QUEUED
     assert len(client.recovery_calls) == 2
