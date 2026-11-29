@@ -402,11 +402,11 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 @portable
 @depends_on(observe_file_subscription)
 async def controlled_named_files(paths, sinks, offsets, completion, poll_interval, *, output, control,
-                                 complete=None):
+                                 complete=None, reader=None):
     """Observe files while awaiting the caller's native completion coroutine."""
     facts, drained, error = await observe_file_subscription(
         completion, paths, sinks, offsets, control, output=output, poll_interval=poll_interval,
-        complete=complete,
+        complete=complete, reader=reader,
     )
     if control is not None or error is not None:
         facts = dict(facts)
