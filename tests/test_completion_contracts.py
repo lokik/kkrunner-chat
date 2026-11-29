@@ -211,6 +211,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     from kkrunner.execution import ExecutionStatus
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=lambda outcome: outcome)
+    assert run.execution is run.record.execution
     job = run._job
     observed = []
 
@@ -300,6 +301,8 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
     with pytest.raises(ConnectionError, match="could not start observer"):
         run.submit()
     saved = manager.store.get(run.id)
+    assert run.execution == saved.execution
+    assert run.execution is run.record.execution
     assert saved.execution.backend_id == "native-1"
     assert saved.execution.directory.local == str(tmp_path)
     assert saved.execution.submission_key == run.record.execution.submission_key
