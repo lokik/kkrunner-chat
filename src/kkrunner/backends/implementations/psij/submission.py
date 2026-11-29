@@ -6,7 +6,7 @@ native specification and prepares its named output files before submission.
 
 from pathlib import Path
 
-from kkrunner.backends.support.process import prepare_mpi
+from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
 
@@ -24,7 +24,7 @@ def prepare_job(psij, request, *, executor_name, submission_key):
         if mpi["launcher"]:
             # This builds a future compute-node command. The submission host's
             # PATH/filesystem cannot establish whether that payload exists.
-            argv = prepare_mpi(request, resolve_only=True)["request"]["argv"]
+            argv = [*mpi_launcher_arguments(mpi["launcher"], mpi["process_count"]), *request["mpi_argv"]]
         else:
             argv = request["mpi_argv"]
             if mpi["process_count"] is not None:

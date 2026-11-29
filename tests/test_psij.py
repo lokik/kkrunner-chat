@@ -19,7 +19,7 @@ from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.implementations.psij import slurm
 from kkrunner.backends.implementations.psij.submission import prepare_job, prepare_outputs
 from kkrunner.backends.implementations.psij.support import psij_state
-from kkrunner.client.execution_request import execution_request
+from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.remote.handles import decode_handle, encode_handle
 
@@ -94,7 +94,7 @@ def request_at(tmp_path, *, spec=None):
     if spec is None:
         spec = ExecutionSpec(("program",), directory=str(tmp_path),
                              output_file=str(tmp_path / "run.out"))
-    return execution_request(spec)
+    return local_execution_request(spec)
 
 
 def handle(native_id="123", executor_name="slurm", url=None):
@@ -244,16 +244,21 @@ def test_mpi_stdin_can_be_disabled_independently(tmp_path):
     assert native.stdin_path is None
 
 
-def test_scheduler_explicit_launcher_does_not_probe_compute_node_binary(tmp_path):
+@pytest.mark.parametrize("launcher, count, flags", [
+    ("mpirun", None, []),
+    ("mpirun", 4, ["-np", "4"]),
+    ("srun", 4, ["-n", "4"]),
+])
+def test_scheduler_explicit_launcher_does_not_probe_compute_node_binary(tmp_path, launcher, count, flags):
     spec = ExecutionSpec(
         ("serial",), mpi_argv=("/compute-only/programMPI", "input.inp"),
-        mpi=MpiSpec(required=True, launcher=("/compute-only/mpirun",)),
+        mpi=MpiSpec(required=True, launcher=(f"/compute-only/{launcher}",), process_count=count),
         directory=str(tmp_path),
     )
     job = prepare_job(PSIJ, request_at(tmp_path, spec=spec),
                       executor_name="slurm", submission_key="run-123")
-    assert job.spec.executable == "/compute-only/mpirun"
-    assert job.spec.arguments == ["/compute-only/programMPI", "input.inp"]
+    assert job.spec.executable == f"/compute-only/{launcher}"
+    assert job.spec.arguments == [*flags, "/compute-only/programMPI", "input.inp"]
 
 
 @pytest.mark.parametrize("executor_name,launcher", (("slurm", "srun"), ("pbs", "mpirun")))
