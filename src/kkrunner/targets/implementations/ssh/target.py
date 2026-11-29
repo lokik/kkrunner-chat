@@ -53,7 +53,7 @@ class SshTarget(Target):
     async def open_call(self, operation, request, on_output, *, local_io=None, use_stdin=True,
                         observe_only=False, output=True):
         from .call import SshCall
-        command = operation_command(operation, python=self.python_command, framed="submit" if observe_only else "execute")
+        command = operation_command(operation, python=self.python_command, framed="execute")
         process = await self.start(
             (*command, operation_payload((request,), {} if output else {"output": False})),
             stdin=asyncio.subprocess.PIPE,

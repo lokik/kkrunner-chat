@@ -86,8 +86,8 @@ def _framed_call(function, protocol_factory, mode):
         async def started(facts):
             await write(protocol.encode("started", facts))
 
-        # The transport owns stdin in both modes. The direct operation
-        # consumes control messages; a passive observer only watches EOF.
+        # The transport owns stdin. Starting and controlled observation
+        # operations consume control messages; a passive observer watches EOF.
         control = asyncio.StreamReader()
         pipe = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
         try:
@@ -101,7 +101,7 @@ def _framed_call(function, protocol_factory, mode):
 
         async def invoke():
             options = dict(payload["kwargs"], stdout=Sink("out"), stderr=Sink("err"))
-            if mode in ("execute", "submit"):
+            if mode == "execute":
                 options["started"] = started
             if mode != "follow":
                 options["control"] = control
