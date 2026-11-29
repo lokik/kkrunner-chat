@@ -101,9 +101,14 @@ def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
 def test_unchanged_save_preserves_generation(tmp_path):
     directory = tmp_path / "projects"
     repository = ProjectRepository(directory)
-    original = repository.create("Original")
+    parent = repository.create("Parent")
+    original = repository.create("Original", parent_id=parent.id, directory=tmp_path / "work")
+    path = repository._json_path(original.id)
+    previous = path.stat()
 
     assert repository.save(original, expected_generation=original.generation) == original
+    assert path.stat().st_ino == previous.st_ino
+    assert path.stat().st_mtime_ns == previous.st_mtime_ns
 
     writer = ProjectRepository(directory)
     renamed = writer.save(original.modify(name="Renamed"), expected_generation=original.generation)
@@ -114,7 +119,7 @@ def test_unchanged_save_preserves_generation(tmp_path):
     # caller's generation is older.
     assert repository.save(original.modify(name="Renamed"),
                            expected_generation=original.generation, overwrite=True) == renamed
-    assert repository.projects() == (renamed,)
+    assert set(repository.projects()) == {parent, renamed}
 
 
 def test_stale_save_conflicts_and_explicit_overwrite_replaces_snapshot(tmp_path):
