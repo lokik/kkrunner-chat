@@ -463,15 +463,14 @@ class FileSession:
         try:
             # Pre-run wildcard cache observations may have only a remote path.
             for kind, entries in (
-                ("output", (manifest.stdout, manifest.stderr, *manifest.outputs)),
+                ("output", manifest.collected_output_entries),
                 ("cache", tuple(cache.file for cache in manifest.caches)),
             ):
                 concrete = {}
                 patterns = []
                 seen = set()
                 for entry in entries:
-                    if (entry is None or not entry.collect
-                            or entry.local_path is None or entry.remote_path is None):
+                    if (not entry.collect or entry.local_path is None or entry.remote_path is None):
                         continue
                     if manifest.is_pattern(entry):
                         patterns.append(entry)

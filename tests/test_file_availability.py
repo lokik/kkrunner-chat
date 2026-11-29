@@ -824,3 +824,23 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     assert matching_file(files, stream.local_path) is stream
     assert matching_file(files, skipped.local_path) is None
     assert skipped in files.entries
+
+
+def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path):
+    from kkrunner.files.availability import snapshot_result_files
+
+    stream, output, ignored, cache = (tmp_path / name for name in ("stdout", "out", "ignored", "cache"))
+    for path in (stream, output, ignored, cache):
+        path.write_text(path.name)
+    files = FileManifest(stdout=FileEntry(stream, availability_state="pending"),
+                         outputs=(FileEntry(output), FileEntry(ignored, collect=False)),
+                         caches=(CacheEntry(FileEntry(cache)),))
+    discovered = discover_local_files(files, include_streams=False)
+    assert discovered.stdout.availability_state == "pending"
+    assert discovered.outputs[0].availability_state == "available"
+    assert discovered.outputs[1].availability_state is None
+    assert discovered.caches[0].file.availability_state == "available"
+    resolved = discover_local_files(discovered)
+    captured = snapshot_result_files(resolved, sync=False)
+    assert {version.path for version in captured.output_versions} == {stream, output}
+    assert captured.outputs[1] == files.outputs[1]
