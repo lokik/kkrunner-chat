@@ -132,9 +132,9 @@ class FileSession:
         return plan
 
     async def _stage_inputs(self, plan, remote_root):
-        """Apply one staging policy to all concrete input and cache files."""
+        """Stage concrete inputs and caches; return the selected target paths."""
         policy = self.context.input_files
-        used = {}
+        used = set()
         if policy == FileSyncPolicy.NEVER:
             for target, (entry, required, _, _) in plan.items():
                 if not self.context.transfers_files:
@@ -143,7 +143,7 @@ class FileSession:
                         if required:
                             raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
                         continue
-                used[target] = entry.local_path
+                used.add(target)
             return used
 
         # A disjoint directory does not affect pending regular-file work.
@@ -161,16 +161,16 @@ class FileSession:
                 used.update(await self._stage_regular_inputs(regular, remote_root))
                 regular.clear()
             if await self._stage_directory(entry, required=required):
-                used[target] = entry.local_path
+                used.add(target)
         if regular:
             used.update(await self._stage_regular_inputs(regular, remote_root))
-        return {target: used[target] for target in plan if target in used}
+        return used
 
     async def _stage_regular_inputs(self, plan, remote_root):
-        """Compare and transfer one group of already resolved regular files."""
+        """Stage one group of regular files; return the selected target paths."""
         policy = self.context.input_files
         transport = self.context.target
-        used = {}
+        used = set()
         local_values = {}
         queries = {False: [], True: []}
         for target, (entry, required, _, _) in plan.items():
@@ -208,7 +208,7 @@ class FileSession:
                     uploads.append((source, target))
                 else:
                     await transport.put_file(source, target)
-            used[target] = source
+            used.add(target)
 
         if uploads:
             await transport.put_files(
@@ -608,15 +608,18 @@ class FileSession:
         caches = await self._cache_baselines(manifest)
         request = target_request(
             self.spec, remote_directory, manifest,
-            path=lambda entry: entry.remote_path, staged_paths=used,
+            path=lambda entry: entry.remote_path,
+            staged_paths={target: entry.local_path
+                          for target, (entry, _, _, _) in plan.items() if target in used},
         )
         versions = await self._input_versions(plan, used)
         return request, replace(manifest, caches=caches, input_versions=versions)
 
     async def _input_versions(self, plan, used):
         paths = {
-            target: (local, plan[target][0].kind)
-            for target, local in used.items() if plan[target][2]
+            target: (entry.local_path, entry.kind)
+            for target, (entry, _, is_input, _) in plan.items()
+            if is_input and target in used
         }
         if not self.context.transfers_files:
             # Shared input staging already selected and validated exact members.

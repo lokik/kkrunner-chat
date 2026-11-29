@@ -1235,6 +1235,9 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
         assert request["protected_files"] == [
             str(remote / name) for name in ("before.dat", "tree", "after.dat")
         ]
+        assert [version.path.name for version in session.files.input_versions] == [
+            "before.dat", "tree", "after.dat",
+        ]
         assert all((remote / name).read_text() == "new"
                    for name in ("before.dat", "after.dat", "tree/child"))
     finally:
