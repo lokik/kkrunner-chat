@@ -13,10 +13,6 @@ class FileLock:
         self.path = Path(path)
         self._file = None
 
-    @property
-    def acquired(self):
-        return self._file is not None
-
     @staticmethod
     def _ensure_lock_byte(file):
         file.seek(0, os.SEEK_END)
