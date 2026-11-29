@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.runs.files import output_file_is_current
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
@@ -26,7 +28,7 @@ def _record(tmp_path, *, local=False):
         metadata={"test": {"task": "DOS"}},
         processing_required=False,
     ))
-    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     return (manager, record)
 
 
@@ -40,7 +42,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
     failed_files = record.files.with_file_availabilities({
         str(tmp_path / "run.out"): ("failed", "SFTP connection lost"),
     })
-    record = manager.transition(record, files=failed_files)
+    record = save_snapshot(record, files=failed_files)
     saved = manager.complete(
         record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
     )
@@ -69,7 +71,7 @@ def test_successful_run_captures_available_files(tmp_path):
 
 def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
     manager, record = _record(tmp_path)
-    bad = manager.transition(
+    bad = save_snapshot(
         record,
         state=RunState.FAILED,
         return_code=17,
@@ -98,11 +100,11 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     manager, initial = _record(tmp_path)
     output = tmp_path / "run.out"
     output.write_bytes(b"partial")
-    initial = manager.transition(
+    initial = save_snapshot(
         initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=initial.execution.submitted("existing-backend")
     )
     failed_files = initial.files.with_file_availabilities({str(output): ("failed", "interrupted transfer")})
-    failed = manager.transition(
+    failed = save_snapshot(
         initial,
         state=RunState.FINISHED,
         return_code=0,
@@ -155,10 +157,10 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=record.execution.submitted("existing-backend")
     )
-    manager.transition(
+    save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -196,7 +198,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     path.write_text("diagnostic")
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend_config,
         files=FileManifest(stdout=FileEntry(local_path=str(path), availability_state="pending"))))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda token: {
         "state": state.value, "return_code": code,
@@ -253,7 +255,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
         target=client.target, backend=client.backend_config,
         files=FileManifest(stdout=FileEntry(str(output), "/remote/stale.out")).initialize_availability(),
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("launch-failed"))
     status = ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
                        message="Executable not found")

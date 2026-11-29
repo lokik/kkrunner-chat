@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.runs.files import output_file_is_current
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.files import FileEntry, FileManifest
@@ -20,7 +22,7 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     files = FileManifest(stdout=FileEntry(str(output)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     from kkrunner import RunFileState
-    record = manager.transition(record, state=state, execution=record.execution.submitted("old-id"),
+    record = save_snapshot(record, state=state, execution=record.execution.submitted("old-id"),
                                 file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING)
     path = next(manager.store.directory.rglob("*.json"))
     data = json.loads(path.read_text())

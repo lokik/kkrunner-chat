@@ -5,6 +5,8 @@ from dataclasses import replace
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunManager, RunState, RunStore, TaskFile
@@ -296,7 +298,7 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
     client = ExecutionClient(SupervisedBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
                                 backend=client.backend_config))
-    active = manager.transition(record, state=RunState.RUNNING,
+    active = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job"))
     with manager.store.observation_lock(active):
         ended = manager.update(active, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -313,7 +315,7 @@ def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypa
     client = ExecutionClient(SupervisedBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
                                 backend=client.backend_config))
-    active = manager.transition(record, state=RunState.RUNNING,
+    active = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job"))
     async def open_owned_files(*args, **kwargs):
         pytest.fail("opened owned files")
@@ -408,7 +410,7 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
             run.close()
             assert not stream.closed
             assert path.read_text() == "original"
-        manager.transition(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
+        save_snapshot(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
 
 
 def test_unbound_project_manager_can_reserve_save_only_files(tmp_path):
@@ -437,7 +439,7 @@ def test_save_only_without_default_store_respects_conflict_store(tmp_path):
     with pytest.raises(DuplicateSubmissionError):
         with save.preprocessing_reservation(spec):
             pytest.fail("Conflicting preprocessing must not be entered")
-    tracked.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
+    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     with save.preprocessing_reservation(spec):
         assert len(save.conflicts(proposed)) == 1
         (tmp_path / "input").write_text("prepared")

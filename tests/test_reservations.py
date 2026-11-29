@@ -1,3 +1,6 @@
+from ._helpers import save_snapshot
+
+from kkrunner.execution import ExecutionStatus
 """Reservations protect files and identities before any backend side effects."""
 
 import asyncio
@@ -89,7 +92,7 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(output)))
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,
@@ -98,7 +101,7 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     )
 
     def process(outcome):
-        manager.transition(manager.store.get(record.id), message="Independent observation")
+        manager.update(manager.store.get(record.id), ExecutionStatus(RunState.FINISHED, return_code=0))
         return 42
 
     assert manager.retry_postprocessing(record.id, process) == 42

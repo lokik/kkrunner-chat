@@ -5,6 +5,8 @@ import subprocess
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
@@ -258,7 +260,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
         record = manager.store.save(manager.new_record(
             directory=tmp_path, target=client.target, backend=client.backend_config, files=files,
         ))
-        record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+        record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                     execution=record.execution.submitted("opaque-handle"))
 
     def unexpected(*args, **kwargs):

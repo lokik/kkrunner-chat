@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.execution import ExecutionStatus
@@ -132,7 +134,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
         directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(str(output))),
     ))
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -149,7 +151,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
     assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
 
 
-@pytest.mark.parametrize("during_retry", ["finished", "failed", "refreshed"])
+@pytest.mark.parametrize("during_retry", ["failed", "refreshed"])
 def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retry):
     from kkrunner.files import FileEntry, FileManifest
 
@@ -162,10 +164,10 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -180,12 +182,7 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
             manager.update(current, ExecutionStatus(RunState.FAILED, return_code=7))
         else:
             with pytest.raises(RuntimeError, match="live client"):
-                manager.transition(
-                    current,
-                    state=RunState.FINISHED,
-                    file_state=RunFileState.POSTPROCESSED if during_retry == "finished" else RunFileState.FAILED,
-                    return_code=0,
-                )
+                manager.mark_failed(current)
         return outcome
 
     # A competing observer cannot replace the processing owner's state,
@@ -208,10 +205,10 @@ def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -221,13 +218,8 @@ def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
     )
 
     def interrupted(outcome):
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.transition(
-                manager.store.get(failed.id),
-                state=RunState.FINISHED,
-                return_code=0,
-                file_state=RunFileState.POSTPROCESSED,
-            )
+        with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
+            manager.retry_postprocessing(failed.id, lambda _: "competing result")
         raise ValueError("parser error")
 
     with pytest.raises(ValueError, match="parser error"):
@@ -258,14 +250,14 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     ))
-    prepared = manager.transition(
+    prepared = save_snapshot(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
     if input_change == "missing":
         source.unlink()
     else:
         source.write_bytes(b"changed input")
-    failed = manager.transition(
+    failed = save_snapshot(
         prepared,
         state=RunState.FINISHED,
         return_code=0,
@@ -305,7 +297,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     output.write_text("saved result")
     manifest = FileManifest(stdout=FileEntry(str(output)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest, processing_required=True))
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -376,7 +368,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         directory=original_root, remote_directory="/work", target=target,
         processing_required=True, files=manifest,
     ))
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,

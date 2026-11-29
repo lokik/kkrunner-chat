@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
@@ -294,7 +296,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             output_versions=(version,), captured_at="2026-10-13T08:00:00+00:00",
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -411,7 +413,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FAILED,
         execution=record.execution.submitted("historical"),
@@ -454,7 +456,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
         files=FileManifest(stdout=FileEntry(str(path), str(remote / path.name)),
                            mapping=FileMapping(str(work), str(remote))),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FAILED,
         execution=record.execution.submitted("historical"),
@@ -470,7 +472,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
             manager.retrieve_result_files(record)
         assert not tuple(work.iterdir())
         assert manager.store.get(record.id) == record
-    manager.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
+    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     # Even abandoned preprocessing is not implicitly recovered by a download.
     abandoned = manager.reserve(manager.new_record(directory=work, files=reader.files), preprocessing=True)
     with pytest.raises(DuplicateSubmissionError):
@@ -517,7 +519,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FAILED,
         execution=record.execution.submitted("historical"),
@@ -532,7 +534,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
         with pytest.raises(DuplicateSubmissionError):
             manager.retrieve_result_files(record)
         assert not path.exists()
-    manager.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
+    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     manager.retrieve_result_files(record)
     assert path.read_text() == "historical"
     assert not (local / "changed" / "result.dat").exists()
@@ -605,7 +607,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FAILED,
         execution=record.execution.submitted("historical"),
@@ -660,7 +662,7 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -743,7 +745,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
             ),
         ),
     ))
-    run = manager.transition(
+    run = save_snapshot(
         run,
         state=RunState.FAILED,
         execution=run.execution.submitted("historical"),
@@ -785,7 +787,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -821,7 +823,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -864,7 +866,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
                                 execution=record.execution.submitted("historical"))
     assert not record.execution.available
     reader = manager if default_store else RunManager()
@@ -932,7 +934,7 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert original.exists() == (not changed)
@@ -978,7 +980,7 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert not alias.exists()
@@ -1013,7 +1015,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
                                 execution=record.execution.submitted("historical"))
 
     async def concurrent_writer(self, source, destination, **kwargs):
@@ -1066,7 +1068,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
             mapping=FileMapping(local, remote),
         ).initialize_availability(),
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     status = ExecutionStatus(state)
     observe = AsyncMock(return_value=(status,))
@@ -1468,7 +1470,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
             mapping=FileMapping(local, remote),
         ).initialize_availability(),
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (
         ExecutionStatus(RunState.FINISHED),
@@ -1529,14 +1531,14 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=declared,
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=(
         *declared.outputs, FileEntry(concrete, remote / concrete.name, "pending", source_pattern=pattern),
     ), remote_patterns_resolved=True)
     stale = record
-    record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
     observed = manager.update(stale, ExecutionStatus(RunState.RUNNING))
     assert observed.files == frozen
@@ -1633,7 +1635,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                                 target=SshTarget("loopback"), files=manifest))
     execution = (record.execution if role == "captured_without_identity"
                  else record.execution.submitted("historical"))
-    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=execution)
     restored = manager.retrieve_result_files(record)
     assert original.read_text() == "original"
@@ -1672,7 +1674,7 @@ def test_historical_retrieval_adds_multiple_missing_declarations(tmp_path):
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=manifest,
     ))
-    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert restored.files.output_versions == manifest.output_versions
@@ -1706,7 +1708,7 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=local, remote_directory=remote,
                                 target=SshTarget("loopback"), files=manifest))
-    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert path.read_text() == "historical"
@@ -1736,7 +1738,7 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path):
         files=FileManifest(stdout=FileEntry(output, remote / output.name),
                            mapping=FileMapping(local, remote)),
     ))
-    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert output.read_text() == "historical"
@@ -1762,7 +1764,7 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
             mapping=FileMapping(local, remote),
         ),
     ))
-    record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     error = CalledProcessError(255, ["ssh", "transfer"])
     if operation == "context":

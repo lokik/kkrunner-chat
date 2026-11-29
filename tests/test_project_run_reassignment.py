@@ -1,3 +1,6 @@
+from ._helpers import save_snapshot
+
+from kkrunner.execution import ExecutionStatus
 """Administrative project reassignment for completed run records."""
 from __future__ import annotations
 
@@ -55,8 +58,8 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
 
     # A live monitor may hold a stale pre-move snapshot. Its lifecycle update
     # must merge the latest record without reverting the new project identity.
-    completed = RunManager(store).transition(
-        running, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0
+    completed = RunManager(store).complete(
+        running, ExecutionStatus(RunState.FINISHED, return_code=0)
     )
     assert completed.project_id == second.id
     assert completed.state == RunState.FINISHED
@@ -160,7 +163,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
         directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
     ))
-    pending = manager.transition(
+    pending = save_snapshot(
         record,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,
@@ -204,7 +207,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
         directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
     ))
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,

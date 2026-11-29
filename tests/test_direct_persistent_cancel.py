@@ -7,6 +7,8 @@ import time
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.backends.implementations.direct.backend import DirectBackend
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, LocalTarget
@@ -152,7 +154,7 @@ def test_restart_manager_cancels_saved_direct_job(tmp_path):
             target=LocalTarget(),
             backend=BackendConfig("direct"),
         ))
-        record = manager.transition(
+        record = save_snapshot(
             record,
             state=RunState.RUNNING,
             execution=record.execution.submitted(_identity(child.pid)),

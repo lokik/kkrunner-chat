@@ -7,6 +7,8 @@ from threading import Event
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, RunStore
@@ -57,7 +59,7 @@ def _record(tmp_path, executor, state=RunState.RUNNING):
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=state, execution=record.execution.submitted("job-1"),
     )
     return manager, record
@@ -211,7 +213,7 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
 def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe):
     executor = _Executor(RunState.FAILED)
     manager, stale = _record(tmp_path, executor)
-    current = manager.transition(
+    current = save_snapshot(
         stale,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,
@@ -234,7 +236,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
     manager, record = _record(tmp_path, executor)
     output = tmp_path / "run.out"
     output.write_text("diagnostic output")
-    record = manager.transition(
+    record = save_snapshot(
         record, files=FileManifest(stdout=FileEntry(local_path=str(output))),
     )
     status, = executor.status(record.execution)
@@ -256,7 +258,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
 def test_lost_supervisor_cannot_retract_confirmed_native_exit(tmp_path):
     executor = _Executor(RunState.UNKNOWN)
     manager, record = _record(tmp_path, executor, state=RunState.FINISHED)
-    record = manager.transition(record, file_state=RunFileState.COLLECTING)
+    record = save_snapshot(record, file_state=RunFileState.COLLECTING)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FINISHED
     assert refreshed.file_state == RunFileState.READY
