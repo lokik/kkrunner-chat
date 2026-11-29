@@ -7,7 +7,7 @@ from pathlib import Path
 from kkrunner.files.staging import staged_local_file
 
 from kkrunner.files.manifest import FileEntry
-from kkrunner.files.paths import declaration_matches, file_path, has_file_magic, local_path_identities, path_matches, relative_local_path
+from kkrunner.files.paths import declaration_matches, file_path, has_file_magic, local_path_identities, path_matches
 
 
 def matching_file(manifest, path):
@@ -31,7 +31,7 @@ def matching_file(manifest, path):
 
 
 def snapshot_request(manifest, directory, file, destination):
-    """Resolve and validate one observational copy against its declaration."""
+    """Resolve one observational copy against its declaration and destination."""
     selected = file.local_path if isinstance(file, FileEntry) else file
     path = file_path(selected, directory, required=True)
     if path is None:
@@ -44,8 +44,6 @@ def snapshot_request(manifest, directory, file, destination):
         raise ValueError("Snapshot requires one concrete file, not a wildcard")
     if entry is None:
         raise ValueError(f"File is not a declared output or cache: {path}")
-    if manifest.mapping is not None:
-        relative_local_path(path, manifest.mapping.local_root)
     if destination is not None:
         destination = check_destination(manifest, path, destination)
     return path, entry, destination

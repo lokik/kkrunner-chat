@@ -61,10 +61,10 @@ class FileAccess:
     async def _snapshot_file(self, files, file, entry, destination):
         """Observe the resolved target-side file without affecting result downloads."""
         context = FileContext(self.target, files.mapping)
-        if files.mapping is None:
+        remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
+        if remote is not None:
             relative_local_path(file, context.local_root)
         root = await context._resolved_remote_root()
-        remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
         if remote is None:
             remote = context._map_path(file, root)
         normalized = posixpath.normpath(remote)
@@ -90,6 +90,8 @@ class FileAccess:
             raise ValueError("Unsupported transport; only local history is available")
         path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
         if local:
+            if files.mapping is not None:
+                relative_local_path(path, files.mapping.local_root)
             return local_snapshot(path, destination=destination)
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 
