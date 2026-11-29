@@ -967,9 +967,6 @@ class RunManager:
         finally:
             lock.release()
 
-    def _acknowledge_result(self, record):
-        return run_coro_sync(self._acknowledge_result_async(record))
-
     async def _acknowledge_result_async(self, record):
         """Best-effort ACK after durable completion; failed ACKs remain retryable."""
         if (record.execution.backend_id is None
@@ -986,18 +983,18 @@ class RunManager:
 
     def reconcile_acknowledgements(self, *, on_error=None):
         """Explicitly retry receipt ACKs; return IDs whose outcome receipts were removed."""
+        return run_coro_sync(self.reconcile_acknowledgements_async(on_error=on_error))
+
+    async def reconcile_acknowledgements_async(self, *, on_error=None):
         options = {} if on_error is None else {"on_error": on_error}
         acknowledged = []
         for record in self.store.runs(**options):
             if not record.execution.available:
                 continue
-            self._acknowledge_submission(record)
-            if self._acknowledge_result(record):
+            await self._acknowledge_submission_async(record)
+            if await self._acknowledge_result_async(record):
                 acknowledged.append(record.id)
         return tuple(acknowledged)
-
-    def _acknowledge_submission(self, record, *, client=None):
-        return run_coro_sync(self._acknowledge_submission_async(record, client=client))
 
     async def _acknowledge_submission_async(self, record, *, client=None):
         """Discard the submission receipt only after RunStore is durable."""
