@@ -306,6 +306,17 @@ def validate_record_identity(current, reference):
         raise ValueError("Run id already belongs to a different persistent identity")
 
 
+def select_history(records, *, active=None, limit=None, newest=False):
+    """Filter and order an enumerated history, retaining bounded selection."""
+    if active is True or active is False:
+        records = (record for record in records if record.is_active == active)
+    key = lambda record: record.created_at
+    if limit is None:
+        return tuple(sorted(records, key=key, reverse=newest))
+    select = nlargest if newest else nsmallest
+    return tuple(select(limit, records, key=key))
+
+
 def validate_forget(current, reference, *, force):
     """Apply identical deletion policy to records from either store."""
     validate_record_identity(current, reference)
@@ -619,14 +630,10 @@ class RunStore:
             self._ensure_layout()
         with self._lock:
             if active is True:
-                records = (record for record in self._records_in_directory(
-                    self._active_directory, on_error=on_error,
-                ) if record.is_active)
-                key = lambda record: record.created_at
-                if limit is None:
-                    return tuple(sorted(records, key=key, reverse=newest))
-                select = nlargest if newest else nsmallest
-                return tuple(select(limit, records, key=key))
+                return select_history(
+                    self._records_in_directory(self._active_directory, on_error=on_error),
+                    active=True, limit=limit, newest=newest,
+                )
 
             # Terminal entries can remain in active/ after an interrupted move.
             # Merge both namespaces by creation date, retaining the existing
