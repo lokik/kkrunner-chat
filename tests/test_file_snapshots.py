@@ -118,6 +118,21 @@ def test_snapshot_cache_and_wildcard_concrete_file(tmp_path):
         manager.snapshot_file(run, "cache.bin", destination=local / "nested" / "other.dat")
 
 
+def test_target_does_not_implicitly_buffer_snapshot_in_memory(tmp_path):
+    from kkrunner.targets.base import Target
+
+    class ReadOnlyTarget(Target):
+        async def read_file(self, path):
+            pytest.fail("A snapshot must be implemented explicitly by the target")
+
+    destination = tmp_path / "existing"
+    destination.write_bytes(b"keep")
+    for path in (None, destination):
+        with pytest.raises(NotImplementedError):
+            asyncio.run(ReadOnlyTarget().snapshot_file("source", destination=path))
+    assert destination.read_bytes() == b"keep"
+
+
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory):
     source = tmp_path / "source"
