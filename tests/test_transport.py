@@ -33,7 +33,7 @@ def test_local_transport_run_start_and_files(tmp_path):
         assert stderr == b"err\n"
         source = tmp_path / "source"
         source.write_bytes(b"content")
-        assert await transport.read_file(source) == b"content"
+        assert await transport.snapshot_file(source) == b"content"
         assert not transport.supports_file_transfer
 
     asyncio.run(run_test())

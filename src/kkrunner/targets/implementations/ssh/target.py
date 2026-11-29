@@ -224,7 +224,8 @@ class SshTarget(Target):
 
     async def snapshot_file(self, source, *, destination=None):
         if destination is None:
-            return await self.read_file(source)
+            with _transport_errors(f"read {source}"):
+                return (await self.run(("cat", "--", os.fspath(source)))).stdout
         with snapshot_destination(destination) as out:
             await self._download_to(source, out, operation="snapshot")
         return Path(destination)
@@ -373,7 +374,4 @@ class SshTarget(Target):
     async def get_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, upload=False)
 
-    async def read_file(self, path):
-        with _transport_errors(f"read {path}"):
-            return (await self.run(("cat", "--", os.fspath(path)))).stdout
 
