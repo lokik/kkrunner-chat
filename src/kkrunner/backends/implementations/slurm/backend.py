@@ -9,7 +9,7 @@ import subprocess
 from uuid import uuid4
 
 from kkrunner.backends.contracts import Backend, BackendCapability, SubmissionNotStarted
-from kkrunner.backends.support.messages import normalize_request, status_reply
+from kkrunner.backends.support.messages import normalize_request, status_reply, native_status_reply
 from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs
 from kkrunner.execution import RunState
@@ -21,11 +21,6 @@ from . import scheduler
 
 def _handle(native_id, cluster, name):
     return encode_handle({"kind": "slurm", "native_id": native_id, "cluster": cluster, "name": name})
-
-
-def _reply(facts):
-    return status_reply(facts.state, facts.return_code, failure_phase=facts.failure_phase,
-                        error=facts.message)
 
 
 def _submission(request, options, name):
@@ -118,7 +113,7 @@ class SlurmBackend(Backend):
         for handle in handles:
             groups.setdefault(handle.get("cluster"), set()).add((handle["native_id"], handle["name"]))
         observed = {cluster: scheduler.statuses(ids, cluster) for cluster, ids in groups.items()}
-        return [_reply(observed[h.get("cluster")][(h["native_id"], h["name"])]) for h in handles]
+        return [native_status_reply(observed[h.get("cluster")][(h["native_id"], h["name"])]) for h in handles]
 
     @staticmethod
     def cancel(remote_id):

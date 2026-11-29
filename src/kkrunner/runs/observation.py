@@ -2,15 +2,14 @@
 
 import os
 
-from kkrunner.backends.support.messages import status_reply
+from kkrunner.backends.support.messages import native_status_reply
 from kkrunner.targets.contracts import Operation
 
 
 def record_facts(record, *, status=None):
     status = record if status is None else status
     return {
-        **status_reply(status.state, status.return_code,
-                       failure_phase=status.failure_phase, error=status.message),
+        **native_status_reply(status),
         "file_state": record.file_state.value,
         "file_failure_phase": None if record.file_failure_phase is None else record.file_failure_phase.value,
         "file_error": record.file_message,
