@@ -69,11 +69,6 @@ class Job:
         return self.status().return_code
 
     @property
-    def result(self):
-        """The observed backend facts, not a client file result."""
-        return self.status()
-
-    @property
     def failure_phase(self):
         phase = self.status().failure_phase
         return None if phase is None else FailurePhase(phase.value)
@@ -307,7 +302,7 @@ class Job:
     def _result(self):
         if self._exception is not None:
             raise self._exception
-        return self.result
+        return self.status()
 
     def _ensure_cancel_task(self, *, starting=False):
         with self._lock:
@@ -410,7 +405,7 @@ class Job:
         if self._settled:
             return self._result()
         if self.state == RunState.CANCELLED and self.ref is None:
-            return self.result
+            return self.status()
         if self.ref is None:
             raise RuntimeError("Job has not been submitted")
         return await self._execute()

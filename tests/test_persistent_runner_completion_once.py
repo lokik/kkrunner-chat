@@ -53,7 +53,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
 
     async def wait_for_backend():
         assert await asyncio.to_thread(complete.wait, 5), "fake backend never completed"
-        return job.result
+        return job.status()
 
     def finish(state, message=None):
         job._apply_status(JobStatus(

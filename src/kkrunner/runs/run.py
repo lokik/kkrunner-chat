@@ -607,22 +607,19 @@ class Run:
                     self._file_state = RunFileState.FAILED if preprocessing and not cancelled else RunFileState.DONE
                     self._file_failure_phase = FailurePhase.PREPROCESSING if preprocessing and not cancelled else None
                     self._file_message = str(exc) if self._file_failure_phase is not None else None
-                    launch_status = RunStatus(
-                        state, message=None if preprocessing else str(self._exception),
-                        failure_phase=None if cancelled or preprocessing else FailurePhase.SUBMISSION,
-                    )
+                    message = None if preprocessing else str(self._exception)
+                    phase = None if cancelled or preprocessing else FailurePhase.SUBMISSION
                     if reserved:
                         cleanup_error = self._persist_completion(
                             self._record, state=state, file_state=self._file_state,
-                            message=launch_status.message,
-                            failure_phase=launch_status.failure_phase,
+                            message=message, failure_phase=phase,
                             file_failure_phase=self._file_failure_phase, file_message=self._file_message,
                             files=self._file_session.files.skip_pending_artifacts(),
                         )
                         if cleanup_error is not None:
                             raise cleanup_error
                     else:
-                        self._launch_status = launch_status
+                        self._launch_status = RunStatus(state, message=message, failure_phase=phase)
                         self._release_resources(suppress_errors=True)
                 else:
                     # Missing acceptance is a recoverable submission, not a
