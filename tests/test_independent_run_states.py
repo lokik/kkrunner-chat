@@ -1,7 +1,5 @@
 """The execution outcome and client file lifecycle are independent."""
 
-from ._helpers import use_test_client
-
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -525,7 +523,6 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     target = SshTarget("cluster") if remote else LocalTarget()
     manager = RunManager(MemoryRunStore())
     client = ExecutionClient(SupervisedBackend, target=target)
-    use_test_client(manager, client)
     output = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work" if remote else None,
@@ -538,16 +535,16 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                 execution=record.execution.submitted("native-job"))
 
-    async def cancel(execution):
-        assert execution.backend_id == "native-job"
-        return ExecutionStatus(RunState.CANCELLED,
-                         return_code=-15, output_pending=pending)
+    async def cancel(target, operation, identity):
+        assert operation.method == "cancel"
+        assert identity == "native-job"
+        return {"state": "cancelled", "return_code": -15, "output_pending": pending}
 
     async def unexpected(*args, **kwargs):
         pytest.fail("Cancellation must not collect files or acknowledge the result")
 
-    monkeypatch.setattr(client, "cancel_async", cancel)
-    monkeypatch.setattr(client, "acknowledge_async", unexpected)
+    monkeypatch.setattr(type(target), "call", cancel)
+    monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
     monkeypatch.setattr(FileSession, "finalize_async", unexpected)
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED

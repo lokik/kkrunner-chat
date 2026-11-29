@@ -929,8 +929,12 @@ class RunManager:
             return record
         if record.execution.backend_id is None:
             raise UnsupportedCapability("No durable execution reference is available for cancellation")
-        client = self.client_for(record)
-        status = await client.cancel_async(record.execution)
+        execution = record.execution
+        if not execution.available:
+            raise ValueError("Unsupported backend or transport; only local history is available")
+        from kkrunner.client.backend_execution import cancel_native
+
+        status = await cancel_native(execution.backend, execution.target, execution.backend_id)
         return self.update(record, status)
 
     def attach(
