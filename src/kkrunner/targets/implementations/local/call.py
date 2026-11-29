@@ -11,9 +11,8 @@ class LocalCall(_Call):
 
     def __init__(self, function, request, on_output, *, files=None, stdin=None,
                  observe_only=False, output=True, follow_options=None):
-        super().__init__(output=output)
+        super().__init__(observe_only=observe_only, output=output)
         self._control = asyncio.StreamReader()
-        self._observe_only = observe_only
         self._start(self._invoke(function, request, on_output, files, stdin, output, follow_options))
 
     async def _invoke(self, function, request, on_output, files, stdin, output, follow_options):
@@ -34,11 +33,6 @@ class LocalCall(_Call):
         if self._task.done():
             raise ConnectionError("Execution call is closed")
         self._control.feed_data(command + b"\n")
-
-    async def cancel(self):
-        if self._observe_only:
-            raise RuntimeError("Observation-only calls do not accept cancellation commands")
-        await self._send_control(b"cancel")
 
     async def close(self):
         self._control.feed_eof()
