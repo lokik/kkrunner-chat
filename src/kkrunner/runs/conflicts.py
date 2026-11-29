@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from uuid import uuid4
 
-from kkrunner.targets import LocalTarget, SshTarget, Target
+from kkrunner.targets import LocalTarget, Target
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
 from kkrunner.files.manifest import FileManifest, FileSyncPolicy
@@ -162,6 +162,8 @@ def filesystem_namespace(record):
     mapping = record.files.mapping
     if mapping is not None and mapping.filesystem_id is not None:
         return ("filesystem", mapping.filesystem_id)
+    from kkrunner.targets import SshTarget
+
     if isinstance(transport, SshTarget):
         return ("ssh", str(transport.host).rsplit("@", 1)[-1].lower())
     # An unsupported transport must not be mistaken for the local filesystem.
