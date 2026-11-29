@@ -77,7 +77,6 @@ async def _run(spec):
     )
     state, phase, return_code, message = RunState.FAILED, FailurePhase.LAUNCH, 127, None
     file_error = None
-    opened = []
     process = None
     streams_started = False
     initial_socket = None
@@ -107,8 +106,16 @@ async def _run(spec):
         stdin = subprocess.DEVNULL
         if spec.get("stdin"):
             stdin = open(spec["stdin"], "rb")
-            opened.append(stdin)
-        process = await _start_process(spec, stdin, streams, exited)
+        try:
+            process = await _start_process(spec, stdin, streams, exited)
+        finally:
+            # The child has its own stdin descriptor after spawn. The
+            # supervisor no longer needs its copy, even on launch failure.
+            if stdin != subprocess.DEVNULL:
+                try:
+                    stdin.close()
+                except OSError as exc:
+                    file_error = f"Failed to close process input: {exc}"
         state, phase, return_code = RunState.RUNNING, None, None
         output_error = asyncio.get_running_loop().create_future()
 
@@ -181,15 +188,6 @@ async def _run(spec):
     finally:
         if initial_socket is not None:
             initial_socket.close()
-        for f in opened:
-            try:
-                f.close()
-            except OSError as exc:
-                # Failure to close stdin must not suppress the primary launch
-                # error or prevent the durable terminal outcome from being
-                # published. Handle cleanup is a file failure, not a native exit.
-                if file_error is None:
-                    file_error = f"Failed to close process input: {exc}"
         if streams_started:
             try:
                 streams.sync()
