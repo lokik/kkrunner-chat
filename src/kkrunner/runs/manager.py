@@ -521,6 +521,25 @@ class RunManager:
         with self._scoped_reservation(scope, conflict_stores=conflict_stores):
             yield
 
+    def _can_recover_conflict(self, record):
+        if record.file_state == RunFileState.PREPROCESSING:
+            return True
+        if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
+            return False  # These phases require an explicit application processor.
+        if record.state.is_terminal and record.file_state == RunFileState.COLLECTING:
+            # Publication is already confirmed; no native backend is needed.
+            # Recovery must not implicitly download from a separate filesystem.
+            target = record.execution.target
+            return target.available and not target.transfers_files(
+                shared_filesystem=record.files.shared_filesystem,
+            )
+        return record.execution.available and (
+            self._needs_submission_recovery(record)
+            or (record.execution.backend_id is not None
+                and BackendCapability.STATUS in record.execution.backend.supports
+                and BackendCapability.INDEPENDENT_OUTCOME not in record.execution.backend.supports)
+        )
+
     async def _reserve_recovering(self, attempt):
         """Explicit higher-level policy: recover abandoned conflicts outside reservation locks."""
         attempted_refresh = set()
@@ -532,15 +551,7 @@ class RunManager:
                     conflict for conflict in exc.conflicts
                     if conflict.store is not _TEMPORARY_RESERVATIONS
                     and self._record_key(conflict) not in attempted_refresh
-                    and (
-                        conflict.file_state == RunFileState.PREPROCESSING
-                        or conflict.execution.available and (
-                            self._needs_submission_recovery(conflict)
-                            or (conflict.execution.backend_id is not None
-                                and BackendCapability.STATUS in conflict.execution.backend.supports
-                                and BackendCapability.INDEPENDENT_OUTCOME not in conflict.execution.backend.supports)
-                        )
-                    )
+                    and self._can_recover_conflict(conflict)
                 )
                 if not refreshable:
                     raise
