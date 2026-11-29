@@ -196,3 +196,27 @@ def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
         assert submission_conflicts(first, second) == expected
         assert any(file_reference_overlaps(str(path), ref, directory=True)
                    for ref in referenced_paths(first, remote=False)) == expected
+
+
+@pytest.mark.parametrize("policy", ["changed", "never"])
+def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path, policy):
+    from kkrunner.files.manifest import CacheEntry, FileMapping
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    entry = FileEntry(str(tmp_path / "cache.dat"), "/work/cache.dat")
+    mapping = FileMapping(str(tmp_path), "/work", output_sync=policy)
+    cached = manager.new_record(
+        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+        files=FileManifest(caches=(CacheEntry(entry),), mapping=mapping),
+    )
+    writer = manager.new_record(
+        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+        files=FileManifest(outputs=(entry,), mapping=FileMapping(str(tmp_path), "/work")),
+    )
+    expected = {("target", "read", "write"), ("target", "write", "write"),
+                ("local", "read", "write")}
+    if policy == "changed":
+        expected.add(("local", "write", "write"))
+    assert {(item.namespace, item.first_access, item.second_access)
+            for item in conflicting_files(cached, writer)} == expected

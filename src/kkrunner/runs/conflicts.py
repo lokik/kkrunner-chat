@@ -83,23 +83,25 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
             return reads, accesses(artifacts)
         return reads | accesses(artifacts), set()
 
-    reads = accesses((*files.input_entries, *caches))
+    inputs = files.input_entries
+    input_refs = accesses(inputs)
+    cache_refs = accesses(caches)
+    reads = input_refs | cache_refs
     if (not remote and directory.remote is not None and files.mapping is not None
             and not files.shared_filesystem):
         # Only collected artifacts can write a separate client filesystem.
-        writes = accesses((*(entry for entry in outputs if entry.collect), *caches))
+        writes = accesses(entry for entry in outputs if entry.collect) | cache_refs
         if files.mapping.output_sync == FileSyncPolicy.NEVER:
             reads |= writes
             writes = set()
     else:
         # A local or shared producer writes the local paths themselves.
-        writes = accesses((*outputs, *caches))
+        writes = accesses(outputs) | cache_refs
     if not remote:
-        writes |= accesses(entry for entry in (*files.input_entries, *outputs, *caches)
-                           if entry.write)
+        writes |= accesses(entry for entry in (*inputs, *outputs, *caches) if entry.write)
     elif files.mapping is not None and files.mapping.input_sync != FileSyncPolicy.NEVER:
         # Uploads may replace target inputs even when the local source is read-only.
-        writes |= accesses(files.input_entries)
+        writes |= input_refs
     return reads, writes
 
 
