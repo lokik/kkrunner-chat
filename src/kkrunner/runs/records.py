@@ -262,8 +262,7 @@ class RunStore:
         """
         return FileLock(self._run_lock_path(record.id).with_suffix(".observation.lock"))
 
-    @staticmethod
-    def _decode(path):
+    def _decode(self, path):
         try:
             with path.open() as file:
                 data = json.load(file)
@@ -276,7 +275,7 @@ class RunStore:
                     "Finish or recover existing runs with their original KKRunner version, "
                     "then explicitly archive the old store or select a new empty store."
                 )
-            record = RunRecord(**data)
+            record = RunRecord(**data, store=self)
             if record.id != path.stem or (
                 path.parent.name != "active"
                 and RunStore._bucket(record.created_at) != path.parent.name
@@ -317,7 +316,8 @@ class RunStore:
                 # Move the old terminal record before publishing active state.
                 self._move_record(previous_path, destination)
         durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
-        record = replace(record, store=self)
+        if record.store is not self:
+            record = replace(record, store=self)
         durable_write_json(
             path,
             record.to_dict(),
@@ -356,7 +356,7 @@ class RunStore:
         self._ensure_layout()
         with self._lock, FileLock(self._run_lock_path(record.id)):
             previous_path = self._path_for_id(record.id)
-            latest = replace(self._decode(previous_path), store=self)
+            latest = self._decode(previous_path)
             validate_record_identity(latest, record)
             updated = updater(latest)
             validate_update(latest, updated)
@@ -379,7 +379,7 @@ class RunStore:
         self._ensure_layout()
         with self._lock, FileLock(self._run_lock_path(run_id)):
             previous_path = self._path_for_id(run_id)
-            current = replace(self._decode(previous_path), store=self)
+            current = self._decode(previous_path)
             if current.project_id != expected_project_id:
                 raise ValueError(f"Run {run_id!r} belongs to a different project now")
             if current.project_id == project_id:
@@ -407,7 +407,7 @@ class RunStore:
         run_id = run if isinstance(run, str) else run.id
         with self._lock, FileLock(self._run_lock_path(run_id)):
             path = self._path_for_id(run_id, check_history=True)
-            record = replace(self._decode(path), store=self)
+            record = self._decode(path)
             validate_forget(record, run, force=force)
             path.unlink()
             fsync_directory(path.parent)
@@ -423,7 +423,7 @@ class RunStore:
         # A record may move between namespaces during a lifecycle update.
         # Reuse the per-ID lock so lookup and read see one location.
         with self._lock, FileLock(self._run_lock_path(run_id)):
-            return replace(self._decode(self._path_for_id(run_id, check_history=check_history)), store=self)
+            return self._decode(self._path_for_id(run_id, check_history=check_history))
 
     def _day_directories(self, *, newest):
         if not self.directory.is_dir():
@@ -436,7 +436,7 @@ class RunStore:
         records = []
         for path in directory.glob("*.json"):
             try:
-                records.append(replace(self._decode(path), store=self))
+                records.append(self._decode(path))
             except FileNotFoundError:
                 # A scoped reservation or forgotten record can disappear
                 # between directory enumeration and opening the file.
