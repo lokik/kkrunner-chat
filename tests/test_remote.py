@@ -848,7 +848,10 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert len(local_hashes) == len(set(local_hashes))
         assert set(target.uploads) == expected_uploads
         hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
-        assert len(hashed) == (3 if policy == FileSyncPolicy.CHANGED else 1)
+        assert len(hashed) == (2 if policy == FileSyncPolicy.CHANGED else 1)
+        if policy == FileSyncPolicy.CHANGED:
+            assert set(map(Path, hashed[0][0])) == {remote / name for name in names}
+            assert hashed[0][1] == ()
         sources, uploads = hashed[-1]
         assert set(map(Path, sources)) == {remote / name for name in names}
         assert set(uploads) == expected_uploads
@@ -1043,7 +1046,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     context = SimpleNamespace(target=Target(), transfers_files=True,
                               input_files=FileSyncPolicy.NEVER, output_files=FileSyncPolicy.CHANGED)
     session = FileSession(context, None, files=manifest, local_directory=local)
-    caches = asyncio.run(session._prepare_cache_files({}, manifest, {}))
+    caches = asyncio.run(session._cache_baselines(manifest))
     assert calls == [(str(remote / "first"), str(remote / "second"))]
     assert [cache.before for cache in caches] == [
         ("directory", directory_digest(remote / "first")),
@@ -1108,7 +1111,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
     with pytest.raises(ValueError, match=f"Local directory {role}"):
         if role == "input":
             asyncio.run(session._stage_directory(
-                FileEntry(local, remote, kind="directory"), {},
+                FileEntry(local, remote, kind="directory"), required=True,
             ))
         else:
             asyncio.run(session._sync_directory_output(local, remote))
@@ -1119,3 +1122,101 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
         assert local.is_symlink()
         if kind == "symlink":
             assert (destination / "data").read_text() == "local"
+
+
+def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(tmp_path):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("part-a.dat", "part-b.dat", "cache.dat")
+    for name in names:
+        (local / name).write_text("new " + name)
+        (remote / name).write_text("old " + name)
+
+    class Target(_SpyTransport):
+        def __init__(self):
+            super().__init__()
+            self.queries = []
+
+        async def query_files(self, sources, *, root=None, digest=False):
+            self.queries.append((tuple(sources), root, digest, len(self.uploads)))
+            return await super().query_files(sources, root=root, digest=digest)
+
+    target = Target()
+    spec = ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=("part-a.dat", "part-*.dat"),
+        cache_files=("part-a*.dat", "cache.dat"),
+        staging=_launch(local, remote),
+    )
+    session = _executor(target).file_session(spec)
+    try:
+        request = asyncio.run(session.prepare_submission_async(sync=False))
+        assert sorted(destination.name for _, destination in target.uploads) == sorted(names)
+        assert set(request["protected_files"]) == {str(remote / name) for name in names}
+        assert {version.path.name for version in session.files.input_versions} == set(names[:2])
+        comparisons = [item for item in target.queries if item[2] and item[3] == 0]
+        assert len(comparisons) == 1
+        assert set(comparisons[0][0]) == {str(remote / name) for name in names}
+        assert all((remote / name).read_text() == "new " + name for name in names)
+    finally:
+        session.close()
+
+
+def test_input_comparison_after_directory_staging_uses_published_tree(tmp_path):
+    from kkrunner import FileSpec
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    for root, content in ((local, "new"), (remote, "old")):
+        (root / "tree").mkdir(parents=True)
+        (root / "tree" / "child.dat").write_text(content)
+
+    target = _SpyTransport()
+    spec = ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=(FileSpec("tree", kind="directory"), "tree/child.dat"),
+        staging=_launch(local, remote),
+    )
+    session = _executor(target).file_session(spec)
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert (remote / "tree" / "child.dat").read_text() == "new"
+        assert not target.uploads
+        assert {version.path.name for version in session.files.input_versions} == {"tree", "child.dat"}
+    finally:
+        session.close()
+
+
+def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
+    from kkrunner import FileSpec
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    for root, content in ((local, "new"), (remote, "old")):
+        (root / "tree").mkdir(parents=True)
+        for name in ("before.dat", "after.dat", "tree/child"):
+            (root / name).write_text(content)
+    queries = []
+
+    class Target(_SpyTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            sources = tuple(sources)
+            if digest:
+                queries.append(sources)
+            return await super().query_files(sources, root=root, digest=digest)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=("before.dat", FileSpec("tree", kind="directory"), "after.dat"),
+        staging=_launch(local, remote),
+    ))
+    try:
+        request = asyncio.run(session.prepare_submission_async(sync=False))
+        expected = (str(remote / "before.dat"), str(remote / "after.dat"))
+        assert queries == [expected, expected]
+        assert request["protected_files"] == [
+            str(remote / name) for name in ("before.dat", "tree", "after.dat")
+        ]
+        assert all((remote / name).read_text() == "new"
+                   for name in ("before.dat", "after.dat", "tree/child"))
+    finally:
+        session.close()
