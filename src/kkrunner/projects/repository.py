@@ -240,9 +240,20 @@ class ProjectRepository:
                 overwrite=overwrite,
             )
             if project.parent_id != current.parent_id:
-                projects = self._read_projects()
-                snapshot = tuple(project if item.id == canonical else item for item in projects)
-                validate_hierarchy(snapshot)
+                # A move can only introduce a cycle through the new parent chain.
+                seen = {canonical}
+                child = project
+                while child.parent_id is not None:
+                    parent_id = child.parent_id
+                    if parent_id in seen:
+                        raise ProjectRepositoryError("Project hierarchy contains a cycle")
+                    seen.add(parent_id)
+                    try:
+                        child = self.project(parent_id)
+                    except KeyError as exc:
+                        raise ProjectRepositoryError(
+                            f"Project {child.id!r} references missing parent {parent_id!r}"
+                        ) from exc
             return self._save_locked(project, current)
 
     def reassign_runs(
