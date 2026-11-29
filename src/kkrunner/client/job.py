@@ -88,9 +88,13 @@ class Job:
 
     def refresh_status(self):
         before = self.status()
+        if before.state.is_terminal and before.return_code is not None and not before.output_pending:
+            return before
         observed = _run_sync(self.execution.status())
         with self._lock:
-            if observed.state.is_terminal or observed.file_error is not None or self.status() == before:
+            if observed is not None and (
+                observed.state.is_terminal or observed.file_error is not None or self.status() == before
+            ):
                 self._apply_status(observed)
             return self.status()
 
@@ -223,12 +227,13 @@ class Job:
                 return
             except Exception as exc:
                 self._output_error = self._output_error or exc
-                try:
-                    status = await self.execution.status()
-                except Exception:
-                    self._observation_lost(str(exc))
-                    return
-                self._apply_status(status)
+                if not self.state.is_terminal or self.status().output_pending:
+                    try:
+                        status = await self.execution.status()
+                    except Exception:
+                        status = None
+                    if status is not None:
+                        self._apply_status(status)
                 if not self.state.is_terminal:
                     self._observation_lost(str(exc))
                 return

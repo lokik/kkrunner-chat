@@ -35,8 +35,8 @@ class BackendExecution(Protocol):
 
     Acceptance and completion return backend facts. An opaque reference is
     not a promise of reattachment. snapshot is the last invocation reply,
-    not a merged client state. status() may return that reply when the
-    backend cannot query execution independently. Job merges observations.
+    not a merged client state. status() returns None when independent
+    observation is unavailable. Job merges observations.
     """
 
     ref: Optional[JobRef]
@@ -48,7 +48,7 @@ class BackendExecution(Protocol):
 
     async def submit(self, request, on_output, *, output_requested=None) -> JobStatus: ...
     async def observe(self, on_output, *, output_requested=None) -> JobStatus: ...
-    async def status(self) -> JobStatus: ...
+    async def status(self) -> Optional[JobStatus]: ...
     async def cancel(self) -> Optional[JobStatus]: ...
     @property
     def can_stop_observation(self) -> bool: ...

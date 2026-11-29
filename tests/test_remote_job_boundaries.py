@@ -95,7 +95,7 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     assert status.return_code == 0
     assert execution.status_calls == 0
     assert job.refresh_status() == status
-    assert execution.status_calls == 1
+    assert execution.status_calls == 0
     assert not hasattr(job, "_output_targets")
     assert not hasattr(job, "_cache_targets")
     assert not hasattr(job, "_sync_output_files")
@@ -511,10 +511,11 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
                                    status={"state": "running"})
         cancellation = asyncio.create_task(execution.cancel())
         await entered.wait()
-        result = await execution.observe(lambda *_: None)
+        job = Job(execution)
+        result = await job.wait_async()
         release.set()
         assert (await cancellation).state == RunState.RUNNING
-        assert (await execution.status()) == result
+        assert job.refresh_status() == result
         assert result.return_code == 0
 
     asyncio.run(scenario())
@@ -713,3 +714,24 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
         query.join(5)
     assert not query.is_alive()
     assert job.state == RunState.RUNNING
+
+
+def test_unsupported_status_does_not_restore_stale_running_state():
+    from kkrunner.backends import DirectBackend
+    from kkrunner.backends.contracts import BackendCapability
+    from kkrunner.client.backend_execution import ManagedExecution
+
+    class NoStatusBackend(DirectBackend):
+        _supports = DirectBackend._supports - {BackendCapability.STATUS}
+
+    class Target:
+        async def call(self, *args, **kwargs):
+            pytest.fail("No independent status query is supported")
+
+    execution = ManagedExecution(NoStatusBackend(), Target(), ref=JobRef("direct", "existing"),
+                                 status={"state": "running"})
+    job = Job(execution)
+    job.stop_observation()
+    job.wait()
+    assert job.state == RunState.UNKNOWN
+    assert job.refresh_status().state == RunState.UNKNOWN
