@@ -336,3 +336,37 @@ remote = manager.new_record(directory=root, target=SshTarget("user@CLUSTER"),
 assert filesystem_namespace(remote) == ("ssh", "cluster")
 """
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
+
+
+def test_captured_file_references_preserve_literal_aliases_and_latest_kind(tmp_path):
+    from dataclasses import replace
+
+    from kkrunner import RunFileState, RunState
+    from kkrunner.files.versions import FileVersion
+    from kkrunner.runs.conflicts import referenced_paths
+
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    alias = tmp_path / "tree[1]"
+    alias.symlink_to(actual, target_is_directory=True)
+    literal = tmp_path / "data[1]"
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = replace(
+        manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
+            input_versions=(FileVersion(alias, None), FileVersion(literal, None)),
+            output_versions=(FileVersion(alias, None, kind="directory"),),
+            captured_at="2026-11-29T12:00:00+00:00",
+        )),
+        state=RunState.FINISHED, file_state=RunFileState.READY,
+    )
+    assert referenced_paths(record, remote=False) == {
+        FileReference(str(alias), directory=True),
+        FileReference(str(actual), directory=True),
+        FileReference(str(literal)),
+    }
+
+    for path, expected in ((alias / "child", True), (actual / "child", True),
+                           (literal, True), (tmp_path / "data1", False)):
+        writer = manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path)))
+        assert submission_conflicts(record, writer) == expected
+        assert submission_conflicts(writer, record) == expected
