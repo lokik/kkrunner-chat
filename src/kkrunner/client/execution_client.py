@@ -227,19 +227,11 @@ class ExecutionClient:
 
         Return backend facts, not a synthetic terminal cancellation status.
         """
-        from kkrunner.backends.contracts import UnsupportedCapability
-        if BackendCapability.CANCEL not in self.backend.supports:
-            raise UnsupportedCapability("Backend does not support cancellation after restart")
         self._validate_execution(execution)
-        native_id = execution.backend_id
-        if native_id is None:
+        if execution.backend_id is None:
             raise ValueError("Run has no native execution identity")
-
-        try:
-            reply = await self._invoke("cancel", native_id)
-        except NotImplementedError as exc:
-            raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
-        return decode_job_status(reply)
+        binding = bind_execution(self.backend, self.target, backend_id=execution.backend_id)
+        return await binding.cancel()
 
     def recover_submission(self, execution, *, submitted_at=None):
         return _run_sync(self.recover_submission_async(execution, submitted_at=submitted_at))

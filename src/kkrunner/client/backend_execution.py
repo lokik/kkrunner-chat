@@ -126,7 +126,11 @@ class _Execution:
         """Cancel an independently addressable job through its native identity."""
         if self.backend_id is None or BackendCapability.CANCEL not in self.backend.supports:
             raise UnsupportedCapability("No independent cancellation is available for this execution")
-        return decode_job_status(await self.target.call(self._operation("cancel"), self.backend_id))
+        try:
+            facts = await self.target.call(self._operation("cancel"), self.backend_id)
+        except NotImplementedError as exc:
+            raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
+        return decode_job_status(facts)
 
     async def close(self):
         call, self._call = self._call, None
