@@ -34,6 +34,12 @@ class Operation:
                     or not isinstance(vars(backend).get(self.method), staticmethod)):
                 raise ValueError(f"{backend.__name__}.{self.method} is not a static backend operation")
 
+    def resolve(self) -> Callable:
+        """Resolve the selected callable without requiring a backend instance."""
+        if self.backend is None:
+            return self.function
+        return getattr(self.backend, self.method)
+
     @classmethod
     def for_backend(cls, backend: type, method: str):
         """Reference one declared static backend method without an instance."""
