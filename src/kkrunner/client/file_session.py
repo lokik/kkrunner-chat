@@ -417,13 +417,16 @@ class FileSession:
         # existing identical copies (including shared mounts) remain usable.
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
-        declarations = tuple(entry for entry in (manifest.stdout, manifest.stderr, *manifest.outputs)
-                             if entry is not None and entry.collect and entry.source_pattern is None
-                             and entry.remote_path is not None and entry.local_path is not None)
-        patterns = [entry for entry in declarations if manifest.is_pattern(entry)]
+        patterns = []
         seen_remote = set()
-        for entry in declarations:
-            if manifest.is_pattern(entry) or entry.remote_path in seen_remote:
+        for entry in (manifest.stdout, manifest.stderr, *manifest.outputs):
+            if (entry is None or not entry.collect or entry.source_pattern is not None
+                    or entry.remote_path is None or entry.local_path is None):
+                continue
+            if manifest.is_pattern(entry):
+                patterns.append(entry)
+                continue
+            if entry.remote_path in seen_remote:
                 continue
             seen_remote.add(entry.remote_path)
             # A completed transfer belongs to this run even if its remote
