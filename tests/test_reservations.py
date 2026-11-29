@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
@@ -85,7 +86,13 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(output)))
     ))
-    record = manager.complete(record, state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING, return_code=0, artifacts_available=True)
+    record = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        file_state=RunFileState.POSTPROCESSING,
+        return_code=0,
+        files=capture_result_files(record.files),
+    )
 
     def process(outcome):
         manager.transition(manager.store.get(record.id), message="Independent observation")

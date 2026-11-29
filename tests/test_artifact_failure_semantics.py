@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from kkrunner.runs import RunStatus
 from kkrunner import RunFileState
 from kkrunner.files import ArtifactAvailabilityState, FileEntry, FileManifest
 from kkrunner.runs import FailurePhase
@@ -14,11 +15,11 @@ from kkrunner.runs.manager import RunManager
 from kkrunner.targets import LocalTarget, SshTarget
 
 
-def _record(tmp_path):
+def _record(tmp_path, *, local=False):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
-        remote_directory="/remote",
-        target=SshTarget("cluster"),
+        remote_directory=None if local else "/remote",
+        target=LocalTarget() if local else SshTarget("cluster"),
         directory=tmp_path,
         files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "run.out"), availability_state="pending")),
         metadata={"test": {"task": "DOS"}},
@@ -38,9 +39,9 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
     failed_files = record.files.with_file_availability(
         str(tmp_path / "run.out"), "failed", "SFTP connection lost",
     )
+    record = manager.transition(record, files=failed_files)
     saved = manager.complete(
-        record, state=state, return_code=code, failure_phase=phase,
-        message="native outcome", artifacts_available=True, files=failed_files,
+        record, RunStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
     )
     assert manager.store.get(record.id) == saved
     assert saved.state is state
@@ -55,10 +56,9 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
 
 
 def test_successful_run_captures_available_files(tmp_path):
-    manager, record = _record(tmp_path)
+    manager, record = _record(tmp_path, local=True)
     (tmp_path / "run.out").write_text("complete")
-    available = record.files.with_file_availability(str(tmp_path / "run.out"), "available")
-    saved = manager.complete(record, state=RunState.FINISHED, return_code=0, artifacts_available=True, files=available)
+    saved = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert saved.state is RunState.FINISHED
     assert saved.return_code == 0
     assert saved.files.availability_state == ArtifactAvailabilityState.AVAILABLE.value
@@ -68,10 +68,13 @@ def test_successful_run_captures_available_files(tmp_path):
 
 def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
     manager, record = _record(tmp_path)
-    bad = manager.complete(
-        record, state=RunState.FAILED, return_code=17, failure_phase=FailurePhase.EXECUTION,
-        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.ARTIFACTS,
-        artifacts_available=False,
+    bad = manager.transition(
+        record,
+        state=RunState.FAILED,
+        return_code=17,
+        failure_phase=FailurePhase.EXECUTION,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.ARTIFACTS,
     )
     with pytest.raises(ValueError, match="Only failed downloads"):
         manager.collect_files(bad.id)
@@ -85,7 +88,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
         initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=initial.execution.submitted("existing-backend")
     )
     failed_files = initial.files.with_file_availability(str(output), "failed", "interrupted transfer")
-    failed = manager.complete(
+    failed = manager.transition(
         initial,
         state=RunState.FINISHED,
         return_code=0,
@@ -93,7 +96,6 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
         file_failure_phase=FailurePhase.DOWNLOAD,
         file_message="interrupted transfer",
         files=failed_files,
-        artifacts_available=False,
     )
     from kkrunner.client.file_access import FileAccess
 
@@ -142,9 +144,12 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     record = manager.transition(
         record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=record.execution.submitted("existing-backend")
     )
-    manager.complete(
-        record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.DOWNLOAD, artifacts_available=False
+    manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.DOWNLOAD,
     )
     from kkrunner.client.file_access import FileAccess
 
@@ -200,17 +205,16 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
 def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch, state, code, phase):
     from kkrunner.files import availability
 
-    manager, record = _record(tmp_path)
+    manager, record = _record(tmp_path, local=True)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
-    files = record.files.with_file_availability(str(path), "available")
-
     def fail_sync(path):
         raise OSError("cannot synchronize diagnostic")
 
     monkeypatch.setattr(availability, "sync_file", fail_sync)
-    saved = manager.complete(record, state=state, return_code=code, failure_phase=phase,
-        message="native outcome", files=files, artifacts_available=True)
+    saved = manager.complete(
+        record, RunStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
+    )
     assert saved.state is state
     assert saved.return_code == code
     assert saved.failure_phase is phase
@@ -281,7 +285,7 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
         directory=tmp_path, remote_directory=None if mode == "local" else "/work",
         target=target, files=files,
     ))
-    saved = manager.complete(record, state=RunState.FINISHED, return_code=0, files=files)
+    saved = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == expected_phase

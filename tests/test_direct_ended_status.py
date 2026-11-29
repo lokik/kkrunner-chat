@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from kkrunner.runs import RunStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import DirectBackend
@@ -134,11 +135,10 @@ def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = manager.transition(record, state=RunState.RUNNING)
-    unknown = manager.complete(record, state=RunState.FINISHED, return_code=None)
+    unknown = manager.complete(record, RunStatus(RunState.FINISHED, return_code=None))
     assert unknown.state == RunState.FINISHED
     confirmed = manager.complete(
-        unknown, state=RunState.FAILED, return_code=7,
-        failure_phase=FailurePhase.EXECUTION, message="Exited with code 7",
+        unknown, RunStatus(RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7"),
     )
     assert confirmed.state == RunState.FAILED
     assert confirmed.return_code == 7
@@ -153,7 +153,7 @@ def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.COLLECTING
     assert pending.return_code is None
-    finished = manager.complete(pending, state=RunState.FINISHED, artifacts_available=True)
+    finished = manager.complete(pending, RunStatus(RunState.FINISHED))
     assert finished.state == RunState.FINISHED
     assert finished.return_code is None
 

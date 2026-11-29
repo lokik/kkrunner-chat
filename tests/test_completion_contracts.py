@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner import RunState, RunStore
@@ -24,7 +25,7 @@ def test_missing_output_respects_optionality(tmp_path, optional):
         directory=tmp_path,
         files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),)),
     ))
-    record = manager.complete(record, state=RunState.FINISHED, return_code=0, artifacts_available=True)
+    record = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert record.state == RunState.FINISHED
     assert record.file_state == (RunFileState.DONE if optional else RunFileState.FAILED)
 
@@ -88,7 +89,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
     record = manager.complete(
-        record, state=RunState.FINISHED, return_code=0, execution=record.execution.submitted("receipt")
+        record, RunStatus(RunState.FINISHED, return_code=0, backend_id="receipt"),
     )
     assert record.state == RunState.FINISHED
     assert manager.reconcile_acknowledgements() == (record.id,)
@@ -106,7 +107,13 @@ def test_failed_artifact_observation_prevents_processing_success(tmp_path):
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(path)))
     ))
-    record = manager.complete(record, state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING, return_code=0, artifacts_available=True)
+    record = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        file_state=RunFileState.POSTPROCESSING,
+        return_code=0,
+        files=capture_result_files(record.files),
+    )
 
     def process(outcome):
         manager.update_artifact_availability(record, path, ArtifactAvailabilityState.FAILED, "lost artifact")
@@ -133,7 +140,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
         remote_directory="/remote",
         files=FileManifest(stdout=FileEntry(str(path), "/remote/out", "failed", "download interrupted")),
     ))
-    failed = manager.complete(
+    failed = manager.transition(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -153,7 +160,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
 def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     stale = manager.store.save(manager.new_record(directory=tmp_path))
-    manager.complete(stale, state=state, return_code=0)
+    manager.complete(stale, RunStatus(state, return_code=0))
     with pytest.raises(RuntimeError, match="already finalized"):
         manager.attach(stale)
 
@@ -164,7 +171,7 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
     record = manager.transition(record, state=RunState.RUNNING)
-    completed = manager.complete(record, state=RunState.FINISHED, return_code=0)
+    completed = manager.transition(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     assert completed.state == RunState.FINISHED
 
     called = []
@@ -333,11 +340,14 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
     manifest = FileManifest(stdout=FileEntry(str(path)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest,
                                 processing_required=operation == "processing"))
-    failed = manager.complete(
-        record, state=RunState.FINISHED, return_code=0,
+    failed = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
-        execution=record.execution.submitted("receipt"), artifacts_available=operation == "processing",
+        execution=record.execution.submitted("receipt"),
+        files=capture_result_files(record.files) if operation == "processing" else record.files,
     )
     active = other.reserve(other.new_record(directory=tmp_path, files=manifest), preprocessing=True)
     # A live conflicting reservation must not be recovered away.
@@ -348,7 +358,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
             else:
                 manager.collect_files(failed)
         assert disk.get(failed.id) == failed
-    other.complete(active, state=RunState.FAILED)
+    other.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     if operation == "processing":
         assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     else:
@@ -430,9 +440,12 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend_config, files=manifest,
     ))
-    historical = manager.complete(historical, state=RunState.FAILED,
-                                  execution=historical.execution.submitted("historical"),
-                                  artifacts_available=False)
+    historical = manager.transition(
+        historical,
+        state=RunState.FAILED,
+        execution=historical.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     active = manager.new_record(directory=local, files=FileManifest(inputs=(FileEntry(str(path)),)))
     with manager.store.observation_lock(active):
         manager.reserve(active, preprocessing=True)
@@ -457,8 +470,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
     monkeypatch.setattr(manager, "client_for", unexpected)
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig(backend)))
     record = manager.complete(
-        record, state=RunState.FINISHED, return_code=0,
-        execution=record.execution.submitted("native-job"),
+        record, RunStatus(RunState.FINISHED, return_code=0, backend_id="native-job"),
     )
     assert manager.reconcile_acknowledgements() == ()
     assert manager.store.get(record.id) == record
@@ -512,3 +524,35 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
     assert finished.file_state == RunFileState.DONE
     assert manager.refresh((stale,)) == (finished,)
     assert calls == ["receipt"]
+
+
+@pytest.mark.parametrize("state", [RunState.NEW, RunState.SUBMITTING, RunState.QUEUED, RunState.RUNNING, RunState.UNKNOWN])
+def test_complete_rejects_nonterminal_status_without_mutating_record(tmp_path, state):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(directory=tmp_path))
+    with pytest.raises(ValueError, match="confirmed terminal"):
+        manager.complete(record, RunStatus(state))
+    assert manager.store.get(record.id) == record
+
+
+def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    output = tmp_path / "out"
+    output.write_text("result")
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, files=FileManifest(stdout=FileEntry(output)),
+    ))
+    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No backend status request is needed for supplied terminal facts")
+
+    monkeypatch.setattr(manager, "client_for", unexpected)
+    pending = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    assert pending.state == RunState.FINISHED
+    assert pending.file_state == RunFileState.WAITING
+    assert pending.files.captured_at is None
+    completed = manager.complete(pending, RunStatus(RunState.FINISHED, return_code=0))
+    assert completed.file_state == RunFileState.DONE
+    assert completed.files.output_versions[0].is_current()
+    assert manager.complete(completed, RunStatus(RunState.FINISHED, return_code=0)) == completed

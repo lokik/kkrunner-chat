@@ -4,6 +4,7 @@ from subprocess import CalledProcessError
 from threading import Event
 import pytest
 
+from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase, RunStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
@@ -314,9 +315,13 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     ))
     stale = manager.transition(record, state=RunState.RUNNING,
                                execution=record.execution.submitted("native"))
-    current = manager.complete(stale, state=RunState.FINISHED,
-                               file_state=RunFileState.POSTPROCESSING, return_code=0,
-                               artifacts_available=True)
+    current = manager.transition(
+        stale,
+        state=RunState.FINISHED,
+        file_state=RunFileState.POSTPROCESSING,
+        return_code=0,
+        files=capture_result_files(stale.files),
+    )
     status = executor.status_async
     get = manager.store.get
     reads = []

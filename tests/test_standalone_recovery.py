@@ -2,6 +2,7 @@
 
 from ._helpers import use_test_client
 
+from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, StagingSpec
 import json
@@ -32,12 +33,13 @@ def pending(manager, directory):
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
         metadata={"example": {"label": "answer", "tags": ["one"]}},
     ))
-    return manager.complete(
+    return manager.transition(
         record,
-        state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
+        state=RunState.FINISHED,
+        file_state=RunFileState.POSTPROCESSING,
         return_code=0,
         execution=record.execution.submitted("test-backend"),
-        artifacts_available=True,
+        files=capture_result_files(record.files),
     )
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from kkrunner.runs import RunStatus
 import kkrunner.files.availability as run_files_module
 import kkrunner.runs.records as records_module
 import kkrunner.support.durability as durability
@@ -167,7 +168,7 @@ def test_artifact_publication_syncs_outputs_before_terminal_record(tmp_path, mon
         return real_update(current, observe)
 
     monkeypatch.setattr(store, "update", tracked_update)
-    finalized = manager.complete(record, state=RunState.FINISHED, return_code=0, artifacts_available=True)
+    finalized = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert finalized.state == RunState.FINISHED
     assert events[:2] == [("sync", "output.out"), ("capture", "committed")]
     assert len(finalized.files.output_versions) == 1

@@ -59,7 +59,7 @@ def test_cross_project_active_conflict_and_project_deletion(tmp_path):
         b.reserve(second_record)
     with pytest.raises(ProjectDeleteError, match="active"):
         projects.delete(first.id, expected_generation=first.generation)
-    a.complete(first_record, state=RunState.FAILED)
+    a.transition(first_record, state=RunState.FAILED, file_state=RunFileState.DONE)
     projects.delete(first.id, expected_generation=first.generation)
     assert all((r.project_id != first.id for r in b.store.runs()))
     with pytest.raises(FileNotFoundError):
@@ -119,7 +119,7 @@ def test_failed_history_deletion_keeps_project(tmp_path, monkeypatch):
     project = projects.create("Child", parent_id=root.id)
     manager = ProjectRunManager(project_repository=projects, project=project)
     record = manager.store.save(manager.new_record(directory=tmp_path / "work"))
-    record = manager.complete(record, state=RunState.FAILED)
+    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     # A filesystem error during history removal must not remove its owner.
     path = manager.store._path(record)
     unlink = type(path).unlink
@@ -141,8 +141,11 @@ def test_project_deletion_respects_live_client_ownership(tmp_path):
     root = projects.create("Root")
     project = projects.create("Child", parent_id=root.id)
     manager = ProjectRunManager(project_repository=projects, project=project)
-    record = manager.complete(manager.store.save(manager.new_record(directory=tmp_path / "work")),
-                              state=RunState.FAILED)
+    record = manager.transition(
+        manager.store.save(manager.new_record(directory=tmp_path / "work")),
+        state=RunState.FAILED,
+        file_state=RunFileState.DONE,
+    )
     with manager.store.observation_lock(record):
         with pytest.raises(ProjectDeleteError, match="client owns"):
             projects.delete(project.id, expected_generation=project.generation)
@@ -162,7 +165,7 @@ def test_custom_project_store_is_used_for_move_and_delete(tmp_path):
     active = manager.reserve(manager.new_record(directory=tmp_path / "work"))
     with pytest.raises(ProjectDeleteError, match="active"):
         projects.delete(source.id, expected_generation=source.generation)
-    manager.complete(active, state=RunState.FAILED)
+    manager.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     moved, = projects.reassign_runs((active.id,), target.id)
     assert moved.project_id == target.id
     projects.delete(source.id, expected_generation=source.generation)

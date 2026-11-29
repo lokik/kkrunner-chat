@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from kkrunner.runs import RunStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunManager, RunState, RunStore, TaskFile
 from kkrunner.client import ExecutionClient
@@ -193,9 +194,9 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(proposed)
         with pytest.raises(RuntimeError, match="live client"):
-            manager.complete(reserved, state=RunState.FINISHED)
+            manager.complete(reserved, RunStatus(RunState.FINISHED))
         assert manager.conflicts(proposed) == (reserved,)
-    manager.complete(reserved, state=RunState.FINISHED)
+    manager.complete(reserved, RunStatus(RunState.FINISHED))
     assert not manager.conflicts(proposed)
     manager.reserve(proposed)
 
@@ -406,7 +407,7 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
             run.close()
             assert not stream.closed
             assert path.read_text() == "original"
-        manager.complete(reserved, state=RunState.FAILED)
+        manager.transition(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
 
 
 def test_unbound_project_manager_can_reserve_save_only_files(tmp_path):
@@ -435,7 +436,7 @@ def test_save_only_without_default_store_respects_conflict_store(tmp_path):
     with pytest.raises(DuplicateSubmissionError):
         with save.preprocessing_reservation(spec):
             pytest.fail("Conflicting preprocessing must not be entered")
-    tracked.complete(active, state=RunState.FAILED)
+    tracked.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     with save.preprocessing_reservation(spec):
         assert len(save.conflicts(proposed)) == 1
         (tmp_path / "input").write_text("prepared")
