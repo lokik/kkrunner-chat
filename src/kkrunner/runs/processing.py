@@ -38,7 +38,7 @@ class ProcessingPending(RuntimeError):
 
 
 def captured_outcome(files, status):
-    """Expose only paths belonging to this calculation's captured artifacts.
+    """Expose only paths belonging to this calculation's captured files.
 
     Both a fresh Run and recovered postprocessing use the same provenance
     rules. A skipped remote output must not resolve to an older local file.
@@ -50,13 +50,18 @@ def captured_outcome(files, status):
     outcome = ExecutionOutcome.from_files(files, status)
     if not file_is_current(files, outcome.input_file, files.input_versions):
         outcome.input_file = None
-    for name in ("output_file", "error_file"):
-        path = getattr(outcome, name)
-        if path is None:
-            continue
-        normalized = os.path.abspath(path)
-        if not any(os.path.abspath(v.path) == normalized for v in files.output_versions):
-            setattr(outcome, name, None)
+    paths = {name: os.path.abspath(path)
+             for name in ("output_file", "error_file")
+             if (path := getattr(outcome, name)) is not None}
+    missing = set(paths.values())
+    if missing:
+        for version in files.output_versions:
+            missing.discard(os.path.abspath(version.path))
+            if not missing:
+                break
+        for name, path in paths.items():
+            if path in missing:
+                setattr(outcome, name, None)
     return outcome
 
 

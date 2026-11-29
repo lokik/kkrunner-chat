@@ -682,3 +682,23 @@ def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeyp
     assert saved.file_state == (RunFileState.READY if processing_required else RunFileState.DONE)
     assert saved.files.captured_at is not None
     assert output.read_text() == "finished output"
+
+
+@pytest.mark.parametrize("streams", [("out", "err"), ("out", "out"), ("out", "missing"), (None, None)])
+def test_captured_outcome_selects_only_named_captured_streams(tmp_path, streams):
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.runs.processing import captured_outcome
+    from kkrunner.execution import ExecutionStatus
+
+    versions = []
+    for name in ("auxiliary", "out", "err"):
+        path = tmp_path / name
+        path.write_text(name)
+        versions.append(FileVersion.capture(path))
+    stdout, stderr = (None if name is None else FileEntry(local_path=str(tmp_path / name))
+                      for name in streams)
+    files = FileManifest(stdout=stdout, stderr=stderr, output_versions=tuple(versions))
+    outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert (outcome.output_file, outcome.error_file) == tuple(
+        str(tmp_path / name) if name in ("out", "err") else None for name in streams
+    )
