@@ -448,3 +448,28 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
     for invalid in (None, "", 3):
         with pytest.raises(ValueError, match="nonempty strings"):
             normalize_request(dict(request, **{field: ["file", invalid]}))
+
+
+def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path):
+    from dataclasses import replace
+    from kkrunner.files import CacheEntry, FileEntry, FileManifest, FileVersion
+
+    # JSON-style declarations and mutable collections still normalize.
+    manifest = FileManifest(
+        inputs=[{"local_path": str(tmp_path / "input")}],
+        outputs=({"local_path": str(tmp_path / "output")},),
+        caches=[{"file": {"local_path": str(tmp_path / "cache")}}],
+        input_versions=[{"path": str(tmp_path / "input"), "fingerprint": None}],
+        output_versions=({"path": str(tmp_path / "output"), "fingerprint": None},),
+    )
+    updated = replace(manifest, remote_patterns_resolved=True)
+    for name, cls in (("inputs", FileEntry), ("outputs", FileEntry),
+                      ("caches", CacheEntry), ("input_versions", FileVersion),
+                      ("output_versions", FileVersion)):
+        entries = getattr(manifest, name)
+        assert type(entries) is tuple
+        assert isinstance(entries[0], cls)
+        assert getattr(updated, name) is entries
+    changed = replace(updated, outputs=(*updated.outputs, {"local_path": str(tmp_path / "other")}))
+    assert changed.outputs[-1] == FileEntry(tmp_path / "other")
+    assert changed.inputs is updated.inputs
