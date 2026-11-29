@@ -465,7 +465,7 @@ def test_callback_wakes_silent_file_follower_without_poll_timeout(tmp_path):
 
 
 def test_completed_named_replay_stops_on_unsubscribe(tmp_path):
-    from kkrunner.support.growing_file_tail import controlled_named_files
+    from kkrunner.support.growing_file_tail import replay_named_output
 
     async def check():
         path = tmp_path / "out"
@@ -482,10 +482,9 @@ def test_completed_named_replay_stops_on_unsubscribe(tmp_path):
             def flush(self):
                 pass
 
-        facts = await asyncio.wait_for(controlled_named_files(
-            {"out": path, "err": None}, {"out": Sink(), "err": Sink()},
-            {"out": 0, "err": 0}, lambda: {"state": "finished"},
-            .1, output=True, control=control,
+        facts = await asyncio.wait_for(replay_named_output(
+            {"state": "finished"}, Sink(), Sink(), stdout_path=path, stderr_path=None,
+            stdout_offset=0, stderr_offset=0, poll_interval=.1, output=True, control=control,
         ), 2)
         assert facts["state"] == "finished"
         assert facts["output_drained"] is False

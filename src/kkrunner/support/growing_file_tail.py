@@ -423,8 +423,9 @@ async def controlled_named_files(paths, sinks, offsets, terminal, poll_interval,
 @portable
 @depends_on(controlled_named_files)
 async def replay_named_output(facts, stdout, stderr, *, stdout_path, stderr_path,
-                              stdout_offset, stderr_offset, output=True, control=None):
-    """Replay saved bytes after a subscription races with native completion.
+                              stdout_offset, stderr_offset, output=True, control=None,
+                              poll_interval=0.2):
+    """Replay saved bytes when an execution has already completed.
 
     This operation reads only the named streams; it never queries a backend.
     Return the caller's already known terminal facts unchanged.
@@ -433,5 +434,5 @@ async def replay_named_output(facts, stdout, stderr, *, stdout_path, stderr_path
         {"out": stdout_path, "err": stderr_path},
         {"out": stdout, "err": stderr},
         {"out": stdout_offset, "err": stderr_offset},
-        lambda: facts, 0.2, output=output, control=control,
+        lambda: facts, poll_interval, output=output, control=control,
     )

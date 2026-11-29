@@ -201,15 +201,16 @@ class SupervisedBackend(Backend):
                 raise ValueError("Live-only output cannot be recovered after observation was lost")
             if not any(path is not None for path in paths.values()):
                 raise ValueError("Output was live-only and cannot be reattached")
-            from kkrunner.support.growing_file_tail import controlled_named_files
+            from kkrunner.support.growing_file_tail import replay_named_output
 
             # A completed named spool must exist; unlike a growing file it
             # cannot still be awaiting creation by the calculation.
             for path in set(paths.values()) - {None}:
                 os.stat(path)
-            return await controlled_named_files(
-                paths, {"out": stdout, "err": stderr}, offsets, lambda: facts,
-                poll_interval, output=output, control=control,
+            return await replay_named_output(
+                facts, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+                stdout_offset=offsets["out"], stderr_offset=offsets["err"],
+                poll_interval=poll_interval, output=output, control=control,
             )
 
 
