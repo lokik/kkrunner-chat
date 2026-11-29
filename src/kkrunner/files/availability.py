@@ -241,15 +241,19 @@ def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_patter
             if entry.local_path in expanded_patterns:
                 continue
             expanded_patterns.add(entry.local_path)
-            paths.update((os.path.abspath(path), "file")
-                         for path in expand_local_candidates(entry.local_path)
-                         if os.path.isfile(path))
-            continue
-        # A published concrete file must have a version. If it disappeared
-        # or changed kind, strict capture must fail rather than omit it.
-        exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-        if entry.availability_state == "available" or exists(entry.local_path):
-            paths[os.path.abspath(entry.local_path)] = entry.kind
+            candidates = expand_local_candidates(entry.local_path)
+            kind, published = "file", False
+        else:
+            candidates = (entry.local_path,)
+            kind, published = entry.kind, entry.availability_state == "available"
+        exists = os.path.isdir if kind == "directory" else os.path.isfile
+        for candidate in candidates:
+            path = os.path.abspath(candidate)
+            # Once selected, the strict capture below owns validation.
+            if paths.get(path) == kind:
+                continue
+            if published or exists(candidate):
+                paths[path] = kind
     return _snapshot_paths(paths, sync=sync)
 
 
