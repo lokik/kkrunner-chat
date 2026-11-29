@@ -65,10 +65,11 @@ class ExecutionMetadata:
 
     def submitted(self, backend_id: str):
         """Return metadata bound to its immutable backend identity."""
-        submitted = replace(self, backend_id=backend_id)
-        if self.backend_id is not None and self.backend_id != submitted.backend_id:
+        if self.backend_id is None:
+            return replace(self, backend_id=backend_id)
+        if backend_id is None or str(backend_id) != self.backend_id:
             raise ValueError("Cannot replace an assigned backend identity")
-        return submitted
+        return self
 
     @property
     def available(self):

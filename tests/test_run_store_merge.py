@@ -208,6 +208,13 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     status = ExecutionStatus(RunState.RUNNING)
     running = manager._record_execution(submitting, status, backend_id="native")
     assert running.execution == submitting.execution.submitted("native")
+    assert running.execution.submitted("native") is running.execution
+    for invalid in ("different", "", None):
+        with pytest.raises(ValueError, match="assigned backend identity"):
+            running.execution.submitted(invalid)
+    numeric = submitting.execution.submitted(42)
+    assert numeric.backend_id == "42"
+    assert numeric.submitted(42) is numeric
     assert manager.update(running, status) == running
     with pytest.raises(ValueError, match="assigned backend identity"):
         manager._record_execution(running, status, backend_id="different")
