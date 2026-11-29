@@ -184,7 +184,9 @@ class ProjectRepository:
         # Create, move and delete all hold this same lock. Reading individual
         # JSON documents atomically is not enough to validate their hierarchy.
         with self._hierarchy_lock():
-            return self._read_projects()
+            projects = self._read_projects()
+            validate_hierarchy(projects)
+            return projects
 
     def project(self, project_id: str) -> Project:
         """Load one project by UUID."""
@@ -338,9 +340,7 @@ class ProjectRepository:
             paths = sorted(self.directory.glob("*.json"))
         except OSError as exc:
             raise ProjectRepositoryError(f"Cannot list project directory {self.directory}: {exc}") from exc
-        projects = tuple(self._read_path(path) for path in paths)
-        validate_hierarchy(projects)
-        return projects
+        return tuple(self._read_path(path) for path in paths)
 
     def _save_locked(self, project: Project, current: Project) -> Project:
         if replace(project, generation=current.generation) == current:

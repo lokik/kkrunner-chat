@@ -323,3 +323,21 @@ def test_project_mutation_reports_hierarchy_lock_failure_without_writing(tmp_pat
         repository.save(project.modify(name="Changed"), expected_generation=project.generation)
     assert isinstance(exc.value.__cause__, PermissionError)
     assert repository.project(project.id) == project
+
+
+def test_delete_leaf_does_not_depend_on_unrelated_hierarchy_validity(tmp_path):
+    repository = ProjectRepository(tmp_path / "projects")
+    root = repository.create("Root")
+    parent = repository.create("Parent", parent_id=root.id)
+    leaf = repository.create("Leaf", parent_id=parent.id)
+    # A broken, unrelated parent link must not prevent a safe leaf deletion.
+    _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
+    with pytest.raises(ProjectRepositoryError, match="missing parent"):
+        repository.projects()
+    with pytest.raises(ProjectDeleteError, match="child"):
+        repository.delete(parent.id, expected_generation=parent.generation)
+    repository.delete(leaf.id, expected_generation=leaf.generation)
+    with pytest.raises(KeyError):
+        repository.project(leaf.id)
+    assert repository.project(parent.id) == parent
+    assert repository.project(ROOT_A).parent_id == ROOT_B
