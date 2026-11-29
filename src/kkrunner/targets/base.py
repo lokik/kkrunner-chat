@@ -103,10 +103,6 @@ class Target:
     async def get_files(self, files, source_directory, destination_directory):
         raise NotImplementedError
 
-    async def expand_files(self, sources, root):
-        """Expand paths/patterns on the target filesystem into concrete files."""
-        raise NotImplementedError
-
     async def query_files(self, sources, *, root=None, digest=False):
         """Query literal paths, or expand root-confined patterns, in one batch."""
         raise NotImplementedError

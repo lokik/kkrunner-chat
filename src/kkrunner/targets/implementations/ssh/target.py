@@ -251,15 +251,6 @@ class SshTarget(Target):
         )
         return checked_files(results)
 
-    async def expand_files(self, sources, root):
-        return tuple(
-            sorted(
-                item["path"]
-                for item in await self.query_files(sources, root=root)
-                if item["status"] == "ok" and item["type"] == "file"
-            )
-        )
-
     @staticmethod
     async def _pipe(source, destination):
         try:

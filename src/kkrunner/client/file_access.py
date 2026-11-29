@@ -122,7 +122,9 @@ class FileAccess:
                 wildcard = not concrete and glob.has_magic(remote)
                 source = rooted_literal_pattern(remote, remote_root) if concrete else remote
                 exclude_outputs = wildcard and entry is not None and entry in run.files.outputs
-                for matched in await self.target.expand_files(source, remote_root):
+                observed = await self.target.query_files(source, root=remote_root)
+                for matched in sorted(item["path"] for item in observed
+                                      if item["status"] == "ok" and item["type"] == "file"):
                     destination = os.fspath(context._unmap_path(matched, remote_root)) if wildcard else local
                     if exclude_outputs and run.files.output_excluded(matched, remote=True):
                         continue

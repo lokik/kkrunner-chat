@@ -115,8 +115,8 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
             ".hidden/*.dat",
             "shown/one.dat",
         ):
-            local = await LocalTarget().expand_files(pattern, tmp_path)
-            remote = await _LoopbackSshTransport().expand_files(pattern, tmp_path)
+            local = await LocalTarget().query_files(pattern, root=tmp_path)
+            remote = await _LoopbackSshTransport().query_files(pattern, root=tmp_path)
             assert remote == local
 
     asyncio.run(check())
@@ -126,7 +126,6 @@ def test_strict_transfer_refuses_wildcard_symlink_outside_source_root(tmp_path):
     import pytest
 
     from kkrunner.files.paths import expand_local_candidates
-    from kkrunner.files.queries import expand_local_files
 
     root = tmp_path / "root"
     root.mkdir()
@@ -138,7 +137,7 @@ def test_strict_transfer_refuses_wildcard_symlink_outside_source_root(tmp_path):
     alias.symlink_to(target)
     assert expand_local_candidates(str(root / "*.dat")) == (str(alias),)
     with pytest.raises(ValueError, match="outside source root"):
-        expand_local_files(str(root / "*.dat"), root)
+        asyncio.run(LocalTarget().query_files(str(root / "*.dat"), root=root))
     assert target.read_text() == "protected"
 
 
@@ -417,7 +416,7 @@ def test_ssh_file_query_reports_transport_io_failure():
             )
 
     with pytest.raises(OSError, match="exit status 255.*connection failed") as error:
-        asyncio.run(Failed("host").expand_files("*.dat", "/root"))
+        asyncio.run(Failed("host").query_files("*.dat", root="/root"))
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
 
 
