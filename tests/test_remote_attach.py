@@ -227,12 +227,18 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
         processing_required=True,
     )
 
-    async def status(name, *args, **kwargs):
-        assert name == "status"
+    calls = []
+
+    async def status(target, operation, backend_id):
+        assert target == endpoint.target
+        assert operation.method == "status"
+        calls.append(backend_id)
         return {"state": "running"}
 
-    monkeypatch.setattr(endpoint, "_invoke", status)
+    monkeypatch.setattr(type(endpoint.target), "call", status)
     part_job, part_files = asyncio.run(endpoint.open_run_parts_async(run.execution, run.files))
+    assert calls == ["opaque-handle"]
+    assert part_job.status().state == RunState.RUNNING
     assert part_files.spec is None
     assert part_files.files == run.files
     assert part_files.working_directory == run.execution.directory
