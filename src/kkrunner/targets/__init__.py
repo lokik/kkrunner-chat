@@ -23,10 +23,16 @@ def __dir__():
 def require_persistable_target(transport):
     """Accept built-in targets and read-only unsupported transport settings."""
     from .implementations.local.target import LocalTarget
-    from .implementations.ssh.target import SshTarget
+
+    if type(transport) is LocalTarget:
+        return transport
     from .implementations.unavailable import UnavailableTarget
 
-    if type(transport) not in (LocalTarget, SshTarget, UnavailableTarget):
+    if type(transport) is UnavailableTarget:
+        return transport
+    from .implementations.ssh.target import SshTarget
+
+    if type(transport) is not SshTarget:
         raise TypeError("Persistent runs require a supported LocalTarget or SshTarget")
     return transport
 
