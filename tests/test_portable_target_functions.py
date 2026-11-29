@@ -131,8 +131,12 @@ def test_remote_bootstraps_are_source_only_and_compile(mode):
         framed="execute" if mode == "framed" else None,
     )
     script = command[-1]
-    assert "def _kkrunner_invoke(" in script
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+    symbol, _ = portable_bundle(implementation)
+    assert f"def {symbol}(" in script
     assert "from kkrunner." not in script
     if mode == "framed":
-        assert "def _kkrunner_protocol(" in script
+        from kkrunner.remote.stream import stream_protocol
+        symbol, _ = portable_bundle(stream_protocol)
+        assert f"def {symbol}(" in script
     compile(script, f"<remote {mode}>", "exec")

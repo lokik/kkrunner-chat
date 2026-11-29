@@ -28,7 +28,7 @@ from kkrunner.files.transfer import archive_compressions, relative_file_pairs, s
 from ...base import Target, _completed_process
 from ...rpc import operation_payload, operation_result
 from .rpc import operation_command
-from .source import function_definition
+from .source import portable_bundle
 
 
 @contextmanager
@@ -346,8 +346,9 @@ class SshTarget(Target):
                 raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
 
     def _archive_command(self, function, directory, compression, *, remote, tree=False):
-        script = function_definition(function) + (
-            f"\nimport sys\n{function.__name__}(sys.argv[1], sys.argv[2], sys.argv[3] == '1')\n"
+        entrypoint, definitions = portable_bundle(function)
+        script = "".join(source for _, source in definitions) + (
+            f"\nimport sys\n{entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1')\n"
         )
         python = self.python_command if remote else (sys.executable,)
         argv = (*python, "-c", script, os.fspath(directory), compression, str(int(tree)))

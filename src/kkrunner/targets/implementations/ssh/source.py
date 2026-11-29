@@ -41,19 +41,6 @@ def _dependency_order(function):
     return order
 
 
-def function_definition(fn, *, name=None):
-    """Assemble a portable dependency graph in one flat namespace."""
-    emitted = {}
-    definitions = []
-    for function in _dependency_order(fn):
-        binding = (name if function is fn else None) or function.__name__
-        if binding in emitted:
-            raise TypeError(f"Conflicting remote dependency name: {binding}")
-        emitted[binding] = function
-        definitions.append(ast.unparse(_function_node(function, name=binding)) + "\n")
-    return "".join(definitions)
-
-
 def _function_node(fn, *, name):
     """Extract source, erasing client-side decorators and annotations."""
     source = textwrap.dedent(getattr(fn, "__source__", None) or inspect.getsource(fn))
@@ -84,8 +71,13 @@ def portable_bundle(function):
         return "_kkrunner_" + sha256(identity.encode("utf8")).hexdigest()[:24]
 
     definitions = []
+    emitted = set()
     for fn in _dependency_order(function):
-        node = _function_node(fn, name=symbol(fn))
+        name = symbol(fn)
+        if name in emitted:
+            raise TypeError(f"Conflicting remote dependency identity: {fn.__module__}.{fn.__qualname__}")
+        emitted.add(name)
+        node = _function_node(fn, name=name)
         aliases = [
             ast.Assign(
                 targets=[ast.Name(id=dep.__name__, ctx=ast.Store())],
@@ -99,5 +91,5 @@ def portable_bundle(function):
                          and isinstance(node.body[0].value.value, str)))
         node.body[index:index] = aliases
         ast.fix_missing_locations(node)
-        definitions.append((symbol(fn), ast.unparse(node) + "\n"))
+        definitions.append((name, ast.unparse(node) + "\n"))
     return symbol(function), tuple(definitions)

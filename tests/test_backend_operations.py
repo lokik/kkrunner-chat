@@ -71,7 +71,9 @@ def test_portable_direct_stream_is_self_contained():
     command = operation_command(Operation.for_backend(backend, "stream"), framed="execute")
     code = command[-1]
     compile(code, "<portable direct stream>", "exec")
-    assert "async def stream(request" in code
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+    symbol, _ = portable_bundle(backend.stream)
+    assert f"async def {symbol}(request" in code
     assert "from kkrunner" not in code
 
 
