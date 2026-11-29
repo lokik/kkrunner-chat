@@ -93,3 +93,28 @@ def test_strict_capture_cannot_disable_digest(tmp_path):
     with pytest.raises(ValueError, match="require_digest"):
         FileVersion.capture(path, digest=False, require_digest=True)
     assert FileVersion.capture(path, require_digest=True).available
+
+
+def test_snapshot_does_not_rediscover_duplicate_pattern(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry
+    from kkrunner.files import availability
+
+    original = tmp_path / "part-first.dat"
+    original.write_text("first")
+    later = tmp_path / "part-later.dat"
+    pattern = str(tmp_path / "part-*.dat")
+    expand = availability.expand_local_candidates
+
+    def discover(path):
+        matches = tuple(expand(path))
+        later.write_text("appeared after discovery")
+        return matches
+
+    monkeypatch.setattr(availability, "expand_local_candidates", discover)
+    versions = availability.snapshot_file_entries((
+        FileEntry(local_path=pattern),
+        FileEntry(local_path=pattern, optional=True),
+        FileEntry(local_path=str(original)),
+    ))
+    assert {version.path for version in versions} == {original}
+    assert later.exists()

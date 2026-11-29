@@ -225,10 +225,14 @@ def _capturable_entries(manifest, entries):
 def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_pattern):
     """Capture concrete local files and declared directory contents."""
     paths = {}
+    expanded_patterns = set()
     for entry in entries:
         if entry.local_path is None:
             continue
         if is_pattern(entry):
+            if entry.local_path in expanded_patterns:
+                continue
+            expanded_patterns.add(entry.local_path)
             paths.update((os.path.abspath(path), "file")
                          for path in expand_local_candidates(entry.local_path)
                          if os.path.isfile(path))
