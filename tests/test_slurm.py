@@ -404,3 +404,21 @@ def test_slurm_recovery_propagates_accounting_query_error(monkeypatch):
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     with pytest.raises(subprocess.CalledProcessError):
         slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00")
+
+
+@pytest.mark.parametrize("accounting", [False, True])
+def test_slurm_recovery_parses_only_matching_numeric_ids(monkeypatch, accounting):
+    marker = slurm.submission_marker("run")
+    calls = []
+
+    def output(argv):
+        calls.append(argv[0])
+        if accounting and argv[0] == "squeue":
+            return f"123|wrong-marker\n"
+        return (f" 456 | {marker} \n456|{marker}\n"
+                f"0|{marker}\n789_1|{marker}\n"
+                f"999|wrong-marker\n123|{marker}|extra\n")
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00") == "456"
+    assert calls == (["squeue", "sacct"] if accounting else ["squeue"])
