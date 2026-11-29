@@ -68,11 +68,13 @@ def query_files(sources, *, root=None, digest=False):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}")
-            if pattern in seen_patterns:
-                continue
-            seen_patterns.add(pattern)
-            # The root is a concrete directory, not part of the glob.
+            # Only wildcard expansion needs its own deduplication. Exact
+            # names already share the ordered result-path dictionary.
             if glob.has_magic(relative):
+                if pattern in seen_patterns:
+                    continue
+                seen_patterns.add(pattern)
+                # The root is a concrete directory, not part of the glob.
                 rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
                 for match in sorted(glob.glob(rooted_pattern, recursive=True)):
                     paths[os.path.abspath(match)] = None

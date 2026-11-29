@@ -476,3 +476,20 @@ def test_rooted_query_expands_each_normalized_pattern_once(tmp_path, monkeypatch
     # Exact unrooted queries still return one observation per requested path.
     exact = str(tmp_path / "one.dat")
     assert [item["path"] for item in queries.query_files([exact, exact])] == [exact, exact]
+
+
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_path, factory):
+    for name in ("a.dat", "b.dat", "c.txt"):
+        (tmp_path / name).write_text(name)
+    sources = ["b.dat", "missing", "*.dat", tmp_path / "b.dat",
+               tmp_path / "*.dat", "a.dat", "missing", "c.txt"]
+    items = asyncio.run(factory().query_files(sources, root=tmp_path, digest=True))
+    assert [(item["path"], item["status"]) for item in items] == [
+        (str(tmp_path / name), status)
+        for name, status in (("b.dat", "ok"), ("missing", "missing"),
+                             ("a.dat", "ok"), ("c.txt", "ok"))
+    ]
+    assert [item["digest"] for item in items if item["status"] == "ok"] == [
+        hashlib.sha256(name.encode()).hexdigest() for name in ("b.dat", "a.dat", "c.txt")
+    ]
