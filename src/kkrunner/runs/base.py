@@ -169,12 +169,13 @@ class RunStatus:
     file_error: Optional[str] = None
 
     @classmethod
-    def from_record(cls, record):
-        """Project persisted native execution facts, not file lifecycle state."""
+    def from_record(cls, record, *, output_pending=False, file_error=None):
+        """Project recorded native facts with optional live publication information."""
         return cls(
             record.state, backend_id=record.execution.backend_id,
             return_code=record.return_code, message=record.message,
             failure_phase=record.failure_phase,
+            output_pending=output_pending, file_error=file_error,
         )
 
     @classmethod

@@ -166,6 +166,15 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
     assert RunStatus.from_record(failed) == RunStatus(
         RunState.FINISHED, backend_id="native", return_code=0, message="complete",
     )
+    # Live observation flags remain independent of stored file lifecycle facts.
+    assert RunStatus.from_record(collecting, output_pending=True) == RunStatus(
+        RunState.FINISHED, backend_id="native", return_code=0, message="complete",
+        output_pending=True,
+    )
+    assert RunStatus.from_record(failed, file_error="publisher disconnected") == RunStatus(
+        RunState.FINISHED, backend_id="native", return_code=0, message="complete",
+        file_error="publisher disconnected",
+    )
 
 
 def test_stale_file_phase_cannot_finish_a_newer_phase(tmp_path):
