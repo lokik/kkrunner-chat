@@ -29,7 +29,10 @@ class MemoryRunStore:
 
     def observation_lock(self, record):
         with self._lock:
-            return self._observation.setdefault(record.id, Lock())
+            lock = self._observation.get(record.id)
+            if lock is None:
+                lock = self._observation[record.id] = Lock()
+            return lock
 
     def get(self, run_id):
         validate_run_id(run_id)
@@ -65,12 +68,10 @@ class MemoryRunStore:
         if limit is not None and limit < 0:
             raise ValueError("limit must be non-negative")
         with self._lock:
-            records = sorted(self._records.values(), key=lambda record: record.created_at, reverse=newest)
-            if active is True:
-                records = [record for record in records if record.is_active]
-            elif active is False:
-                records = [record for record in records if not record.is_active]
-            return tuple(records[:limit])
+            records = self._records.values()
+            if active is True or active is False:
+                records = (record for record in records if record.is_active == active)
+            return tuple(sorted(records, key=lambda record: record.created_at, reverse=newest)[:limit])
 
     def discard(self, record):
         """Remove an exact scoped reservation once its owner leaves the scope."""
