@@ -17,7 +17,7 @@ from kkrunner.files.manifest import (
     FileManifest,
     FileSyncPolicy,
 )
-from kkrunner.files.paths import file_path, path_matches, rooted_literal_pattern
+from kkrunner.files.paths import file_path, rooted_literal_pattern
 from kkrunner.files.queries import directory_digest, directory_digests, local_file_signature
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, file_digest
@@ -288,15 +288,31 @@ class FileSession:
         state = self._files.remote_patterns_resolved
         if state is False:
             raise OSError(self._files.availability_message or "Remote pattern discovery failed")
-        if state is True:
-            return
         patterns = [(kind, entry) for kind in ("output", "cache")
                     for entry in self._pattern_declarations(kind)]
+        if state is True:
+            if {(kind, entry.local_path) for kind, entry in patterns} != {
+                (kind, pattern) for kind, pattern, _ in self._files.result_pattern_members
+            }:
+                raise ValueError("Frozen result plan lacks recorded pattern membership")
+            return
         if not patterns:
             return
         manifest = self._files
         known_paths = {entry.local_path for entry in manifest.result_files}
-        new_outputs, new_caches = [], []
+        concrete = {
+            (kind, entry.local_path): entry.remote_path
+            for kind, entries in (
+                ("output", (manifest.stdout, manifest.stderr, *manifest.outputs)),
+                ("cache", (cache.file for cache in manifest.caches)),
+            )
+            for entry in entries
+            if entry is not None and entry.collect and entry.kind == "file"
+            and entry.local_path is not None and entry.remote_path is not None
+            and not manifest.is_pattern(entry)
+        }
+        new_outputs, new_caches, membership = [], [], []
+        mapped = {}
         try:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
@@ -307,21 +323,27 @@ class FileSession:
                            if item["status"] == "ok" and item["type"] == "file"]
                 if not matches and kind == "output" and required and not declaration.optional:
                     raise FileNotFoundError(f"Declared remote output pattern did not match any files: {pattern}")
+                members = {}
                 for remote in matches:
                     if kind == "output" and manifest.output_excluded(remote, remote=True):
                         continue
-                    local = os.fspath(self.context._unmap_path(remote, root))
-                    if local in known_paths:
-                        continue
-                    known_paths.add(local)
-                    member = FileEntry(
-                        local_path=local, remote_path=remote, availability_state="pending",
-                        source_pattern=declaration.local_path,
-                    )
-                    if kind == "output":
-                        new_outputs.append(member)
-                    else:
-                        new_caches.append(CacheEntry(member))
+                    if remote not in mapped:
+                        mapped[remote] = os.fspath(self.context._unmap_path(remote, root))
+                    local = mapped[remote]
+                    if local not in known_paths:
+                        known_paths.add(local)
+                        member = FileEntry(
+                            local_path=local, remote_path=remote, availability_state="pending",
+                            source_pattern=declaration.local_path,
+                        )
+                        concrete[kind, local] = remote
+                        if kind == "output":
+                            new_outputs.append(member)
+                        else:
+                            new_caches.append(CacheEntry(member))
+                    if concrete.get((kind, local)) == remote:
+                        members[local] = None
+                membership.append((kind, declaration.local_path, tuple(members)))
         except Exception as exc:
             # Do not publish a partial expansion or perform any transfers.
             self._files = replace(self._files.fail_pending_files(str(exc)),
@@ -332,6 +354,7 @@ class FileSession:
         self._files = replace(
             manifest, outputs=(*manifest.outputs, *new_outputs),
             caches=(*manifest.caches, *new_caches), remote_patterns_resolved=True,
+            result_pattern_members=tuple(membership),
         )
         if on_resolved is not None:
             on_resolved(self._files)
@@ -346,10 +369,10 @@ class FileSession:
             tuple(cache.file for cache in self._files.caches) if kind == "cache"
             else (self._files.stdout, self._files.stderr, *self._files.outputs)
         )
-        concrete = tuple(entry for entry in entries
-                         if entry is not None and entry.collect and entry.kind == "file"
-                         and entry.local_path is not None and entry.remote_path is not None
-                         and not self._files.is_pattern(entry))
+        concrete = {entry.local_path: entry for entry in entries
+                    if entry is not None and entry.local_path is not None}
+        membership = {pattern: members for role, pattern, members in self._files.result_pattern_members
+                      if role == kind}
         transport = self.context.target
         policy = self.context.output_files
         compare = kind == "output" or policy == FileSyncPolicy.NEVER
@@ -359,8 +382,7 @@ class FileSession:
             pattern = declaration.remote_path
             local_pattern = declaration.local_path
             mandatory = required and not declaration.optional
-            members = tuple(entry for entry in concrete if path_matches(entry.remote_path, pattern)
-                            and (kind != "output" or not self._files.output_excluded(entry.remote_path, remote=True)))
+            members = tuple(concrete[path] for path in membership[local_pattern])
             availability = {}
             try:
                 candidates = []
