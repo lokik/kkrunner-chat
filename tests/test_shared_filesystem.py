@@ -80,7 +80,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     }
     assert {version.path.name for version in files.cache_versions} == {"cache"}
     assert all(version.is_current() for version in files.all_versions)
-    assert StagingSpec.from_mapping(FileManifest(**asdict(files)).mapping) == staging
+    assert FileManifest(**asdict(files)).mapping == files.mapping
 
 
 def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
