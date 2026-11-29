@@ -179,6 +179,10 @@ class Run:
 
     @property
     def execution(self):
+        """Use recorded metadata for tracked runs, live metadata otherwise."""
+        record = self._record
+        if record is not None:
+            return record.execution
         from kkrunner.runs.model import ExecutionMetadata
         if self.backend_id is None and self._file_session.remote_directory is None:
             return None
@@ -187,7 +191,6 @@ class Run:
             directory=self._file_session.working_directory,
             backend=self.client.backend_config,
             backend_id=self.backend_id,
-            submission_key=None if self._record is None else self._record.execution.submission_key,
         )
 
     @property
