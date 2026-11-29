@@ -473,3 +473,22 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     changed = replace(updated, outputs=(*updated.outputs, {"local_path": str(tmp_path / "other")}))
     assert changed.outputs[-1] == FileEntry(tmp_path / "other")
     assert changed.inputs is updated.inputs
+
+
+def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_path):
+    from kkrunner.files import CacheEntry, FileEntry, FileManifest
+
+    stream = FileEntry(tmp_path / "log")
+    output = FileEntry(tmp_path / "result")
+    cache = FileEntry(tmp_path / "cache")
+    replacement = FileEntry(stream.local_path, availability_state="available")
+    manifest = FileManifest(
+        stdout=stream, stderr=stream,
+        outputs=(output, replacement, FileEntry(tmp_path / "scratch", collect=False),
+                 FileEntry(remote_path="/remote/only")),
+        caches=(CacheEntry(cache),),
+    )
+    assert manifest.output_files == (stream.local_path, output.local_path)
+    assert manifest.result_files == (replacement, output, cache)
+    assert FileManifest().output_files == ()
+    assert FileManifest().result_files == ()
