@@ -261,3 +261,28 @@ def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
     captured = FileVersion.capture(path, require_digest=True)
     assert captured.digest == digest(path)
     assert captured.is_current()
+
+
+def test_strict_capture_does_not_retry_unsupported_directory(tmp_path, monkeypatch):
+    from kkrunner.files import versions
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "data").write_bytes(b"data")
+    try:
+        (tree / "alias").symlink_to(tree / "data")
+    except OSError:
+        pytest.skip("Symlinks not supported")
+
+    digest = versions.directory_digest
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(versions, "directory_digest", observe)
+    with pytest.raises(versions.FileVersionCaptureError):
+        FileVersion.capture(tree, kind="directory", require_digest=True)
+    assert calls == [tree]
+    assert not FileVersion.capture(tree, kind="directory").available

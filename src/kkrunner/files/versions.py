@@ -74,8 +74,8 @@ class FileVersion:
 
         A digest is never associated with metadata observed before or after a
         concurrent rewrite. Strict callers such as persistent-history capture
-        retry once on unstable observations, but propagate I/O errors instead of
-        degrading to metadata-only identity.
+        retry once on unstable observations, but fail on I/O errors or trees
+        without a supported content identity.
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
@@ -118,7 +118,7 @@ class FileVersion:
                     kind=kind,
                 )
             fingerprint = after
-            if not _matches_kind(fingerprint, kind):
+            if content_digest is None or not _matches_kind(fingerprint, kind):
                 break
 
         if require_digest:
