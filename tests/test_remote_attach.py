@@ -112,10 +112,10 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
             run = _record(original)
             assert run.execution.backend_id is not None
             executor = _executor()
-            attached_parts = executor.open_run_parts(
+            attached_parts = asyncio.run(executor.open_run_parts_async(
                 run.execution, run.files,
                 output_listener=lambda text, kind: attached_ready.set() if "ready" in text else None,
-            )
+            ))
             attached = _processed(attached_parts, executor)
             attached_result = pool.submit(attached.wait)
             assert attached_ready.wait(5)
@@ -135,7 +135,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     assert (workdir / "generated.dat").read_text() == "generated"
     assert (workdir / "cache.dat").read_text() == "after"
     executor = _executor()
-    finished_parts = executor.open_run_parts(run.execution, run.files)
+    finished_parts = asyncio.run(executor.open_run_parts_async(run.execution, run.files))
     finished_attached = _processed(finished_parts, executor)
     finished_result = finished_attached.wait()
     assert finished_attached.state == RunState.FINISHED
@@ -170,7 +170,7 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     run = _record(original)
     assert run.execution.backend_id is not None
     executor = _executor()
-    attached_parts = executor.open_run_parts(run.execution, run.files)
+    attached_parts = asyncio.run(executor.open_run_parts_async(run.execution, run.files))
     attached = _processed(attached_parts, executor)
     result = attached.wait()
     assert attached.state == RunState.FINISHED
@@ -197,7 +197,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
         processing_required=True,
     )
     with pytest.raises(ValueError, match="different transport or backend"):
-        executor.open_run_parts(run.execution, run.files)
+        asyncio.run(executor.open_run_parts_async(run.execution, run.files))
 
 
 def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tmp_path, monkeypatch):
@@ -232,7 +232,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
         return {"state": "running"}
 
     monkeypatch.setattr(endpoint, "_invoke", status)
-    part_job, part_files = endpoint.open_run_parts(run.execution, run.files)
+    part_job, part_files = asyncio.run(endpoint.open_run_parts_async(run.execution, run.files))
     assert part_files.spec is None
     assert part_files.files == run.files
     assert part_files.working_directory == run.execution.directory

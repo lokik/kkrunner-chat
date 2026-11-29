@@ -309,6 +309,3 @@ class ExecutionClient:
         except BaseException:
             files.close()
             raise
-
-    def open_run_parts(self, execution, manifest, *, output_listener=None):
-        return _run_sync(self.open_run_parts_async(execution, manifest, output_listener=output_listener))
