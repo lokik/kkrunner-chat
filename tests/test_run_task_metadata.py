@@ -45,3 +45,20 @@ def test_metadata_rejects_non_json_values_and_keys(value, exception, message):
 
     with pytest.raises(exception, match=message):
         freeze_metadata(value)
+
+
+def test_record_updates_reuse_validated_immutable_metadata(tmp_path):
+    from dataclasses import replace
+    from kkrunner import RunState
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    source = {"task": {"arguments": [1, 2]}}
+    record = manager.new_record(directory=tmp_path, metadata=source)
+    updated = replace(record, state=RunState.RUNNING)
+    assert updated.metadata is record.metadata
+    source["task"]["arguments"].append(3)
+    assert updated.metadata["task"]["arguments"] == (1, 2)
+    with pytest.raises(TypeError, match="immutable"):
+        updated.metadata["task"]["arguments"] = ()
+    with pytest.raises(ValueError, match="Out of range"):
+        replace(updated, metadata={"task": float("nan")})
