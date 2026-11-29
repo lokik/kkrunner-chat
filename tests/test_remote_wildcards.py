@@ -516,3 +516,28 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     alias.symlink_to(outside)
     with pytest.raises(ValueError, match="outside source root"):
         context.expand_input(pattern, "/remote")
+
+
+def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
+    from kkrunner.targets import SshTarget
+    from kkrunner.client import StagingSpec
+    from kkrunner.client.file_context import FileContext
+
+    root = tmp_path.resolve() / "local"
+    root.mkdir()
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=root, remote_root="/remote",
+    ))
+    assert context._unmap_path("/remote", "/remote") == root
+    assert context._unmap_path("/remote/nested/../file", "/remote") == root / "file"
+    for path in ("/remote-other/file", "/remote/../file"):
+        with pytest.raises(ValueError, match="outside mapped root"):
+            context._unmap_path(path, "/remote")
+    with pytest.raises(ValueError, match="must be absolute"):
+        context._unmap_path("relative", "/remote")
+    with pytest.raises(ValueError, match="outside mapped root"):
+        context._unmap_path("/remote/file", "remote")
+
+    (root / "alias").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside mapped root"):
+        context._unmap_path("/remote/alias/file", "/remote")
