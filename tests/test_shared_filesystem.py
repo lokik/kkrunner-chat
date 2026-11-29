@@ -74,7 +74,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "outdir" / "result").write_text("directory")
     files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
     assert files.shared_filesystem
-    assert not files.failed_artifacts
+    assert not files.failed_files
     assert {version.path.name for version in files.output_versions} == {
         "stdout", "stderr", "result.dat", "outdir",
     }
@@ -160,7 +160,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     failed = manager.refresh((missing,))[0]
     assert failed.state == RunState.FINISHED
     assert failed.file_state == RunFileState.FAILED
-    assert failed.file_failure_phase == FailurePhase.ARTIFACTS
+    assert failed.file_failure_phase == FailurePhase.FILES
 
 
 def test_update_with_captured_shared_results_needs_no_download(tmp_path):

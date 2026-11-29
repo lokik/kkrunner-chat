@@ -1,4 +1,4 @@
-"""File declarations, transfer policy and captured artifact availability."""
+"""File declarations, transfer policy and captured file availability."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from typing import Optional
 from kkrunner.files.versions import FileState, FileVersion
 
 
-class ArtifactAvailabilityState(str, Enum):
-    """Availability of a declared local artifact."""
+class FileAvailabilityState(str, Enum):
+    """Availability of a declared local file."""
 
     PENDING = "pending"
     AVAILABLE = "available"
@@ -54,12 +54,12 @@ class FileEntry:
             raise ValueError("A file entry must have at least one location")
         if self.availability_state is not None:
             try:
-                availability = ArtifactAvailabilityState(self.availability_state)
+                availability = FileAvailabilityState(self.availability_state)
             except ValueError as exc:
                 raise ValueError("Invalid per-file availability state") from exc
             # Persist JSON-compatible strings, not implementation-specific enums.
             object.__setattr__(self, "availability_state", availability.value)
-        if self.availability_message is not None and self.availability_state != ArtifactAvailabilityState.FAILED:
+        if self.availability_message is not None and self.availability_state != FileAvailabilityState.FAILED:
             raise ValueError("An availability error belongs to a failed file")
 
 
@@ -310,7 +310,7 @@ class FileManifest:
         return False
 
     @property
-    def artifacts(self):
+    def result_files(self):
         """Output streams, declared outputs and caches (one status per local file)."""
         entries = (self.stdout, self.stderr, *(x for x in self.outputs if x.collect),
                    *(x.file for x in self.caches))
@@ -321,13 +321,13 @@ class FileManifest:
         return tuple(unique.values())
 
     @property
-    def failed_artifacts(self):
-        return tuple(x for x in self.artifacts if x.availability_state == "failed")
+    def failed_files(self):
+        return tuple(x for x in self.result_files if x.availability_state == "failed")
 
     @property
     def availability_state(self):
         """Derived summary for callers; never stored independently."""
-        statuses = tuple(x.availability_state for x in self.artifacts)
+        statuses = tuple(x.availability_state for x in self.result_files)
         if "failed" in statuses:
             return "failed"
         if not statuses or None in statuses or "pending" in statuses:
@@ -338,7 +338,7 @@ class FileManifest:
 
     @property
     def availability_message(self):
-        failures = self.failed_artifacts
+        failures = self.failed_files
         return None if not failures else failures[0].availability_message
 
     def merge_result(self, requested):
@@ -360,7 +360,7 @@ class FileManifest:
         return requested
 
     def with_remote_stream_paths(self, *, stdout=None, stderr=None):
-        """Update recovered stream locations without changing artifact identity.
+        """Update recovered stream locations without changing file identity.
 
         Missing or empty recovered paths do not replace persisted locations.
         A stream that was not recorded remains absent.
@@ -374,34 +374,34 @@ class FileManifest:
 
     def initialize_availability(self):
         """Mark declared downloadable files pending without marking inputs."""
-        return self._map_artifacts(
+        return self._map_result_files(
             lambda item: replace(item, availability_state="pending") if item.availability_state is None else item
         )
 
-    def skip_pending_artifacts(self):
-        """Skip unresolved artifacts without retracting already published files."""
-        return self._map_artifacts(
+    def skip_pending_files(self):
+        """Skip unresolved files without retracting already published files."""
+        return self._map_result_files(
             lambda item: replace(item, availability_state="skipped", availability_message=None)
             if item.availability_state in (None, "pending") else item
         )
 
-    def retry_failed_artifacts(self):
-        """Reopen failed transfers without retracting published artifacts."""
+    def retry_failed_files(self):
+        """Reopen failed transfers without retracting published files."""
         if self.remote_patterns_resolved is False:
             return self  # A failed discovery is not a retryable transfer.
-        return self._map_artifacts(
+        return self._map_result_files(
             lambda item: replace(item, availability_state="pending", availability_message=None)
             if item.availability_state == "failed" else item
         )
 
-    def fail_pending_artifacts(self, message):
-        """Mark unresolved artifacts failed without retracting published files."""
-        return self._map_artifacts(
+    def fail_pending_files(self, message):
+        """Mark unresolved files failed without retracting published files."""
+        return self._map_result_files(
             lambda item: replace(item, availability_state="failed", availability_message=message)
             if item.availability_state in (None, "pending") else item
         )
 
-    def _map_artifacts(self, transform):
+    def _map_result_files(self, transform):
         stdout = None if self.stdout is None else transform(self.stdout)
         stderr = None if self.stderr is None else transform(self.stderr)
         outputs = tuple(transform(x) if x.collect else x for x in self.outputs)
@@ -412,8 +412,8 @@ class FileManifest:
             return self
         return replace(self, stdout=stdout, stderr=stderr, outputs=outputs, caches=caches)
 
-    def with_artifact_availabilities(self, changes):
-        """Update known artifact paths together in one manifest pass."""
+    def with_file_availabilities(self, changes):
+        """Update known file paths together in one manifest pass."""
         if not changes:
             return self
 
@@ -425,7 +425,7 @@ class FileManifest:
                 return entry
             return replace(entry, availability_state=state, availability_message=message)
 
-        return self._map_artifacts(update)
+        return self._map_result_files(update)
 
     def with_file_availability(
         self,
@@ -437,7 +437,7 @@ class FileManifest:
         kind="output",
         source_pattern=None,
     ):
-        """Update one artifact, adding each wildcard match as it is discovered.
+        """Update one file, adding each wildcard match as it is discovered.
 
         The pattern declaration retains its own independent status. A child's
         source_pattern identifies the declaration, including after restart.
@@ -446,9 +446,9 @@ class FileManifest:
         import os
 
         path = os.fspath(local_path)
-        matches = any(x.local_path == path for x in self.artifacts)
+        matches = any(x.local_path == path for x in self.result_files)
         if matches:
-            return self.with_artifact_availabilities({path: (state, message)})
+            return self.with_file_availabilities({path: (state, message)})
         file = FileEntry(
             local_path=path,
             remote_path=remote_path,
@@ -460,7 +460,7 @@ class FileManifest:
             return replace(self, outputs=(*self.outputs, file))
         if kind == "cache":
             return replace(self, caches=(*self.caches, CacheEntry(file)))
-        raise ValueError(f"Unknown artifact kind: {kind!r}")
+        raise ValueError(f"Unknown file kind: {kind!r}")
 
     @property
     def input_file(self):
@@ -486,7 +486,7 @@ class FileManifest:
     def entries(self):
         """All manifest entries, including uncollected and remote-only files.
 
-        Unlike artifacts, this view does not filter or deduplicate by local
+        Unlike result_files, this view does not filter or deduplicate by local
         path. Callers that need a namespace rather than collected results
         must see both sides of every entry.
         """

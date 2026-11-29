@@ -370,7 +370,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     try:
         files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
         assert files.captured_at is not None
-        assert not files.failed_artifacts
+        assert not files.failed_files
         assert stale.read_text() == "unrelated old local data"
         assert (local / "result-new.dat").read_text() == "current result"
         assert not (local / "result-late.dat").exists()

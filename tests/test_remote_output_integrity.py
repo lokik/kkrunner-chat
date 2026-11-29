@@ -63,4 +63,4 @@ def test_matching_output_is_not_rewritten(tmp_path):
     asyncio.run(session._sync_output_files(required=True))
     assert local_out.stat().st_mtime_ns == before[0].st_mtime_ns
     assert local_err.stat().st_mtime_ns == before[1].st_mtime_ns
-    assert session.files.failed_artifacts == ()
+    assert session.files.failed_files == ()

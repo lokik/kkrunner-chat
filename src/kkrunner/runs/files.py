@@ -13,7 +13,7 @@ from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.availability import file_is_current
-from kkrunner.files.manifest import ArtifactAvailabilityState, FileEntry
+from kkrunner.files.manifest import FileAvailabilityState, FileEntry
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.files.versions import file_digest
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
@@ -88,15 +88,15 @@ def output_file_is_current(record):
     return file_is_current(files, files.output_file, files.output_versions)
 
 
-def _update_artifact_availabilities(record, updates):
+def _update_file_availabilities(record, updates):
     if not updates:
         return record
 
     def update(latest):
         if latest.is_active and latest.files.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        known = {entry.local_path for entry in latest.files.artifacts}
-        files = latest.files.with_artifact_availabilities(updates)
+        known = {entry.local_path for entry in latest.files.result_files}
+        files = latest.files.with_file_availabilities(updates)
         # Captured versions can identify a file without an existing declaration.
         missing = tuple(
             FileEntry(local_path=path, availability_state=state, availability_message=message)
@@ -143,8 +143,8 @@ async def retrieve_result_files(record, *, reserve):
     versions = {os.path.abspath(os.fspath(version.path)): version
                 for version in record.files.all_versions}
     # Input identity is tracked by input_versions, not output availability.
-    artifact_paths = {entry.local_path for entry in record.files.artifacts}
-    artifact_paths.update(os.fspath(version.path) for version in record.files.output_versions)
+    result_paths = {entry.local_path for entry in record.files.result_files}
+    result_paths.update(os.fspath(version.path) for version in record.files.output_versions)
 
     expected = {}
 
@@ -205,9 +205,9 @@ async def retrieve_result_files(record, *, reserve):
             if message is not None:
                 errors[path] = message
         updates = {
-            os.fspath(path): (ArtifactAvailabilityState.FAILED.value if path in errors
-                             else ArtifactAvailabilityState.AVAILABLE.value, errors.get(path))
+            os.fspath(path): (FileAvailabilityState.FAILED.value if path in errors
+                             else FileAvailabilityState.AVAILABLE.value, errors.get(path))
             for path in dict.fromkeys((*errors, *planned))
-            if path in artifact_paths
+            if path in result_paths
         }
-        return _update_artifact_availabilities(record, updates)
+        return _update_file_availabilities(record, updates)

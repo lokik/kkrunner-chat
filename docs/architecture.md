@@ -145,7 +145,7 @@ IDs declare distinct ones. A client must use the same identity consistently.
 The API does not infer that different host aliases refer to the same mount.
 
 Required output files must exist after successful execution. A missing optional
-output is skipped; a missing required local output is an ARTIFACTS failure.
+output is skipped; a missing required local output is an FILES failure.
 A transfer failure remains a DOWNLOAD failure. The backend's return code remains
 an execution fact and is not changed to conceal an artifact/processing failure.
 

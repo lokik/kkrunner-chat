@@ -1,4 +1,4 @@
-"""Local artifact discovery shared by process and PSI/J runners.
+"""Local file discovery shared by process and PSI/J runners.
 
 No transport or execution state lives here. The caller decides whether the
 producer's output streams are safe to consider published.
@@ -135,7 +135,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         if entry is not None and entry.collect and entry.local_path is not None
         and entry.source_pattern is None and entry.availability_state in (None, "pending")
     ]
-    # Resolve exact artifacts first, as in remote synchronization. A wildcard
+    # Resolve exact files first, as in remote synchronization. A wildcard
     # should never infer availability from an unresolved exact declaration.
     for kind, entry in sorted(pending, key=lambda item: files.is_pattern(item[1])):
         path = entry.local_path
@@ -147,11 +147,11 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
             )
             if matches and not collected:
                 # All matching files were explicitly excluded.
-                files = files.with_artifact_availabilities({path: ("skipped", None)})
+                files = files.with_file_availabilities({path: ("skipped", None)})
                 continue
             # Preserve existing declarations and their availability (including
             # failed stdout). Publish all new members in one manifest update.
-            known = {item.local_path: item.availability_state for item in files.artifacts}
+            known = {item.local_path: item.availability_state for item in files.result_files}
             members = tuple(
                 FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
                 for concrete in dict.fromkeys(collected) if concrete not in known
@@ -170,7 +170,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         message = None
         if state == "skipped" and kind == "output" and require_outputs and not entry.optional:
             state, message = "failed", f"Required output file is missing: {path}"
-        files = files.with_artifact_availabilities({path: (state, message)})
+        files = files.with_file_availabilities({path: (state, message)})
     return files
 
 
@@ -183,7 +183,7 @@ def local_manifest(files, status):
     from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunState
 
     if status.failure_phase in NO_EXECUTION_FAILURES:
-        return files.skip_pending_artifacts()
+        return files.skip_pending_files()
 
     published = status.state in (RunState.FINISHED, RunState.CANCELLED) or (
         status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION
@@ -192,7 +192,7 @@ def local_manifest(files, status):
     for path in dict.fromkeys(files.stream_paths()):
         if path is None:
             continue
-        if status.failure_phase in (FailurePhase.ARTIFACTS, FailurePhase.OUTPUT):
+        if status.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
             state, message = "failed", status.message or "Output publication failed"
         elif published:
             exists = os.path.isfile(path)
@@ -207,13 +207,13 @@ def local_manifest(files, status):
         changes[path] = state, message
 
     return discover_local_files(
-        files.with_artifact_availabilities(changes), include_streams=False,
+        files.with_file_availabilities(changes), include_streams=False,
         require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
     )
 
 
 def _capturable_entries(manifest, entries):
-    """Only resolved concrete artifacts belong to this calculation's provenance."""
+    """Only resolved concrete files belong to this calculation's provenance."""
     return tuple(
         entry for entry in entries
         if entry is not None and entry.local_path is not None
@@ -237,7 +237,7 @@ def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_patter
                          for path in expand_local_candidates(entry.local_path)
                          if os.path.isfile(path))
             continue
-        # A published concrete artifact must have a version. If it disappeared
+        # A published concrete file must have a version. If it disappeared
         # or changed kind, strict capture must fail rather than omit it.
         exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
         if entry.availability_state == "available" or exists(entry.local_path):
@@ -268,7 +268,7 @@ def file_is_current(result_files, path, versions):
 
 
 def capture_result_files(result_files, *, require_outputs=True, cache_versions=None):
-    """Discover and capture existing local artifacts for an explicit import."""
+    """Discover and capture existing local files for an explicit import."""
     if result_files is None or result_files.captured_at is not None:
         return result_files
     if result_files.remote_patterns_resolved is None:
@@ -277,8 +277,8 @@ def capture_result_files(result_files, *, require_outputs=True, cache_versions=N
 
 
 def snapshot_result_files(result_files, *, cache_versions=None, sync=True):
-    """Capture resolved artifacts without discovering declarations again."""
-    if result_files.captured_at is not None or result_files.failed_artifacts:
+    """Capture resolved files without discovering declarations again."""
+    if result_files.captured_at is not None or result_files.failed_files:
         return result_files
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.

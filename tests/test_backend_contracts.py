@@ -24,7 +24,7 @@ def test_client_phases_are_not_backend_statuses(state):
         decode_job_status({"state": state})
 
 
-@pytest.mark.parametrize("phase", ("preprocessing", "artifacts", "download", "postprocessing"))
+@pytest.mark.parametrize("phase", ("preprocessing", "files", "download", "postprocessing"))
 def test_native_reply_rejects_client_failure_phases(phase):
     with pytest.raises(ValueError):
         decode_job_status({"state": "failed", "failure_phase": phase})

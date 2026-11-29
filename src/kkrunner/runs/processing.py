@@ -8,7 +8,7 @@ from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 
 
 def collection_failure_phase(transfers_files):
-    return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.ARTIFACTS
+    return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.FILES
 
 
 def collection_fields(files, *, processing_required, failure_phase, transfers_files,
@@ -18,12 +18,12 @@ def collection_fields(files, *, processing_required, failure_phase, transfers_fi
     state = RunFileState.FAILED
     if file_error is not None:
         phase, message = FailurePhase.OUTPUT, file_error
-        files = files.fail_pending_artifacts(message)
+        files = files.fail_pending_files(message)
     elif collection_error is not None:
         phase, message = collection_failure_phase(transfers_files), str(collection_error)
     elif failure_phase in NO_EXECUTION_FAILURES:
-        files, state = files.skip_pending_artifacts(), RunFileState.DONE
-    elif files.failed_artifacts:
+        files, state = files.skip_pending_files(), RunFileState.DONE
+    elif files.failed_files:
         phase = collection_failure_phase(transfers_files)
         message = files.availability_message or "File collection failed"
     elif files.captured_at is None:

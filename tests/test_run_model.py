@@ -6,7 +6,7 @@ from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.client.staging import StagingSpec
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
-    ArtifactAvailabilityState,
+    FileAvailabilityState,
     CacheEntry,
     FileEntry,
     FileManifest,
@@ -82,10 +82,10 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
     manifest = manifest.with_file_availability("/local/two", "failed", "connection lost")
     assert manifest.outputs[0].availability_state == "available"
     assert manifest.outputs[1].availability_state == "failed"
-    assert manifest.failed_artifacts == (manifest.outputs[1],)
+    assert manifest.failed_files == (manifest.outputs[1],)
     assert manifest.availability_state == "failed"
     manifest = manifest.with_file_availability("/local/cache", "skipped", kind="cache")
-    assert [entry.availability_state for entry in manifest.artifacts] == ["available", "failed", "skipped"]
+    assert [entry.availability_state for entry in manifest.result_files] == ["available", "failed", "skipped"]
     assert manifest.availability_message == "connection lost"
     assert FileManifest(**asdict(manifest)) == manifest
 
@@ -106,7 +106,7 @@ def test_merged_stdout_stderr_has_only_one_file_status():
         stderr=FileEntry("/local/combined", "/remote/combined", "pending"),
     )
     manifest = manifest.with_file_availability("/local/combined", "available")
-    assert len(manifest.artifacts) == 1
+    assert len(manifest.result_files) == 1
     assert manifest.stdout.availability_state == "available"
     assert manifest.stderr.availability_state == "available"
     assert FileManifest(**asdict(manifest)) == manifest
@@ -234,14 +234,14 @@ def test_legacy_duplicate_stderr_declaration_is_updated_together():
 
 
 def test_public_availability_enum_is_the_manifest_enum():
-    from kkrunner.files import ArtifactAvailabilityState
-    from kkrunner.files.manifest import ArtifactAvailabilityState as ModelState
+    from kkrunner.files import FileAvailabilityState
+    from kkrunner.files.manifest import FileAvailabilityState as ModelState
 
-    assert ModelState is ArtifactAvailabilityState
+    assert ModelState is FileAvailabilityState
     assert {state.value for state in ModelState} == {"pending", "available", "failed", "skipped"}
 
 
-@pytest.mark.parametrize("state", list(ArtifactAvailabilityState))
+@pytest.mark.parametrize("state", list(FileAvailabilityState))
 def test_file_entry_accepts_enum_but_serializes_status_as_string(state):
     entry = FileEntry("/local/file", availability_state=state)
     assert type(entry.availability_state) is str
@@ -254,7 +254,7 @@ def test_invalid_artifact_availability_is_rejected():
     with pytest.raises(ValueError, match="availability"):
         FileEntry("/local/file", availability_state="new-state")
     with pytest.raises(ValueError, match="error belongs"):
-        FileEntry("/local/file", availability_state=ArtifactAvailabilityState.PENDING, availability_message="error")
+        FileEntry("/local/file", availability_state=FileAvailabilityState.PENDING, availability_message="error")
 
 
 def test_file_sync_policy_validation_uses_the_runtime_enum():

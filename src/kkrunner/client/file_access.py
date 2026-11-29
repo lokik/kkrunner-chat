@@ -55,7 +55,7 @@ class FileAccess:
             return await session.finalize_async(status, on_resolved=on_resolved), None
         except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
             # A session that failed to initialize has no partial state yet.
-            files = run.files.fail_pending_artifacts(str(exc)) if session is None else session.files
+            files = run.files.fail_pending_files(str(exc)) if session is None else session.files
             return files, exc
 
     async def _snapshot_file(self, files, file, entry, destination):
