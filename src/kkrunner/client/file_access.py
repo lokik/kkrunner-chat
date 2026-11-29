@@ -42,10 +42,10 @@ class FileAccess:
         if remote is None:
             remote = context._map_path(file, root)
         normalized = posixpath.normpath(remote)
-        if not posixpath.isabs(normalized) or posixpath.commonpath((root, normalized)) != root:
-            raise ValueError(f"Remote snapshot path is outside mapped root: {remote}")
-        # Also reject remote symlinks that escape the mapped filesystem root.
-        # query_files checks real path containment without requiring a stable file.
+        if not posixpath.isabs(normalized):
+            raise ValueError(f"Remote snapshot path must be absolute: {remote}")
+        # The rooted query owns both lexical and resolved containment checks,
+        # without requiring a stable file.
         observed = await self.target.query_files([rooted_literal_pattern(normalized, root)], root=root)
         if not observed or observed[0]["status"] == "missing":
             raise FileNotFoundError(normalized)

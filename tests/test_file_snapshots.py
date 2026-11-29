@@ -448,3 +448,21 @@ def test_remote_snapshot_propagates_query_io_error(tmp_path, monkeypatch):
         snapshot_file(run, "result.dat", destination=destination)
     assert error.value.filename == str(source)
     assert destination.read_bytes() == b"previous"
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
+    manager, run, _, remote = running_run(tmp_path, remote=True)
+    outside = tmp_path / "outside.dat"
+    outside.write_bytes(b"outside")
+    source = remote / "result.dat"
+    if alias:
+        source.symlink_to(outside)
+    else:
+        source = outside
+    entry = replace(run.files.outputs[0], remote_path=str(source))
+    run = manager.store.update(run, lambda latest: replace(
+        latest, files=replace(latest.files, outputs=(entry,)),
+    ))
+    with pytest.raises(ValueError, match="outside source root"):
+        FileAccess(run.execution.target).snapshot_file(run, "result.dat")
