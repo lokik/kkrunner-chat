@@ -43,12 +43,12 @@ def test_recovery_result_requires_job_identity_only_if_found():
     result = RecoveryResult.found(ref)
     assert result.disposition is RecoveryDisposition.FOUND
     assert result.ref == ref
-    for result in (RecoveryResult.absent(), RecoveryResult.indeterminate(), RecoveryResult.unsupported()):
+    for result in (RecoveryResult.indeterminate(), RecoveryResult.unsupported()):
         assert result.ref is None
     with pytest.raises(ValueError, match="Exactly FOUND"):
         RecoveryResult(RecoveryDisposition.FOUND)
     with pytest.raises(ValueError, match="Exactly FOUND"):
-        RecoveryResult(RecoveryDisposition.ABSENT, ref)
+        RecoveryResult(RecoveryDisposition.INDETERMINATE, ref)
 
 
 def test_status_validates_execution_facts_without_client_phases():

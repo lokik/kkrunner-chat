@@ -455,25 +455,7 @@ class RunManager:
                 record, state=RunState.UNKNOWN,
                 message=recovery.message or "Submission recovery is not supported by this client",
             ), False
-        if recovery.disposition is not RecoveryDisposition.ABSENT:
-            return record, False
-
-        def mark_absent(latest):
-            if latest.state != RunState.SUBMITTING or latest.execution.backend_id is not None:
-                return latest
-            now = _now()
-            return replace(
-                latest,
-                state=RunState.FAILED,
-                file_state=RunFileState.DONE,
-                updated_at=now,
-                finished_at=now,
-                message="Stale submission was not found by its execution backend",
-                failure_phase=FailurePhase.SUBMISSION,
-                files=latest.files.skip_pending_artifacts(),
-            )
-
-        return self._store_for(record).update(record, mark_absent), False
+        return record, False
 
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
