@@ -59,16 +59,15 @@ class GrowingFileTail:
         if fd < 0:
             return self
         try:
-            watched = set()
-            for path in self.paths.values():
-                if path is None:
-                    continue
-                directory = os.path.abspath(os.fspath(Path(path).parent))
-                if directory in watched:
-                    continue
-                watched.add(directory)
-                add_watch(fd, os.fsencode(directory), _WATCH_MASK)
-            # If no directories can be watched, rely on the fallback timer.
+            directories = {os.path.abspath(os.fspath(Path(path).parent))
+                           for path in self.paths.values() if path is not None}
+            watched = False
+            for directory in directories:
+                if add_watch(fd, os.fsencode(directory), _WATCH_MASK) >= 0:
+                    watched = True
+            if not watched:
+                os.close(fd)
+                return self
             self._loop.add_reader(fd, self._notify)
         except (OSError, NotImplementedError):
             os.close(fd)
@@ -106,10 +105,18 @@ class GrowingFileTail:
 
     async def wait_for_change(self, *, wakeup=None, stop=None):
         """Wake on file changes, completion, unsubscribe, or a filesystem timeout."""
+        pending = [future for future in (wakeup, stop) if future is not None]
+        if self._fd is None:
+            if pending:
+                await asyncio.wait(pending, timeout=self.poll_interval,
+                                   return_when=asyncio.FIRST_COMPLETED)
+            else:
+                await asyncio.sleep(self.poll_interval)
+            return
         file_change = asyncio.create_task(self._changed.wait())
         try:
             await asyncio.wait(
-                [file_change, *(future for future in (wakeup, stop) if future is not None)],
+                [file_change, *pending],
                 timeout=self.poll_interval,
                 return_when=asyncio.FIRST_COMPLETED,
             )
