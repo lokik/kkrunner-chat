@@ -277,9 +277,10 @@ class RunManager:
             ))
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
-        if self._store_for(record).lock_key != self.store.lock_key:
+        if self.store is None:
+            raise ValueError("Reservation requires a run store")
+        if record.store is not None and record.store.lock_key != self.store.lock_key:
             raise ValueError("Cannot reserve a record owned by another store")
-        record = replace(record, store=self.store)
 
         state = RunState.NEW if preprocessing else RunState.SUBMITTING
         file_state = RunFileState.PREPROCESSING if preprocessing else RunFileState.WAITING
@@ -296,7 +297,7 @@ class RunManager:
                 project_id = self.project_repository.project(project_id).id
             return self.store.save(
                 replace(record, state=state, file_state=file_state, updated_at=_now(),
-                        project_id=project_id),
+                        project_id=project_id, store=self.store),
             )
 
         return self._reserve(record, activate)
