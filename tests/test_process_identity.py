@@ -253,14 +253,16 @@ def test_saved_process_identity_does_not_load_process_inspection():
 import os
 import sys
 from kkrunner.remote.handles import decode_handle, encode_handle
-from kkrunner.support.process_identity import ProcessIdentity
 
+scheduler = {"kind": "psij", "executor_name": "slurm", "native_id": "42"}
+assert decode_handle(encode_handle(scheduler)) == scheduler
+assert "kkrunner.support.process_identity" not in sys.modules
+
+from kkrunner.support.process_identity import ProcessIdentity
 identity = ProcessIdentity(42, 123.0, "epoch")
 handle = {"kind": "kkrunner", "receipt_id": "a" * 32,
           "socket_path": "/tmp/socket", "identity": identity.to_dict()}
 assert decode_handle(encode_handle(handle)) == handle
-scheduler = {"kind": "psij", "executor_name": "slurm", "native_id": "42"}
-assert decode_handle(encode_handle(scheduler)) == scheduler
 assert ProcessIdentity.read(0) is None
 assert "psutil" not in sys.modules
 
