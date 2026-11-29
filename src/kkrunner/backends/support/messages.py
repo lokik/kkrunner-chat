@@ -56,13 +56,6 @@ class ExecutionRequest(_CommandRequest, total=False):
     output_directories: List[str]
 
 
-class PreparedExecution(TypedDict):
-    request: ExecutionRequest
-    launcher: Optional[List[str]]
-    warning: Optional[str]
-    use_stdin: bool
-
-
 class _StatusFacts(TypedDict):
     state: str
     return_code: Optional[int]
@@ -101,17 +94,6 @@ RecoveryReply = Optional[RecoveryReceipt]
 
 class AcknowledgeReply(TypedDict):
     acknowledged: bool
-
-
-class FollowOptions(TypedDict, total=False):
-    """Offsets are byte positions; None requests only future live bytes."""
-
-    stdout_offset: Optional[int]
-    stderr_offset: Optional[int]
-    poll_interval: float
-    stdout_path: Optional[str]
-    stderr_path: Optional[str]
-    output: bool
 
 
 def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
