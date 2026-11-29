@@ -8,10 +8,9 @@ operation, because the caller may have lost the submit reply and job identity.
 from __future__ import annotations
 
 from enum import Enum
-from types import MappingProxyType
 import json
 from typing import (
-    Awaitable, ClassVar, Mapping, Optional, Protocol, Tuple,
+    Awaitable, ClassVar, Optional, Protocol, Tuple,
 )
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
@@ -83,7 +82,7 @@ class ControlReader(Protocol):
 
 
 class Backend:
-    """Configured native backend with a class-level static-operation interface.
+    """Static native operation namespace and common option validation.
 
     Session-bound backends implement asynchronous ``stream(request, **options)``
     for native execution. Durable backends implement submit, status, cancel,
@@ -95,17 +94,14 @@ class Backend:
     recover(key, request, submitted_at=...) returns a receipt, None when
     indeterminate, or raises NotImplementedError when recovery is unsupported.
     It never resubmits.
-    Each instance owns validated immutable options and its actual capabilities.
-    Static native operations remain methods of its class.
+    Configuration belongs to BackendConfig; implementations are never instantiated.
     The client supplies its transport and client resources.
     """
 
-    name: str
+    name: ClassVar[str] = ""
     default_options: ClassVar[Tuple[Tuple[str, Optional[str]], ...]] = ()
     execution_mode = "direct"
     _supports: ClassVar[frozenset[BackendCapability]] = frozenset()
-    supports: frozenset[BackendCapability]
-    options: Mapping[str, object]
     default_detached = False
 
     @classmethod
@@ -136,10 +132,8 @@ class Backend:
         """
         return None
 
-    def __init__(self, **options):
-        """Keep backend configuration in one immutable, instance-owned place."""
-        self.options = MappingProxyType(self.validate_options(**options))
-        self.supports = self.supports_options(self.options)
+    def __new__(cls, *args, **kwargs):
+        raise TypeError("Backend implementations are static; use BackendConfig")
 
 
 

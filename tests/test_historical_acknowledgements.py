@@ -5,6 +5,7 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 """Refreshing live runs must not contact backends for historical receipts."""
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -26,7 +27,7 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     manager = RunManager(store)
     client = ExecutionClient(SupervisedBackend)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
     record = save_snapshot(
@@ -90,7 +91,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
     record = save_snapshot(
@@ -142,7 +143,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
 
@@ -170,7 +171,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
@@ -204,7 +205,7 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         use_test_client(manager, client)
         record = manager.store.save(manager.new_record(
             directory=tmp_path, remote_directory="/work",
-            target=client.target, backend=client.backend_config,
+            target=client.target, backend=client.backend,
         ))
         return client, save_snapshot(
             record, state=RunState.RUNNING,
@@ -245,7 +246,7 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
     record = manager.new_record(
         directory=tmp_path,
         target=SshTarget("other-host") if mismatch == "target" else client.target,
-        backend=BackendConfig("direct") if mismatch == "backend" else client.backend_config,
+        backend=BackendConfig("direct") if mismatch == "backend" else client.backend,
         submission_key="submission",
     )
 
@@ -254,7 +255,7 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
 
     monkeypatch.setattr(client, "_invoke", invoke)
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.recover_submission(record.execution)
+        asyncio.run(client.recover_submission_async(record.execution))
     with pytest.raises(ValueError, match="different transport or backend"):
         client.acknowledge_submission(record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
@@ -262,18 +263,18 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
 
 
 
-def test_recovery_resolves_target_directory_without_file_staging(tmp_path, monkeypatch):
+def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, monkeypatch):
     from kkrunner.targets import SshTarget
 
     target = SshTarget("cluster")
     client = ExecutionClient(SupervisedBackend, target=target)
     record = RunManager().new_record(
-        directory=tmp_path, remote_directory="~/work",
-        target=target, backend=client.backend_config, submission_key="submission",
+        directory=tmp_path, remote_directory="/remote/home/work",
+        target=target, backend=client.backend, submission_key="submission",
     )
 
     async def home(self):
-        return "/remote/home"
+        pytest.fail("Recovery must not resolve the already saved directory")
 
     async def invoke(operation, key, request, *, submitted_at):
         assert operation == "recover"
@@ -283,7 +284,7 @@ def test_recovery_resolves_target_directory_without_file_staging(tmp_path, monke
 
     monkeypatch.setattr(SshTarget, "home_directory", home)
     monkeypatch.setattr(client, "_invoke", invoke)
-    result = client.recover_submission(record.execution)
+    result = asyncio.run(client.recover_submission_async(record.execution))
     assert result["remote_id"] == "native-job"
     assert result["directory"] == "/remote/home/work"
 
@@ -292,7 +293,7 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
     client = ExecutionClient(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     execution = manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="saved-key",
     ).execution
     calls = []
@@ -304,11 +305,11 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
         return True
 
     monkeypatch.setattr(client, "_invoke", invoke)
-    assert client.recover_submission(execution)["remote_id"] == "recovered-job"
+    assert asyncio.run(client.recover_submission_async(execution))["remote_id"] == "recovered-job"
     assert client.acknowledge_submission(execution.submitted("recovered-job"))
     from dataclasses import replace
     missing = replace(execution, submission_key=None)
-    assert client.recover_submission(missing) is None
+    assert asyncio.run(client.recover_submission_async(missing)) is None
     assert not client.acknowledge_submission(missing)
     assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]
 
@@ -340,7 +341,7 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
     record = manager.reserve(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
     clients, acknowledgements = [], []

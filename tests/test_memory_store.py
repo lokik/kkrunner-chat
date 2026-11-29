@@ -313,7 +313,7 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
     manager = RunManager(store)
     client = ExecutionClient(DirectBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
-                                backend=client.backend_config, detached=True))
+                                backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native"))
     async def fail(*args, **kwargs):
@@ -338,7 +338,7 @@ def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_pat
     manager = RunManager(store)
     client = ExecutionClient(DirectBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
-                                backend=client.backend_config, detached=True))
+                                backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native"))
     original_close = FileSession.close

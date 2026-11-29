@@ -13,7 +13,7 @@ from kkrunner import RunFileState
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import RecoveryDisposition, SubmissionNotStarted
+from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.availability import local_manifest
@@ -53,7 +53,7 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, backend=BackendConfig("kkrunner")),
+        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, submission_key=RUN_ID, backend=BackendConfig("kkrunner")),
         files=FileManifest(
             stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None,
             stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None,
@@ -95,18 +95,17 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
 
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
         # The receipt, not the recovery request, identifies the launched directory.
-        recovered = executor.recover_submission(
-            RUN_ID, _record(tmp_path / "other", None).execution,
-        )
-        assert recovered.backend_id == handle
-        assert recovered.directory == str(tmp_path)
-    executor.acknowledge_submission(RUN_ID, _record(tmp_path, handle).execution)
+        recovered = asyncio.run(executor.recover_submission_async(
+            _record(tmp_path / "other", None).execution,
+        ))
+        assert recovered["remote_id"] == handle
+        assert recovered["directory"] == str(tmp_path)
+    executor.acknowledge_submission(_record(tmp_path, handle).execution)
     assert recover_submission(RUN_ID) is None
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
     attached, files = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
-    assert files.spec.is_partial
-    assert files.spec.argv is None
+    assert files.spec is None
     assert attached.wait().return_code == 0
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)
@@ -148,9 +147,9 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
 
 
 def test_missing_ticket_keeps_submission_uncertain(tmp_path):
-    assert ExecutionClient(SupervisedBackend).recover_submission(
-        RUN_ID, _record(tmp_path, None).execution
-    ).disposition is RecoveryDisposition.INDETERMINATE
+    assert asyncio.run(ExecutionClient(SupervisedBackend).recover_submission_async(
+        _record(tmp_path, None).execution
+    )) is None
 
 
 def test_missing_supervisor_outcome_is_unknown(tmp_path):
@@ -278,7 +277,7 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
     from kkrunner.client.backend_execution import bind_execution
 
     binding = bind_execution(
-        SupervisedBackend(), LocalTarget(),
+        BackendConfig("kkrunner"), LocalTarget(),
         backend_id="opaque-target-id",
     )
     return Job(binding, initial_status=ExecutionStatus(state, return_code=return_code))

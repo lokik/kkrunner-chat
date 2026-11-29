@@ -194,12 +194,11 @@ clock change that reverses entirely between sampled reads can evade detection.
 | `kkrunner.support` | Shared durability, locking, asynchronous and growing-stream utilities. |
 
 The root package exposes common execution entry points, including Run,
-ExecutionClient, targets and backends. Configured backend instances hold immutable
-options and capabilities; their classes expose the static target operations.
+ExecutionClient, targets and backends. BackendConfig holds immutable options
+and derives capabilities; implementation classes expose static target operations.
 
-The three classes declare static target operations. An ExecutionClient retains
-the configured backend instance; persisted BackendConfig uses a whitelisted
-backend name and options to reconstruct it. Client Jobs, staging, file synchronization and attachment
+An ExecutionClient retains the same BackendConfig that can be stored in a
+run record. The whitelisted backend name selects its static implementation. Client Jobs, staging, file synchronization and attachment
 belong to `kkrunner.client`.
 
 SSH transmits the selected portable operation or generates an import-only

@@ -470,7 +470,7 @@ def test_ssh_client_compression_roundtrips_from_transport():
     for compression in (None, "auto", "gz", "bz2", "xz", "zstd"):
         client = ExecutionClient(DirectBackend, target=SshTarget("cluster", compression=compression))
         assert client.target.compression == compression
-        restored = ExecutionClient.from_config(client.target.to_dict(), client.backend_config)
+        restored = ExecutionClient.from_config(client.target.to_dict(), client.backend)
         assert restored.target == client.target
         assert restored.target.compression == compression
 
@@ -583,7 +583,7 @@ def test_ssh_client_retains_target_python_configuration():
         DirectBackend, target=SshTarget("cluster", python_command=("python3.12",)),
     )
     assert client.target.python_command == ("python3.12",)
-    restored = ExecutionClient.from_config(client.target.to_dict(), client.backend_config)
+    restored = ExecutionClient.from_config(client.target.to_dict(), client.backend)
     assert restored.target == client.target
 
 

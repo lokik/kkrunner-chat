@@ -24,12 +24,11 @@ supervised-process implementation) and ``psij``. The choice of backend
 is separate from whether the application stores a persistent run record.
 
 Location and execution mode are independent. ``ExecutionClient(BackendClass)``
-and ``ExecutionClient(BackendClass, target=transport)`` construct configured backend
-instances; both also accept an already configured instance. They default to
-``DirectBackend``. ``client.backend`` is always an instance. Its immutable
-``options`` and ``supports`` are computed when constructed; the backend class
-still supplies the static native operations. Location never
-selects supervision.
+and ``ExecutionClient(BackendClass, target=transport)`` select an immutable
+``BackendConfig``; both also accept a backend name or a configuration.
+The default is Direct. ``client.backend`` is the configuration shared by
+the client, execution binding and run record. Backend classes supply static
+native operations; they are not instantiated. Location never selects supervision.
 ``ExecutionMetadata.target`` is an immutable ``LocalTarget`` or ``SshTarget``
 combining connection settings with the operations that use them. ``ExecutionMetadata.backend`` separately stores a
 ``BackendConfig`` with an allowed name and immutable options. Neither field
@@ -40,7 +39,7 @@ Target-side backend code and SSH helpers
 ----------------------------------------
 
 All target backend operations are declared as static methods on their
-backend class. The SSH transport selects ``type(client.backend)``, either
+backend class. The SSH transport selects ``client.backend.implementation``, either
 transmits the direct portable method or generates an import-only helper for
 managed backends, and transfers only the selected definition. The helper
 does **not** create a new job state machine.
@@ -163,15 +162,15 @@ was supplied. The same manager interface accepts a scheduler client:
 
 .. code-block:: python
 
-   from kkrunner.backends import PsijBackend
+   from kkrunner.backends import BackendConfig
    from kkrunner.client import ExecutionClient
 
-   client = ExecutionClient(PsijBackend(executor_name="slurm"))
+   client = ExecutionClient(BackendConfig("psij", {"executor_name": "slurm"}))
    # manager and spec are created as in the persistent-run example.
    run = client.create_run(spec, tracked=manager)
    run.submit()
 
-Backend instances and configured targets can be created without PSI/J
+Backend configurations and configured targets can be created without PSI/J
 installed; executing a scheduler operation needs the extra. A scheduler job is only the backend part of
 a run: downloads and application processing may continue after that job exits.
 
@@ -193,8 +192,7 @@ Recovery capabilities
 A configured backend exposes an immutable set of capabilities through
 ``client.backend.supports``. ``REATTACH`` means reconnecting with a known
 job ID is supported; ``RECOVER`` means the selected configuration implements
-submission discovery without a known job ID. ``PsijBackend(executor_name="slurm",
-url=None)`` supports both. Other PSI/J schedulers, and Slurm with an explicit
+submission discovery without a known job ID. ``BackendConfig("psij", {"executor_name": "slurm", "url": None})`` supports both. Other PSI/J schedulers, and Slurm with an explicit
 URL, support reattachment but not ``RECOVER``. ``INDEPENDENT_OUTCOME`` distinguishes
 backends that can report the terminal execution outcome independently of the
 original observer from liveness-only status (Direct). Backend capabilities describe
@@ -271,10 +269,10 @@ does not supply MPI libraries or repair a binary's runtime linkage.
 Architecture boundary
 ---------------------
 
-Backend classes define static target operations; their configured instances
-own the immutable ``options`` and ``supports``. They neither create client Jobs
-nor receive client file manifests. ``ExecutionClient`` holds a configured
-backend instance and invokes its static methods. The SSH transport sends
+Backend classes define static target operations; ``BackendConfig`` owns
+the immutable options and derives capabilities. Backend implementations neither
+create client Jobs nor receive client file manifests. ``ExecutionClient``
+holds the configuration and invokes its implementation's static methods. The SSH transport sends
 portable direct backend methods as source or builds import-only wrappers for
 managed backends; no SSH-specific helper is exposed by backend classes.
 The client creates the ``Job`` and composes it with a file session as ``RunParts``.

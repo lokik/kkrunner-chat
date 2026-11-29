@@ -1,5 +1,7 @@
 """Backend execution status and recovery remain separate from client file transfer."""
 
+import asyncio
+
 import pytest
 
 from kkrunner import RunFileState
@@ -85,10 +87,10 @@ def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch)
 
     monkeypatch.setattr(type(executor.target), "resolve_path", resolve_path)
     executor._invoke = request
-    result = executor.recover_submission(
+    result = asyncio.run(executor.recover_submission_async(
         _run(None, backend="kkrunner", submission_key="submission-1").execution,
         submitted_at="2026-10-13T08:00:00+02:00",
-    )
+    ))
     assert calls == [(
         "recover",
         ("submission-1", {"backend_options": {}, "directory": "/work/case"}),

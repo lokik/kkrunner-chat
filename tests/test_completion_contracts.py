@@ -48,7 +48,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING, execution=record.execution.submitted("receipt"),
@@ -88,7 +88,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("receipt"))
@@ -142,7 +142,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
-        target=client.target, backend=client.backend_config,
+        target=client.target, backend=client.backend,
         remote_directory="/remote",
         files=FileManifest(stdout=FileEntry(str(path), "/remote/out", "failed", "download interrupted")),
     ))
@@ -453,7 +453,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     )
     historical = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config, files=manifest,
+        backend=client.backend, files=manifest,
     ))
     historical = save_snapshot(
         historical,
@@ -498,7 +498,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="b" * 32,
     ))
     record = save_snapshot(record, state=RunState.QUEUED,
@@ -532,7 +532,7 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
         calls.append(execution.backend_id)
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
-    stale = manager.store.save(manager.new_record(directory=tmp_path, target=client.target, backend=client.backend_config))
+    stale = manager.store.save(manager.new_record(directory=tmp_path, target=client.target, backend=client.backend))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                execution=stale.execution.submitted("receipt"))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)

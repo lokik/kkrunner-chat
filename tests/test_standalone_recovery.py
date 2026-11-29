@@ -251,7 +251,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     output = tmp_path / "stdout.txt"
     output.write_text("42")
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, backend=client.backend_config,
+        directory=tmp_path, backend=client.backend,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,

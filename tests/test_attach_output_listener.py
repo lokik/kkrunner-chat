@@ -21,7 +21,7 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
     backend_id = "test-backend-id"
     execution = ExecutionMetadata(
         client.target, WorkingDirectory(str(tmp_path)),
-        backend_id, backend=client.backend_config,
+        backend_id, backend=client.backend,
     )
     files = FileManifest(stdout=FileEntry(local_path=str(tmp_path / "run.out")))
 
@@ -53,7 +53,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
-        directory=tmp_path, backend=client.backend_config,
+        directory=tmp_path, backend=client.backend,
         target=client.target, files=files,
     )
     manager.store.save(replace(
@@ -123,7 +123,7 @@ def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch,
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
-        directory=tmp_path, backend=client.backend_config,
+        directory=tmp_path, backend=client.backend,
         target=client.target, files=files,
     )
     manager.store.save(replace(

@@ -124,7 +124,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     )
     record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work", target=client.target,
-        backend=client.backend_config, files=files,
+        backend=client.backend, files=files,
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,
@@ -154,7 +154,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     missing = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work", target=client.target,
-        backend=client.backend_config, files=files,
+        backend=client.backend, files=files,
     ))
     missing = save_snapshot(
         missing, state=RunState.RUNNING,

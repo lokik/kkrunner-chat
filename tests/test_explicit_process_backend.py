@@ -24,18 +24,17 @@ def test_supervised_mode_is_explicit_and_persistable(tmp_path):
     assert isinstance(backend.create_run_parts(spec)[0], Job)
     assert isinstance(backend.create_run_parts(spec, submission_key="run-id")[0], Job)
     assert backend.target == LocalTarget()
-    assert backend.backend_config == BackendConfig("kkrunner")
-    restored = ExecutionClient.from_config(backend.target.to_dict(), backend.backend_config)
-    assert isinstance(restored.backend, SupervisedBackend)
-    assert isinstance(ExecutionClient.from_config(LocalTarget().to_dict(), BackendConfig()).backend,
-                      type(ExecutionClient().backend))
-    assert backend.backend_config != ExecutionClient().backend_config
+    assert backend.backend == BackendConfig("kkrunner")
+    restored = ExecutionClient.from_config(backend.target.to_dict(), backend.backend)
+    assert restored.backend.implementation is SupervisedBackend
+    assert ExecutionClient.from_config(LocalTarget().to_dict(), BackendConfig()).backend == ExecutionClient().backend
+    assert backend.backend != ExecutionClient().backend
 
 
 def test_native_client_capabilities_match_backend(tmp_path):
     direct = ExecutionClient()
     supervised = ExecutionClient(SupervisedBackend)
-    assert direct.backend.execution_mode == "direct"
+    assert direct.backend.implementation.execution_mode == "direct"
     assert callable(supervised.open_run_parts_async)
 
 

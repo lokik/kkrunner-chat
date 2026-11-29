@@ -1,4 +1,4 @@
-"""Select native backend types and construct configured backend instances.
+"""Select native backend types and immutable configurations.
 
 No registration framework: the three supported implementations are fixed,
 imported lazily only by the target that executes them.
@@ -40,20 +40,27 @@ def backend_for_handle(handle):
 
 
 def configured_backend(backend=None, *, options=None):
-    """Construct one configured backend; never duplicate its options in a transport."""
+    """Select a supported backend configuration without instantiating it."""
+    from .config import BackendConfig
     from .contracts import Backend
 
-    if backend is None:
-        backend = backend_class("direct")
-    elif isinstance(backend, str):
-        backend = backend_class(backend)
-    elif isinstance(backend, Backend):
+    if isinstance(backend, BackendConfig):
         if options:
-            raise ValueError("Options belong to the existing backend instance")
-        return backend
-    if not isinstance(backend, type) or not issubclass(backend, Backend):
-        raise TypeError("Backend must be a backend name, class or instance")
-    return backend(**dict(options or ()))
+            raise ValueError("Options belong to the existing backend configuration")
+        config = backend
+    else:
+        if backend is None:
+            backend = "direct"
+        elif isinstance(backend, type) and issubclass(backend, Backend):
+            if backend_class(backend.name) is not backend:
+                raise ValueError("Unsupported backend implementation")
+            backend = backend.name
+        if not isinstance(backend, str):
+            raise TypeError("Backend must be a name, implementation class or BackendConfig")
+        config = BackendConfig(backend, options or ())
+    if not config.available:
+        raise ValueError(f"Unsupported backend: {config.name!r}")
+    return config
 
 
 def available_backend_names():

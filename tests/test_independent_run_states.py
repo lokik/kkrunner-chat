@@ -529,7 +529,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     output = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work" if remote else None,
-        target=target, backend=client.backend_config, processing_required=True,
+        target=target, backend=client.backend, processing_required=True,
         files=FileManifest(
             stdout=FileEntry(output, "/work/out" if remote else None),
             mapping=FileMapping(tmp_path, "/work") if remote else None,
@@ -721,7 +721,7 @@ def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatc
     records = []
     for identity in ("first", "second"):
         record = manager.reserve(manager.new_record(
-            directory=tmp_path, target=client.target, backend=client.backend_config,
+            directory=tmp_path, target=client.target, backend=client.backend,
         ))
         records.append(save_snapshot(
             record, state=RunState.RUNNING,

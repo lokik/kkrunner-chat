@@ -163,10 +163,10 @@ def test_direct_endpoint_round_trip_and_normalized_identity():
 
     transport = SshTarget("user@example.net", options=("-p", "2200"))
     client = ExecutionClient(DirectBackend, target=transport)
-    configured = client.backend_config
+    configured = client.backend
     restored = ExecutionClient.from_config(asdict(transport), asdict(configured))
     assert restored.target == transport
-    assert restored.backend_config == configured
+    assert restored.backend == configured
     assert isinstance(restored.target, SshTarget)
     assert not restored.target.is_local
 

@@ -189,7 +189,7 @@ def test_refresh_batches_status_queries(tmp_path, monkeypatch):
     for index in range(2):
         record = manager.store.save(manager.new_record(
             directory=tmp_path / str(index),
-            target=executor.target, backend=executor.backend_config,
+            target=executor.target, backend=executor.backend,
             metadata={"test": {"task": "DOS"}},
             processing_required=True,
         ))
@@ -230,7 +230,7 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     records = []
     for identity in ("first", "unreachable", "last"):
         record = manager.store.save(manager.new_record(
-            directory=tmp_path / identity, target=client.target, backend=client.backend_config,
+            directory=tmp_path / identity, target=client.target, backend=client.backend,
         ))
         records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
@@ -257,7 +257,7 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend_config,
+        directory=tmp_path, target=client.target, backend=client.backend,
     ))
     record = save_snapshot(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("native"))
@@ -279,7 +279,7 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
     executor = _Executor()
     use_test_client(manager, executor)
     record = manager.new_record(
-        directory=tmp_path, target=executor.target, backend=executor.backend_config,
+        directory=tmp_path, target=executor.target, backend=executor.backend,
     )
     stale = manager.reserve(record, preprocessing=True)
     with manager.store.observation_lock(stale):
@@ -296,7 +296,7 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     executor = _Executor()
     use_test_client(manager, executor)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=executor.target, backend=executor.backend_config,
+        directory=tmp_path, target=executor.target, backend=executor.backend,
     ))
     stale = save_snapshot(record, state=RunState.SUBMITTING)
     current = save_snapshot(stale, state=RunState.QUEUED,
@@ -311,7 +311,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     executor = _Executor()
     use_test_client(manager, executor)
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=executor.target, backend=executor.backend_config,
+        directory=tmp_path, target=executor.target, backend=executor.backend,
         processing_required=True,
     ))
     stale = save_snapshot(record, state=RunState.RUNNING,

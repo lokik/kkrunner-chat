@@ -42,7 +42,7 @@ def _identity(pid):
 
 
 def test_direct_backend_advertises_cancel_capability():
-    assert BackendCapability.CANCEL in DirectBackend().supports
+    assert BackendCapability.CANCEL in BackendConfig("direct").supports
 
 
 def test_direct_cancel_rejects_legacy_session_identity():

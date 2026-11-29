@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from kkrunner.backends import DirectBackend, SupervisedBackend
+from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.targets.contracts import Operation
@@ -98,7 +99,7 @@ def test_client_reports_missing_program_before_opening_execution_stream(monkeypa
         pytest.fail("A missing MPI program must not reach the execution stream")
 
     monkeypatch.setattr(LocalTarget, "open_call", unexpected_stream)
-    execution = DirectExecution(DirectBackend(), LocalTarget())
+    execution = DirectExecution(BackendConfig("direct"), LocalTarget())
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)
     stale = tmp_path / "old.out"

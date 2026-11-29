@@ -1,3 +1,4 @@
+from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
 
 import asyncio
@@ -26,7 +27,7 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     potential.write_text("potential")
 
     client = ExecutionClient(
-        PsijBackend(executor_name="slurm"),
+        BackendConfig("psij", {"executor_name": "slurm"}),
         target=_LoopbackSshTransport(),
     )
     spec = ExecutionSpec(
@@ -75,7 +76,7 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
     directory = root / "work"
     directory.mkdir(parents=True)
     remote_root.mkdir()
-    client = ExecutionClient(PsijBackend(), target=_LoopbackSshTransport())
+    client = ExecutionClient(BackendConfig("psij"), target=_LoopbackSshTransport())
     part_job, part_files = client.create_run_parts(ExecutionSpec(
         argv=("program",), directory=directory,
         staging=StagingSpec(local_root=root, remote_root=remote_root),

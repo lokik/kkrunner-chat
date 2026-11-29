@@ -290,7 +290,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote,
-        target=client.target, backend=client.backend_config,
+        target=client.target, backend=client.backend,
         files=FileManifest(
             stdout=FileEntry(str(path), str(source)),
             mapping=FileMapping(str(work), str(remote)),
@@ -407,7 +407,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
         project_id = None
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=local, project_id=project_id, target=client.target, backend=client.backend_config,
+        directory=local, project_id=project_id, target=client.target, backend=client.backend,
         remote_directory=remote,
         files=FileManifest(
             outputs=(FileEntry(str(pattern), str(remote_pattern)),),
@@ -453,7 +453,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     client = ExecutionClient(target=SshTarget("loopback"))
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
-        directory=work, remote_directory=remote, target=client.target, backend=client.backend_config,
+        directory=work, remote_directory=remote, target=client.target, backend=client.backend,
         files=FileManifest(stdout=FileEntry(str(path), str(remote / path.name)),
                            mapping=FileMapping(str(work), str(remote))),
     ))
@@ -515,7 +515,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config, files=FileManifest(
+        backend=client.backend, files=FileManifest(
             outputs=(FileEntry(str(local / "alias" / "*.dat"), str(remote / "actual" / "*.dat")),),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -558,7 +558,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config, files=FileManifest(
+        backend=client.backend, files=FileManifest(
             outputs=(FileEntry(str(destination), str(remote / destination.name)),),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -596,7 +596,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             inputs=(FileEntry(str(local / "input-tree"), str(remote / "input-tree"),
                               kind="directory"),),
@@ -654,7 +654,7 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             outputs=tuple(FileEntry(str(path), str(remote / path.name))
                           for path in (existing, missing)),
@@ -737,7 +737,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
     pattern = str(local / "*.dat")
     run = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
             outputs=(
@@ -780,7 +780,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             inputs=(FileEntry(str(source), str(remote / source.name)),),
             input_versions=(version,) if captured else (),
@@ -818,7 +818,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             outputs=(FileEntry(str(output), str(remote / output.name)),),
             mapping=FileMapping(str(local), str(remote)),
@@ -1062,7 +1062,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
             stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending"),
@@ -1455,7 +1455,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=target,
-        backend=client.backend_config,
+        backend=client.backend,
         files=FileManifest(
             stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
             outputs=(

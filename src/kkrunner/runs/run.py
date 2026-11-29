@@ -146,7 +146,7 @@ class Run:
                 processing_required=process_result is not None if processing_required is None else processing_required,
                 directory=spec.directory,
                 target=config,
-                backend=client.backend_config,
+                backend=client.backend,
                 run_id=run_id, project_id=project_id,
                 submission_key=submission_key,
                 detached=detached,
@@ -189,7 +189,7 @@ class Run:
         return ExecutionMetadata(
             target=self.client.target,
             directory=self._file_session.working_directory,
-            backend=self.client.backend_config,
+            backend=self.client.backend,
             backend_id=self.backend_id,
         )
 

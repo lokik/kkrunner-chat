@@ -25,7 +25,7 @@ def use_test_client(manager, client):
 
     def client_for(record):
         if (record.execution.target == client.target
-                and record.execution.backend == client.backend_config):
+                and record.execution.backend == client.backend):
             return client
         return original(record)
 

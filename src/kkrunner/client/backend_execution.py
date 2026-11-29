@@ -34,7 +34,7 @@ async def cancel_native(backend, target, backend_id):
     if backend_id is None or BackendCapability.CANCEL not in backend.supports:
         raise UnsupportedCapability("No independent cancellation is available for this execution")
     try:
-        facts = await target.call(Operation.for_backend(type(backend), "cancel"), backend_id)
+        facts = await target.call(Operation.for_backend(backend.implementation, "cancel"), backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)
@@ -47,7 +47,7 @@ class _Execution:
         self.backend_id = backend_id
         self._submission_key = submission_key
         # An observer of an existing job does not own its lifetime.
-        self._detached = backend_id is not None or backend.default_detached
+        self._detached = backend_id is not None or backend.implementation.default_detached
         self.output_error = None
         self._follow_options = {
             "stdout_offset": 0, "stderr_offset": 0,
@@ -63,7 +63,7 @@ class _Execution:
         )
 
     def _operation(self, name):
-        return Operation.for_backend(type(self.backend), name)
+        return Operation.for_backend(self.backend.implementation, name)
 
     def _accept_submission(self, facts):
         token = facts.get("remote_id")
@@ -72,7 +72,7 @@ class _Execution:
         return decode_job_status(facts)
 
     def configure_detached(self, detached):
-        if (detached != self.backend.default_detached
+        if (detached != self.backend.implementation.default_detached
                 and BackendCapability.FLEXIBLE_DETACHMENT not in self.backend.supports):
             raise ValueError("Detached policy is fixed by the selected backend")
         self._detached = detached
@@ -247,11 +247,11 @@ class ManagedExecution(_Execution):
 
 def bind_execution(backend, transport, *, local_io=None, backend_id=None, submission_key=None):
     """Choose backend semantics once, outside the generic client Job."""
-    if backend.execution_mode == "direct":
+    if backend.implementation.execution_mode == "direct":
         if backend_id is not None:
             # A direct attachment observes saved files; it never submits a job.
             return ManagedExecution(backend, transport, backend_id=backend_id)
         return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
-    if backend.execution_mode == "managed":
+    if backend.implementation.execution_mode == "managed":
         return ManagedExecution(backend, transport, backend_id=backend_id, submission_key=submission_key)
-    raise ValueError(f"Unknown backend execution mode: {backend.execution_mode!r}")
+    raise ValueError(f"Unknown backend execution mode: {backend.implementation.execution_mode!r}")

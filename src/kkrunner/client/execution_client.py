@@ -118,8 +118,8 @@ class ExecutionClient:
         )
         # Managed jobs and detached Direct do not implicitly subscribe to
         # files. Only a native attached Direct session has console streams.
-        effective_detached = self.backend.default_detached if detached is None else detached
-        if (output_listener is None and self.backend.execution_mode == "direct"
+        effective_detached = self.backend.implementation.default_detached if detached is None else detached
+        if (output_listener is None and self.backend.implementation.execution_mode == "direct"
                 and not effective_detached and (spec.output_file is None or spec.error_file is None)):
             def output_listener(text, kind):
                 if kind == "out" and spec.output_file is None:
@@ -145,24 +145,19 @@ class ExecutionClient:
         require_persistable_target(target)
         if not target.available or not backend.available:
             raise ValueError("Unsupported backend or transport; only local history is available")
-        return cls(backend.create(), target=target)
-
-    @property
-    def backend_config(self):
-        return BackendConfig(self.backend.name, self.backend.options)
+        return cls(backend, target=target)
 
     @property
     def default_detached(self):
-        return self.backend.default_detached
+        return self.backend.implementation.default_detached
 
     async def _invoke(self, name, *args, **kwargs):
-        operation = Operation.for_backend(type(self.backend), name)
+        operation = Operation.for_backend(self.backend.implementation, name)
         return await self.target.call(operation, *args, **kwargs)
 
     def _validate_execution(self, execution):
         if (execution.target != self.target
-                or execution.backend.name != self.backend.name
-                or dict(execution.backend.options) != self.backend.options):
+                or execution.backend != self.backend):
             raise ValueError("Run belongs to a different transport or backend")
 
     def acknowledge_submission(self, execution):
@@ -256,7 +251,7 @@ class ExecutionClient:
 
     def file_session(self, spec):
         return FileSession(FileContext(self.target, spec.staging), spec,
-                           allow_live_streams=self.backend.execution_mode == "direct")
+                           allow_live_streams=self.backend.implementation.execution_mode == "direct")
 
     def create_run_parts(self, spec, *, submission_key=None):
         files = self.file_session(spec)
