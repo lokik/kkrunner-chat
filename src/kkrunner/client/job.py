@@ -318,11 +318,10 @@ class Job:
                 self._output_requested = None
                 cancel_task = self._cancel_task
             try:
-                if isinstance(cancel_task, asyncio.Task):
-                    await asyncio.gather(cancel_task, return_exceptions=True)
-                elif isinstance(cancel_task, Future):
+                if cancel_task is not None:
                     # An idle cancellation may already have been dispatched
                     # when this caller starts observing the same execution.
+                    # wrap_future also accepts an existing asyncio Task unchanged.
                     await asyncio.gather(asyncio.wrap_future(cancel_task), return_exceptions=True)
                 try:
                     await self.execution.close()
