@@ -1214,7 +1214,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         mapping=FileMapping(local, remote),
     ), require_outputs=False)
     # Historical availability can fail after a successful provenance capture.
-    files = files.with_file_availability(str(local / "stdout"), "failed", "original failure")
+    files = files.with_file_availabilities({str(local / "stdout"): ("failed", "original failure")})
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
     record = RunManager(RunStore(tmp_path / "runs")).new_record(
@@ -1532,9 +1532,8 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     concrete = local / "original.dat"
-    frozen = replace(declared.with_file_availability(
-        concrete, "pending", remote_path=remote / concrete.name,
-        source_pattern=pattern,
+    frozen = replace(declared, outputs=(
+        *declared.outputs, FileEntry(concrete, remote / concrete.name, "pending", source_pattern=pattern),
     ), remote_patterns_resolved=True)
     stale = record
     record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)

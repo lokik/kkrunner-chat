@@ -364,15 +364,14 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     output = original_root / "part-one.dat"
     output.write_text("answer")
     manifest = FileManifest(
-        outputs=(FileEntry(original_root / "part-*.dat", "/work/part-*.dat"),),
+        outputs=(
+            FileEntry(original_root / "part-*.dat", "/work/part-*.dat", "available"),
+            FileEntry(output, "/work/part-one.dat", "available",
+                      source_pattern=str(original_root / "part-*.dat")),
+        ),
         mapping=FileMapping(original_root, "/work", shared_filesystem=shared),
+        remote_patterns_resolved=True,
     )
-    manifest = manifest.with_file_availability(
-        output, "available", remote_path="/work/part-one.dat",
-        source_pattern=str(original_root / "part-*.dat"),
-    )
-    manifest = manifest.with_file_availability(original_root / "part-*.dat", "available")
-    manifest = replace(manifest, remote_patterns_resolved=True)
     record = manager.store.save(manager.new_record(
         directory=original_root, remote_directory="/work", target=target,
         processing_required=True, files=manifest,

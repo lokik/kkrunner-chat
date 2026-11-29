@@ -1,4 +1,4 @@
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -78,22 +78,26 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
         outputs=(FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")),
         caches=(CacheEntry(FileEntry("/local/cache", "/remote/cache", "pending")),),
     )
-    manifest = manifest.with_file_availability("/local/one", "available")
-    manifest = manifest.with_file_availability("/local/two", "failed", "connection lost")
+    manifest = manifest.with_file_availabilities({
+        "/local/one": ("available", None),
+        "/local/two": ("failed", "connection lost"),
+    })
     assert manifest.outputs[0].availability_state == "available"
     assert manifest.outputs[1].availability_state == "failed"
     assert manifest.failed_files == (manifest.outputs[1],)
     assert manifest.availability_state == "failed"
-    manifest = manifest.with_file_availability("/local/cache", "skipped", kind="cache")
+    manifest = manifest.with_file_availabilities({"/local/cache": ("skipped", None)})
     assert [entry.availability_state for entry in manifest.result_files] == ["available", "failed", "skipped"]
     assert manifest.availability_message == "connection lost"
     assert FileManifest(**asdict(manifest)) == manifest
 
 
 def test_individual_wildcard_matches_are_recorded_separately():
-    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending"),))
-    manifest = manifest.with_file_availability("/local/one.dat", "available", remote_path="/remote/one.dat")
-    manifest = manifest.with_file_availability("/local/two.dat", "failed", "I/O error", remote_path="/remote/two.dat")
+    manifest = FileManifest(outputs=(
+        FileEntry("/local/*.dat", "/remote/*.dat", "pending"),
+        FileEntry("/local/one.dat", "/remote/one.dat", "available", source_pattern="/local/*.dat"),
+        FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error", source_pattern="/local/*.dat"),
+    ))
     assert len(manifest.outputs) == 3
     assert manifest.outputs[1].availability_state == "available"
     assert manifest.outputs[2].availability_state == "failed"
@@ -105,7 +109,7 @@ def test_merged_stdout_stderr_has_only_one_file_status():
         stdout=FileEntry("/local/combined", "/remote/combined", "pending"),
         stderr=FileEntry("/local/combined", "/remote/combined", "pending"),
     )
-    manifest = manifest.with_file_availability("/local/combined", "available")
+    manifest = manifest.with_file_availabilities({"/local/combined": ("available", None)})
     assert len(manifest.result_files) == 1
     assert manifest.stdout.availability_state == "available"
     assert manifest.stderr.availability_state == "available"
@@ -114,17 +118,17 @@ def test_merged_stdout_stderr_has_only_one_file_status():
 
 def test_wildcard_parent_remains_pending_until_completion():
     manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending"),))
-    manifest = manifest.with_file_availability(
-        "/local/one.dat", "pending", remote_path="/remote/one.dat", source_pattern="/local/*.dat"
-    )
+    manifest = replace(manifest, outputs=(
+        *manifest.outputs, FileEntry("/local/one.dat", "/remote/one.dat", "pending", source_pattern="/local/*.dat"),
+    ))
     assert manifest.outputs[0].availability_state == "pending"
     assert manifest.outputs[1].source_pattern == "/local/*.dat"
-    manifest = manifest.with_file_availability("/local/one.dat", "available")
+    manifest = manifest.with_file_availabilities({"/local/one.dat": ("available", None)})
     assert manifest.outputs[0].availability_state == "pending"
-    manifest = manifest.with_file_availability(
-        "/local/two.dat", "failed", "transfer failed", remote_path="/remote/two.dat", source_pattern="/local/*.dat"
-    )
-    manifest = manifest.with_file_availability("/local/*.dat", "failed", "transfer failed")
+    manifest = replace(manifest, outputs=(
+        *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed", source_pattern="/local/*.dat"),
+    ))
+    manifest = manifest.with_file_availabilities({"/local/*.dat": ("failed", "transfer failed")})
     assert [entry.availability_state for entry in manifest.outputs] == ["failed", "available", "failed"]
     assert FileManifest(**asdict(manifest)) == manifest
 
@@ -132,12 +136,12 @@ def test_wildcard_parent_remains_pending_until_completion():
 def test_wildcard_parent_completed_after_all_files():
     manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending"),))
     for item in ("one", "two"):
-        manifest = manifest.with_file_availability(
-            f"/local/{item}.dat", "pending", remote_path=f"/remote/{item}.dat", source_pattern="/local/*.dat"
-        )
-        manifest = manifest.with_file_availability(f"/local/{item}.dat", "available")
+        manifest = replace(manifest, outputs=(
+            *manifest.outputs, FileEntry(f"/local/{item}.dat", f"/remote/{item}.dat", "pending", source_pattern="/local/*.dat"),
+        ))
+        manifest = manifest.with_file_availabilities({f"/local/{item}.dat": ("available", None)})
         assert manifest.outputs[0].availability_state == "pending"
-    manifest = manifest.with_file_availability("/local/*.dat", "available")
+    manifest = manifest.with_file_availabilities({"/local/*.dat": ("available", None)})
     assert manifest.availability_state == "available"
     assert len(manifest.outputs) == 3
 
@@ -169,15 +173,16 @@ def test_recovered_stream_paths_do_not_create_unrecorded_stream():
     assert updated.stderr is None
 
 
-@pytest.mark.parametrize("existing", [False, True])
 @pytest.mark.parametrize(
     "state, message, error",
     [("invalid", None, "availability state"), ("available", "unexpected error", "availability error")],
 )
-def test_manifest_availability_validation_is_shared_with_file_entry(existing, state, message, error):
-    manifest = FileManifest(outputs=(FileEntry("/local/result"),) if existing else ())
+def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
+    manifest = FileManifest(outputs=(FileEntry("/local/result"),))
     with pytest.raises(ValueError, match=error):
-        manifest.with_file_availability("/local/result", state, message)
+        manifest.with_file_availabilities({"/local/result": (state, message)})
+    with pytest.raises(ValueError, match=error):
+        FileEntry("/local/result", availability_state=state, availability_message=message)
 
 
 def test_submitted_uses_execution_backend_id_validation():
@@ -227,7 +232,7 @@ def test_legacy_duplicate_stderr_declaration_is_updated_together():
     files = FileManifest(
         stderr=FileEntry(path, availability_state="pending"), outputs=(FileEntry(path, availability_state="pending"),)
     )
-    updated = files.with_file_availability(path, "available")
+    updated = files.with_file_availabilities({path: ("available", None)})
     assert updated.stderr.availability_state == "available"
     assert updated.outputs[0].availability_state == "available"
     assert updated.output_files == (path,)
