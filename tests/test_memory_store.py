@@ -531,3 +531,26 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
     if expected:
         assert {detail.namespace for detail in details} == {"target" if remote else "local"}
         assert all(detail.first_access == "write" or detail.second_access == "write" for detail in details)
+
+
+def test_memory_listing_filters_before_limit_and_preserves_order(tmp_path):
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    active = []
+    finished = []
+    for day, running in ((4, True), (1, True), (3, False), (2, False)):
+        record = manager.new_record(directory=tmp_path)
+        record = store.save(replace(
+            record, created_at=f"2026-01-{day:02d}T00:00:00+00:00",
+        ))
+        if running:
+            active.append(record)
+        else:
+            finished.append(manager.transition(
+                record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
+            ))
+    assert store.runs(active=True) == tuple(reversed(active))
+    assert store.runs(active=False) == tuple(reversed(finished))
+    assert store.runs(active=True, newest=True, limit=1) == (active[0],)
+    assert store.runs(active=False, newest=True, limit=1) == (finished[0],)
+    assert store.runs(newest=True) == (active[0], finished[0], finished[1], active[1])
