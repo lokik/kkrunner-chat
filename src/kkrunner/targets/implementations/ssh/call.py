@@ -13,7 +13,7 @@ class SshCall(_Call):
         self._process = process
         self._observe_only = observe_only
         self._start(follow_framed_command(
-            process, on_output, on_started=self._started, close_input=True,
+            process, on_output, on_started=self._started,
         ))
 
     async def _send_control(self, command):

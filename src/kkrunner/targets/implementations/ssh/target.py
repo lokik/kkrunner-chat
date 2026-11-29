@@ -72,7 +72,7 @@ class SshTarget(Target):
             stdin=asyncio.subprocess.PIPE,
         )
         if subscription is None:
-            return await follow_framed_command(process, on_output, close_input=True)
+            return await follow_framed_command(process, on_output)
         from .call import SshCall
         call = SshCall(process, on_output, observe_only=True)
         try:
