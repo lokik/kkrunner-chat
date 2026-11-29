@@ -49,7 +49,7 @@ def test_context_and_submission_directory_share_local_path_resolution(tmp_path, 
     executor = ExecutionClient(target=SshTarget('cluster'))
     launch = StagingSpec(local_root=local_root, remote_root="/scratch/project")
     spec = ExecutionSpec(argv=("true",), directory=local_root / name, input_file=None, output_file=None, staging=launch)
-    context = FileContext(executor, launch)
+    context = FileContext(executor.target, launch)
 
     expected = "/scratch/project" + suffix
     assert executor.submission_directory(spec) == expected
@@ -67,7 +67,7 @@ def test_context_and_submission_directory_reject_symlink_escaping_root(tmp_path)
     spec = ExecutionSpec(
         argv=("true",), directory=local_root / "escape", input_file=None, output_file=None, staging=launch
     )
-    context = FileContext(executor, launch)
+    context = FileContext(executor.target, launch)
     with pytest.raises(ValueError, match="outside mapped root"):
         executor.submission_directory(spec)
     with pytest.raises(ValueError, match="outside mapped root"):

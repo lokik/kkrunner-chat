@@ -194,7 +194,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
          "from pathlib import Path; import time; print('ready', flush=True); "
          "exec('while not Path(\"release\").exists(): time.sleep(.01)'); print('done')"),
         directory=local, output_file="stdout.txt",
-        staging=StagingSpec(local_root=local, remote_root=target_root) if remote else None,
+        staging=StagingSpec(local_root=local, remote_root=target_root) if remote else StagingSpec(),
     )
     ready = Event()
     received = []

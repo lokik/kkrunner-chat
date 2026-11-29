@@ -372,12 +372,19 @@ class FileSession:
                     digest=compare and policy != FileSyncPolicy.ALWAYS,
                 ) if candidates else ()
                 by_path = {item["path"]: item for item in observed}
+                # A required pattern requires a match, not every individual
+                # member. A disappeared member must not publish stale local data.
+                if (mandatory and members and len(candidates) == len(members)
+                        and all(item["status"] == "missing" for item in observed)):
+                    raise FileNotFoundError(f"Declared remote output pattern no longer has any files: {pattern}")
                 downloads = []
                 for entry in candidates:
                     local, remote = entry.local_path, entry.remote_path
                     item = by_path[remote]
                     if compare:
-                        available, transfer = self._output_file_action(local, remote, mandatory, item)
+                        available, transfer = self._output_file_action(
+                            local, remote, mandatory and item["status"] != "missing", item,
+                        )
                     else:
                         signature = ((item["size"], item["mtime_ns"])
                                      if item["status"] == "ok" and item["type"] == "file" else None)

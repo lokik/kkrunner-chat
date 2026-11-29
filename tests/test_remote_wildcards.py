@@ -356,9 +356,13 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
         outputs=(
             FileEntry(str(pattern), str(remote / pattern.name)),
             FileEntry(str(stale), str(remote / stale.name), source_pattern=str(pattern)),
+            FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
+                      source_pattern=str(pattern)),
         ),
         mapping=FileMapping(str(local), str(remote)),
+        remote_patterns_resolved=True,
     ).initialize_availability()
+    (remote / "result-late.dat").write_text("not in the frozen set")
     staging = StagingSpec.from_mapping(files.mapping)
     context = FileContext(_OperationLoopbackTransport(), staging)
     session = FileSession(
@@ -374,6 +378,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
         assert {version.path.name for version in final.output_versions} == {"result-new.dat"}
         assert stale.read_text() == "unrelated old local data"
         assert (local / "result-new.dat").read_text() == "current result"
+        assert not (local / "result-late.dat").exists()
     finally:
         session.close()
 

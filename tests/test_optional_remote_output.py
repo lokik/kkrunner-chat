@@ -7,7 +7,8 @@ import pytest
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.file_context import FileContext
-from kkrunner.client import ExecutionClient, StagingSpec
+from kkrunner.client import StagingSpec
+from .test_remote import _OperationLoopbackTransport
 from kkrunner.runs.base import ExecutionSpec
 
 
@@ -15,11 +16,11 @@ def _runner(tmp_path):
     local = str(tmp_path / "local-optional.out")
     remote = str(tmp_path / "remote-optional.out")
     manifest = FileManifest(outputs=(FileEntry(local_path=local, remote_path=remote, availability_state="pending"),))
-    client = ExecutionClient()
-    context = FileContext(client.target, StagingSpec())
+    staging = StagingSpec(local_root=tmp_path, remote_root=tmp_path)
+    context = FileContext(_OperationLoopbackTransport(), staging)
     runner = FileSession(
         context,
-        ExecutionSpec(argv=(), input_file=None, output_file=None, directory=str(tmp_path)),
+        ExecutionSpec(argv=(), input_file=None, output_file=None, directory=str(tmp_path), staging=staging),
         files=manifest,
     )
     return (runner, local)
