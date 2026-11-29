@@ -55,8 +55,7 @@ async def follow_framed_command(process, on_output, *, on_started=None):
         terminal = readers[0].result()
         code = waiting.result()
         if code and not RunState(terminal["state"]).is_terminal:
-            diagnostic = diagnostics.decode("utf8", errors="replace").strip()
-            raise StreamProtocolError(f"Remote stream helper exited with status {code}: {diagnostic}")
+            raise StreamProtocolError(f"Remote stream helper exited with status {code}")
         # A valid terminal backend receipt remains authoritative even if the
         # SSH/helper process subsequently exits unsuccessfully during cleanup.
     except StreamProtocolError as exc:
