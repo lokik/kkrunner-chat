@@ -69,7 +69,7 @@ effects); exactly-once side effects are not promised.
 
 A backend `Job` owns only execution submission, observation and cancellation.
 `JobStatus` describes backend facts, with no downloading or postprocessing.
-`JobRef` is an opaque backend-scoped identity rather than a client `run_id`.
+`backend_id` is an opaque identity scoped by the configured backend, rather than a client `run_id`.
 Execution metadata and the file manifest supply the context for reattachment
 without exposing a durable record to a backend. An untracked or managed
 client `Run` owns execution completion, transfers and optional result processing.
@@ -361,8 +361,7 @@ than pretending that a lost client will terminate the job.
 A backend accepts a serializable execution request or an opaque job handle.
 The same handle is used locally and over SSH, including PSI/J; the client does
 not unpack it into a scheduler ID and reconstruct it from transport options.
-A client `Job` may expose `JobRef(backend.name, handle)` without interpreting
-the handle. Native scheduler IDs remain native backend facts.
+A client `Job` exposes `backend_id` without interpreting the handle. Native scheduler IDs remain native backend facts.
 
 Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.

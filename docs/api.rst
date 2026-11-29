@@ -84,7 +84,6 @@ Backends and their execution contracts
 
    Backend
    BackendCapability
-   JobRef
    JobStatus
    JobFailurePhase
    RecoveryDisposition

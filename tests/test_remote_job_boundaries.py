@@ -10,7 +10,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, Run, RunState
-from kkrunner.backends.contracts import JobRef, JobStatus
+from kkrunner.backends.contracts import JobStatus
 from kkrunner.client.job import Job
 from kkrunner.runs.base import FailurePhase
 
@@ -22,7 +22,7 @@ class _BackendExecution:
         self.submit_error = submit_error
         self.submit_calls = 0
         self.status_calls = 0
-        self.ref = None
+        self.backend_id = None
         self.native_status = JobStatus(RunState.NEW)
         self.can_stop_observation = True
         self.output_error = None
@@ -40,7 +40,7 @@ class _BackendExecution:
             # A lost reply is not a proof of non-submission.
             self.native_status = JobStatus(RunState.UNKNOWN, message=str(self.submit_error))
             raise self.submit_error
-        self.ref = JobRef("kkrunner", "opaque-job")
+        self.backend_id = "opaque-job"
         self.native_status = JobStatus(RunState.QUEUED)
         return self.native_status
 
@@ -74,7 +74,7 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     with pytest.raises(ConnectionError, match="reply lost"):
         job.submit()
     assert job.state == RunState.UNKNOWN
-    assert job.ref is None
+    assert job.backend_id is None
     with pytest.raises(RuntimeError, match="prepared"):
         job.submit()
     assert execution.submit_calls == 1
@@ -88,7 +88,7 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     result = job.wait()
     assert isinstance(result, JobStatus)
     assert result.return_code == 0
-    assert job.ref == JobRef("kkrunner", "opaque-job")
+    assert job.backend_id == "opaque-job"
     # status() is passive; refresh_status() explicitly invokes the backend.
     status = job.status()
     assert status.state is RunState.FINISHED
@@ -367,7 +367,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
 
     execution = ManagedExecution(
         SupervisedBackend(), FollowTransport(),
-        ref=JobRef("kkrunner", "opaque"),
+        backend_id="opaque",
     )
     job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
     if when == "before_start":
@@ -381,7 +381,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
             job.stop_observation()
         assert future.result(timeout=5).return_code is None
     assert job.state == RunState.UNKNOWN
-    assert job.ref == JobRef("kkrunner", "opaque")
+    assert job.backend_id == "opaque"
     assert started.is_set() == stopped.is_set() == (when == "observing")
 
 
@@ -427,7 +427,6 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
 def test_late_subscription_replays_only_if_terminal_output_was_not_drained(tmp_path, drained):
     import asyncio
     from kkrunner.backends import PsijBackend
-    from kkrunner.backends.contracts import JobRef
     from kkrunner.client.backend_execution import ManagedExecution
     from kkrunner.client.contracts import OutputSubscription
     from kkrunner.targets import LocalTarget
@@ -451,7 +450,7 @@ def test_late_subscription_replays_only_if_terminal_output_was_not_drained(tmp_p
             )
 
     async def exercise():
-        binding = ManagedExecution(PsijBackend(), Target(), ref=JobRef("psij", "test"))
+        binding = ManagedExecution(PsijBackend(), Target(), backend_id="test")
         binding.configure_observation(stream_offsets={"out": 0, "err": None},
                                       stream_paths=(str(path), None))
         seen = []
@@ -479,7 +478,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
             pytest.fail("A known terminal outcome requires no new status query")
 
     execution = bind_execution(
-        DirectBackend(), Transport(), ref=JobRef("direct", "existing"),
+        DirectBackend(), Transport(), backend_id="existing",
     )
     job = Job(execution, initial_status=JobStatus(RunState.FINISHED, return_code=0))
     result = job.wait()
@@ -506,7 +505,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
                 return {"state": "finished", "return_code": 0}
 
         backend = SupervisedBackend()
-        execution = bind_execution(backend, Transport(), ref=JobRef(backend.name, "existing"))
+        execution = bind_execution(backend, Transport(), backend_id="existing")
         cancellation = asyncio.create_task(execution.cancel())
         await entered.wait()
         job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
@@ -542,7 +541,7 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
         execution = DirectExecution(DirectBackend(), Transport())
         execution.configure_detached(detached)
         # macOS/opaque identities must work while their owning call lives.
-        execution.ref = JobRef("direct", "opaque-job")
+        execution.backend_id = "opaque-job"
         execution._call = Call()
         result = await execution.cancel()
         if detached:
@@ -577,7 +576,7 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
 
         execution = DirectExecution(DirectBackend(), Transport())
         execution.configure_detached(True)
-        execution.ref = JobRef("direct", "native-job")
+        execution.backend_id = "native-job"
         execution._call = Call()
         await execution.close()
         await execution.close()
@@ -591,7 +590,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
     from threading import Event
 
     execution = _BackendExecution()
-    execution.ref = JobRef("kkrunner", "existing")
+    execution.backend_id = "existing"
     execution.native_status = JobStatus(RunState.RUNNING)
     entered, release = Event(), Event()
 
@@ -624,7 +623,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
 ])
 def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     execution = _BackendExecution()
-    execution.ref = JobRef("kkrunner", "existing")
+    execution.backend_id = "existing"
     execution.native_status = JobStatus(RunState.FINISHED, return_code=0, output_pending=True)
 
     async def status():
@@ -648,7 +647,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
 
 def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
     execution = _BackendExecution()
-    execution.ref = JobRef("kkrunner", "existing")
+    execution.backend_id = "existing"
     execution.native_status = JobStatus(RunState.FINISHED)
 
     async def status():
@@ -662,7 +661,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
 
 def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
     execution = _BackendExecution()
-    execution.ref = JobRef("kkrunner", "existing")
+    execution.backend_id = "existing"
     execution.native_status = JobStatus(RunState.RUNNING)
 
     async def cancel():
@@ -676,7 +675,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
 
 def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
     execution = _BackendExecution()
-    execution.ref = JobRef("kkrunner", "existing")
+    execution.backend_id = "existing"
     execution.native_status = JobStatus(RunState.CANCELLED)
 
     async def observe(*args, **kwargs):
@@ -691,7 +690,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
     from threading import Event, Thread
 
     execution = _BackendExecution()
-    execution.ref = JobRef("kkrunner", "existing")
+    execution.backend_id = "existing"
     execution.native_status = JobStatus(RunState.QUEUED)
     entered, release = Event(), Event()
 
@@ -726,7 +725,7 @@ def test_unsupported_status_does_not_restore_stale_running_state():
         async def call(self, *args, **kwargs):
             pytest.fail("No independent status query is supported")
 
-    execution = ManagedExecution(NoStatusBackend(), Target(), ref=JobRef("direct", "existing"))
+    execution = ManagedExecution(NoStatusBackend(), Target(), backend_id="existing")
     job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
     job.stop_observation()
     job.wait()

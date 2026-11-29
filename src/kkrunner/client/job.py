@@ -28,7 +28,7 @@ class Job:
         self.execution = execution
         # None denotes an in-flight client submission, not a backend observation.
         self._status = (initial_status if initial_status is not None else
-                        JobStatus(RunState.NEW if execution.ref is None else RunState.UNKNOWN))
+                        JobStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
         self._lock = RLock()
         self._settled = False
         self._exception = None
@@ -43,12 +43,8 @@ class Job:
         self._output_error = None
 
     @property
-    def ref(self):
-        return self.execution.ref
-
-    @property
     def backend_id(self):
-        return None if self.ref is None else self.ref.token
+        return self.execution.backend_id
 
     @property
     def observing(self):
@@ -158,7 +154,7 @@ class Job:
         self.execution.configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
     def configure_submission(self, request, **observation):
-        if self.state != RunState.NEW or self._request is not None or self.ref is not None:
+        if self.state != RunState.NEW or self._request is not None or self.backend_id is not None:
             raise RuntimeError("Job submission is already configured")
         self.configure_observation(**observation)
         self._request = request
@@ -276,10 +272,10 @@ class Job:
                 return self._result()
             if self._loop is not None:
                 raise RuntimeError("Job already has an active caller")
-            if submit_only or self.ref is None:
+            if submit_only or self.backend_id is None:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Job was cancelled before submission")
-                if self.state != RunState.NEW or self._request is None or self.ref is not None:
+                if self.state != RunState.NEW or self._request is None or self.backend_id is not None:
                     raise RuntimeError("Job is not prepared for submission")
                 self._status = None
             self._loop = asyncio.get_running_loop()
@@ -319,7 +315,7 @@ class Job:
         with self._lock:
             future = self._cancel_future
             if (future is None or future.done() or self._cancel_task is not None
-                    or self.ref is None or (not starting and self._observer is None)):
+                    or self.backend_id is None or (not starting and self._observer is None)):
                 return
             if not self.state.is_terminal:
                 task = asyncio.create_task(self.execution.cancel())
@@ -365,7 +361,7 @@ class Job:
             if self._loop is not None:
                 self._schedule(self._ensure_cancel_task)
                 return future
-            if self.ref is None:
+            if self.backend_id is None:
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
             self._cancel_task = future  # dispatched outside the observation loop
@@ -415,9 +411,9 @@ class Job:
     async def wait_async(self):
         if self._settled:
             return self._result()
-        if self.state == RunState.CANCELLED and self.ref is None:
+        if self.state == RunState.CANCELLED and self.backend_id is None:
             return self.status()
-        if self.ref is None:
+        if self.backend_id is None:
             raise RuntimeError("Job has not been submitted")
         return await self._execute()
 

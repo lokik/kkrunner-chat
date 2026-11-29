@@ -92,8 +92,7 @@ def test_recovery_proves_identity_without_claiming_execution_status():
         {"submitted_at": "2026-10-13T08:00:00+02:00"},
     )]
     assert result.disposition == RecoveryDisposition.FOUND
-    assert result.ref.backend == "kkrunner"
-    assert result.ref.token == "opaque-job"
+    assert result.backend_id == "opaque-job"
     assert result.directory == "/work/case"
     assert result.output_file == "/work/case/run.out"
     assert result.error_file == "/work/case/run.err"
@@ -119,7 +118,7 @@ def test_remote_recovery_does_not_guess_non_submission(reply, expected):
     executor._invoke = request
     result = executor.recover_submission("run-1", _run(None, backend="kkrunner").execution)
     assert result.disposition == expected
-    assert result.ref is None
+    assert result.backend_id is None
     if isinstance(reply, Exception):
         assert result.message == str(reply)
 

@@ -13,7 +13,7 @@ import pytest
 from kkrunner import RunState, RunStore
 
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobRef, RecoveryResult
+from kkrunner.backends.contracts import RecoveryResult
 from kkrunner.runs import RunStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.runs.manager import RunManager
@@ -157,7 +157,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
         submission_key="a" * 32,
     ))
     record = manager.transition(record, state=RunState.SUBMITTING)
-    monkeypatch.setattr(client, "recover_submission_async", AsyncMock(side_effect=lambda *args, **kwargs: RecoveryResult.found(JobRef("kkrunner", "recovered-job")),
+    monkeypatch.setattr(client, "recover_submission_async", AsyncMock(side_effect=lambda *args, **kwargs: RecoveryResult.found("recovered-job"),
     ))
     acknowledged = []
 
@@ -267,5 +267,5 @@ def test_recovery_resolves_target_directory_without_file_staging(tmp_path, monke
     monkeypatch.setattr(SshTarget, "home_directory", home)
     monkeypatch.setattr(client, "_invoke", invoke)
     result = client.recover_submission("submission", record.execution)
-    assert result.ref == JobRef("kkrunner", "native-job")
+    assert result.backend_id == "native-job"
     assert result.directory == "/remote/home/work"

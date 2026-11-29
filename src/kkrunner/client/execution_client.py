@@ -6,7 +6,7 @@ from subprocess import SubprocessError
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import BackendCapability, JobRef, decode_job_status
+from kkrunner.backends.contracts import BackendCapability, decode_job_status
 from kkrunner.client.backend_execution import bind_execution
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
@@ -270,7 +270,7 @@ class ExecutionClient:
         if not remote_id:
             raise RuntimeError("Recovered submission has no remote_id")
         return RecoveryResult.found(
-            JobRef(self.backend.name, str(remote_id)), directory=state.get("directory") or directory,
+            str(remote_id), directory=state.get("directory") or directory,
             output_file=state.get("output_file"), error_file=state.get("error_file"),
         )
 
@@ -298,7 +298,7 @@ class ExecutionClient:
         files = FileSession.from_attachment(self.target, execution, manifest)
         try:
             binding = bind_execution(
-                self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id),
+                self.backend, self.target, backend_id=execution.backend_id,
             )
             job = Job(binding, initial_status=decode_job_status(facts), output_listener=output_listener)
             return job, files

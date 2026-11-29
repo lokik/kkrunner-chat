@@ -64,16 +64,14 @@ def test_close_error_still_closes_remaining_handles():
 
 
 def _managed_job():
-    from kkrunner.backends.contracts import JobRef
     from kkrunner.client.backend_execution import bind_execution
 
     client = ExecutionClient(SupervisedBackend)
     binding = bind_execution(
         client.backend, client.target,
-        ref=JobRef("process", "job-1"),
-        status={"state": "running", "return_code": None},
+        backend_id="job-1",
     )
-    return Job(binding)
+    return Job(binding, initial_status=JobStatus(RunState.RUNNING))
 
 
 def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):

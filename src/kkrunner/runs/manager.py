@@ -385,9 +385,7 @@ class RunManager:
         )
         if recovery.disposition is RecoveryDisposition.FOUND:
             config = record.execution.target
-            if recovery.ref.backend != record.execution.backend.name:
-                raise ValueError("Recovered job belongs to a different backend")
-            execution = record.execution.submitted(recovery.ref.token)
+            execution = record.execution.submitted(recovery.backend_id)
             if recovery.directory is not None and recovery.directory != execution.directory.target:
                 execution = replace(
                     execution,

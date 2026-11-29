@@ -1,7 +1,7 @@
 """Backend execution contracts, independent of clients, agents, and persistence.
 
-A Job is a live Python handle.  A JobRef, when available, identifies an
-execution independently of that handle.  Submission recovery is a *backend*
+A Job is a live Python handle. An opaque backend ID, when available,
+identifies an execution independently of that handle.  Submission recovery is a *backend*
 operation, because the caller may have lost the submit reply and job identity.
 """
 
@@ -50,20 +50,6 @@ class JobFailurePhase(str, Enum):
 
 
 @dataclass(frozen=True)
-class JobRef:
-    """Backend-scoped, serializable identity; never a Run ID or file manifest."""
-
-    backend: str
-    token: str
-
-    def __post_init__(self):
-        for name in ("backend", "token"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value:
-                raise ValueError(f"JobRef.{name} must be a nonempty string")
-
-
-@dataclass(frozen=True)
 class JobStatus:
     """Execution facts only: no download, postprocessing or observation state."""
 
@@ -105,7 +91,7 @@ class RecoveryResult:
     """
 
     disposition: RecoveryDisposition
-    ref: Optional[JobRef] = None
+    backend_id: Optional[str] = None
     message: Optional[str] = None
     directory: Optional[str] = None
     output_file: Optional[str] = None
@@ -114,19 +100,19 @@ class RecoveryResult:
     def __post_init__(self):
         if not isinstance(self.disposition, RecoveryDisposition):
             object.__setattr__(self, "disposition", RecoveryDisposition(self.disposition))
-        if (self.disposition == RecoveryDisposition.FOUND) != (self.ref is not None):
-            raise ValueError("Exactly FOUND requires a JobRef")
-        if self.ref is not None and not isinstance(self.ref, JobRef):
-            raise TypeError("RecoveryResult.ref must be a JobRef")
+        if (self.disposition == RecoveryDisposition.FOUND) != (self.backend_id is not None):
+            raise ValueError("Exactly FOUND requires a backend ID")
+        if self.backend_id is not None and (not isinstance(self.backend_id, str) or not self.backend_id):
+            raise ValueError("RecoveryResult.backend_id must be a nonempty string")
         if self.disposition is not RecoveryDisposition.FOUND and any(
             path is not None for path in (self.directory, self.output_file, self.error_file)
         ):
             raise ValueError("Only FOUND may describe recovered execution paths")
 
     @classmethod
-    def found(cls, ref: JobRef, *, directory=None, output_file=None, error_file=None) -> RecoveryResult:
+    def found(cls, backend_id: str, *, directory=None, output_file=None, error_file=None) -> RecoveryResult:
         return cls(
-            RecoveryDisposition.FOUND, ref, directory=directory,
+            RecoveryDisposition.FOUND, backend_id, directory=directory,
             output_file=output_file, error_file=error_file,
         )
 
@@ -236,7 +222,7 @@ class Backend:
 
 
 __all__ = [
-    "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader", "JobFailurePhase", "JobRef", "JobStatus",
+    "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader", "JobFailurePhase", "JobStatus",
     "ObservationUnavailable", "RecoveryDisposition", "RecoveryResult",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
 ]

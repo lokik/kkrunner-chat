@@ -1,7 +1,5 @@
 """Backend contract invariants, independent of backend implementation."""
 
-from dataclasses import FrozenInstanceError
-
 import pytest
 
 from kkrunner.execution import RunState
@@ -9,7 +7,6 @@ from kkrunner.execution import RunState
 from kkrunner.backends.contracts import (
     BackendCapability,
     JobFailurePhase,
-    JobRef,
     JobStatus,
     RecoveryDisposition,
     RecoveryResult,
@@ -41,30 +38,19 @@ def test_native_reply_preserves_backend_failure_phase(phase):
 
 
 
-def test_job_ref_contains_backend_scoped_identity():
-    ref = JobRef("psij", "opaque-native-job")
-    assert ref.backend == "psij"
-    assert ref.token == "opaque-native-job"
-    with pytest.raises(FrozenInstanceError):
-        ref.token = "replacement"
-    with pytest.raises(ValueError, match="nonempty"):
-        JobRef("", "a")
-    with pytest.raises(ValueError, match="nonempty"):
-        JobRef("kkrunner", "")
-
-
-
 def test_recovery_result_requires_job_identity_only_if_found():
-    ref = JobRef("kkrunner", "opaque")
-    result = RecoveryResult.found(ref)
+    backend_id = "opaque"
+    result = RecoveryResult.found(backend_id)
     assert result.disposition is RecoveryDisposition.FOUND
-    assert result.ref == ref
+    assert result.backend_id == backend_id
     for result in (RecoveryResult.indeterminate(), RecoveryResult.unsupported()):
-        assert result.ref is None
+        assert result.backend_id is None
     with pytest.raises(ValueError, match="Exactly FOUND"):
         RecoveryResult(RecoveryDisposition.FOUND)
     with pytest.raises(ValueError, match="Exactly FOUND"):
-        RecoveryResult(RecoveryDisposition.INDETERMINATE, ref)
+        RecoveryResult(RecoveryDisposition.INDETERMINATE, backend_id)
+    with pytest.raises(ValueError, match="nonempty string"):
+        RecoveryResult.found("")
 
 
 def test_status_validates_execution_facts_without_client_phases():
@@ -96,7 +82,7 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert type(job) is Job
         assert job.execution.backend is endpoint.backend
         assert job.execution.target is endpoint.target
-        assert all(hasattr(job, name) for name in ("submit", "wait", "cancel", "status", "ref"))
+        assert all(hasattr(job, name) for name in ("submit", "wait", "cancel", "status", "backend_id"))
 
     assert DirectBackend().execution_mode == "direct"
     assert SupervisedBackend().execution_mode == PsijBackend().execution_mode == "managed"
@@ -142,7 +128,7 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
         part_job.configure_detached(False)
 
 
-def test_client_execution_binding_provides_backend_identity_for_job_ref(tmp_path):
+def test_client_execution_binding_provides_backend_identity(tmp_path):
     from kkrunner.backends import PsijBackend
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import bind_execution
@@ -151,9 +137,8 @@ def test_client_execution_binding_provides_backend_identity_for_job_ref(tmp_path
     endpoint = ExecutionClient(PsijBackend)
     execution = bind_execution(
         endpoint.backend, endpoint.target,
-        ref=JobRef("psij", "opaque-id"), status={"state": "running"},
+        backend_id="opaque-id",
     )
-    job = Job(execution)
-    assert job.ref == JobRef("psij", "opaque-id")
+    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
     assert job.backend_id == "opaque-id"
     assert job.status().state is RunState.RUNNING
