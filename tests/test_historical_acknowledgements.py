@@ -131,7 +131,7 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
     record = save_snapshot(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(manager, "client_for",
                         lambda _: pytest.fail("Unsupported recovery needs no execution client"))
-    recovered = manager.recover_submitting(record)
+    recovered, = manager.refresh((record,))
     assert recovered.state == RunState.UNKNOWN
     assert recovered.execution.backend_id is None
     assert "no submission recovery" in recovered.message
@@ -153,7 +153,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
         return True
 
     monkeypatch.setattr(client, "_invoke", invoke)
-    unknown = manager.recover_submitting(record)
+    unknown, = manager.refresh((record,))
     assert unknown.state == RunState.UNKNOWN
     assert unknown.is_active
     assert unknown.execution.backend_id is None
@@ -190,7 +190,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
     monkeypatch.setattr(client, "status_async", status)
     with pytest.raises(OSError, match="disconnected before status"):
-        manager.recover_submitting(record)
+        manager.refresh((record,))
     assert acknowledged == [record.execution.submission_key]
     assert manager.store.get(record.id).execution.backend_id == "recovered-job"
 
@@ -225,10 +225,10 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
     monkeypatch.setattr(slow_client, "acknowledge_async", acknowledge_slow)
     monkeypatch.setattr(fast_client, "acknowledge_async", AsyncMock(side_effect=lambda record: fast_ack.set()))
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(manager.complete, slow, state=RunState.FINISHED, return_code=0)
+        first = pool.submit(manager.complete, slow, ExecutionStatus(RunState.FINISHED, return_code=0))
         try:
             assert entered.wait(5)
-            second = pool.submit(manager.complete, fast, state=RunState.FINISHED, return_code=0)
+            second = pool.submit(manager.complete, fast, ExecutionStatus(RunState.FINISHED, return_code=0))
             assert second.result(timeout=2).state == RunState.FINISHED
             assert fast_ack.is_set()
         finally:
