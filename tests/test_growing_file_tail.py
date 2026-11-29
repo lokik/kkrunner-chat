@@ -783,3 +783,32 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
         assert facts == {"state": "finished", "return_code": 0}
 
     asyncio.run(check())
+
+
+def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path):
+    import io
+    from kkrunner.support.growing_file_tail import replay_named_output
+
+    path = tmp_path / "out"
+    original = b"x" * (65536 * 2)
+    path.write_bytes(original)
+    facts = {"state": "finished", "return_code": 0}
+
+    class Sink(io.BytesIO):
+        def write(self, data):
+            with path.open("ab") as stream:
+                stream.write(b"not part of completed output")
+            return super().write(data)
+
+    async def check():
+        sink = Sink()
+        result = await asyncio.wait_for(replay_named_output(
+            facts, sink, None, stdout_path=path, stderr_path=None,
+            stdout_offset=0, stderr_offset=None, poll_interval=3600,
+            control=asyncio.StreamReader(),
+        ), 2)
+        assert result == dict(facts, output_drained=True)
+        assert sink.getvalue() == original
+        assert path.stat().st_size > len(original)
+
+    asyncio.run(check())
