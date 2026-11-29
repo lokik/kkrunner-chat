@@ -171,3 +171,15 @@ def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, paralle
     result = ExecutionClient(DirectBackend).create_run(spec, detached=False).run()
     assert result.return_code == 0
     assert (tmp_path / "out").read_text() == ("\n" if parallel else "payload\n")
+
+
+def test_explicit_mpi_launcher_uses_common_path_normalization(tmp_path):
+    launcher = tmp_path / "custom-mpi"
+    direct = MpiSpec(required=True, launcher=launcher)
+    assert MpiSpec.from_value(launcher) == direct
+    assert MpiSpec.from_value(str(launcher)) == direct
+    args = (launcher, "--bind")
+    assert MpiSpec.from_value(iter(args)) == MpiSpec(required=True, launcher=args)
+    assert MpiSpec.from_value(args).launcher == (str(launcher), "--bind")
+    with pytest.raises(ValueError, match="nonempty strings"):
+        MpiSpec.from_value((launcher, ""))

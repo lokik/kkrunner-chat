@@ -182,10 +182,9 @@ class MpiSpec:
                 process_count=process_count,
                 warning=warning,
             )
-        launcher = (mpi,) if isinstance(mpi, str) else tuple(os.fspath(part) for part in mpi)
         return cls(
             required=True,
-            launcher=launcher,
+            launcher=mpi,
             process_count=process_count,
             warning=warning,
         )
