@@ -75,17 +75,15 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
     async def exercise():
         loop = asyncio.get_running_loop()
 
-        async def invoke(name, identity):
+        async def invoke(target, operation, identity):
+            assert target == client.target
             assert asyncio.get_running_loop() is loop
             assert identity == record.execution.backend_id
-            operations.append(name)
-            if name == "cancel":
-                return {"state": "cancelled", "return_code": None}
-            assert name == "acknowledge"
-            assert manager.store.get(record.id).state == RunState.CANCELLED
-            return True
+            operations.append(operation.method)
+            assert operation.method == "cancel"
+            return {"state": "cancelled", "return_code": None}
 
-        monkeypatch.setattr(client, "_invoke", invoke)
+        monkeypatch.setattr(type(client.target), "call", invoke)
         return await manager.cancel_async(record)
 
     assert asyncio.run(exercise()).state == RunState.CANCELLED
@@ -122,7 +120,7 @@ def test_cancel_after_native_exit_does_not_contact_backend(tmp_path, monkeypatch
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("entrypoint", ["manager", "client"])
+@pytest.mark.parametrize("entrypoint", ["manager", "client", "binding"])
 def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -130,8 +128,15 @@ def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
     with pytest.raises(UnsupportedCapability, match="cannot cancel"):
         if entrypoint == "manager":
             manager.cancel(record.id)
-        else:
+        elif entrypoint == "client":
             ExecutionClient("direct").cancel(record.execution)
+        else:
+            import asyncio
+            from kkrunner.client.backend_execution import bind_execution
+
+            client = ExecutionClient("direct")
+            binding = bind_execution(client.backend, client.target, backend_id=record.execution.backend_id)
+            asyncio.run(binding.cancel())
     assert manager.store.get(record.id) == record
 
 
@@ -182,10 +187,11 @@ def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
     )
     record = replace(record, execution=record.execution.submitted("opaque-42"))
     calls = []
-    async def invoke(operation, *args, **kwargs):
-        calls.append((operation, args))
+    async def invoke(target, operation, *args, **kwargs):
+        assert target == client.target
+        calls.append((operation.method, args))
         return {"state": "cancelled", "return_code": 130}
-    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
     status = client.cancel(record.execution)
     assert calls == [("cancel", ("opaque-42",))]
     assert status.state == RunState.CANCELLED
