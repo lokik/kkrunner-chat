@@ -18,7 +18,7 @@ from kkrunner.targets.implementations.ssh.rpc import operation_command
 WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"), framed="execute")[-1]
 
 
-def test_explicit_and_contextual_persistence(tmp_path):
+def test_explicit_persistence(tmp_path):
     direct = ExecutionClient(DirectBackend)
     spec = ExecutionSpec((sys.executable, "-c", "print(42)"), directory=str(tmp_path))
     assert direct.create_run(spec).record is None
@@ -28,10 +28,6 @@ def test_explicit_and_contextual_persistence(tmp_path):
     assert tracked.manager is manager
     assert tracked.record.execution.submission_key
     assert tracked.record.execution.backend_id is None
-    with RunManager.as_default(manager):
-        assert RunManager.get_default() is manager
-        assert direct.create_run(spec, tracked=True).manager is manager
-    assert RunManager.get_default() is not manager
 
     # A backend's natural recovery capability never forces tracked records.
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)

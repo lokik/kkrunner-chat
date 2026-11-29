@@ -99,30 +99,36 @@ def test_tracking_is_opt_in_independent_of_backend_and_detachment(backend, detac
     client = ExecutionClient(backend)
     kwargs = {"detached": detached}
     if tracked:
-        kwargs["tracked"] = True
-    with RunManager.as_default(manager):
-        jobs = [
-            Run.create("program", backend=backend, **kwargs),
-            client.create_run("program", **kwargs),
-        ]
-        for job in jobs:
-            try:
-                assert (job.id is not None) is tracked
-                assert (job.manager is manager) is tracked
-                assert job.detached is detached
-            finally:
-                job.close()
+        kwargs["tracked"] = manager
+    jobs = [
+        Run.create("program", backend=backend, **kwargs),
+        client.create_run("program", **kwargs),
+    ]
+    for job in jobs:
+        try:
+            assert (job.id is not None) is tracked
+            assert (job.manager is manager) is tracked
+            assert job.detached is detached
+        finally:
+            job.close()
 
 
-def test_explicit_store_and_default_policy(tmp_path):
+def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(RunManager, "_fallback", None)
+    default = RunManager.get_default()
+    assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
     manager = RunManager(MemoryRunStore())
-    with RunManager.as_default(manager):
-        run = Run.create([sys.executable, "-c", "pass"], tracked=True)
-        assert run.manager is manager
-        assert run.id is not None
-        assert run.record.state == kkrunner.RunState.NEW
-        assert run.run().return_code == 0
-        assert manager.store.get(run.id).state == kkrunner.RunState.FINISHED
+    spec = ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path)
+    for create in (Run.create, ExecutionClient().create_run):
+        for tracked, expected in ((True, default), (manager, manager)):
+            run = create(spec, tracked=tracked)
+            assert run.manager is expected
+            assert run.id is not None
+            assert run.record.state == kkrunner.RunState.NEW
+            assert run.run().return_code == 0
+            assert expected.store.get(run.id).state == kkrunner.RunState.FINISHED
+    assert RunManager.get_default() is default
 
 
 def test_project_binding_and_version_one_serialization(tmp_path):

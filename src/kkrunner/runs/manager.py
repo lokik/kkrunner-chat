@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from subprocess import SubprocessError
 from contextlib import contextmanager, ExitStack
-from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from threading import Lock
@@ -72,33 +71,17 @@ class DuplicateSubmissionError(RuntimeError):
 class RunManager:
     """Persist public run lifecycle without task-specific knowledge."""
 
-    _default_override = ContextVar("kkrunner_default_run_manager", default=None)
     _default_lock = Lock()
     _fallback = None
 
     @classmethod
     def get_default(cls):
-        """Return a context-selected manager or a stable user-level manager."""
-        selected = RunManager._default_override.get()
-        if selected is not None:
-            return selected
+        """Return the stable user-level manager."""
         with RunManager._default_lock:
             if RunManager._fallback is None:
                 from kkrunner.runs.records import RunStore
                 RunManager._fallback = RunManager(RunStore())
             return RunManager._fallback
-
-    @classmethod
-    @contextmanager
-    def as_default(cls, manager):
-        """Select a manager for the current context without affecting other contexts."""
-        if not isinstance(manager, RunManager):
-            raise TypeError("Default manager must be a RunManager")
-        token = RunManager._default_override.set(manager)
-        try:
-            yield manager
-        finally:
-            RunManager._default_override.reset(token)
 
     def __init__(self, store=None, *, client_pool=None, submitting_grace=60.0, conflict_stores=()):
         if submitting_grace < 0:
