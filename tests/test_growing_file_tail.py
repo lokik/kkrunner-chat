@@ -649,3 +649,26 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
+
+
+def test_missing_parent_falls_back_to_polling_and_native_wakeup(tmp_path):
+    async def check():
+        path = tmp_path / "not-created" / "out"
+        async with GrowingFileTail({"out": path}, poll_interval=0.01) as tail:
+            assert tail._fd is None
+            assert list(tail.read_available()) == []
+            path.parent.mkdir()
+            path.write_bytes(b"late")
+            await tail.wait_for_change()
+            assert list(tail.read_available()) == [("out", b"late")]
+            # Native completion must still wake the fallback without waiting
+            # for the next polling interval.
+            tail.poll_interval = 30
+            finished = asyncio.get_running_loop().create_future()
+            waiter = asyncio.create_task(tail.wait_for_change(wakeup=finished))
+            await asyncio.sleep(0)
+            finished.set_result(None)
+            await asyncio.wait_for(waiter, 1)
+            assert not finished.cancelled()
+
+    asyncio.run(check())
