@@ -15,8 +15,8 @@ class _FrozenMetadata(dict):
 def freeze_metadata(value):
     if type(value) is _FrozenMetadata:
         return value
-    if not isinstance(value, dict) or any(not isinstance(k, str) for k in value):
-        raise TypeError("Application metadata must be a mapping with string keys")
+    if not isinstance(value, dict):
+        raise TypeError("Application metadata must be a mapping")
 
     def freeze(item):
         if isinstance(item, dict):

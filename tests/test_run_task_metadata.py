@@ -34,7 +34,8 @@ def test_metadata_freezes_nested_containers_and_remains_json_encodable():
 
 
 @pytest.mark.parametrize("value, exception, message", [
-    ({1: "not a string key"}, TypeError, "string keys"),
+    ([], TypeError, "must be a mapping"),
+    ({1: "not a string key"}, TypeError, "keys must be strings"),
     ({"nested": [{1: "not a string key"}]}, TypeError, "keys must be strings"),
     ({"nested": [object()]}, TypeError, "JSON serializable"),
     ({"nested": [float("nan")]}, ValueError, "Out of range"),
