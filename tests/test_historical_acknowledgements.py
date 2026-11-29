@@ -257,9 +257,9 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
     with pytest.raises(ValueError, match="different transport or backend"):
         asyncio.run(client.recover_submission_async(record.execution))
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.acknowledge_submission(record.execution)
+        asyncio.run(client.acknowledge_submission_async(record.execution))
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.acknowledge(record.execution)
+        asyncio.run(client.acknowledge_async(record.execution))
 
 
 
@@ -306,11 +306,11 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
 
     monkeypatch.setattr(client, "_invoke", invoke)
     assert asyncio.run(client.recover_submission_async(execution))["remote_id"] == "recovered-job"
-    assert client.acknowledge_submission(execution.submitted("recovered-job"))
+    assert asyncio.run(client.acknowledge_submission_async(execution.submitted("recovered-job")))
     from dataclasses import replace
     missing = replace(execution, submission_key=None)
     assert asyncio.run(client.recover_submission_async(missing)) is None
-    assert not client.acknowledge_submission(missing)
+    assert not asyncio.run(client.acknowledge_submission_async(missing))
     assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]
 
 

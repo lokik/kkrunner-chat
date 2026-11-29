@@ -152,8 +152,8 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
         pytest.fail("no receipt to acknowledge")
 
     monkeypatch.setattr(client, "_invoke", unexpected)
-    assert client.acknowledge(None) is False
-    assert client.acknowledge_submission(None) is False
+    assert asyncio.run(client.acknowledge_async(None)) is False
+    assert asyncio.run(client.acknowledge_submission_async(None)) is False
 
     # Exercise the public dispatch rather than directly invoking a private
     # helper which is only used for receipt-owning backends.
