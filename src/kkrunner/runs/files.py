@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
-from kkrunner.files.availability import file_is_current
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
@@ -73,18 +72,6 @@ def _missing_result_files(result_files, *, include_outputs=True):
     return tuple(dict.fromkeys(missing))
 
 
-def input_file_is_current(record):
-    files = record.files
-    return file_is_current(files, files.input_file, files.input_versions)
-
-
-def output_file_is_current(record):
-    if record.state == RunState.NEW or record.failure_phase in NO_EXECUTION_FAILURES:
-        return False
-    files = record.files
-    return file_is_current(files, files.output_file, files.output_versions)
-
-
 def _update_file_availabilities(record, updates):
     if not updates:
         return record
@@ -106,16 +93,6 @@ def _update_file_availabilities(record, updates):
         return replace(latest, updated_at=datetime.now(timezone.utc).isoformat(), files=files)
 
     return record.store.update(record, update)
-
-
-def snapshot_file(record, file, *, destination=None):
-    """Read current bytes of a declared output/cache, regardless of run state.
-
-    The calculation may be writing concurrently: this is an observational
-    copy, not a consistent version. Destination copies never replace run
-    files or affect persistent artifact metadata.
-    """
-    return FileAccess(record.execution.target).snapshot_file(record, file, destination=destination)
 
 
 async def retrieve_result_files(record, *, reserve):
