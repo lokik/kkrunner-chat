@@ -88,7 +88,7 @@ class SupervisedBackend(Backend):
                 await notification
             offsets = {"out": 0, "err": 0}
             live_only = tuple(kind for kind, key in (("out", "output_file"), ("err", "error_file"))
-                              if reply.get(key) is None) if control is not None else ()
+                              if request.get(key) is None) if control is not None else ()
             return await follow_socket(
                 None, offsets, output_callback(stdout, stderr, offsets, live_only=live_only),
                 connection=client, output=output, control=control,
@@ -375,10 +375,4 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             if cleanup_fd is not None:
                 os.close(cleanup_fd)
 
-    reply: SubmissionReply = {
-        **status_reply(RunState.RUNNING),
-        "remote_id": remote_id,
-        "output_file": output_path,
-        "error_file": error_path,
-    }
-    return reply
+    return {**status_reply(RunState.RUNNING), "remote_id": remote_id}
