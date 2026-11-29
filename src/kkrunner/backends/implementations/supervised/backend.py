@@ -248,10 +248,6 @@ class SupervisedBackend(Backend, ManagedOperations):
                 poll_interval, output=output, control=control,
             )
 
-    @staticmethod
-    async def stream(job_ref: str, **options):
-        import sys
-        return await SupervisedBackend.follow(job_ref, sys.stdout.buffer, sys.stderr.buffer, **options)
 
 def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> SubmissionReply:
     """Submit one process job, preserving the atomic release barrier."""

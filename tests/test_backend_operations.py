@@ -12,7 +12,7 @@ from kkrunner.targets.implementations.ssh.helpers import ssh_function
 from kkrunner.client.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
-MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow", "stream"}
+MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow"}
 SUPERVISED_OPERATIONS = {"submit_and_follow", "acknowledge", "acknowledge_submission"}
 
 
@@ -63,9 +63,9 @@ def test_operation_command_dispatches_static_method(kind):
 @pytest.mark.parametrize("kind", ("direct", "kkrunner", "psij"))
 def test_backend_operation_reference_is_well_formed(kind):
     backend = backend_class(kind)
-    operation = Operation.for_backend(backend, "stream")
+    operation = Operation.for_backend(backend, "follow")
     assert operation.backend is backend
-    assert operation.method == "stream"
+    assert operation.method == "follow"
     assert operation.function is None
 
 

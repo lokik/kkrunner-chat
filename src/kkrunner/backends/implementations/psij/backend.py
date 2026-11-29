@@ -169,9 +169,3 @@ class PsijBackend(Backend, ManagedOperations):
         return await _follow_scheduler(
             handle, streams, paths, offsets, poll_interval, output=output, control=control,
         )
-
-    @staticmethod
-    async def stream(job_ref: str, **options):
-        import sys
-        return await PsijBackend.follow(job_ref, sys.stdout.buffer, sys.stderr.buffer, **options)
-
