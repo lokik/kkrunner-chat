@@ -983,3 +983,39 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
         ("local-regular", "file", file_digest(regular)),
         ("local-second", "directory", directory_digest(second)),
     ]
+
+
+def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path):
+    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+    from kkrunner.files.queries import directory_digest, directory_digests
+
+    class Target(LoopbackFileTransfer):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digests:
+                calls.append(tuple(args[0]))
+            return await super().call(operation, *args, **kwargs)
+
+    calls = []
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("first", "missing", "second")
+    for name in ("first", "second"):
+        directory = remote / name
+        directory.mkdir()
+        (directory / "data").write_text(name)
+    manifest = FileManifest(
+        mapping=FileMapping(str(local), str(remote), input_sync="never"),
+        caches=tuple(CacheEntry(FileEntry(str(local / name), remote_path=str(remote / name),
+                                          kind="directory")) for name in names),
+    )
+    context = SimpleNamespace(target=Target(), transfers_files=True,
+                              input_files=FileSyncPolicy.NEVER, output_files=FileSyncPolicy.CHANGED)
+    session = FileSession(context, None, files=manifest, local_directory=local)
+    caches = asyncio.run(session._prepare_cache_files({}, manifest, {}))
+    assert calls == [(str(remote / "first"), str(remote / "second"))]
+    assert [cache.before for cache in caches] == [
+        ("directory", directory_digest(remote / "first")),
+        None,
+        ("directory", directory_digest(remote / "second")),
+    ]
