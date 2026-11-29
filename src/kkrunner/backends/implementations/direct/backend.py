@@ -213,11 +213,15 @@ class DirectBackend(Backend):
                             raise ValueError("Detached stdin requires a file descriptor")
                         forwarded_input, input_stream = input_stream, asyncio.subprocess.PIPE
                 outputs = dict(files or {})
-                opened = {}
-                for kind, path in (("out", request.get("output_file")), ("err", request.get("error_file"))):
+                paths = (("out", request.get("output_file")), ("err", request.get("error_file")))
+                # An explicit borrowed handle already materializes its named
+                # path. Reuse it for the other role rather than replacing its inode.
+                opened = {path: outputs[kind] for kind, path in paths
+                          if path is not None and kind in outputs}
+                for kind, path in paths:
                     if kind not in outputs and path is not None:
-                        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
                         if path not in opened:
+                            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
                             opened[path] = resources.enter_context(open_new_output(path, buffering=0))
                         outputs[kind] = opened[path]
 
