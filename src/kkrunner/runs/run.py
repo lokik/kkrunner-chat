@@ -287,9 +287,6 @@ class Run:
     def remove_output_listener(self, callback):
         return self._job.remove_output_listener(callback)
 
-    def add_output_error_listener(self, callback):
-        return self._job.add_output_error_listener(callback)
-
     def snapshot_file(self, file, *, destination=None):
         from kkrunner.client.file_access import FileAccess
         return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)

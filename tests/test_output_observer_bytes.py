@@ -3,7 +3,7 @@
 
 import pytest
 
-from kkrunner.client.job import Job
+from kkrunner.client.job import Job, OutputObserverWarning
 from kkrunner.client.backend_execution import DirectExecution
 from kkrunner.targets import LocalTarget
 from kkrunner.backends import DirectBackend
@@ -45,7 +45,7 @@ def test_observed_output_without_file_sink_decodes_bytes():
 
 
 def test_observer_failure_does_not_prevent_other_byte_listeners():
-    received, failures = ([], [])
+    received = []
     observers = OutputObservers()
 
     def broken(text, kind):
@@ -53,11 +53,11 @@ def test_observer_failure_does_not_prevent_other_byte_listeners():
 
     observers.add(broken)
     observers.add(lambda text, kind: received.append((text, kind)))
-    observers.add_error_listener(lambda callback, exc: failures.append((callback, str(exc))))
-    observers.emit_bytes(b"first", "out")
-    observers.emit_bytes(b"second", "out")
+    with pytest.warns(OutputObserverWarning, match="listener failed") as caught:
+        observers.emit_bytes(b"first", "out")
+        observers.emit_bytes(b"second", "out")
+    assert len(caught) == 1
     assert received == [("first", "out"), ("second", "out")]
-    assert failures == [(broken, "listener failed")]
 
 
 def test_removing_output_listener_does_not_remove_other_listeners():

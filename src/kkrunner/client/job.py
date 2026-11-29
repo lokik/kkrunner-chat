@@ -30,7 +30,6 @@ class OutputObservers:
 
     def __init__(self, listener=None):
         self._listeners = [] if listener is None else [listener]
-        self._error_listeners = []
         self._lock = Lock()
         self._decoders = {}
 
@@ -52,10 +51,6 @@ class OutputObservers:
                 return
             if not self._listeners:
                 self._decoders.clear()
-
-    def add_error_listener(self, callback):
-        with self._lock:
-            self._error_listeners.append(callback)
 
     def emit_bytes(self, data, kind):
         """Preserve UTF-8 characters spanning successive byte chunks."""
@@ -88,24 +83,11 @@ class OutputObservers:
                 callback(text, kind)
             except Exception as exc:
                 self.remove(callback)
-                with self._lock:
-                    handlers = tuple(self._error_listeners)
-                if not handlers:
-                    warnings.warn(
-                        f"Output observer {callback!r} failed: {exc}",
-                        OutputObserverWarning,
-                        stacklevel=4,
-                    )
-                    continue
-                for handler in handlers:
-                    try:
-                        handler(callback, exc)
-                    except Exception as handler_exc:
-                        warnings.warn(
-                            f"Output observer error handler {handler!r} failed: {handler_exc}",
-                            OutputObserverWarning,
-                            stacklevel=4,
-                        )
+                warnings.warn(
+                    f"Output observer {callback!r} failed: {exc}",
+                    OutputObserverWarning,
+                    stacklevel=4,
+                )
 
 
 class Job:
@@ -207,9 +189,6 @@ class Job:
             self._output_requested.set(
                 not self._observation_stopped.is_set() and self._output_observers.has_listeners,
             )
-
-    def add_output_error_listener(self, callback):
-        self._output_observers.add_error_listener(callback)
 
     def configure_detached(self, detached):
         if type(detached) is not bool:
