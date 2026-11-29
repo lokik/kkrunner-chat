@@ -1,5 +1,6 @@
 """Reservations protect files and identities before any backend side effects."""
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -31,7 +32,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
         staging=StagingSpec(local_root=tmp_path),
     )
     first = client.create_run(spec, tracked=manager)
-    directory, files = first._file_session.submission_footprint()
+    directory, files = asyncio.run(first._file_session.submission_footprint_async())
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     manager.reserve(resolved)
 

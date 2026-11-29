@@ -678,7 +678,7 @@ class FileSession:
         from kkrunner.files.availability import snapshot_file_entries
 
         if self.is_local:
-            directory, manifest = await self._resolve_footprint()
+            directory, manifest = await self.submission_footprint_async()
             request = local_request(
                 self.spec, directory.local, manifest,
                 allow_live_streams=self._allow_live_streams,
@@ -694,7 +694,7 @@ class FileSession:
                 raise SubmissionNotStarted(str(exc)) from exc
 
         try:
-            directory, manifest = await self._resolve_footprint()
+            directory, manifest = await self.submission_footprint_async()
             if (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
@@ -721,7 +721,8 @@ class FileSession:
         return WorkingDirectory(os.path.abspath(self._local_directory),
                                 None if self.is_local else self._remote_directory)
 
-    async def _resolve_footprint(self):
+    async def submission_footprint_async(self):
+        """Resolve names once, without creating or transferring files."""
         if self._remote_directory is None:
             if self.is_local:
                 self._remote_directory = os.path.abspath(self._local_directory)
@@ -732,13 +733,6 @@ class FileSession:
                 )
                 self._files = manifest
         return self.working_directory, self._files
-
-    def submission_footprint(self):
-        """Resolve names once, without creating or transferring files."""
-        return _run_sync(self.submission_footprint_async())
-
-    async def submission_footprint_async(self):
-        return await self._resolve_footprint()
 
     def prepare_submission(self):
         return _run_sync(self.prepare_submission_async())
