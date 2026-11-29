@@ -798,17 +798,16 @@ class FileSession:
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
                 await self._synchronize(required=required)
-            if self._files.failed_artifacts:
+            failures = self._files.failed_artifacts
+            if failures:
                 error = FileNotFoundError if self.files_are_local else OSError
-                raise error(self._files.availability_message or "File collection failed")
+                raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
             self._files = snapshot_result_files(
                 self._files, sync=sync,
                 cache_versions=None if self.files_are_local else await self._target_cache_versions(),
             )
-            if self._files.failed_artifacts:
-                raise OSError(self._files.availability_message or "File capture failed")
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_artifacts(str(exc))
