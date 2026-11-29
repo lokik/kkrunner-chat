@@ -140,7 +140,6 @@ class SupervisorStreams:
         if spool is not None:
             if spool.write(data) != len(data):
                 raise OSError("Incomplete process output write")
-            spool.flush()
         self._sizes[kind] += len(data)
         wire = None
         for follower in tuple(self._followers):
@@ -209,10 +208,10 @@ class SupervisorStreams:
 
     def sync(self):
         """Durability barrier before publishing successful terminal outcome."""
-        for kind, spool in self._spools.items():
-            spool.flush()
+        for spool in self._spools.values():
             os.fsync(spool.fileno())
-            fsync_directory(Path(self.paths[kind]).parent)
+        for directory in dict.fromkeys(Path(self.paths[kind]).parent for kind in self._spools):
+            fsync_directory(directory)
 
     def terminal(self, outcome):
         self._terminal = dict(outcome)

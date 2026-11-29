@@ -621,3 +621,34 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
 
     asyncio.run(exercise())
 
+
+@pytest.mark.parametrize("same_directory", [True, False])
+def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories(tmp_path, monkeypatch, same_directory):
+    import os
+    from kkrunner.backends.implementations.supervised import streams as module
+
+    async def run():
+        output = tmp_path / "out"
+        error = (tmp_path if same_directory else tmp_path / "nested") / "err"
+        streams = SupervisorStreams(output, error)
+        await streams.start()
+        events = []
+        try:
+            await streams.publish("out", b"first")
+            await streams.publish("err", b"warning")
+            assert output.read_bytes() == b"first"
+            assert error.read_bytes() == b"warning"
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "fsync", lambda fd: events.append(("file", fd)))
+                patch.setattr(module, "fsync_directory", lambda path: events.append(("directory", path)))
+                streams.sync()
+            assert events == [
+                ("file", streams._spools["out"].fileno()),
+                ("file", streams._spools["err"].fileno()),
+                ("directory", output.parent),
+                *([] if same_directory else [("directory", error.parent)]),
+            ]
+        finally:
+            await streams.finish()
+
+    asyncio.run(run())
