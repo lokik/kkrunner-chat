@@ -18,7 +18,6 @@ from kkrunner.backends.support.messages import (
     normalize_request,
     status_reply,
 )
-from kkrunner.execution import FailurePhase, RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
 
 from . import slurm
@@ -28,7 +27,7 @@ from .support import (
     _create_executor,
     _follow_scheduler,
     job_status,
-    psij_state,
+    psij_status,
     is_local_slurm,
 )
 
@@ -88,13 +87,12 @@ class PsijBackend(Backend):
         if native_id is None:
             raise RuntimeError("PSI/J submission did not return a native job id")
         remote_id = _job_handle(options, native_id)
-        native_status = job.status
-        state = psij_state(native_status)
+        facts = psij_status(job.status)
         return {
             "remote_id": remote_id,
             **status_reply(
-                state, native_status.exit_code,
-                failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
+                facts.state, facts.return_code,
+                failure_phase=facts.failure_phase, error=facts.message,
             ),
         }
 

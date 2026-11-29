@@ -24,7 +24,7 @@ _STATE_MAP = {
     "CANCELED": RunState.CANCELLED,
 }
 
-def psij_state(status, *, attached=False):
+def psij_status(status, *, attached=False):
     """Interpret native PSI/J job facts consistently across all observers.
 
     A newly attached job reports NEW before PSI/J has received its real
@@ -32,14 +32,18 @@ def psij_state(status, *, attached=False):
     A completed job with a nonzero exit code is an execution failure.
     """
     if status is None:
-        return RunState.UNKNOWN
-    name = status.state.name
-    if attached and name == "NEW":
-        return RunState.UNKNOWN
-    state = _STATE_MAP.get(name, RunState.UNKNOWN)
-    if state == RunState.FINISHED and status.exit_code not in (None, 0):
-        return RunState.FAILED
-    return state
+        return ExecutionStatus(RunState.UNKNOWN)
+    state = _STATE_MAP.get(status.state.name, RunState.UNKNOWN)
+    if attached and state == RunState.NEW:
+        state = RunState.UNKNOWN
+    code = status.exit_code
+    if state == RunState.FINISHED and code not in (None, 0):
+        state = RunState.FAILED
+    return ExecutionStatus(
+        state, return_code=code,
+        failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
+        message=status.message,
+    )
 
 
 def is_local_slurm(options):
@@ -78,12 +82,7 @@ def job_status(handle, *, native=None):
         return slurm.status(str(handle["native_id"]))
     if native is None:
         native = _attach_job(handle).status
-    state = psij_state(native, attached=True)
-    return ExecutionStatus(
-        state, return_code=native.exit_code,
-        failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
-        message=native.message,
-    )
+    return psij_status(native, attached=True)
 
 
 async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, output=True, control=None):
@@ -99,7 +98,7 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
             finished.set_result(status)
 
     def status_changed(_job, status):
-        if not psij_state(status).is_terminal:
+        if not psij_status(status).state.is_terminal:
             return
         try:
             loop.call_soon_threadsafe(deliver, status)

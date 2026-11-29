@@ -19,7 +19,7 @@ from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.implementations.psij import slurm
 from kkrunner.backends.implementations.psij.submission import prepare_job, prepare_outputs
-from kkrunner.backends.implementations.psij.support import psij_state
+from kkrunner.backends.implementations.psij.support import psij_status
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -120,12 +120,18 @@ def handle(native_id="123", executor_name="slurm", url=None):
     ],
 )
 def test_native_status_normalization(native, code, attached, expected):
-    status = None if native is None else NativeStatus(native, code)
-    assert psij_state(status, attached=attached) is expected
+    native_status = None if native is None else NativeStatus(native, code, "native message")
+    assert psij_status(native_status, attached=attached) == ExecutionStatus(
+        expected, return_code=code,
+        failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
+        message=None if native is None else "native message",
+    )
 
 
 def test_native_status_unknown_state_preserves_exit_code():
-    assert psij_state(NativeStatus("FUTURE_STATE", None)) is RunState.UNKNOWN
+    assert psij_status(NativeStatus("FUTURE_STATE", 7)) == ExecutionStatus(
+        RunState.UNKNOWN, return_code=7,
+    )
 
 
 def test_status_uses_native_attach_for_non_slurm_scheduler(monkeypatch):
@@ -193,6 +199,22 @@ def test_submit_returns_native_identity_without_creating_client_monitor(monkeypa
     assert native.directory == str(tmp_path)
     assert native.stdout_path == str(tmp_path / "run.out")
     assert (tmp_path / "run.out").read_bytes() == b""
+
+
+def test_immediate_native_failure_preserves_submission_diagnostic(monkeypatch, tmp_path):
+    class FailedExecutor(NativeExecutor):
+        def submit(self, job):
+            super().submit(job)
+            job.update("FAILED", 7, "native failure")
+
+    executor = FailedExecutor()
+    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    facts = PsijBackend.submit(request_at(tmp_path))
+    assert decode_handle(facts["remote_id"])["native_id"] == "123"
+    assert facts["state"] == "failed"
+    assert facts["return_code"] == 7
+    assert facts["failure_phase"] == "execution"
+    assert facts["error"] == "native failure"
 
 
 def test_scheduler_submission_error_is_uncertain_after_boundary(monkeypatch, tmp_path):
