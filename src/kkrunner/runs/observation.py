@@ -56,9 +56,9 @@ async def follow_record(record, on_output, *, from_start=False):
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
             streams = {}
-            for entry, kind in ((record.files.stdout, "out"), (record.files.stderr, "err")):
-                if entry is not None and entry.local_path is not None:
-                    streams.setdefault(os.path.abspath(entry.local_path), kind)
+            for path, kind in zip(record.files.stream_paths(), ("out", "err")):
+                if path is not None:
+                    streams.setdefault(os.path.abspath(path), kind)
             if streams:
                 # Replay only the named streams, not every captured result.
                 versions = {path: version for version in record.files.output_versions

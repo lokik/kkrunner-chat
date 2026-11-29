@@ -195,12 +195,13 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
 
     stream = tmp_path / "stdout"
     stream.write_bytes(b"finished output")
-    version = SimpleNamespace(path=stream, is_current=lambda: True)
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=True,
-        files=SimpleNamespace(
-            captured_at="captured", output_versions=(version,),
-            stdout=SimpleNamespace(local_path=stream), stderr=None,
+        files=FileManifest(
+            captured_at="captured", output_versions=(FileVersion.capture(stream),),
+            stdout=FileEntry(stream),
         ),
         file_state=SimpleNamespace(value="ready"), return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
@@ -244,7 +245,7 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason)
     assert facts["file_state"] == "waiting"
 
 
-@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale"])
+@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only"])
 def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
     import asyncio
     from kkrunner import RunState, RunFileState
@@ -254,18 +255,20 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
     out.write_bytes(b"stdout")
     err.write_bytes(b"stderr")
     other.write_bytes(b"not a stream")
-    def version(path, current=True):
-        return SimpleNamespace(path=path, is_current=lambda: current)
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
 
-    versions = [version(other, False), version(out)]
+    versions = [FileVersion.capture(other), FileVersion.capture(out)]
+    other.write_bytes(b"overwritten non-stream result")
     if streams != "uncaptured":
-        versions.append(version(err, streams != "stale"))
+        versions.append(FileVersion.capture(err))
+    if streams == "stale":
+        err.write_bytes(b"overwritten stderr")
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
-        files=SimpleNamespace(
+        files=FileManifest(
             captured_at="captured", output_versions=tuple(versions),
-            stdout=None if streams == "none" else SimpleNamespace(local_path=out),
-            stderr=None if streams == "none" else SimpleNamespace(local_path=out if streams == "shared" else err),
+            stdout=None if streams in ("none", "stderr-only") else FileEntry(out),
+            stderr=None if streams == "none" else FileEntry(out if streams == "shared" else err),
         ),
         file_state=RunFileState.DONE, return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
@@ -281,6 +284,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
         assert replay()["state"] == "finished"
         assert seen == {
             "none": [],
+            "stderr-only": [(b"stderr", "err")],
             "shared": [(b"stdout", "out")],
             "separate": [(b"stdout", "out"), (b"stderr", "err")],
             "uncaptured": [(b"stdout", "out")],
