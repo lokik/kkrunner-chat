@@ -1064,10 +1064,10 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend_config,
         files=FileManifest(
-            stdout=FileEntry(local / "stdout", remote / "stdout"),
-            stderr=FileEntry(local / "stderr", remote / "stderr"),
+            stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
+            stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending"),
             mapping=FileMapping(local, remote),
-        ).initialize_availability(),
+        ),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
@@ -1120,9 +1120,9 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         directory=local, remote_directory=remote, target=client.target,
         backend=BackendConfig("unavailable-test-backend"),
         files=FileManifest(
-            stdout=FileEntry(local / "stdout", remote / "stdout"),
+            stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
             mapping=FileMapping(local, remote),
-        ).initialize_availability(),
+        ),
     )
     # File collection needs neither a backend reference nor an installed backend.
     files, error = asyncio.run(FileSession.finalize_record_async(record, ExecutionStatus(RunState.CANCELLED)))
@@ -1142,9 +1142,9 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path):
     record = RunManager().new_record(
         directory=local, target=target,
         files=FileManifest(
-            stdout=FileEntry(local / "stdout", remote / "stdout"),
+            stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
             mapping=FileMapping(local, remote),
-        ).initialize_availability(),
+        ),
     )
     files, error = asyncio.run(FileSession.finalize_record_async(
         record, ExecutionStatus(RunState.CANCELLED),
@@ -1261,10 +1261,10 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            caches=tuple(CacheEntry(FileEntry(local / name, remote / name))
+            caches=tuple(CacheEntry(FileEntry(local / name, remote / name, availability_state="pending"))
                          for name in ("first.cache", "second.cache")),
             mapping=FileMapping(local, remote, output_sync=policy),
-        ).initialize_availability(),
+        ),
     )
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
     calls = []
@@ -1308,13 +1308,13 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
         (remote / name).write_text(name)
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
-    declarations = tuple(FileEntry(local / pattern, remote / pattern)
+    declarations = tuple(FileEntry(local / pattern, remote / pattern, availability_state="pending")
                          for pattern in ("first-*.dat", "second-*.dat"))
     files = FileManifest(
         outputs=declarations if kind == "output" else (),
         caches=tuple(CacheEntry(entry) for entry in declarations) if kind == "cache" else (),
         mapping=FileMapping(local, remote, output_sync="always"),
-    ).initialize_availability()
+    )
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target, files=files,
     )
@@ -1373,10 +1373,10 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
             outputs=(
                 FileEntry(local / "tree.dat", remote / "tree.dat", kind="directory",
                           availability_state="available"),
-                FileEntry(local / "*.dat", remote / "*.dat"),
+                FileEntry(local / "*.dat", remote / "*.dat", availability_state="pending"),
             ),
             mapping=FileMapping(local, remote),
-        ).initialize_availability(),
+        ),
     )
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
     files, error = asyncio.run(FileSession.finalize_record_async(
@@ -1403,14 +1403,14 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            stdout=FileEntry(local / "stdout", remote / "stdout"),
-            outputs=(FileEntry(local / "first*.dat", remote / "first*.dat"),
-                     FileEntry(local / "bad*.dat", remote / "bad*.dat")) if fail_kind == "output"
-                    else (FileEntry(local / "first*.dat", remote / "first*.dat"),),
-            caches=(CacheEntry(FileEntry(local / "bad*.dat", remote / "bad*.dat")),)
+            stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
+            outputs=(FileEntry(local / "first*.dat", remote / "first*.dat", availability_state="pending"),
+                     FileEntry(local / "bad*.dat", remote / "bad*.dat", availability_state="pending")) if fail_kind == "output"
+                    else (FileEntry(local / "first*.dat", remote / "first*.dat", availability_state="pending"),),
+            caches=(CacheEntry(FileEntry(local / "bad*.dat", remote / "bad*.dat", availability_state="pending")),)
                     if fail_kind == "cache" else (),
             mapping=FileMapping(local, remote),
-        ).initialize_availability(),
+        ),
     )
     queries = []
     async def discover(self, sources, *, root=None, digest=False):
@@ -1460,14 +1460,14 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         directory=local, remote_directory=remote, target=target,
         backend=client.backend_config,
         files=FileManifest(
-            stdout=FileEntry(local / "stdout", remote / "stdout"),
+            stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
             outputs=(
-                FileEntry(local / "first*.dat", remote / "first*.dat"),
-                FileEntry(local / "second*.dat", remote / "second*.dat"),
-                FileEntry(local / "empty*.dat", remote / "empty*.dat", optional=True),
+                FileEntry(local / "first*.dat", remote / "first*.dat", availability_state="pending"),
+                FileEntry(local / "second*.dat", remote / "second*.dat", availability_state="pending"),
+                FileEntry(local / "empty*.dat", remote / "empty*.dat", optional=True, availability_state="pending"),
             ),
             mapping=FileMapping(local, remote),
-        ).initialize_availability(),
+        ),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
@@ -1522,9 +1522,9 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     remote.mkdir()
     pattern = local / "*.dat"
     declared = FileManifest(
-        outputs=(FileEntry(pattern, remote / "*.dat"),),
+        outputs=(FileEntry(pattern, remote / "*.dat", availability_state="pending"),),
         mapping=FileMapping(local, remote),
-    ).initialize_availability()
+    )
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
@@ -1565,9 +1565,9 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=(FileEntry(local / "*.dat", remote / "*.dat"),),
+            outputs=(FileEntry(local / "*.dat", remote / "*.dat", availability_state="pending"),),
             mapping=FileMapping(local, remote, output_sync="never"),
-        ).initialize_availability(),
+        ),
     )
 
     digests = []

@@ -23,9 +23,9 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
     remote_out.write_bytes(b"same")
     remote_err.write_bytes(b"error")
     manifest = FileManifest(
-        stdout=FileEntry(str(local_out), str(remote_out)),
-        stderr=FileEntry(str(local_err), str(remote_err)),
-    ).initialize_availability()
+        stdout=FileEntry(str(local_out), str(remote_out), availability_state="pending"),
+        stderr=FileEntry(str(local_err), str(remote_err), availability_state="pending"),
+    )
     staging = StagingSpec(local_root=tmp_path, remote_root=tmp_path)
     session = FileSession(
         FileContext(LoopbackFileTransfer(), staging),

@@ -377,12 +377,6 @@ class FileManifest:
                 changes[name] = replace(current, remote_path=remote)
         return replace(self, **changes) if changes else self
 
-    def initialize_availability(self):
-        """Mark declared downloadable files pending without marking inputs."""
-        return self._map_result_files(
-            lambda item: replace(item, availability_state="pending") if item.availability_state is None else item
-        )
-
     def skip_pending_files(self):
         """Skip unresolved files without retracting already published files."""
         return self._map_result_files(

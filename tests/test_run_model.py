@@ -58,10 +58,10 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
 def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
         input=FileEntry("/local/in", "/remote/in"),
-        outputs=(FileEntry("/local/data", "/remote/data"),),
-        stdout=FileEntry("/local/stdout", "/remote/stdout"),
-        stderr=FileEntry("/local/stderr", "/remote/stderr"),
-    ).initialize_availability()
+        outputs=(FileEntry("/local/data", "/remote/data", availability_state="pending"),),
+        stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"),
+        stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending"),
+    )
     restored = FileManifest(**asdict(manifest))
     assert restored == manifest
     assert restored.input_file == "/local/in"
