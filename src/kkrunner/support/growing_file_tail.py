@@ -184,6 +184,8 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
         if size < offset:
             raise ValueError(f"Offset is beyond the spool: {paths[kind]}")
         remaining = chunk_size if max_sizes is None else min(chunk_size, max(0, max_sizes[kind] - offset))
+        if size == offset or remaining == 0:
+            continue
         source.seek(offset)
         data = source.read(remaining)
         if data:
