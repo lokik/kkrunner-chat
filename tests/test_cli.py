@@ -97,26 +97,33 @@ assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sy
 @pytest.mark.parametrize("host", [None, "example"])
 @pytest.mark.parametrize("action", ["status", "cancel", "follow"])
 @pytest.mark.parametrize("from_start", [False, True])
-def test_client_handle_uses_standard_target_operations(monkeypatch, host, action, from_start):
+@pytest.mark.parametrize("kind", ["psij", "direct", "ps"])
+def test_client_handle_uses_standard_target_operations(monkeypatch, host, action, from_start, kind):
     from kkrunner_cli import client
-    from kkrunner.backends import PsijBackend
+    from kkrunner.backends import DirectBackend, PsijBackend
     from kkrunner.remote.handles import encode_handle
     import kkrunner.targets as targets
 
     seen = []
-    handle = encode_handle({"kind": "psij", "executor_name": "slurm", "native_id": "42"})
+    if kind == "psij":
+        handle = encode_handle({"kind": "psij", "executor_name": "slurm", "native_id": "42"})
+        backend = PsijBackend
+    else:
+        handle = {"direct": "direct:42:123:00000000-0000-0000-0000-000000000000",
+                  "ps": "ps:42:Sun_Nov_29_17-00-00_2026:42"}[kind]
+        backend = DirectBackend
 
     class FakeTarget:
         def __init__(self, *args, **kwargs):
             seen.append(("target", args, kwargs))
 
         async def call(self, operation, identity):
-            assert operation.backend is PsijBackend
+            assert operation.backend is backend
             seen.append((operation.method, identity))
             return {"state": "running"}
 
         async def follow(self, operation, identity, callback, **options):
-            assert operation.backend is PsijBackend
+            assert operation.backend is backend
             assert operation.method == "follow"
             assert callback is client._emit_output
             seen.append(("follow", identity, options))
@@ -204,3 +211,10 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
     assert seen == [(b"finished output", "out")]
     assert facts["state"] == "finished"
     assert facts["file_state"] == "ready"
+
+
+def test_invalid_explicit_handle_does_not_select_a_backend():
+    from kkrunner.backends import backend_for_handle
+
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        backend_for_handle("not-a-handle")
