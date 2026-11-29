@@ -32,12 +32,6 @@ class BackendConfig:
             return frozenset()
         return backend_class(self.name).supports_options(dict(self.options))
 
-    @property
-    def execution_mode(self):
-        """Execution semantics of the configured implementation, without an instance."""
-        from kkrunner.backends import backend_class
-        return backend_class(self.name).execution_mode
-
     def reference_unavailable_reason(self, capability, backend_id, *, stream_paths=()):
         """Explain why a saved reference cannot offer a backend action, if known.
 
