@@ -279,10 +279,15 @@ def _expire_idle():
                 continue
         # An expired session or pool is detached before releasing the lock.
         # Neither slow shutdown nor remote I/O blocks requests on other targets.
-        for pool in empty:
-            pool._shutdown()
-        for session in expired:
-            session.close()
+        _dispose(empty, expired)
+
+
+def _dispose(pools, sessions):
+    """Dispose of detached resources outside the registry lock."""
+    for pool in pools:
+        pool._shutdown()
+    for session in sessions:
+        session.close()
 
 
 def close_pool(transport):
@@ -292,9 +297,7 @@ def close_pool(transport):
             return
         idle = pool._detach()
         _CHANGED.notify()
-    pool._shutdown()
-    for session in idle:
-        session.close()
+    _dispose((pool,), idle)
 
 
 def _close_all():
@@ -303,10 +306,7 @@ def _close_all():
         _POOLS.clear()
         idle = [session for pool in pools for session in pool._detach()]
         _CHANGED.notify()
-    for pool in pools:
-        pool._shutdown()
-    for session in idle:
-        session.close()
+    _dispose(pools, idle)
 
 
 atexit.register(_close_all)
