@@ -14,14 +14,14 @@ from kkrunner.targets import LocalTarget, SshTarget
 
 def _record(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         remote_directory="/remote",
         target=SshTarget("cluster"),
         directory=tmp_path,
         files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "run.out"), availability_state="pending")),
         metadata={"test": {"task": "DOS"}},
         processing_required=False,
-    )
+    ))
     record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     return (manager, record)
 
@@ -124,7 +124,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "stdout"
     other = tmp_path / "other"
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(
             stdout=FileEntry(local_path=str(output), availability_state="available"),
@@ -136,7 +136,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         ),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
-    )
+    ))
     record = manager.transition(
         record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=record.execution.submitted("existing-backend")
     )
@@ -173,8 +173,8 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     manager.register_client(client)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
-    record = manager.new_record(directory=tmp_path, backend=client.backend_config,
-        files=FileManifest(stdout=FileEntry(local_path=str(path), availability_state="pending")))
+    record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend_config,
+        files=FileManifest(stdout=FileEntry(local_path=str(path), availability_state="pending"))))
     record = manager.transition(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda token: {
@@ -228,11 +228,11 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     manager.register_client(client)
     output = tmp_path / "stale.out"
     output.write_text("old output")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/remote",
         target=client.target, backend=client.backend_config,
         files=FileManifest(stdout=FileEntry(str(output), "/remote/stale.out")).initialize_availability(),
-    )
+    ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("launch-failed"))
     status = RunStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
@@ -275,10 +275,10 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
                          availability_message="output unavailable"),
         mapping=mapping,
     )
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory=None if mode == "local" else "/work",
         target=target, files=files,
-    )
+    ))
     saved = manager.complete(record, state=RunState.FINISHED, return_code=0, files=files)
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED

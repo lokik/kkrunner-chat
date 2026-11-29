@@ -37,4 +37,9 @@ def store_for(run, default):
 def resolve_record(run, default):
     """Read the latest authoritative version of an id or record."""
     store = store_for(run, default)
-    return store.get(run if isinstance(run, str) else run.id)
+    if isinstance(run, str):
+        return store.get(run)
+    current = store.get(run.id)
+    if current.created_at != run.created_at:
+        raise ValueError("Run id already belongs to a different persistent identity")
+    return current

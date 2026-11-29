@@ -73,7 +73,7 @@ def test_persisted_execution_identity_cannot_be_replaced(tmp_path):
     from kkrunner.runs.manager import RunManager
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(directory=tmp_path, metadata={"test": {"task": "DOS"}}, processing_required=True)
+    record = manager.store.save(manager.new_record(directory=tmp_path, metadata={"test": {"task": "DOS"}}, processing_required=True))
     first = manager.transition(record, state=RunState.RUNNING, execution=record.execution.submitted("job-42"))
     assert manager.store.get(record.id).execution.backend_id == "job-42"
     with pytest.raises(ValueError, match="Backend identity"):

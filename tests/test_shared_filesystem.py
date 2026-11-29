@@ -120,10 +120,10 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         stdout=FileEntry(str(output), "/work/result.out"),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     )
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work", target=client.target,
         backend=client.backend_config, files=files,
-    )
+    ))
     record = manager.transition(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("shared-job"),
@@ -150,10 +150,10 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
                         lambda *args: pytest.fail("No separate shared file copy"))
     assert manager.retrieve_result_files(finished) == finished
 
-    missing = manager.new_record(
+    missing = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work", target=client.target,
         backend=client.backend_config, files=files,
-    )
+    ))
     missing = manager.transition(
         missing, state=RunState.RUNNING,
         execution=missing.execution.submitted("shared-job"),
@@ -177,10 +177,10 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     ))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
         files=files,
-    )
+    ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     saved = manager.update(record, RunStatus(RunState.FINISHED, return_code=0))

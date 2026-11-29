@@ -5,9 +5,8 @@ from dataclasses import replace
 from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
-from kkrunner.execution import RunFileState, RunState
 from kkrunner.runs.records import (
-    ActiveRunDeletionError, ForgottenRunError, RunRecord, validate_update, validate_run_id,
+    ActiveRunDeletionError, RunRecord, validate_update, validate_run_id,
 )
 
 
@@ -18,7 +17,6 @@ class MemoryRunStore:
 
     def __init__(self):
         self._records = {}
-        self._forgotten = set()
         self._lock = RLock()
         self._observation = WeakValueDictionary()
 
@@ -32,10 +30,6 @@ class MemoryRunStore:
     def observation_lock(self, record):
         with self._lock:
             return self._observation.setdefault(record.id, Lock())
-
-    def _assert_not_forgotten(self, run_id):
-        if run_id in self._forgotten:
-            raise ForgottenRunError(f"Run {run_id!r} was deliberately removed")
 
     def get(self, run_id):
         validate_run_id(run_id)
@@ -52,28 +46,18 @@ class MemoryRunStore:
 
     def save(self, record: RunRecord):
         with self._lock:
-            self._assert_not_forgotten(record.id)
-            latest = self._records.get(record.id)
-            if latest is not None:
-                if latest != record:
-                    raise ValueError("Run already exists; update cannot replace identity or metadata")
-                return latest
+            if record.id in self._records:
+                raise ValueError(f"Run id {record.id!r} already exists")
             return self._write(record)
 
     def update(self, record: RunRecord, updater):
         with self._lock:
-            self._assert_not_forgotten(record.id)
-            latest = self._records.get(record.id)
-            exists = latest is not None
-            if latest is None:
-                if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
-                    raise FileNotFoundError(record.id)
-                latest = replace(record, store=self)
+            latest = self.get(record.id)
             if latest.created_at != record.created_at:
                 raise ValueError("Run id already belongs to a different persistent identity")
             updated = updater(latest)
             validate_update(latest, updated)
-            if exists and updated is latest:
+            if updated is latest:
                 return latest
             return self._write(updated)
 
@@ -101,8 +85,9 @@ class MemoryRunStore:
         run_id = run if isinstance(run, str) else run.id
         with self._lock:
             record = self.get(run_id)
+            if not isinstance(run, str) and record.created_at != run.created_at:
+                raise ValueError("Run id already belongs to a different persistent identity")
             if record.is_active and not force:
                 raise ActiveRunDeletionError(f"Run {run_id!r} is {record.state.value}; its process may still be active")
-            self._forgotten.add(run_id)
             del self._records[run_id]
             return record

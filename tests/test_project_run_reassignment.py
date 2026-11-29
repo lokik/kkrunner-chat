@@ -145,10 +145,10 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     manager = RunManager(projects.run_store)
     output = tmp_path / "stdout"
     output.write_text("answer")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
-    )
+    ))
     pending = manager.complete(
         record, state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING, return_code=0,
         execution=record.execution.submitted("native"), artifacts_available=True,
@@ -187,10 +187,10 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     bound = manager.for_project(first)
     output = tmp_path / "stdout"
     output.write_text("answer")
-    record = bound.new_record(
+    record = bound.store.save(bound.new_record(
         directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
-    )
+    ))
     failed = bound.complete(
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,

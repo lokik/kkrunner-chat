@@ -34,9 +34,10 @@ have no locking meaning. Clients must declare every read/write/cache footprint.
 RunRecord owns persistent run identity, backend identity, manifest, namespaced
 JSON metadata, `processing_required` and the latest processing-attempt ID.
 Metadata is recursively immutable and cannot change through RunStore.update.
-RunStore.save creates a globally unique ID (or repeats an identical save); all
-subsequent changes use its atomic update API. Date sharding does not permit
-multiple records with the same ID.
+RunStore.save creates a new record with a unique ID; all subsequent changes
+use its atomic update API. Updates require an existing record and never
+recreate forgotten history. Date sharding does not permit multiple records
+with the same ID.
 RunRecord schema_version is 1 throughout pre-release development, even when
 its structure changes. Only the current shape is accepted. Development records
 are not migrated. Earlier record formats are unsupported; copying their JSON

@@ -287,8 +287,8 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    record = manager.new_record(directory=tmp_path, target=client.target,
-                                backend=client.backend_config)
+    record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
+                                backend=client.backend_config))
     active = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job"))
     with manager.store.observation_lock(active):
@@ -304,8 +304,8 @@ def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypa
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    record = manager.new_record(directory=tmp_path, target=client.target,
-                                backend=client.backend_config)
+    record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
+                                backend=client.backend_config))
     active = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job"))
     monkeypatch.setattr(client, "open_run_parts", lambda *a, **k: pytest.fail("opened owned files"))

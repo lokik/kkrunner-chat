@@ -81,9 +81,9 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     output.write_text("answer")
     from kkrunner import RunState
 
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(output)))
-    )
+    ))
     record = manager.complete(record, state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING, return_code=0, artifacts_available=True)
 
     def process(outcome):
@@ -129,22 +129,21 @@ def test_local_alias_and_canonical_wildcard_conflict(tmp_path):
 
 
 @pytest.mark.parametrize("preprocessing", [False, True])
-def test_reservation_rejects_record_changed_before_atomic_activation(tmp_path, monkeypatch, preprocessing):
+def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, monkeypatch, preprocessing):
     from kkrunner import RunState
 
     store = RunStore(tmp_path / "runs")
     peer = RunStore(store.directory)
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
-    update = store.update
+    record = manager.new_record(directory=tmp_path)
+    save = store.save
 
-    def change_before_update(record, updater):
-        # A separate history writer does not take the submission lock.
-        # Publish a newer state just before the reservation's atomic update.
-        peer.update(record, lambda latest: replace(latest, state=RunState.FAILED, file_state=RunFileState.DONE))
-        return update(record, updater)
+    def create_before_save(candidate):
+        # A separate history writer may publish the identity before save().
+        peer.save(replace(record, state=RunState.FAILED, file_state=RunFileState.DONE))
+        return save(candidate)
 
-    monkeypatch.setattr(store, "update", change_before_update)
+    monkeypatch.setattr(store, "save", create_before_save)
     with pytest.raises(ValueError, match="already exists"):
         manager.reserve(record, preprocessing=preprocessing)
     assert peer.get(record.id).state == RunState.FAILED

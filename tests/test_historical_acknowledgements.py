@@ -22,9 +22,9 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store, client_pool=ClientPool())
     client = ExecutionClient(SupervisedBackend)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
-    )
+    ))
     record = manager.transition(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("historical-job"),
@@ -62,9 +62,9 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
     client = ExecutionClient(SupervisedBackend)
     manager.register_client(client)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
-    )
+    ))
     record = manager.transition(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("active-job"),
@@ -95,10 +95,10 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
 
     config = BackendConfig(backend, {"executor_name": "pbs"} if backend == "psij" else {})
     manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=SshTarget("unreachable"),
         backend=config,
-    )
+    ))
     record = manager.transition(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(manager, "client_for",
                         lambda _: pytest.fail("Unsupported recovery needs no execution client"))
@@ -115,9 +115,9 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     )
     client = ExecutionClient(SupervisedBackend)
     manager.register_client(client)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
-    )
+    ))
     record = manager.transition(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(client, "recover_submission_async", AsyncMock(side_effect=lambda *args, **kwargs: RecoveryResult.found(JobRef("kkrunner", "recovered-job")),
     ))
@@ -146,10 +146,10 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
     def running(host):
         client = ExecutionClient(SupervisedBackend, target=SshTarget(host))
         manager.register_client(client)
-        record = manager.new_record(
+        record = manager.store.save(manager.new_record(
             directory=tmp_path, remote_directory="/work",
             target=client.target, backend=client.backend_config,
-        )
+        ))
         return client, manager.transition(
             record, state=RunState.RUNNING,
             execution=record.execution.submitted(host + "-job"),

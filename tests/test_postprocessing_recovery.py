@@ -129,10 +129,10 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("result")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(str(output))),
-    )
+    ))
     failed = manager.complete(
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.FAILED,
@@ -154,12 +154,12 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "run.out"
     output.write_text("saved data")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
-    )
+    ))
     record = manager.transition(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
@@ -199,12 +199,12 @@ def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "run.out"
     output.write_text("saved data")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
-    )
+    ))
     record = manager.transition(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
@@ -244,7 +244,7 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
     source = tmp_path / "original.inp"
     output.write_bytes(b"captured result")
     source.write_bytes(b"original input")
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(
             inputs=(FileEntry(local_path=str(source)),), stdout=FileEntry(local_path=str(output)),
@@ -252,7 +252,7 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
         ),
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
-    )
+    ))
     prepared = manager.transition(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
@@ -299,7 +299,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     output = tmp_path / "result.out"
     output.write_text("saved result")
     manifest = FileManifest(stdout=FileEntry(str(output)))
-    record = manager.new_record(directory=tmp_path, files=manifest, processing_required=True)
+    record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest, processing_required=True))
     failed = manager.complete(
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.FAILED,
@@ -345,8 +345,8 @@ def test_retry_cannot_commit_success_after_last_moment_artifact_failure(tmp_path
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("answer")
-    record = manager.complete(manager.new_record(directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output)))),
+    record = manager.complete(manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
+        files=FileManifest(stdout=FileEntry(str(output))))),
         state=RunState.FINISHED, return_code=0, artifacts_available=True)
     transition = manager._commit
 
@@ -392,10 +392,10 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     )
     manifest = manifest.with_file_availability(original_root / "part-*.dat", "available")
     manifest = replace(manifest, remote_patterns_resolved=True)
-    record = manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=original_root, remote_directory="/work", target=target,
         processing_required=True, files=manifest,
-    )
+    ))
     failed = manager.complete(
         record, state=RunState.FINISHED, return_code=0, artifacts_available=True,
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
