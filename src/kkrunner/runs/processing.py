@@ -23,9 +23,9 @@ def collection_fields(files, *, processing_required, failure_phase, transfers_fi
         phase, message = collection_failure_phase(transfers_files), str(collection_error)
     elif failure_phase in NO_EXECUTION_FAILURES:
         files, state = files.skip_pending_files(), RunFileState.DONE
-    elif files.failed_files:
+    elif (failed := files.failed_files):
         phase = collection_failure_phase(transfers_files)
-        message = files.availability_message or "File collection failed"
+        message = failed[0].availability_message or "File collection failed"
     elif files.captured_at is None:
         state = RunFileState.COLLECTING
     else:
