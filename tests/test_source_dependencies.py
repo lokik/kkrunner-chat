@@ -20,6 +20,7 @@ def increment(value):
 @portable
 @depends_on(increment)
 def twice_increment(value):
+    """Apply the increment twice."""
     return increment(increment(value))
 
 
@@ -62,6 +63,7 @@ def test_portable_functions_support_both_decorator_orders_and_no_dependencies(fu
     for _name, source in definitions:
         exec(source, namespace)
     assert namespace[entrypoint](39) == expected
+    assert namespace[entrypoint].__doc__ == function.__doc__
 
 
 def test_source_extraction_does_not_validate_undeclared_globals():

@@ -72,12 +72,10 @@ def portable_bundle(function):
             )
             for binding, target in bindings.items()
         ]
-        # Preserve the function docstring at the beginning of its body.
-        index = int(bool(node.body and isinstance(node.body[0], ast.Expr)
-                         and isinstance(node.body[0].value, ast.Constant)
-                         and isinstance(node.body[0].value.value, str)))
-        node.body[index:index] = aliases
-        ast.fix_missing_locations(node)
+        if aliases:
+            index = int(ast.get_docstring(node, clean=False) is not None)
+            node.body[index:index] = aliases
+            ast.fix_missing_locations(node)
         compiled[fn] = name, ast.unparse(node) + "\n"
         visiting.remove(fn)
         return name
