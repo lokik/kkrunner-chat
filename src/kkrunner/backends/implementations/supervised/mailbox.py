@@ -5,7 +5,6 @@ import json
 import os
 import re
 from pathlib import Path
-from uuid import uuid4
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.execution import FailurePhase, RunState
@@ -74,30 +73,17 @@ def publish_outcome(receipt_id, state, return_code, failure_phase=None, *, error
         raise ValueError("Backend receipt requires a terminal state")
     path = _path(receipt_id)
     durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
-    temporary = path.parent / ("." + receipt_id + "." + uuid4().hex + ".prepared")
-    try:
-        durable_write_json(
-            temporary,
-            status_reply(
-                state, None if return_code is None else int(return_code),
-                failure_phase=None if failure_phase is None else FailurePhase(failure_phase),
-                error=error, file_error=file_error,
-            ),
-            separators=(",", ":"),
-            mode=0o600,
-        )
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            return False
-        fsync_directory(path.parent)
-        return True
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-        fsync_directory(path.parent)
+    return durable_write_json(
+        path,
+        status_reply(
+            state, None if return_code is None else int(return_code),
+            failure_phase=None if failure_phase is None else FailurePhase(failure_phase),
+            error=error, file_error=file_error,
+        ),
+        separators=(",", ":"),
+        mode=0o600,
+        overwrite=False,
+    )
 
 
 def read_outcome(receipt_id):
