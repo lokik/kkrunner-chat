@@ -70,11 +70,7 @@ class _Session:
     def error_text(self):
         return self.diagnostics.decode("utf8", errors="replace").strip()
 
-    def invoke(self, symbol, definitions, args, kwargs):
-        missing = [(name, source) for name, source in definitions if name not in self.loaded]
-        request = {"definitions": missing, "function": symbol,
-                   "args": args, "kwargs": kwargs}
-        message = json.dumps(request, allow_nan=False, separators=(",", ":")).encode("utf8") + b"\n"
+    def invoke(self, message, missing):
         try:
             self.process.stdin.write(message)
             self.process.stdin.flush()
@@ -169,7 +165,15 @@ class SshSessionPool:
         try:
             if cancelled.is_set():
                 raise CancelledError()
-            reply = session.invoke(symbol, definitions, args, kwargs)
+            # Invalid local arguments cannot damage an idle interpreter.
+            # Only retire the lease if the actual exchange fails.
+            reusable = True
+            missing = [(name, source) for name, source in definitions if name not in session.loaded]
+            request = {"definitions": missing, "function": symbol,
+                       "args": args, "kwargs": kwargs}
+            message = json.dumps(request, allow_nan=False, separators=(",", ":")).encode("utf8") + b"\n"
+            reusable = False
+            reply = session.invoke(message, missing)
             reusable = True
         finally:
             with _CHANGED:
