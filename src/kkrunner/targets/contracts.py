@@ -27,9 +27,12 @@ class Operation:
             if not callable(self.function):
                 raise TypeError("A standalone operation must be callable")
         else:
-            from kkrunner.backends.support.class_helper import static_methods
-            if self.method not in static_methods(self.backend):
-                raise ValueError(f"{self.backend.__name__}.{self.method} is not a static backend operation")
+            backend = self.backend
+            if not isinstance(backend, type) or backend.__qualname__ != backend.__name__:
+                raise TypeError("Backend must be a top-level class")
+            if (not isinstance(self.method, str) or self.method.startswith("_")
+                    or not isinstance(vars(backend).get(self.method), staticmethod)):
+                raise ValueError(f"{backend.__name__}.{self.method} is not a static backend operation")
 
     @classmethod
     def for_backend(cls, backend: type, method: str):
