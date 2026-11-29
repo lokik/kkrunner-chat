@@ -9,7 +9,7 @@ from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
-from kkrunner.files.manifest import ArtifactAvailabilityState, FileEntry, FileManifest
+from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest
 from kkrunner.files.paths import file_path
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.manager import RunManager
@@ -185,10 +185,10 @@ def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
     record = manager.store.save(record)
     record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE)
     record = manager.update_artifact_availability(
-        record, str(tmp_path / "out"), ArtifactAvailabilityState.FAILED, "ssh disconnected"
+        record, str(tmp_path / "out"), FileAvailabilityState.FAILED, "ssh disconnected"
     )
     assert record.state == RunState.FINISHED
-    assert record.files.availability_state == ArtifactAvailabilityState.FAILED
+    assert record.files.availability_state == FileAvailabilityState.FAILED
     assert record.files.availability_message == "ssh disconnected"
 
 

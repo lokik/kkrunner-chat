@@ -425,7 +425,7 @@ class Run:
                         suppress_errors=self.exception is not None or not self._file_state.is_terminal,
                     )
                 except BaseException as exc:
-                    self._fail_files(FailurePhase.ARTIFACTS, exc)
+                    self._fail_files(FailurePhase.FILES, exc)
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
@@ -586,7 +586,7 @@ class Run:
                             return_code=status.return_code, message=status.message,
                             failure_phase=status.failure_phase,
                             file_failure_phase=self._file_failure_phase, file_message=self._file_message,
-                            files=self._file_session.files.skip_pending_artifacts(),
+                            files=self._file_session.files.skip_pending_files(),
                         )
                         if cleanup_error is not None:
                             raise cleanup_error
@@ -635,7 +635,7 @@ class Run:
             files = record.files.merge_result(files)
             # Classify the actual manifest before choosing resource cleanup.
             # FileSession has already recorded output publication failures.
-            if files.failed_artifacts and file_failure_phase is None:
+            if files.failed_files and file_failure_phase is None:
                 file_state = RunFileState.FAILED
                 file_failure_phase = collection_failure_phase(
                     record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
@@ -655,7 +655,7 @@ class Run:
         except BaseException as exc:
             cleanup_error = exc
             fields.update(file_state=RunFileState.FAILED,
-                          file_failure_phase=FailurePhase.ARTIFACTS, file_message=str(exc))
+                          file_failure_phase=FailurePhase.FILES, file_message=str(exc))
         self._record = manager._commit(record, **native, **fields)
         # Another observer may have invalidated captured artifacts during processing.
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:

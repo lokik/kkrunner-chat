@@ -48,7 +48,7 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     assert files.outputs[0].availability_state is None
     assert unused not in files.output_files
     assert unused not in files.manifests
-    assert unused not in [x.local_path for x in files.artifacts]
+    assert unused not in [x.local_path for x in files.result_files]
     assert result in files.output_files
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
@@ -151,7 +151,7 @@ def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded):
     )
     files = capture_result_files(FileManifest.from_spec(spec))
     assert {version.path for version in files.output_versions} == {result}
-    assert ignored not in {Path(entry.local_path) for entry in files.artifacts}
+    assert ignored not in {Path(entry.local_path) for entry in files.result_files}
     assert matching_file(files, ignored) is None
     assert matching_file(files, result) is not None
 
@@ -163,7 +163,7 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
         output_files=(TaskFile("scratch.dat", collect=False), "*.dat"),
     ))
     files = capture_result_files(files)
-    assert not files.failed_artifacts
+    assert not files.failed_files
     assert not files.output_versions
     assert files.outputs[1].availability_state == "skipped"
 

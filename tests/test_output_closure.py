@@ -175,7 +175,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     assert job.failure_phase is None
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is FailurePhase.ARTIFACTS
+    assert run.file_failure_phase is FailurePhase.FILES
     assert output.close_calls == 1
     files.close()
     assert output.close_calls == 1

@@ -67,13 +67,13 @@ For an output created by the program but not useful as a result, declare
 ``TaskFile("unused.dos", collect=False)``. It remains a write path for
 managed-run reservations and is cleared before launch just like other outputs.
 Unlike collected outputs, it is not checked for existence, downloaded, hashed,
-captured in the result versions, listed as an artifact, or available for
+captured in the result versions, listed as a result file, or available for
 ``snapshot_file``. This does not protect old results of *finished* runs:
 reservations only cover active runs. ``collect=False`` is only valid in
 ``output_files``; it does not mean the producer will refrain from writing the
 file. The default is ``collect=True``. Output wildcards also exclude declared
 inputs and caches (including the contents of declared input/cache directories):
-these retain their own role instead of becoming result artifacts.
+these retain their own role instead of becoming result files.
 
 Reservations
 --------------
@@ -145,7 +145,7 @@ are skipped.
 Successful durable completion captures file versions and SHA-256 digests.
 Historical applications should verify captured files before interpreting them.
 :class:`~kkrunner.runs.HistoricalFileMismatchError` indicates that historical content
-was replaced. A missing required local output is an ``ARTIFACTS`` failure;
+was replaced. A missing required local output is an ``FILES`` failure;
 a failed remote transfer is a ``DOWNLOAD`` failure. Optional missing outputs
 are recorded as skipped.
 

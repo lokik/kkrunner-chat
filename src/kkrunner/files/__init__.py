@@ -8,12 +8,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kkrunner.files.operations import FileOperations
     from kkrunner.files.fingerprints import FileFingerprint
-    from kkrunner.files.manifest import ArtifactAvailabilityState, CacheEntry, FileEntry, FileManifest, FileMapping, FileSyncPolicy
+    from kkrunner.files.manifest import FileAvailabilityState, CacheEntry, FileEntry, FileManifest, FileMapping, FileSyncPolicy
     from kkrunner.files.task_file import TaskFile
     from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError
 
 __all__ = [
-    "ArtifactAvailabilityState",
+    "FileAvailabilityState",
     "CacheEntry",
     "FileEntry",
     "FileFingerprint",
@@ -35,7 +35,7 @@ def __getattr__(name):
     elif name == "FileFingerprint":
         from .fingerprints import FileFingerprint as value
     elif name in (
-        "ArtifactAvailabilityState",
+        "FileAvailabilityState",
         "CacheEntry",
         "FileEntry",
         "FileManifest",

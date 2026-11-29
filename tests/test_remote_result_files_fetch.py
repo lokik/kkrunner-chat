@@ -800,7 +800,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         assert source.read_text() == "original input"
         assert version.state() is FileState.CURRENT
     assert restored == record
-    assert restored.files.artifacts == ()
+    assert restored.files.result_files == ()
     assert manager.store.get(record.id) == record
 
 
@@ -1178,7 +1178,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     )
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
     from dataclasses import replace
-    record = replace(record, files=record.files.retry_failed_artifacts())
+    record = replace(record, files=record.files.retry_failed_files())
     files, error = asyncio.run(FileAccess(client.target).collect_ended_files_async(record, RunStatus(RunState.FINISHED)))
     assert error is None
     assert all(entry.availability_state == "skipped" for entry in files.outputs)
@@ -1279,7 +1279,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     assert partial.caches[1].file.availability_state == "failed"
 
     fail_second = False
-    completed, error = asyncio.run(FileAccess(client.target).collect_ended_files_async(replace(record, files=partial.retry_failed_artifacts()), status))
+    completed, error = asyncio.run(FileAccess(client.target).collect_ended_files_async(replace(record, files=partial.retry_failed_files()), status))
     assert error is None
     assert all(cache.file.availability_state == "available" for cache in completed.caches)
     assert calls == [str(remote / name) for name in ("first.cache", "second.cache", "second.cache")]
@@ -1339,9 +1339,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries_only)
     fail_second = False
-    completed, error = asyncio.run(FileAccess(client.target).collect_ended_files_async(replace(record, files=partial.retry_failed_artifacts()), status))
+    completed, error = asyncio.run(FileAccess(client.target).collect_ended_files_async(replace(record, files=partial.retry_failed_files()), status))
     assert error is None
-    assert {entry.availability_state for entry in completed.artifacts} == {"available"}
+    assert {entry.availability_state for entry in completed.result_files} == {"available"}
     assert calls == [str(remote / name) for name in ("first-1.dat", "second-1.dat", "second-1.dat")]
     assert (local / "first-1.dat").read_text() == "first-1.dat"
     assert (local / "second-1.dat").read_text() == "second-1.dat"
@@ -1424,7 +1424,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert files.remote_patterns_resolved is False
     assert len(queries) == 2
     assert not tuple(local.iterdir())
-    assert all(entry.source_pattern is None for entry in files.artifacts)
+    assert all(entry.source_pattern is None for entry in files.result_files)
 
     (remote / "bad-new.dat").write_text("new")
     retry, error = asyncio.run(FileAccess(client.target).collect_ended_files_async(replace(record, files=files), status))
@@ -1579,7 +1579,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     assert error is None
     assert digests == [str(remote / "present.dat")]
     assert {version.path.name for version in files.output_versions} == {"present.dat"}
-    assert {entry.local_path: entry.availability_state for entry in files.artifacts} == {
+    assert {entry.local_path: entry.availability_state for entry in files.result_files} == {
         str(local / "*.dat"): "available",
         str(local / "present.dat"): "available",
         str(local / "absent.dat"): "skipped",

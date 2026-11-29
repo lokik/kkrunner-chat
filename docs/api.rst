@@ -57,7 +57,7 @@ Declared files
    FileMapping
    FileManifest
    FileSyncPolicy
-   ArtifactAvailabilityState
+   FileAvailabilityState
    FileFingerprint
    FileState
    FileVersion

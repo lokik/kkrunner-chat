@@ -475,8 +475,8 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
         outputs=(output, uncollected), caches=(CacheEntry(cache),),
     )
     assert files.entries == (source, stdin, output, uncollected, cache, stdout, stderr)
-    assert uncollected not in files.artifacts
-    assert cache not in files.artifacts
+    assert uncollected not in files.result_files
+    assert cache not in files.result_files
     assert FileManifest().entries == ()
 
 
@@ -518,12 +518,12 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     cache = CacheEntry(FileEntry(tmp_path / "cache", availability_state="available"), before=(10, 20))
     files = FileManifest(stdout=stream, stderr=stream, caches=(cache,))
     assert files.initialize_availability() is files
-    assert files.skip_pending_artifacts() is files
-    assert files.fail_pending_artifacts("irrelevant") is files
-    assert files.retry_failed_artifacts() is files
-    assert files.with_artifact_availabilities({stream.local_path: ("available", None)}) is files
+    assert files.skip_pending_files() is files
+    assert files.fail_pending_files("irrelevant") is files
+    assert files.retry_failed_files() is files
+    assert files.with_file_availabilities({stream.local_path: ("available", None)}) is files
 
-    updated = files.with_artifact_availabilities({stream.local_path: ("failed", "error")})
+    updated = files.with_file_availabilities({stream.local_path: ("failed", "error")})
     assert updated.stdout.availability_state == updated.stderr.availability_state == "failed"
     assert updated.stdout.availability_message == updated.stderr.availability_message == "error"
     assert updated.caches[0] is cache

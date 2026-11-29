@@ -345,7 +345,7 @@ def test_cleanup_error_is_visible_to_completion_callback(tmp_path):
     with pytest.raises(OSError, match="cleanup error"):
         run.run()
     assert done.is_set()
-    assert seen == [(RunState.FINISHED, RunFileState.FAILED, FailurePhase.ARTIFACTS)]
+    assert seen == [(RunState.FINISHED, RunFileState.FAILED, FailurePhase.FILES)]
     with pytest.raises(OSError, match="cleanup error"):
         run.wait()
 

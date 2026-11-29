@@ -62,7 +62,7 @@ class FileSession:
         return self._remote_directory
 
     def _set_file_availability(self, local, state, message=None):
-        self._files = self._files.with_artifact_availabilities({local: (state, message)})
+        self._files = self._files.with_file_availabilities({local: (state, message)})
 
     @property
     def is_local(self):
@@ -275,7 +275,7 @@ class FileSession:
         if not patterns:
             return
         manifest = self._files
-        known_paths = {entry.local_path for entry in manifest.artifacts}
+        known_paths = {entry.local_path for entry in manifest.result_files}
         new_outputs, new_caches = [], []
         try:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
@@ -304,7 +304,7 @@ class FileSession:
                         new_caches.append(CacheEntry(member))
         except Exception as exc:
             # Do not publish a partial expansion or perform any transfers.
-            self._files = replace(self._files.fail_pending_artifacts(str(exc)),
+            self._files = replace(self._files.fail_pending_files(str(exc)),
                                   remote_patterns_resolved=False)
             if on_resolved is not None:
                 on_resolved(self._files)
@@ -394,14 +394,14 @@ class FileSession:
                 available = any(
                     entry.local_path in matched_paths and
                     availability.get(entry.local_path, (entry.availability_state, None))[0] == "available"
-                    for entry in self._files.artifacts
+                    for entry in self._files.result_files
                 )
                 availability[local_pattern] = ("available" if available else "skipped", None)
             except Exception as exc:
                 availability[local_pattern] = ("failed", str(exc))
                 raise
             finally:
-                self._files = self._files.with_artifact_availabilities(availability)
+                self._files = self._files.with_file_availabilities(availability)
 
     @staticmethod
     def _published_locally(entry):
@@ -764,7 +764,7 @@ class FileSession:
         await self._sync_cache_files()
         # A previously discovered wildcard child may have disappeared
         # before a retry. Only a synchronization decision can publish it.
-        self._files = self._files.skip_pending_artifacts()
+        self._files = self._files.skip_pending_files()
 
     async def finalize_async(self, status, *, on_resolved=None, sync=True):
         """Finalize owned files on the existing event loop, if any."""
@@ -773,7 +773,7 @@ class FileSession:
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
         if status.file_error is not None:
-            self._files = self._files.fail_pending_artifacts(status.file_error)
+            self._files = self._files.fail_pending_files(status.file_error)
             try:
                 self.close()
             finally:
@@ -786,7 +786,7 @@ class FileSession:
                 # files whose provenance has already been captured.
                 return self._files
             if status.failure_phase in NO_EXECUTION_FAILURES:
-                self._files = self._files.skip_pending_artifacts()
+                self._files = self._files.skip_pending_files()
                 return self._files
             required = status.state == RunState.FINISHED and status.return_code == 0
             if self.files_are_local:
@@ -797,7 +797,7 @@ class FileSession:
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
                 await self._synchronize(required=required)
-            failures = self._files.failed_artifacts
+            failures = self._files.failed_files
             if failures:
                 error = FileNotFoundError if self.files_are_local else OSError
                 raise error(failures[0].availability_message or "File collection failed")
@@ -809,7 +809,7 @@ class FileSession:
             )
             return self._files
         except Exception as exc:
-            self._files = self._files.fail_pending_artifacts(str(exc))
+            self._files = self._files.fail_pending_files(str(exc))
             raise
 
     def close(self):

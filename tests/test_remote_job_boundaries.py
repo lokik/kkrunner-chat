@@ -210,10 +210,10 @@ class _Files:
         assert status.state == RunState.FINISHED
         try:
             if self.error is not None:
-                self.files = self.files.fail_pending_artifacts(str(self.error))
+                self.files = self.files.fail_pending_files(str(self.error))
                 raise self.error
             from kkrunner.files.availability import snapshot_result_files
-            self.files = snapshot_result_files(self.files.skip_pending_artifacts())
+            self.files = snapshot_result_files(self.files.skip_pending_files())
         finally:
             self.close()
 
@@ -338,7 +338,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
     asyncio.run(run._finish_async())
     assert run.state is RunState.FINISHED
     assert job.output_error is not None
-    assert all(entry.availability_state == "available" for entry in run.files.artifacts)
+    assert all(entry.availability_state == "available" for entry in run.files.result_files)
 
 
 @pytest.mark.parametrize("when", ["before_start", "observing"])

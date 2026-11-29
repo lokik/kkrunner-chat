@@ -278,7 +278,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
         saved = run_coro_sync(manager._observe_async(record, status))
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.ARTIFACTS
+    assert saved.file_failure_phase == FailurePhase.FILES
     assert saved.files.captured_at is None
 
 
@@ -301,7 +301,7 @@ def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
     first.write_text("available")
     files = FileManifest(outputs=(FileEntry(local_path=str(first)), FileEntry(local_path=str(second))))
     captured = capture_result_files(files)
-    assert captured.failed_artifacts
+    assert captured.failed_files
     assert captured.captured_at is None
     assert not captured.output_versions
 
@@ -624,9 +624,9 @@ def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tr
     assert run.state == RunState.FINISHED
     assert run.return_code == 0
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.ARTIFACTS
+    assert run.file_failure_phase == FailurePhase.FILES
     if tracked:
-        assert manager.store.get(run.id).file_failure_phase == FailurePhase.ARTIFACTS
+        assert manager.store.get(run.id).file_failure_phase == FailurePhase.FILES
 
 
 @pytest.mark.parametrize("processing_required", [False, True])

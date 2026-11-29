@@ -378,7 +378,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         calls.clear()
         hashes.clear()
         files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
-        assert {entry.availability_state for entry in files.artifacts} == {"skipped"}
+        assert {entry.availability_state for entry in files.result_files} == {"skipped"}
         assert {version.path.name for version in files.cache_versions} == {*names, "tree"}
         assert [sources for sources, root, digest in calls if root is None and not digest] == [
             (str(remote / "tree"),),

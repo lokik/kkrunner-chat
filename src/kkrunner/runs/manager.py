@@ -241,7 +241,7 @@ class RunManager:
                 if client == RunFileState.POSTPROCESSED and latest.file_state != RunFileState.POSTPROCESSING:
                     raise ValueError("Only active postprocessing can become postprocessed")
                 if client in (RunFileState.READY, RunFileState.POSTPROCESSING) and (
-                    not latest.processing_required or manifest.captured_at is None or manifest.failed_artifacts
+                    not latest.processing_required or manifest.captured_at is None or manifest.failed_files
                 ):
                     raise ValueError("Postprocessing requires a declared processor and a complete capture")
                 if client in (RunFileState.NEW, RunFileState.PREPROCESSING, RunFileState.WAITING) and (
@@ -259,7 +259,7 @@ class RunManager:
                     raise ValueError("Active postprocessing must finish or fail")
                 if latest.file_state == RunFileState.READY and client == RunFileState.DONE:
                     raise ValueError("Ready files require postprocessing")
-                if client == RunFileState.POSTPROCESSED and manifest.failed_artifacts:
+                if client == RunFileState.POSTPROCESSED and manifest.failed_files:
                     client = RunFileState.FAILED
                     file_failure = FailurePhase.POSTPROCESSING
                     file_error = manifest.availability_message or "Output artifacts unavailable"
@@ -382,7 +382,7 @@ class RunManager:
             if latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return self._commit(
-                latest, files=latest.files.skip_pending_artifacts(),
+                latest, files=latest.files.skip_pending_files(),
                 file_state=RunFileState.FAILED,
                 file_failure_phase=FailurePhase.PREPROCESSING,
                 file_message="Client preprocessing was interrupted before submission",
@@ -699,7 +699,7 @@ class RunManager:
         def reopen(latest):
             return replace(latest, file_state=RunFileState.COLLECTING, finished_at=None,
                            file_failure_phase=None, file_message=None,
-                           files=latest.files.retry_failed_artifacts(), updated_at=_now())
+                           files=latest.files.retry_failed_files(), updated_at=_now())
 
         collecting = replace(current, file_state=RunFileState.COLLECTING)
         return await self._reserve_recovering(
@@ -764,7 +764,7 @@ class RunManager:
             # READY means a complete snapshot was committed by collection.
             # Postprocessing must never create a new provenance baseline.
             manifest = claimed.files
-            if manifest.failed_artifacts:
+            if manifest.failed_files:
                 raise OSError(manifest.availability_message or "Output artifacts unavailable")
             if any(v.state() is not FileState.CURRENT for v in manifest.output_versions):
                 raise ValueError("Postprocessing requires unchanged historical artifacts")

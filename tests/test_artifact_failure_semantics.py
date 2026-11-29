@@ -9,7 +9,7 @@ import pytest
 from kkrunner.runs.files import output_file_is_current
 from kkrunner.runs import RunStatus
 from kkrunner import RunFileState
-from kkrunner.files import ArtifactAvailabilityState, FileEntry, FileManifest
+from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
@@ -52,7 +52,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
     assert saved.file_state is RunFileState.FAILED
     assert saved.file_failure_phase is FailurePhase.DOWNLOAD
     assert saved.file_message == "SFTP connection lost"
-    assert saved.files.availability_state == ArtifactAvailabilityState.FAILED
+    assert saved.files.availability_state == FileAvailabilityState.FAILED
     assert saved.files.captured_at is None
 
 
@@ -62,7 +62,7 @@ def test_successful_run_captures_available_files(tmp_path):
     saved = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert saved.state is RunState.FINISHED
     assert saved.return_code == 0
-    assert saved.files.availability_state == ArtifactAvailabilityState.AVAILABLE.value
+    assert saved.files.availability_state == FileAvailabilityState.AVAILABLE.value
     assert saved.files.captured_at is not None
     assert len(saved.files.output_versions) == 1
 
@@ -75,7 +75,7 @@ def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
         return_code=17,
         failure_phase=FailurePhase.EXECUTION,
         file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.ARTIFACTS,
+        file_failure_phase=FailurePhase.FILES,
     )
     with pytest.raises(ValueError, match="Only failed downloads"):
         manager.collect_files(bad.id)
@@ -132,7 +132,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     monkeypatch.setattr(FileAccess, "collect_ended_files_async", collect)
     complete = manager.collect_files(initial.id)
     assert complete.state is RunState.FINISHED
-    assert complete.files.failed_artifacts == ()
+    assert complete.files.failed_files == ()
     assert complete.files.captured_at is not None
     assert len(complete.files.output_versions) == 1
     assert output_file_is_current(complete)
@@ -278,8 +278,8 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("mode, expected_phase", [
-    ("local", FailurePhase.ARTIFACTS),
-    ("shared", FailurePhase.ARTIFACTS),
+    ("local", FailurePhase.FILES),
+    ("shared", FailurePhase.FILES),
     ("ssh", FailurePhase.DOWNLOAD),
 ])
 def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mode, expected_phase):

@@ -72,7 +72,7 @@ class FailurePhase(str, Enum):
     SUBMISSION = "submission"
     LAUNCH = "launch"
     EXECUTION = "execution"
-    ARTIFACTS = "artifacts"
+    FILES = "files"
     OUTPUT = "output"
     DOWNLOAD = "download"
     POSTPROCESSING = "postprocessing"
