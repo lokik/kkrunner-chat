@@ -655,29 +655,49 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
 
     asyncio.run(run())
 
-def test_completed_supervisor_fallback_resumes_after_delivered_bytes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("partial_frame", [False, True])
+@pytest.mark.parametrize("finished", [False, True])
+def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path, monkeypatch, partial_frame, finished):
     import io
     from kkrunner.backends.implementations.supervised import backend
-    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
+    from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
 
     output = tmp_path / "out"
     output.write_bytes(b"firstsecond")
-    facts = {"state": "finished", "return_code": 0}
-    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": "unused"})
+    facts = {"state": "finished" if finished else "running", "return_code": 0 if finished else None}
     monkeypatch.setattr(backend, "_status", lambda handle: facts)
 
-    async def interrupted(path, offsets, on_chunk, **kwargs):
-        await on_chunk("out", 0, b"first")
-        raise SupervisorConnectionError("retired")
+    async def check():
+        socket_path = str(tmp_path / "socket")
+        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": socket_path})
 
-    monkeypatch.setattr(backend, "follow_socket", interrupted)
-    sink = io.BytesIO()
-    outcome = asyncio.run(backend.SupervisedBackend.follow(
-        "unused", sink, io.BytesIO(), stdout_path=str(output),
-        stdout_offset=0, stderr_offset=None,
-    ))
-    assert outcome == facts
-    assert sink.getvalue() == b"firstsecond"
+        async def interrupted(reader, writer):
+            try:
+                await reader.readline()
+                writer.write(MAGIC + frame("out", 0, b"first"))
+                if partial_frame:
+                    writer.write(frame("out", 5, b"second")[:-2])
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        sink = io.BytesIO()
+        server = await asyncio.start_unix_server(interrupted, socket_path)
+        async with server:
+            observation = backend.SupervisedBackend.follow(
+                "unused", sink, io.BytesIO(), stdout_path=str(output),
+                stdout_offset=0, stderr_offset=None,
+            )
+            if finished:
+                assert await asyncio.wait_for(observation, 2) == facts
+                assert sink.getvalue() == b"firstsecond"
+            else:
+                with pytest.raises(SupervisorConnectionError):
+                    await asyncio.wait_for(observation, 2)
+                assert sink.getvalue() == b"first"
+
+    asyncio.run(check())
 
 
 def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path):

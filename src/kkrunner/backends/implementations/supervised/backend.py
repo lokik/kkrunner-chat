@@ -173,7 +173,7 @@ class SupervisedBackend(Backend):
             requested.pop("err")
         try:
             return await follow_socket(path, requested, on_chunk, output=output, control=control)
-        except (SupervisorClosedBeforeFollow, SupervisorConnectionError) as exc:
+        except SupervisorConnectionError as exc:
             # A completed supervisor has removed its transient socket. Replay
             # declared spools once, without the historical polling lifecycle.
             facts = _status(handle)
