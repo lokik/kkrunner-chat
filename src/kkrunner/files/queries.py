@@ -132,9 +132,14 @@ def directory_digest(root):
     """
     import hashlib
     import os
+    import stat
 
     root = os.fspath(root)
-    if not os.path.isdir(root) or os.path.islink(root):
+    try:
+        mode = os.lstat(root).st_mode
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISDIR(mode):
         return None
     digest = hashlib.sha256()
     for name, kind, info in directory_entries(root):
