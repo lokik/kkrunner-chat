@@ -178,6 +178,16 @@ class RunRecord:
         validate_update(self, updated)
         return updated
 
+    def begin_submission(self):
+        """Publish the irreversible submission boundary, locally or in history."""
+        def begin(latest):
+            if latest.file_state != RunFileState.PREPROCESSING or latest.state != RunState.NEW:
+                raise ValueError("Run is not preprocessing")
+            return _changed_record(latest, state=RunState.SUBMITTING,
+                                   file_state=RunFileState.WAITING)
+
+        return self.update(begin)
+
     @property
     def is_active(self):
         """Whether the file lifecycle is unfinished, independently of storage."""

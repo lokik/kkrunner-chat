@@ -18,7 +18,7 @@ from kkrunner.runs.base import (
     SubmissionNotStarted,
 )
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, collection_failure_phase, collect_result_files,
+    ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
     process_captured_outcome,
 )
 from kkrunner.runs.records import RunRecord, _changed_record, _native_changes, record_file_progress
@@ -359,10 +359,7 @@ class Run:
                 self.result = None
                 return
             try:
-                if self.manager is not None:
-                    self._record = await self.manager._begin_processing_async(self._record)
-                else:
-                    self._set_file_state(RunFileState.POSTPROCESSING)
+                self._record = begin_processing(self._record)
                 self.result = process_captured_outcome(self._record, self._process_result)
             except ProcessingPending as exc:
                 self._result_exception = exc
@@ -529,11 +526,7 @@ class Run:
                 if self._job.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before submission")
 
-            if manager is not None:
-                self._record = manager._begin_submission_owned(self._record)
-            else:
-                self._record = _changed_record(self._record, state=RunState.SUBMITTING,
-                                               file_state=RunFileState.WAITING)
+            self._record = self._record.begin_submission()
             submitted = True
 
             async def accepted():

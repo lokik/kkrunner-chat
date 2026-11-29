@@ -574,3 +574,31 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path):
     assert run.record.file_state == RunFileState.FAILED
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert manager.store.runs() == (existing,)
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_processing_rejects_changed_captured_output_before_callback(tmp_path, monkeypatch, tracked):
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
+    output = tmp_path / "out"
+    spec = ExecutionSpec((sys.executable, "-c", "print('original')"), directory=tmp_path,
+                         output_file=output)
+
+    def unexpected(outcome):
+        pytest.fail("Processor must not receive changed captured output")
+
+    run = ExecutionClient().create_run(spec, tracked=manager, process_result=unexpected)
+    set_state = run._set_file_state
+
+    def change_after_capture(state, **kwargs):
+        set_state(state, **kwargs)
+        if state == RunFileState.READY:
+            output.write_text("changed after capture")
+
+    monkeypatch.setattr(run, "_set_file_state", change_after_capture)
+    with pytest.raises(ValueError, match="unchanged captured artifacts"):
+        run.run()
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert run.record.state == RunState.FINISHED
+    if tracked:
+        assert manager.store.get(run.id) == run.record

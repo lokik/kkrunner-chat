@@ -10,13 +10,15 @@ from threading import RLock
 
 from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
 from kkrunner.files.manifest import FileEntry, FileManifest
-from kkrunner.files.versions import FileState
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.model import WorkingDirectory
-from kkrunner.runs.processing import ProcessingPending, collection_fields, collect_result_files, process_captured_outcome
+from kkrunner.runs.processing import (
+    ProcessingPending, activate_processing, begin_processing, check_processing,
+    collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
+)
 from kkrunner.runs.records import RunRecord, _now, _changed_record, _native_changes, record_file_progress
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
@@ -215,16 +217,6 @@ class RunManager:
             )
         finally:
             lock.release()
-
-    def _begin_submission_owned(self, record):
-        """Publish the irreversible submission phase immediately before backend submit."""
-        def begin(latest):
-            if latest.file_state != RunFileState.PREPROCESSING or latest.state != RunState.NEW:
-                raise ValueError("Run is not preprocessing")
-            return _changed_record(latest, state=RunState.SUBMITTING,
-                                   file_state=RunFileState.WAITING)
-
-        return self._store_for(record).update(record, begin)
 
     @contextmanager
     def preprocessing_reservation(self, spec):
@@ -556,55 +548,26 @@ class RunManager:
             await self._acknowledge_receipts_async(current, result=True)
         return current
 
-    async def _begin_processing_async(self, record, *, retry=False):
-        """Enter processing using the file owner's already resolved record."""
-        store = self._store_for(record)
-        latest = record
-        if not latest.processing_required or not latest.state.is_terminal:
-            raise ValueError("Processing requires an ended calculation and a declared processor")
-        if retry:
-            if not (latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    or (latest.file_state == RunFileState.FAILED
-                        and latest.file_failure_phase == FailurePhase.POSTPROCESSING)):
-                raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
-        elif latest.file_state != RunFileState.READY:
-            raise ProcessingPending("Run files are not awaiting processing")
-        if latest.files.captured_at is None:
-            raise ValueError("Postprocessing requires captured artifacts")
+    async def _claim_processing_retry_async(self, record):
+        """Reacquire a historical reservation only when a retry needs one."""
+        if record.is_active:
+            return begin_processing(record, retry=True)
 
-        def activate(current):
-            return replace(current, file_state=RunFileState.POSTPROCESSING,
-                           updated_at=_now(), finished_at=None,
-                           file_failure_phase=None, file_message=None)
-
-        claimed = latest
-        if not latest.is_active:
-            # Compare the prospective processing footprint, not the ended
-            # calculation's original producer/transfer footprint.
-            processing = replace(latest, file_state=RunFileState.POSTPROCESSING)
-            claimed = await self._reserve_recovering(
-                lambda: self._reserve(processing, lambda: store.update(latest, activate)),
-            )
+        check_processing(record, retry=True)
+        processing = replace(record, file_state=RunFileState.POSTPROCESSING)
+        claimed = await self._reserve_recovering(
+            lambda: self._reserve(processing, lambda: record.update(activate_processing)),
+        )
         try:
-            # READY means a complete snapshot was committed by collection.
-            # Postprocessing must never create a new provenance baseline.
-            manifest = claimed.files
-            if manifest.failed_files:
-                raise OSError(manifest.availability_message or "Output artifacts unavailable")
-            if any(v.state() is not FileState.CURRENT for v in manifest.output_versions):
-                raise ValueError("Postprocessing requires unchanged historical artifacts")
+            verify_processing_files(claimed)
         except BaseException:
-            if not latest.is_active:
-                store.update(claimed, lambda current: replace(
-                    current, file_state=latest.file_state, finished_at=latest.finished_at,
-                    file_failure_phase=latest.file_failure_phase, file_message=latest.file_message,
-                    updated_at=_now(),
-                ))
+            claimed.update(lambda current: replace(
+                current, file_state=record.file_state, finished_at=record.finished_at,
+                file_failure_phase=record.file_failure_phase, file_message=record.file_message,
+                updated_at=_now(),
+            ))
             raise
-
-        if not latest.is_active:
-            return claimed
-        return store.update(claimed, activate)
+        return claimed
 
     def retry_postprocessing(self, run, process_result):
         """Retry a failed or interrupted processing attempt without rerunning a job."""
@@ -615,7 +578,7 @@ class RunManager:
             raise ProcessingPending("Another client owns postprocessing")
         try:
             record = resolve_record(run, self._store_for(run))
-            claimed = run_coro_sync(self._begin_processing_async(record, retry=True))
+            claimed = run_coro_sync(self._claim_processing_retry_async(record))
             try:
                 result = process_captured_outcome(claimed, process_result)
             except ProcessingPending:
