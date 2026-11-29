@@ -143,10 +143,11 @@ class SshTarget(Target):
         if self.compression is None:
             return ""
         if self._compression_mode is None:
-            common = set(archive_compressions()).intersection(
-                await self.call(Operation.standalone(archive_compressions)),
-            )
             requested = ("zstd", "gz") if self.compression == "auto" else (self.compression,)
+            local = archive_compressions(requested)
+            common = (set(local).intersection(
+                await self.call(Operation.standalone(archive_compressions), local),
+            ) if local else set())
             for name in requested:
                 if name in common:
                     object.__setattr__(self, "_compression_mode", "zst" if name == "zstd" else name)
