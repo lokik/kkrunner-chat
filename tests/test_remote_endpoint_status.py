@@ -69,7 +69,7 @@ def test_remote_endpoint_status_rejects_reference_for_other_backend():
         executor.status(_run("job", backend="psij").execution)
 
 
-def test_recovery_proves_identity_without_claiming_execution_status():
+def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch):
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     calls = []
 
@@ -80,6 +80,10 @@ def test_recovery_proves_identity_without_claiming_execution_status():
             "output_file": "/work/case/run.out", "error_file": "/work/case/run.err",
         }
 
+    async def resolve_path(*args, **kwargs):
+        pytest.fail("Recovery must use the persisted target directory")
+
+    monkeypatch.setattr(type(executor.target), "resolve_path", resolve_path)
     executor._invoke = request
     result = executor.recover_submission(
         _run(None, backend="kkrunner", submission_key="submission-1").execution,

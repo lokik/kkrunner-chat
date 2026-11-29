@@ -253,7 +253,8 @@ class ExecutionClient:
         self._validate_execution(execution)
         if execution.submission_key is None:
             return None
-        directory = await self.target.resolve_path(execution.directory.target)
+        # Submission already persisted the resolved target working directory.
+        directory = execution.directory.target
         try:
             state = await self._invoke(
                 "recover", execution.submission_key,
