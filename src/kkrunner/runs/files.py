@@ -211,8 +211,7 @@ class RunFiles:
             for entry in by_destination.values():
                 path = entry.local_path
                 try:
-                    if not await access.download_result_file(entry, verify=verify):
-                        raise FileExistsError(f"Historical artifact was not retrieved: {path} already exists")
+                    await access.download_result_file(entry, verify=verify)
                 except (OSError, SubprocessError, RuntimeError) as exc:
                     failures[path] = str(exc)
             return failures

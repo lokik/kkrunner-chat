@@ -99,10 +99,11 @@ class FileAccess:
         return _run_sync(self._snapshot_file(run, file, destination=destination))
 
     async def _resolve_result_groups(self, run, files):
-        """Read-only discovery: yield exact pairs or an I/O failure for each requested declaration."""
+        """Read-only discovery of exact pairs or an I/O failure per declaration."""
+        groups = {}
         context = FileContext(self.target, StagingSpec.from_mapping(run.files.mapping))
         if not context.transfers_files:
-            return  # No independent target copy exists.
+            return groups  # No independent target copy exists.
         remote_root = await context._resolved_remote_root()
         declared = {
             entry.local_path: entry for entry in run.files.entries
@@ -136,33 +137,27 @@ class FileAccess:
                     if previous.remote_path != matched:
                         raise ValueError(f"Different historical sources map to {target}")
             except (OSError, SubprocessError) as exc:
-                yield value, exc
+                groups[value] = exc
             else:
-                yield value, tuple(pairs.values())
+                groups[value] = tuple(pairs.values())
+        return groups
 
     def resolve_result_groups(self, run, files):
         """Resolve a history selection in one context, retaining per-path errors."""
         self._validate_target(run)
 
-        async def resolve():
-            return {path: result async for path, result in self._resolve_result_groups(run, files)}
-
-        return _run_sync(resolve())
+        return _run_sync(self._resolve_result_groups(run, files))
 
     async def download_result_file(self, entry, *, verify=None):
         """Publish one exact pair without replacing an existing destination."""
         target = entry.local_path
         if os.path.lexists(target):
-            return False
-        try:
-            await self.target.get_file(
-                entry.remote_path, target,
-                verify=None if verify is None else partial(verify, target),
-                overwrite=False,
-            )
-        except FileExistsError:
-            return False
-        return True
+            raise FileExistsError(f"Historical artifact was not retrieved: {target} already exists")
+        await self.target.get_file(
+            entry.remote_path, target,
+            verify=None if verify is None else partial(verify, target),
+            overwrite=False,
+        )
 
     async def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
