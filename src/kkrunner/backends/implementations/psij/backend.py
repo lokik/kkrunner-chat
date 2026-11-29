@@ -13,7 +13,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import (
     ExecutionRequest,
-    RecoveryReply,
+    RecoveryReceipt,
     RecoveryRequest,
     StatusReply,
     SubmissionReply,
@@ -31,8 +31,17 @@ from .support import (
     _follow_scheduler,
     job_status,
     psij_state,
-    supports_recovery,
+    is_local_slurm,
 )
+
+
+def _job_handle(options, native_id):
+    return encode_handle({
+        "kind": "psij",
+        "executor_name": options["executor_name"],
+        "url": options["url"],
+        "native_id": str(native_id),
+    })
 
 
 class PsijBackend(Backend, ManagedOperations):
@@ -59,7 +68,7 @@ class PsijBackend(Backend, ManagedOperations):
     @classmethod
     def supports_options(cls, options):
         supports = super().supports_options(options)
-        if supports_recovery(options):
+        if is_local_slurm(options):
             return supports | {BackendCapability.RECOVER}
         return supports
 
@@ -80,14 +89,7 @@ class PsijBackend(Backend, ManagedOperations):
         native_id = job.native_id
         if native_id is None:
             raise RuntimeError("PSI/J submission did not return a native job id")
-        remote_id = encode_handle(
-            {
-                "kind": "psij",
-                "executor_name": options["executor_name"],
-                "url": options["url"],
-                "native_id": str(native_id),
-            }
-        )
+        remote_id = _job_handle(options, native_id)
         native_status = job.status
         state = psij_state(native_status)
         return {
@@ -105,7 +107,7 @@ class PsijBackend(Backend, ManagedOperations):
     @staticmethod
     def status(remote_id: str) -> StatusReply:
         handle = decode_handle(remote_id, expected_kind="psij")
-        facts = job_status(handle, attached=True)
+        facts = job_status(handle)
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,
@@ -116,7 +118,7 @@ class PsijBackend(Backend, ManagedOperations):
         handle = decode_handle(remote_id, expected_kind="psij")
         job = _attach_job(handle)
         job.cancel()
-        facts = job_status(handle, native=job.status, attached=True)
+        facts = job_status(handle, native=job.status)
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,
@@ -125,22 +127,12 @@ class PsijBackend(Backend, ManagedOperations):
     @staticmethod
     def recover(
         run_id: str, request: RecoveryRequest, *, submitted_at: str | None = None,
-    ) -> RecoveryReply:
+    ) -> RecoveryReceipt:
         options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
-        if not supports_recovery(options):
+        if not is_local_slurm(options):
             raise NotImplementedError("Submission recovery requires a local Slurm executor")
         facts = slurm.recover(run_id, request["directory"], submitted_at=submitted_at)
-        if facts is None:
-            return None
-        native_id = facts["native_id"]
-        remote_id = encode_handle(
-            {
-                "kind": "psij",
-                "executor_name": options["executor_name"],
-                "url": options["url"],
-                "native_id": native_id,
-            }
-        )
+        remote_id = _job_handle(options, facts["native_id"])
         return {
             "remote_id": remote_id,
             "directory": facts["directory"],

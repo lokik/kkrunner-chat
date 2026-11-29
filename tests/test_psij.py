@@ -14,11 +14,11 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import PsijBackend
-from kkrunner.backends.contracts import JobFailurePhase, JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import BackendCapability, JobFailurePhase, JobStatus, SubmissionNotStarted
 from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.implementations.psij import slurm
 from kkrunner.backends.implementations.psij.submission import prepare_job, prepare_outputs
-from kkrunner.backends.implementations.psij.support import psij_state, supports_recovery
+from kkrunner.backends.implementations.psij.support import psij_state
 from kkrunner.client.execution_request import execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -146,6 +146,13 @@ def test_status_uses_native_attach_for_non_slurm_scheduler(monkeypatch):
     assert facts["return_code"] == 9
     assert facts["failure_phase"] == "execution"
     assert facts["error"] == "native failure"
+
+
+def test_attached_native_new_status_remains_unknown(monkeypatch):
+    native = NativeJob()
+    native.update("NEW", None, None)
+    monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job", lambda _: native)
+    assert PsijBackend.status(handle("pbs-123", "pbs"))["state"] == "unknown"
 
 
 def test_local_slurm_status_does_not_need_psij_installation(monkeypatch):
@@ -335,7 +342,7 @@ def test_slurm_cancel_preserves_scheduler_status_authority(monkeypatch):
     ],
 )
 def test_recovery_capability_is_explicit(options, expected):
-    assert supports_recovery(options) is expected
+    assert (BackendCapability.RECOVER in PsijBackend.supports_options(options)) is expected
 
 
 def test_recover_live_submission_exposes_native_job_and_files(monkeypatch, tmp_path):
@@ -351,7 +358,7 @@ def test_recover_live_submission_exposes_native_job_and_files(monkeypatch, tmp_p
         "directory": str(tmp_path), "backend_options": {"executor_name": "slurm"},
     })
     assert calls == [("run-456", str(tmp_path), None)]
-    assert decode_handle(reply["remote_id"])["native_id"] == "456"
+    assert reply["remote_id"] == handle("456", "slurm")
     assert "state" not in reply
     assert "return_code" not in reply
     assert reply["output_file"] == str(tmp_path / "run.out")

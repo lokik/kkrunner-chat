@@ -25,7 +25,7 @@ _STATE_MAP = {
     "CANCELED": RunState.CANCELLED,
 }
 
-def psij_state(status, *, attached=False, return_code=None):
+def psij_state(status, *, attached=False):
     """Interpret native PSI/J job facts consistently across all observers.
 
     A newly attached job reports NEW before PSI/J has received its real
@@ -38,19 +38,13 @@ def psij_state(status, *, attached=False, return_code=None):
     if attached and name == "NEW":
         return RunState.UNKNOWN
     state = _STATE_MAP.get(name, RunState.UNKNOWN)
-    if return_code is None:
-        return_code = status.exit_code
-    if state == RunState.FINISHED and return_code not in (None, 0):
+    if state == RunState.FINISHED and status.exit_code not in (None, 0):
         return RunState.FAILED
     return state
 
 
-def _local_slurm(options):
+def is_local_slurm(options):
     return options.get("executor_name", "slurm").lower() == "slurm" and options.get("url") is None
-
-
-def supports_recovery(options):
-    return _local_slurm(options)
 
 
 def _load_psij():
@@ -74,18 +68,18 @@ def _attach_job(handle):
     return job
 
 
-def job_status(handle, *, native=None, attached=False):
+def job_status(handle, *, native=None):
     """Resolve the authoritative status for both STATUS and FOLLOW.
 
     For local Slurm use scheduler facts. PSI/J attachment callbacks only
     signal that terminal status may now be available; for other executors
     PSI/J itself provides the status.
     """
-    if _local_slurm(handle):
+    if is_local_slurm(handle):
         return slurm.status(str(handle["native_id"]))
     if native is None:
         native = _attach_job(handle).status
-    state = psij_state(native, attached=attached)
+    state = psij_state(native, attached=True)
     return JobStatus(
         state, return_code=native.exit_code,
         failure_phase=JobFailurePhase.EXECUTION if state == RunState.FAILED else None,
@@ -117,7 +111,7 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
         if not finished.done():
             return None
         facts = await asyncio.to_thread(
-            job_status, handle, native=finished.result(), attached=True,
+            job_status, handle, native=finished.result(),
         )
         if not facts.state.is_terminal:
             # The callback is a wakeup, not an alternate status authority.
