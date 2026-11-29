@@ -925,6 +925,21 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch,
             "unused", io.BytesIO(), io.BytesIO(), stdout_offset=offset,
         ))
 
+    # The same validation applies to untrusted requests reaching the server.
+    with pytest.raises(ValueError, match="Invalid out output offset"):
+        SupervisorStreams()._register_follower(None, {"out": offset, "err": None})
+
+
+def test_supervisor_resolves_live_cursor_without_mutating_request():
+    streams = SupervisorStreams()
+    asyncio.run(streams.publish("out", b"earlier"))
+    requested = {"out": None, "err": 0}
+    writer = _FakeFollowerWriter()
+    writer.transport.set_write_buffer_limits = lambda **kwargs: None
+    follower = streams._register_follower(writer, requested)
+    assert requested == {"out": None, "err": 0}
+    assert follower.offsets == {"out": 7, "err": 0}
+
 
 @pytest.mark.parametrize("greeting", [b"", b"A2SFOLL1"])
 def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, greeting):

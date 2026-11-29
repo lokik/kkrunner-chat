@@ -26,6 +26,7 @@ from kkrunner.backends.implementations.supervised.streams import (
     follow_socket,
     output_callback,
     stream_paths,
+    validate_offsets,
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV, _START_FD_ENV
 from kkrunner.backends.support.messages import (
@@ -167,9 +168,7 @@ class SupervisedBackend(Backend):
         )
 
         requested = dict(offsets)
-        for kind, offset in requested.items():
-            if offset is not None and (type(offset) is not int or offset < 0):
-                raise ValueError(f"Invalid {kind} output offset")
+        validate_offsets(paths, requested)
         try:
             return await follow_socket(path, requested, on_chunk, output=output, control=control)
         except SupervisorConnectionError:
