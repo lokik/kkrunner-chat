@@ -421,3 +421,26 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     assert matching_file(manifest, exact.local_path) is exact
     assert matching_file(manifest, skipped.local_path) is None
     assert matching_file(manifest, tmp_path / "another.dat") is pattern
+
+
+def test_remote_snapshot_propagates_query_io_error(tmp_path, monkeypatch):
+    import errno
+
+    _, run, _, source_root = running_run(tmp_path, remote=True)
+    source = source_root / "result.dat"
+    destination = tmp_path / "copy.dat"
+    destination.write_bytes(b"previous")
+
+    async def denied(self, sources, *, root=None, digest=False):
+        return [{"path": str(source), "status": "error",
+                 "error": {"errno": errno.EACCES, "message": "Permission denied"}}]
+
+    async def unexpected_copy(self, *args, **kwargs):
+        pytest.fail("A failed observation must not start a copy")
+
+    monkeypatch.setattr(SshTarget, "query_files", denied)
+    monkeypatch.setattr(SshTarget, "snapshot_file", unexpected_copy)
+    with pytest.raises(PermissionError) as error:
+        snapshot_file(run, "result.dat", destination=destination)
+    assert error.value.filename == str(source)
+    assert destination.read_bytes() == b"previous"

@@ -11,7 +11,7 @@ from kkrunner.files.paths import relative_local_path, rooted_literal_pattern
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.versions import file_digest
-from kkrunner.files.queries import remote_file_cleanup
+from kkrunner.files.queries import checked_files, remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
@@ -46,7 +46,9 @@ class FileAccess:
             raise ValueError(f"Remote snapshot path is outside mapped root: {remote}")
         # Also reject remote symlinks that escape the mapped filesystem root.
         # query_files checks real path containment without requiring a stable file.
-        observed = await self.target.query_files([rooted_literal_pattern(normalized, root)], root=root)
+        observed = checked_files(await self.target.query_files(
+            [rooted_literal_pattern(normalized, root)], root=root,
+        ))
         if not observed or observed[0]["status"] == "missing":
             raise FileNotFoundError(normalized)
         if observed[0]["type"] != "file":
@@ -57,8 +59,7 @@ class FileAccess:
         execution, files = run.execution, run.files
         if execution is None or (execution.backend_id is None and files.captured_at is None):
             raise RuntimeError("Run has not been submitted and has no captured artifacts")
-        if execution.target != self.target:
-            raise ValueError("Run belongs to a different transport")
+        self._validate_target(run)
         local = self.target.is_local or files.shared_filesystem
         if not local and not self.target.available:
             raise ValueError("Unsupported transport; only local history is available")
