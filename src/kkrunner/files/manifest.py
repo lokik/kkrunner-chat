@@ -172,20 +172,21 @@ class FileManifest:
 
         directory = os.path.abspath(os.fspath(spec.directory))
 
-        def declared_entry(value, *, required=False, result=False):
+        def declared_entry(value, *, required=False, result=False, stream=False):
             path = file_path(value, directory, required=required)
             if path is None:
                 return None
             if isinstance(value, FileSpec):
-                return FileEntry(local_path=path, optional=value.optional,
-                                 kind=value.kind, collect=value.collect, write=value.write,
-                                 availability_state="pending" if result and value.collect else None)
+                return FileEntry(local_path=path, optional=value.optional and not stream,
+                                 kind="file" if stream else value.kind, collect=value.collect,
+                                 write=value.write,
+                                 availability_state="pending" if (result or stream) and value.collect else None)
             from io import IOBase
             writable = not isinstance(value, (str, bytes, os.PathLike))
             if isinstance(value, IOBase):
                 writable = value.writable()
             return FileEntry(local_path=path, write=writable,
-                             availability_state="pending" if result else None)
+                             availability_state="pending" if result or stream else None)
 
         primary = declared_entry(spec.input_file)
         if primary is not None and primary.optional:
@@ -210,11 +211,9 @@ class FileManifest:
         for value in (spec.output_file, spec.error_file):
             if isinstance(value, FileSpec) and not value.collect:
                 raise ValueError("collect=False is not supported for output streams")
-        stdout_entry = declared_entry(spec.output_file)
-        stderr_entry = declared_entry(spec.error_file)
-        stdout = None if stdout_entry is None else stdout_entry.local_path
-        stderr = None if stderr_entry is None else stderr_entry.local_path
-        stream_paths = {path for path in (stdout, stderr) if path is not None}
+        stdout = declared_entry(spec.output_file, stream=True)
+        stderr = declared_entry(spec.error_file, stream=True)
+        stream_paths = {entry.local_path for entry in (stdout, stderr) if entry is not None}
 
         outputs = {}
         for value in spec.output_files:
@@ -253,10 +252,7 @@ class FileManifest:
             outputs=tuple(outputs.values()),
             caches=tuple(caches.values()),
             stdin=stdin,
-            stdout=None if stdout is None else FileEntry(local_path=stdout, write=stdout_entry.write,
-                                                         availability_state="pending"),
-            stderr=None if stderr is None else FileEntry(local_path=stderr, write=stderr_entry.write,
-                                                         availability_state="pending"),
+            stdout=stdout, stderr=stderr,
         )
 
     def __post_init__(self):
