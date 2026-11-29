@@ -47,6 +47,23 @@ def test_late_conflicting_final_state_does_not_replace_known_final_outcome(tmp_p
     assert merged.return_code == 0
 
 
+@pytest.mark.parametrize("initial, observed, expected", [
+    (RunState.FINISHED, RunState.FAILED, RunState.FAILED),
+    (RunState.CANCELLED, RunState.FAILED, RunState.CANCELLED),
+    (RunState.FINISHED, RunState.CANCELLED, RunState.CANCELLED),
+])
+def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expected):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
+    ended = manager.transition(running, state=initial)
+    assert ended.return_code is None
+
+    refined = manager.transition(running, state=observed, return_code=1)
+    assert (refined.state, refined.return_code) == (expected, 1)
+    assert manager.store.get(running.id) == refined
+    assert manager.transition(running, state=RunState.FINISHED, return_code=0) == refined
+
+
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
 
