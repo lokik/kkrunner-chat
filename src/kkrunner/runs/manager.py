@@ -723,18 +723,19 @@ class RunManager:
         return tuple(current[key] for key in keys if key in current)
 
     def _claim_client_files(self, record):
-        owner = self._store_for(record).observation_lock(record)
+        """Select the history store and acquire its file ownership lock."""
+        store = self._store_for(record)
+        if store is None:
+            raise RuntimeError("No run store is configured")
+        owner = store.observation_lock(record)
         if not owner.acquire(blocking=False):
             raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
-        return owner
+        return store, owner
 
     @contextmanager
     def _history_edit(self, run):
         """Hold file ownership for manual history edits; the operation reads its record."""
-        store = store_for(run, self.store)
-        if store is None:
-            raise RuntimeError("No run store is configured")
-        owner = self._claim_client_files(run)
+        store, owner = self._claim_client_files(run)
         try:
             yield store
         finally:
@@ -792,9 +793,9 @@ class RunManager:
     ):
         """Open a tracked Run without resubmitting or observing its backend job."""
         from kkrunner.runs.run import Run
-        owner = self._claim_client_files(run)
+        store, owner = self._claim_client_files(run)
         try:
-            record = resolve_record(run, self.store)
+            record = resolve_record(run, store)
             if not record.is_active:
                 raise RuntimeError("Run files are already finalized; use explicit retry")
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
