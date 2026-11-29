@@ -515,11 +515,11 @@ class FileSession:
             if policy == FileSyncPolicy.NEVER:
                 available = await self._sync_one_output(local, remote, False, kind=kind)
             elif kind == "directory":
-                entry = (await self.context.target.query_files([remote]))[0]
-                if entry["status"] != "missing":
-                    if entry["status"] != "ok" or entry["type"] != "directory":
-                        raise ValueError(f"Declared directory cache is not a directory: {remote}")
-                    if not (policy == FileSyncPolicy.MISSING and os.path.isdir(local)):
+                if not (policy == FileSyncPolicy.MISSING and os.path.isdir(local)):
+                    entry = (await self.context.target.query_files([remote]))[0]
+                    if entry["status"] != "missing":
+                        if entry["status"] != "ok" or entry["type"] != "directory":
+                            raise ValueError(f"Declared directory cache is not a directory: {remote}")
                         digest = await self.context.target.call(
                             Operation.standalone(directory_digest), remote,
                         )
