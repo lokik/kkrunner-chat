@@ -130,21 +130,18 @@ class ExecutionResources:
     def __init__(self, *resources, on_detach=None):
         self._resources = tuple(resources)
         self._on_detach = on_detach
-        self._closed = False
         self._lock = Lock()
 
     @property
     def closed(self):
         with self._lock:
-            return self._closed
+            return self._resources is None
 
     def close(self, *, suppress_errors=False, detach=False):
         with self._lock:
-            if self._closed:
+            resources, self._resources = self._resources, None
+            if resources is None:
                 return
-            self._closed = True
-            resources = self._resources
-            self._resources = ()
             on_detach, self._on_detach = self._on_detach, None
 
         if detach and on_detach is not None:

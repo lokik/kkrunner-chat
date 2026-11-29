@@ -68,3 +68,13 @@ def test_detach_uses_nondestructive_cleanup_exactly_once():
     resources.close()
     assert resources.closed
     assert calls == ["close handles"]
+
+
+def test_detach_callback_without_other_resources_is_owned_until_close():
+    calls = []
+    resources = ExecutionResources(on_detach=lambda: calls.append("close handles"))
+    assert not resources.closed
+    resources.close(detach=True)
+    resources.close(detach=True)
+    assert resources.closed
+    assert calls == ["close handles"]
