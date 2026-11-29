@@ -160,7 +160,9 @@ class ExecutionClient:
         return await self.target.call(operation, *args, **kwargs)
 
     def _validate_execution(self, execution):
-        if execution.target != self.target or execution.backend != self.backend_config:
+        if (execution.target != self.target
+                or execution.backend.name != self.backend.name
+                or dict(execution.backend.options) != self.backend.options):
             raise ValueError("Run belongs to a different transport or backend")
 
     def acknowledge_submission(self, execution):
