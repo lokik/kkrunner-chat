@@ -989,7 +989,7 @@ class RunManager:
         try:
             if client is None:
                 client = self.client_for(record)
-            await client.acknowledge_submission_async(record)
+            await client.acknowledge_submission_async(record.execution.submission_key or record.id, record.execution)
         except (OSError, SubprocessError, RuntimeError):
             # Explicit receipt reconciliation can retry this cleanup.
             pass

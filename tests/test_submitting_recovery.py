@@ -75,7 +75,7 @@ class _RecoveringExecutor(ExecutionClient):
         runner.spec = spec
         return runner, self.file_session(spec)
 
-    async def acknowledge_submission_async(self, record):
+    async def acknowledge_submission_async(self, key, execution):
         pass
 
     async def status_async(self, *executions):

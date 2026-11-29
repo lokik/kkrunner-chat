@@ -79,7 +79,7 @@ class _Executor(ExecutionClient):
         super().__init__(SupervisedBackend)
         self.runners = []
 
-    async def acknowledge_submission_async(self, record):
+    async def acknowledge_submission_async(self, key, execution):
         pass
 
     async def acknowledge_async(self, record):

@@ -28,7 +28,7 @@ class _Executor(ExecutionClient):
         # This suite verifies state projection, not remote receipt transport.
         return None
 
-    async def acknowledge_submission_async(self, record):
+    async def acknowledge_submission_async(self, key, execution):
         return None
 
     async def status_async(self, *runs):

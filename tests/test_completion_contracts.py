@@ -50,7 +50,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     )
     status = RunStatus(terminal_state, backend_id="receipt", return_code=0)
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (status,)))
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda run: None))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
     (finished,) = manager.refresh((record,))
     assert finished.state == terminal_state
     assert calls == ["receipt"]
@@ -176,7 +176,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
     """Use real Run/Job/FileSession, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda record: None))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
     monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: None))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(ExecutionSpec(("instant",), directory=tmp_path), tracked=manager,
@@ -474,8 +474,9 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (RunStatus(RunState.RUNNING, backend_id="receipt"),)))
     attempts = []
 
-    async def acknowledge(run):
-        attempts.append(run.id)
+    async def acknowledge(key, execution):
+        assert execution.backend_id == record.execution.backend_id
+        attempts.append(key)
         if len(attempts) == 1:
             raise CalledProcessError(255, ["ssh"])
 

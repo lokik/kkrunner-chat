@@ -173,16 +173,15 @@ class ExecutionClient:
         """Preview the file service's target mapping without contacting the target."""
         return FileContext(self.target, spec.staging).preview_path(spec.directory)
 
-    def acknowledge_submission(self, run):
-        return _run_sync(self.acknowledge_submission_async(run))
+    def acknowledge_submission(self, submission_key, execution):
+        return _run_sync(self.acknowledge_submission_async(submission_key, execution))
 
-    async def acknowledge_submission_async(self, run):
-        """Release the submission receipt after the manager persisted acceptance."""
+    async def acknowledge_submission_async(self, submission_key, execution):
+        """Release the receipt for the supplied native submission key."""
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
-        self._validate_execution(run.execution)
-        key = run.execution.submission_key or run.id
-        return (await self._invoke("acknowledge_submission", key))["acknowledged"]
+        self._validate_execution(execution)
+        return (await self._invoke("acknowledge_submission", submission_key))["acknowledged"]
 
     def acknowledge(self, execution):
         return _run_sync(self.acknowledge_async(execution))

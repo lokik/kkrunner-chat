@@ -97,7 +97,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
         )
         assert recovered.ref.token == handle
         assert recovered.directory == str(tmp_path)
-    executor.acknowledge_submission(_record(tmp_path, handle))
+    executor.acknowledge_submission(RUN_ID, _record(tmp_path, handle).execution)
     assert recover_submission(RUN_ID) is None
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
