@@ -218,19 +218,6 @@ def local_manifest(files, status):
     )
 
 
-def _concrete_result_files(manifests):
-    paths = []
-    seen = set()
-    for manifest in manifests:
-        for path in expand_local_candidates(manifest):
-            path = os.path.abspath(path)
-            if path in seen or not os.path.isfile(path):
-                continue
-            seen.add(path)
-            paths.append(path)
-    return tuple(paths)
-
-
 def _capturable_entries(manifest, entries):
     """Only resolved concrete artifacts belong to this calculation's provenance."""
     return tuple(
@@ -248,7 +235,9 @@ def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_patter
         if entry.local_path is None:
             continue
         if is_pattern(entry):
-            paths.update(dict.fromkeys(_concrete_result_files((entry.local_path,)), "file"))
+            paths.update((os.path.abspath(path), "file")
+                         for path in expand_local_candidates(entry.local_path)
+                         if os.path.isfile(path))
             continue
         # A published concrete artifact must have a version. If it disappeared
         # or changed kind, strict capture must fail rather than omit it.
