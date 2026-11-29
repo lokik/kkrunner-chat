@@ -7,19 +7,13 @@ import posixpath
 from subprocess import SubprocessError
 
 from kkrunner.client.file_context import FileContext
-from kkrunner.files.paths import relative_local_path, rooted_literal_pattern
+from kkrunner.files.paths import directory_entry_path, relative_local_path, rooted_literal_pattern
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.versions import file_digest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
-
-
-def _destination_path(path):
-    """Canonicalize the parent without following the final directory entry."""
-    path = os.fspath(path)
-    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
 class FileAccess:
@@ -144,7 +138,7 @@ class FileAccess:
                     # expanded in the persisted mapped namespace, not today's alias.
                     # Resolve the parent, but never follow or replace a final
                     # symlink at the destination (including a dangling one).
-                    target = _destination_path(destination)
+                    target = directory_entry_path(destination)
                     pair = FileEntry(local_path=target, remote_path=matched)
                     previous = pairs.setdefault(target, pair)
                     if previous.remote_path != matched:
