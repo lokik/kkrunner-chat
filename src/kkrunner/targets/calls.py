@@ -50,6 +50,10 @@ class _Call:
         return await asyncio.shield(self._task)
 
 
+    async def set_output(self, enabled):
+        await self._send_control(b"follow" if enabled else b"unfollow")
+        self._output_enabled = enabled
+
     async def wait_with_output(self, subscription):
         """Forward subscription changes on the existing invocation."""
         waiting = asyncio.shield(self._task)
@@ -65,7 +69,6 @@ class _Call:
                 enabled = changed.result()
                 try:
                     await self.set_output(enabled)
-                    self._output_enabled = enabled
                 except (ConnectionError, OSError):
                     # An execution can finish concurrently with a control write.
                     # Its terminal reply, rather than that write, owns the result.

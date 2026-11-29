@@ -30,7 +30,7 @@ class LocalCall(_Call):
             **io,
         )
 
-    def _send_control(self, command):
+    async def _send_control(self, command):
         if self._task.done():
             raise ConnectionError("Execution call is closed")
         self._control.feed_data(command + b"\n")
@@ -38,10 +38,7 @@ class LocalCall(_Call):
     async def cancel(self):
         if self._observe_only:
             raise RuntimeError("Observation-only calls do not accept cancellation commands")
-        self._send_control(b"cancel")
-
-    async def set_output(self, enabled):
-        self._send_control(b"follow" if enabled else b"unfollow")
+        await self._send_control(b"cancel")
 
     async def close(self):
         self._control.feed_eof()
