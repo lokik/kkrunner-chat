@@ -36,8 +36,12 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     manager = RunManager(store, client_pool=ClientPool())
     manager.register_client(client)
     acknowledged = []
+    loops = []
 
     async def invoke(operation, identity):
+        import asyncio
+
+        loops.append(asyncio.get_running_loop())
         if operation == "acknowledge_submission":
             return {"acknowledged": False}
         assert operation == "acknowledge"
@@ -54,7 +58,10 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 
     assert manager.reconcile_acknowledgements() == (record.id,)
     assert acknowledged == [record.id]
+    assert len(loops) == 2 and loops[0] is loops[1]
+    loops.clear()
     assert manager.reconcile_acknowledgements() == ()
+    assert len(loops) == 2 and loops[0] is loops[1]
     assert acknowledged == [record.id]
 
 
