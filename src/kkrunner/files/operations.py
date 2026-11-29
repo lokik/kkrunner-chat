@@ -31,17 +31,11 @@ class FileOperations:
         """Forget all observations, including directory snapshots."""
         self._stats: dict[Path, os.stat_result] = {}
         self._directories: dict[Path, tuple[str, ...]] = {}
-        self._versions: dict[tuple[Path, bool, bool, str], FileVersion] = {}
 
     @staticmethod
     def _path(path: str | os.PathLike) -> Path:
         # Preserve the symlinked path's namespace, not its resolved target.
         return Path(path).expanduser().absolute()
-
-    def _drop_versions(self, path: Path) -> None:
-        for key in tuple(self._versions):
-            if key[0] == path:
-                del self._versions[key]
 
     def _drop_inconsistent_stat(self, version: FileVersion) -> None:
         """A separately captured version must not leave outdated stat data."""
@@ -62,14 +56,8 @@ class FileOperations:
         except OSError:
             if refresh:
                 self._stats.pop(path, None)
-                self._drop_versions(path)
             raise
         self._stats[path] = result
-        if refresh:
-            # Metadata alone cannot validate a content digest.  This
-            # matters especially for directory versions: descendants
-            # may change without changing the parent's stat data.
-            self._drop_versions(path)
         return result
 
     def exists(self, path: str | os.PathLike, *, refresh: bool = False) -> bool:
@@ -105,50 +93,29 @@ class FileOperations:
             raise
         self._directories[directory] = names
         if refresh:
-            # Listing a directory does not validate a previous tree
-            # digest or the directory's cached stat observation.
             self._stats.pop(directory, None)
-            self._drop_versions(directory)
         return names
 
     def capture_version(self, path: str | os.PathLike, *, digest: bool = True,
                         require_digest: bool = False, kind: str = "file",
                         refresh: bool = False) -> FileVersion:
-        """Capture content identity using FileVersion, never a separate digest.
-
-        Missing paths or inconclusive digest attempts are not cached.
-        """
+        """Reuse cached metadata, but always read fresh content for a digest."""
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
-        key = self._path(path), digest, require_digest, kind
-        if not refresh and key in self._versions:
-            return self._versions[key]
+        path = self._path(path)
+        if not digest:
+            try:
+                fingerprint = self.fingerprint(path, refresh=refresh)
+            except OSError:
+                fingerprint = None
+            return FileVersion(path, fingerprint, kind=kind)
+
         try:
-            version = FileVersion.capture(key[0], digest=digest, require_digest=require_digest, kind=kind)
+            version = FileVersion.capture(path, require_digest=require_digest, kind=kind)
         except OSError:
-            # A failed fresh capture disproves all previous cached versions
-            # of this path, even when refresh=False was requested.
-            self._stats.pop(key[0], None)
-            self._drop_versions(key[0])
+            self._stats.pop(path, None)
             raise
-        # FileVersion.capture deliberately performs its own fresh pre/post
-        # reads around hashing.  An observed change must invalidate ALL
-        # cached variants of this path, not only the requested digest mode.
         self._drop_inconsistent_stat(version)
-        incompatible = any(
-            existing_key[0] == key[0] and (
-                cached.fingerprint != version.fingerprint
-                or (
-                    cached.digest is not None and version.digest is not None
-                    and cached.digest != version.digest
-                )
-            )
-            for existing_key, cached in self._versions.items()
-        )
-        if refresh or incompatible:
-            self._drop_versions(key[0])
-        if version.fingerprint is not None and (not digest or version.available):
-            self._versions[key] = version
         return version
 
 __all__ = ["FileOperations"]

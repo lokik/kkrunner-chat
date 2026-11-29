@@ -41,7 +41,7 @@ def test_directory_refresh_updates_cache(tmp_path):
     assert ops.listdir(tmp_path) == (".hidden", "a.out", "b.out")
 
 
-def test_refresh_replaces_captured_file_version(tmp_path):
+def test_content_capture_always_reads_current_bytes(tmp_path):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     path.write_bytes(b"AAA")
@@ -49,27 +49,12 @@ def test_refresh_replaces_captured_file_version(tmp_path):
     assert old.available and old.digest
 
     path.write_bytes(b"BBB")
-    new = ops.capture_version(path, require_digest=True, refresh=True)
+    new = ops.capture_version(path, require_digest=True)
     assert new.digest != old.digest
-    assert ops.capture_version(path, require_digest=True) is new
     # Version state is always checked against current bytes.
     assert old.state() is FileState.OVERWRITTEN
     assert new.state() is FileState.CURRENT
 
-    ops.invalidate()
-    assert ops.capture_version(path, require_digest=True).digest == new.digest
-
-
-def test_refreshed_stat_drops_stale_captured_version(tmp_path):
-    ops = FileOperations()
-    path = tmp_path / "result.dat"
-    path.write_bytes(b"old")
-    old = ops.capture_version(path)
-    assert old.available
-
-    path.write_bytes(b"longer")
-    assert ops.stat(path, refresh=True).st_size == 6
-    assert ops.capture_version(path).digest != old.digest
 
 
 def test_version_capture_refresh_invalidates_inconsistent_stat(tmp_path):
@@ -87,19 +72,7 @@ def test_version_capture_refresh_invalidates_inconsistent_stat(tmp_path):
     assert ops.stat(path).st_size == len(b"changed-contents")
 
 
-def test_uncached_version_capture_reconciles_prior_stat(tmp_path):
-    ops = FileOperations()
-    path = tmp_path / "result.dat"
-    path.write_bytes(b"a")
-    assert ops.stat(path).st_size == 1
-
-    path.write_bytes(b"second")
-    version = ops.capture_version(path)
-    assert version.available
-    assert ops.stat(path).st_size == 6
-
-
-def test_refresh_stat_invalidates_directory_content_identity(tmp_path):
+def test_directory_capture_reads_changed_descendants(tmp_path):
     ops = FileOperations()
     directory = tmp_path / "results"
     directory.mkdir()
@@ -110,23 +83,20 @@ def test_refresh_stat_invalidates_directory_content_identity(tmp_path):
 
     # Changing a child need not change the directory's metadata.
     entry.write_bytes(b"new")
-    ops.stat(directory, refresh=True)
     new = ops.capture_version(directory, kind="directory")
     assert new.digest != old.digest
 
 
-def test_refresh_listdir_invalidates_directory_stat_and_version(tmp_path):
+def test_refresh_listdir_invalidates_directory_stat(tmp_path):
     ops = FileOperations()
     directory = tmp_path / "results"
     directory.mkdir()
     (directory / "file.dat").write_bytes(b"first")
-    old = ops.capture_version(directory, kind="directory")
     stat = ops.stat(directory)
     assert ops.listdir(directory) == ("file.dat",)
 
     (directory / "file.dat").write_bytes(b"second")
     assert ops.listdir(directory, refresh=True) == ("file.dat",)
-    assert ops.capture_version(directory, kind="directory").digest != old.digest
     # Cached metadata was invalidated, not incorrectly treated as fresh.
     assert ops.stat(directory) is not stat
 
@@ -157,23 +127,21 @@ def test_refresh_missing_discards_positive_cache_entries(tmp_path):
     assert prior.state() is FileState.MISSING
 
 
-def test_new_capture_mode_invalidates_stale_existing_version(tmp_path):
+def test_metadata_capture_uses_same_stat_observation(tmp_path):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     path.write_bytes(b"old")
-    old_digest = ops.capture_version(path, require_digest=True)
-
+    fingerprint = ops.fingerprint(path)
     path.write_bytes(b"newer contents")
-    # A *different* capture mode makes a fresh observation even though
-    # digest=True has an older entry. It must invalidate that entry.
-    refreshed_metadata = ops.capture_version(path, digest=False)
-    assert refreshed_metadata.fingerprint is not None
-    current_digest = ops.capture_version(path, require_digest=True)
-    assert current_digest.digest != old_digest.digest
-    assert current_digest.state() is FileState.CURRENT
+
+    assert ops.capture_version(path, digest=False).fingerprint == fingerprint
+    assert ops.fingerprint(path) == fingerprint
+    refreshed = ops.capture_version(path, digest=False, refresh=True)
+    assert refreshed.fingerprint.size == len(b"newer contents")
+    assert ops.fingerprint(path) == refreshed.fingerprint
 
 
-def test_failed_strict_capture_invalidates_other_cached_versions(tmp_path):
+def test_failed_strict_capture_invalidates_cached_metadata(tmp_path):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     path.write_bytes(b"old")
@@ -181,7 +149,7 @@ def test_failed_strict_capture_invalidates_other_cached_versions(tmp_path):
     path.unlink()
 
     # The strict digest attempt must fail rather than pretending this is the
-    # old file. Its fresh failure also invalidates other cached captures.
+    # old file. Its fresh failure also invalidates cached metadata.
     with pytest.raises(FileNotFoundError):
         ops.capture_version(path, require_digest=True)
     assert ops.capture_version(path, digest=False).fingerprint is None
@@ -208,18 +176,18 @@ def test_refresh_populates_empty_cache(tmp_path):
     first = tmp_path / "first.out"
     first.write_bytes(b"A")
     assert ops.stat(first, refresh=True).st_size == 1
-    captured = ops.capture_version(first, refresh=True)
+    captured = ops.capture_version(first, digest=False, refresh=True)
     assert ops.listdir(tmp_path, refresh=True) == ("first.out",)
 
     first.write_bytes(b"BBBB")
     second = tmp_path / "second.out"
     second.write_bytes(b"data")
     assert ops.stat(first).st_size == 1
-    assert ops.capture_version(first) is captured
+    assert ops.capture_version(first, digest=False) == captured
     assert ops.listdir(tmp_path) == ("first.out",)
 
     assert ops.stat(first, refresh=True).st_size == 4
-    assert ops.capture_version(first).digest != captured.digest
+    assert ops.capture_version(first, digest=False).fingerprint != captured.fingerprint
     assert ops.listdir(tmp_path, refresh=True) == ("first.out", "second.out")
 
 
