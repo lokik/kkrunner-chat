@@ -21,12 +21,11 @@ def matching_file(manifest, path):
             return entry
 
     for entry in entries:
-        if not manifest.is_pattern(entry):
+        if not manifest.is_pattern(entry) or not path_matches(path, os.path.abspath(entry.local_path)):
             continue
         if entry in manifest.outputs and manifest.output_excluded(path):
             continue
-        if path_matches(path, os.path.abspath(entry.local_path)):
-            return entry
+        return entry
     return None
 
 
@@ -59,10 +58,9 @@ def snapshot_destination(destination):
 
 def check_destination(manifest, source, destination):
     """Reject destinations in the run's declared file namespace."""
-    target = os.path.abspath(os.fspath(destination))
-    if os.path.realpath(source) == os.path.realpath(target):
+    targets = local_path_identities(destination)
+    if os.path.realpath(source) in targets:
         raise ValueError("Snapshot destination overlaps a declared file")
-    targets = local_path_identities(target)
     for entry in manifest.entries:
         if entry.local_path is None:
             continue
