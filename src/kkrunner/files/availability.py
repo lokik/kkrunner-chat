@@ -130,47 +130,53 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     declarations.extend(("output", entry) for entry in files.outputs)
     declarations.extend(("cache", item.file) for item in files.caches)
 
-    pending = [
-        (kind, entry) for kind, entry in declarations
-        if entry is not None and entry.collect and entry.local_path is not None
-        and entry.source_pattern is None and entry.availability_state in (None, "pending")
-    ]
-    # Resolve exact files first, as in remote synchronization. A wildcard
-    # should never infer availability from an unresolved exact declaration.
-    for kind, entry in sorted(pending, key=lambda item: files.is_pattern(item[1])):
-        path = entry.local_path
-        if files.is_pattern(entry):
-            matches = tuple(candidate for candidate in expand_local_candidates(path) if os.path.isfile(candidate))
-            collected = tuple(
-                concrete for concrete in matches
-                if kind != "output" or not files.output_excluded(concrete)
-            )
-            if matches and not collected:
-                # All matching files were explicitly excluded.
-                files = files.with_file_availabilities({path: ("skipped", None)})
-                continue
-            # Preserve existing declarations and their availability (including
-            # failed stdout). Publish all new members in one manifest update.
-            known = {item.local_path: item.availability_state for item in files.result_files}
-            members = tuple(
-                FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
-                for concrete in dict.fromkeys(collected) if concrete not in known
-            )
-            if members:
-                if kind == "output":
-                    files = replace(files, outputs=(*files.outputs, *members))
-                else:
-                    files = replace(files, caches=(*files.caches, *(CacheEntry(member) for member in members)))
-            state = "available" if members or any(
-                known.get(concrete) == "available" for concrete in collected
-            ) else "skipped"
-        else:
-            exists = os.path.isdir(path) if entry.kind == "directory" else os.path.isfile(path)
-            state = "available" if exists else "skipped"
-        message = None
+    exact, patterns = [], []
+    for kind, entry in declarations:
+        if (entry is not None and entry.collect and entry.local_path is not None
+                and entry.source_pattern is None and entry.availability_state in (None, "pending")):
+            (patterns if files.is_pattern(entry) else exact).append((kind, entry))
+
+    def availability(kind, entry, state):
         if state == "skipped" and kind == "output" and require_outputs and not entry.optional:
-            state, message = "failed", f"Required output file is missing: {path}"
-        files = files.with_file_availabilities({path: (state, message)})
+            return "failed", f"Required output file is missing: {entry.local_path}"
+        return state, None
+
+    # Publish exact observations together before resolving any wildcard.
+    # A wildcard must see the availability of existing concrete declarations.
+    changes = {}
+    for kind, entry in exact:
+        path = entry.local_path
+        exists = os.path.isdir(path) if entry.kind == "directory" else os.path.isfile(path)
+        changes[path] = availability(kind, entry, "available" if exists else "skipped")
+    files = files.with_file_availabilities(changes)
+
+    for kind, entry in patterns:
+        path = entry.local_path
+        matches = tuple(candidate for candidate in expand_local_candidates(path) if os.path.isfile(candidate))
+        collected = tuple(
+            concrete for concrete in matches
+            if kind != "output" or not files.output_excluded(concrete)
+        )
+        if matches and not collected:
+            # All matching files were explicitly excluded.
+            files = files.with_file_availabilities({path: ("skipped", None)})
+            continue
+        # Preserve existing declarations and their availability (including
+        # failed stdout). Publish all new members in one manifest update.
+        known = {item.local_path: item.availability_state for item in files.result_files}
+        members = tuple(
+            FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
+            for concrete in dict.fromkeys(collected) if concrete not in known
+        )
+        if members:
+            if kind == "output":
+                files = replace(files, outputs=(*files.outputs, *members))
+            else:
+                files = replace(files, caches=(*files.caches, *(CacheEntry(member) for member in members)))
+        state = "available" if members or any(
+            known.get(concrete) == "available" for concrete in collected
+        ) else "skipped"
+        files = files.with_file_availabilities({path: availability(kind, entry, state)})
     return files
 
 
