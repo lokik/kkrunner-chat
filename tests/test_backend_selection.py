@@ -39,3 +39,24 @@ def test_direct_backend_is_portable_without_agent():
     from kkrunner.targets.implementations.ssh.helpers import ssh_function
     direct = backend_class("direct")
     assert ssh_function(Operation.for_backend(direct, "status")) is direct.status
+
+
+@pytest.mark.parametrize("kind, identity, direct", [
+    ("direct", None, True),
+    ("direct", "saved", False),
+    ("kkrunner", None, False),
+    ("kkrunner", "saved", False),
+])
+def test_execution_binding_selects_native_submission_or_saved_observation(kind, identity, direct):
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.client.backend_execution import bind_execution, DirectExecution, ManagedExecution
+    from kkrunner.targets import LocalTarget
+
+    backend = BackendConfig(kind)
+    target = LocalTarget()
+    binding = bind_execution(backend, target, backend_id=identity, submission_key="submission")
+    assert type(binding) is (DirectExecution if direct else ManagedExecution)
+    assert binding.backend is backend
+    assert binding.target is target
+    assert binding.backend_id == identity
+    assert binding._submission_key == (None if kind == "direct" and identity is not None else "submission")

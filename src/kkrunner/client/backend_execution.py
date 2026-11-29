@@ -247,11 +247,12 @@ class ManagedExecution(_Execution):
 
 def bind_execution(backend, transport, *, local_io=None, backend_id=None, submission_key=None):
     """Choose backend semantics once, outside the generic client Job."""
-    if backend.implementation.execution_mode == "direct":
-        if backend_id is not None:
-            # A direct attachment observes saved files; it never submits a job.
-            return ManagedExecution(backend, transport, backend_id=backend_id)
-        return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
-    if backend.implementation.execution_mode == "managed":
-        return ManagedExecution(backend, transport, backend_id=backend_id, submission_key=submission_key)
-    raise ValueError(f"Unknown backend execution mode: {backend.implementation.execution_mode!r}")
+    mode = backend.implementation.execution_mode
+    if mode == "direct":
+        if backend_id is None:
+            return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
+        # A direct attachment observes saved files; it never submits a job.
+        submission_key = None
+    elif mode != "managed":
+        raise ValueError(f"Unknown backend execution mode: {mode!r}")
+    return ManagedExecution(backend, transport, backend_id=backend_id, submission_key=submission_key)
