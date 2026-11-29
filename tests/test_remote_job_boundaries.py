@@ -182,8 +182,7 @@ class _FinishedJob:
         return self.wait()
 
     def status(self):
-        from kkrunner.backends.contracts import job_status_from_facts
-        return job_status_from_facts(
+        return JobStatus(
             self.state, return_code=self.return_code,
             failure_phase=self.failure_phase, message=self.failure_message,
         )

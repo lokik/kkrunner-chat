@@ -13,6 +13,7 @@ from kkrunner.backends.contracts import (
     JobStatus,
     RecoveryDisposition,
     RecoveryResult,
+    decode_job_status,
 )
 
 
@@ -22,6 +23,21 @@ from kkrunner.backends.contracts import (
 def test_client_phases_are_not_backend_statuses(state):
     with pytest.raises(ValueError):
         JobStatus(state)
+    with pytest.raises(ValueError):
+        decode_job_status({"state": state})
+
+
+@pytest.mark.parametrize("phase", ("preprocessing", "artifacts", "download", "postprocessing"))
+def test_native_reply_rejects_client_failure_phases(phase):
+    with pytest.raises(ValueError):
+        decode_job_status({"state": "failed", "failure_phase": phase})
+
+
+@pytest.mark.parametrize("phase", tuple(JobFailurePhase))
+def test_native_reply_preserves_backend_failure_phase(phase):
+    assert decode_job_status({
+        "state": "failed", "return_code": 7, "failure_phase": phase.value, "error": "exit 7",
+    }) == JobStatus(RunState.FAILED, return_code=7, failure_phase=phase, message="exit 7")
 
 
 
