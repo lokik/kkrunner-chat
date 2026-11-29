@@ -90,9 +90,9 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = client.open_run_parts(
+    part_job, part_files = asyncio.run(client.open_run_parts_async(
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
-    )
+    ))
     try:
         part_job.configure_observation(**part_files.observation())
         assert part_job.wait().return_code == 0
@@ -105,9 +105,9 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
 def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = client.open_run_parts(
+    part_job, part_files = asyncio.run(client.open_run_parts_async(
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
-    )
+    ))
     try:
         assert not part_job.observing
         assert events == []

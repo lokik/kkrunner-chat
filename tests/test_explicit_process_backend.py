@@ -36,7 +36,7 @@ def test_native_client_capabilities_match_backend(tmp_path):
     direct = ExecutionClient()
     supervised = ExecutionClient(SupervisedBackend)
     assert direct.backend.execution_mode == "direct"
-    assert callable(supervised.open_run_parts)
+    assert callable(supervised.open_run_parts_async)
 
 
 def test_backend_status_uses_shared_state_enum_without_client_phases():
