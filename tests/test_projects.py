@@ -341,3 +341,23 @@ def test_delete_leaf_does_not_depend_on_unrelated_hierarchy_validity(tmp_path):
         repository.project(leaf.id)
     assert repository.project(parent.id) == parent
     assert repository.project(ROOT_A).parent_id == ROOT_B
+
+
+def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
+    from kkrunner.projects.repository import validate_hierarchy
+
+    # Leaf first forces a walk through the entire parent chain.
+    projects = tuple(
+        Project(id=f"{i:032x}", generation=1, name=str(i),
+                parent_id=f"{i + 1:032x}" if i < 2500 else None)
+        for i in range(1, 2501)
+    )
+    validate_hierarchy(projects)
+    validate_hierarchy((*projects, Project(id=ROOT_A, generation=1, name="Branch",
+                                          parent_id=projects[0].id)))
+    with pytest.raises(ProjectRepositoryError, match="cycle"):
+        validate_hierarchy((*projects[:-1], projects[-1].modify(parent_id=projects[0].id)))
+    with pytest.raises(ProjectRepositoryError, match="missing parent"):
+        validate_hierarchy(projects[:-1])
+    with pytest.raises(ProjectRepositoryError, match="Duplicate project id"):
+        validate_hierarchy((*projects, projects[0]))
