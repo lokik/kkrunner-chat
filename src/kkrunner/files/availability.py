@@ -225,16 +225,6 @@ def local_manifest(files, status):
     )
 
 
-def _capturable_entries(manifest, entries):
-    """Only resolved concrete files belong to this calculation's provenance."""
-    return tuple(
-        entry for entry in entries
-        if entry is not None and entry.local_path is not None
-        and entry.collect and entry.availability_state == "available"
-        and not manifest.is_pattern(entry)
-    )
-
-
 def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_pattern):
     """Capture concrete local files and declared directory contents."""
     paths = {}
@@ -255,6 +245,10 @@ def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_patter
         exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
         if entry.availability_state == "available" or exists(entry.local_path):
             paths[os.path.abspath(entry.local_path)] = entry.kind
+    return _snapshot_paths(paths, sync=sync)
+
+
+def _snapshot_paths(paths, *, sync):
     versions = []
     directories = set()
     for path, kind in sorted(paths.items()):
@@ -295,12 +289,15 @@ def snapshot_result_files(result_files, *, sync=True):
         return result_files
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
-    output_entries = (result_files.stdout, result_files.stderr, *result_files.outputs)
+    paths = {
+        os.path.abspath(entry.local_path): entry.kind
+        for entry in (result_files.stdout, result_files.stderr, *result_files.outputs)
+        if entry is not None and entry.local_path is not None
+        and entry.collect and entry.availability_state == "available"
+        and not result_files.is_pattern(entry)
+    }
     return replace(
         result_files,
-        output_versions=snapshot_file_entries(
-            _capturable_entries(result_files, output_entries), sync=sync,
-            is_pattern=result_files.is_pattern,
-        ),
+        output_versions=_snapshot_paths(paths, sync=sync),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )
