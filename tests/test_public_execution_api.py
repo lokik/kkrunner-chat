@@ -407,7 +407,7 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
 
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = ExecutionClient(backend)
-    manager = RunManager(MemoryRunStore(), submitting_grace=0)
+    manager = RunManager(MemoryRunStore())
     from ._helpers import use_test_client
     use_test_client(manager, client)
     spec = ExecutionSpec(

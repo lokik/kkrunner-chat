@@ -105,7 +105,7 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
     from kkrunner.targets import SshTarget
 
     config = BackendConfig(backend, {"executor_name": "pbs"} if backend == "psij" else {})
-    manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
+    manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=SshTarget("unreachable"),
         backend=config,
@@ -121,7 +121,7 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
 
 
 def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
+    manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
@@ -148,7 +148,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
 
 def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, monkeypatch):
     manager = RunManager(
-        RunStore(tmp_path / "runs"), submitting_grace=0,
+        RunStore(tmp_path / "runs"),
     )
     client = ExecutionClient(SupervisedBackend)
     use_test_client(manager, client)

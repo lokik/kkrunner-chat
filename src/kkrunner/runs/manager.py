@@ -37,13 +37,6 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _timestamp(value):
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
-
-
 def _failure_phase(value):
     if value is None or isinstance(value, FailurePhase):
         return value
@@ -71,12 +64,9 @@ class RunManager:
         from kkrunner.runs.records import RunStore
         return RunManager(RunStore())
 
-    def __init__(self, store=None, *, submitting_grace=60.0, conflict_stores=()):
-        if submitting_grace < 0:
-            raise ValueError("submitting_grace must be non-negative")
+    def __init__(self, store=None, *, conflict_stores=()):
         self.store = store
         self.conflict_stores = tuple(conflict_stores)
-        self.submitting_grace = float(submitting_grace)
 
     def _store_for(self, record):
         return store_for(record, self.store)
@@ -351,11 +341,9 @@ class RunManager:
 
         return self._store_for(record).update(record, merge)
 
-    def _is_stale_submitting(self, record, *, now=None):
-        if record.state != RunState.SUBMITTING or record.execution.backend_id is not None:
-            return False
-        now = now or datetime.now(timezone.utc)
-        return (now - _timestamp(record.updated_at)).total_seconds() >= self.submitting_grace
+    @staticmethod
+    def _needs_submission_recovery(record):
+        return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
     def recover_submitting(self, record):
         return run_coro_sync(self.recover_submitting_async(record))
@@ -375,7 +363,7 @@ class RunManager:
 
     async def _recover_submitting(self, record):
         record = resolve_record(record, self.store)
-        if not record.execution.available or not self._is_stale_submitting(record):
+        if not record.execution.available or not self._needs_submission_recovery(record):
             return record, False
         if BackendCapability.RECOVER not in record.execution.backend.supports:
             return self._commit(
@@ -589,7 +577,7 @@ class RunManager:
                     and (
                         conflict.file_state == RunFileState.PREPROCESSING
                         or conflict.execution.available and (
-                            self._is_stale_submitting(conflict)
+                            self._needs_submission_recovery(conflict)
                             or (conflict.execution.backend_id is not None
                                 and BackendCapability.STATUS in conflict.execution.backend.supports
                                 and BackendCapability.INDEPENDENT_OUTCOME not in conflict.execution.backend.supports)
@@ -956,7 +944,7 @@ class RunManager:
             if not record.execution.available:
                 continue
             if record.execution.backend_id is None:
-                if record.is_active and self._is_stale_submitting(record):
+                if record.is_active and self._needs_submission_recovery(record):
                     current[key] = await self.recover_submitting_async(record)
                 continue
             if record.state.is_terminal and not record.is_active:

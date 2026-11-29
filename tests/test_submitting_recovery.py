@@ -1,66 +1,16 @@
-from threading import Event
-from types import SimpleNamespace
+import asyncio
 
 import pytest
 
-from kkrunner.runs import DuplicateSubmissionError, RunStatus
+from kkrunner import RunState, RunStore
+from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobRef, RecoveryResult
 from kkrunner.client import ExecutionClient
-from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
-from kkrunner import ExecutionSpec
-from kkrunner import RunState, RunStore
+from kkrunner.files import FileEntry, FileManifest
+from kkrunner.runs import DuplicateSubmissionError, RunStatus
 from kkrunner.runs.manager import RunManager
 
-
-class _Runner:
-    def __init__(self):
-        self.state = RunState.NEW
-        self.backend_id = None
-        self.result = SimpleNamespace(return_code=None)
-        self.exception = None
-        self.output_error = None
-        self.failure_phase = None
-        self.failure_message = None
-        self._done = Event()
-
-    @property
-    def return_code(self):
-        return self.result.return_code
-
-    @property
-    def requires_stream_retrieval(self):
-        return False
-
-    def configure_detached(self, detached):
-        pass
-
-    def configure_submission(self, request, **options):
-        pass
-
-    def status(self):
-        return JobStatus(self.state, return_code=self.result.return_code)
-
-    async def submit_async(self, *, on_submitted=None):
-        self.state = RunState.QUEUED
-        self.backend_id = "new-job"
-        if on_submitted is not None:
-            await on_submitted()
-        return self.status()
-
-    def wait(self):
-        self._done.wait()
-        return self.result
-
-    def cancel(self):
-        self.state = RunState.CANCELLED
-        self._done.set()
-
-    def add_output_listener(self, callback):
-        pass
-
-    def add_output_error_listener(self, callback):
-        pass
+from ._helpers import use_test_client
 
 
 class _RecoveringExecutor(ExecutionClient):
@@ -68,11 +18,6 @@ class _RecoveringExecutor(ExecutionClient):
         super().__init__(SupervisedBackend)
         self.recovered = recovered
         self.recovery_calls = []
-
-    def create_run_parts(self, spec, *, submission_key=None):
-        runner = _Runner()
-        runner.spec = spec
-        return runner, self.file_session(spec)
 
     async def acknowledge_submission_async(self, key, execution):
         pass
@@ -83,65 +28,75 @@ class _RecoveringExecutor(ExecutionClient):
             for item in executions
         )
 
-    async def recover_submission_async(self, run_id, submission, *, submitted_at=None):
-        self.recovery_calls.append((run_id, submission, submitted_at))
+    async def recover_submission_async(self, key, execution, *, submitted_at=None):
+        self.recovery_calls.append((key, execution, submitted_at))
         return self.recovered
 
 
-def _run(manager, executor, tmp_path):
-    return executor.create_run(
-        ExecutionSpec(argv=("test-executable",), directory=str(tmp_path),
-                           output_file=str(tmp_path / "shared.out")), tracked=manager,
-        process_result=lambda outcome: outcome,
-        metadata={"test": {"task": "DOS", "dataset": "case"}},
+def _record(manager, client, tmp_path):
+    return manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend_config,
+        files=FileManifest(stdout=FileEntry(str(tmp_path / "shared.out"))),
+        submission_key="submission-key",
     )
 
 
 def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
     client = ExecutionClient(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = _run(manager, client, tmp_path)
+    record = _record(manager, client, tmp_path)
 
     async def no_receipt(name, *args, **kwargs):
         assert name == "recover"
         return None
 
     monkeypatch.setattr(client, "_invoke", no_receipt)
-    recovery = client.recover_submission(run.record.execution.submission_key, run.record.execution)
+    recovery = client.recover_submission(record.execution.submission_key, record.execution)
     assert recovery == RecoveryResult.indeterminate("Remote submission receipt was not found")
 
 
 @pytest.mark.parametrize(
-    "recovered, grace, expected_state, expected_backend, recovery_calls",
+    "recovered, expected_state, expected_backend",
     [
-        pytest.param(
-            RecoveryResult.found(JobRef("kkrunner", "existing-job")),
-            0,
-            RunState.QUEUED,
-            "existing-job",
-            1,
-            id="recovered-backend-blocks-duplicate",
-        ),
-        pytest.param(RecoveryResult.unsupported(), 0, RunState.UNKNOWN, None, 1, id="unsupported-recovery-keeps-namespace"),
-        pytest.param(RecoveryResult.indeterminate(), 0, RunState.SUBMITTING, None, 1, id="unknown-recovery-keeps-namespace"),
-        pytest.param(RecoveryResult.indeterminate(), 3600, RunState.SUBMITTING, None, 0, id="fresh-submitting-is-not-recovered"),
+        (RecoveryResult.found(JobRef("kkrunner", "existing-job")), RunState.QUEUED, "existing-job"),
+        (RecoveryResult.unsupported(), RunState.UNKNOWN, None),
+        (RecoveryResult.indeterminate(), RunState.SUBMITTING, None),
     ],
 )
 def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
-    tmp_path, recovered, grace, expected_state, expected_backend, recovery_calls
+    tmp_path, recovered, expected_state, expected_backend
 ):
-    executor = _RecoveringExecutor(recovered)
-    manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=grace)
-    uncertain = _run(manager, executor, tmp_path)
-    manager.reserve(uncertain.record)
-    replacement = _run(manager, executor, tmp_path)
+    client = _RecoveringExecutor(recovered)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    uncertain = manager.reserve(_record(manager, client, tmp_path))
+    replacement = _record(manager, client, tmp_path)
+
     with pytest.raises(DuplicateSubmissionError):
-        replacement.submit()
+        asyncio.run(manager.reserve_async(replacement, recover_conflicts=True))
+
     stored = manager.store.get(uncertain.id)
     assert stored.state == expected_state
     assert stored.execution.backend_id == expected_backend
-    assert len(executor.recovery_calls) == recovery_calls
-    if recovery_calls:
-        key, _, submitted_at = executor.recovery_calls[0]
-        assert key == uncertain.record.execution.submission_key
-        assert submitted_at is not None
+    assert client.recovery_calls == [
+        (uncertain.execution.submission_key, uncertain.execution, uncertain.updated_at)
+    ]
+
+
+def test_recovery_waits_for_owner_not_elapsed_time(tmp_path):
+    client = _RecoveringExecutor(RecoveryResult.indeterminate())
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    peer = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(peer, client)
+    record = _record(manager, client, tmp_path)
+    with manager.store.observation_lock(record):
+        reserved = manager.reserve(record)
+        assert peer.recover_submitting(reserved) == reserved
+        assert client.recovery_calls == []
+
+    assert peer.recover_submitting(reserved) == reserved
+    client.recovered = RecoveryResult.found(JobRef("kkrunner", "late-job"))
+    recovered = peer.recover_submitting(reserved)
+    assert recovered.execution.backend_id == "late-job"
+    assert recovered.state == RunState.QUEUED
+    assert len(client.recovery_calls) == 2

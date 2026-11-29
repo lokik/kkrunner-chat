@@ -13,7 +13,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import (
     ExecutionRequest,
-    RecoveryReceipt,
+    RecoveryReply,
     RecoveryRequest,
     StatusReply,
     SubmissionReply,
@@ -127,11 +127,13 @@ class PsijBackend(Backend, ManagedOperations):
     @staticmethod
     def recover(
         run_id: str, request: RecoveryRequest, *, submitted_at: str | None = None,
-    ) -> RecoveryReceipt:
+    ) -> RecoveryReply:
         options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
         if not is_local_slurm(options):
             raise NotImplementedError("Submission recovery requires a local Slurm executor")
         facts = slurm.recover(run_id, request["directory"], submitted_at=submitted_at)
+        if facts is None:
+            return None
         remote_id = _job_handle(options, facts["native_id"])
         return {
             "remote_id": remote_id,

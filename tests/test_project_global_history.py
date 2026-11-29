@@ -70,10 +70,9 @@ def test_for_project_preserves_explicit_run_store(tmp_path):
     custom_store = RunStore(tmp_path / "custom-runs")
     projects = ProjectRepository(tmp_path / "projects", run_store=custom_store)
     project = projects.create("Project")
-    original = ProjectRunManager(project_repository=projects, submitting_grace=17)
+    original = ProjectRunManager(project_repository=projects)
     bound = original.for_project(project)
     assert bound.store is custom_store
-    assert bound.submitting_grace == 17
     assert bound.for_project(project) is bound
     assert resolve_project_manager(bound) is bound
     record = bound.new_record(directory=tmp_path / "work", metadata={"test": {"task": "DOS"}}, processing_required=True)
