@@ -198,17 +198,9 @@ class SshTarget(Target):
         if signature is None:
             raise FileNotFoundError(source)
 
-        destination = Path(destination)
-        command = self._command(("cat", "--", source))
         with staged_local_file(destination, verify=verify, overwrite=overwrite) as temporary:
             with temporary.open("wb") as destination_file:
-                process = await asyncio.create_subprocess_exec(
-                    *command,
-                    stdout=destination_file,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                with _transport_errors(f"download {source}"):
-                    await _completed_process(process, command)
+                await self._download_to(source, destination_file, operation="download")
             if await self.file_signature(source) != signature:
                 raise RuntimeError(f"Remote file changed while downloading: {source}")
             stat = temporary.stat()
@@ -233,14 +225,18 @@ class SshTarget(Target):
     async def snapshot_file(self, source, *, destination=None):
         if destination is None:
             return await self.read_file(source)
-        command = self._command(("cat", "--", os.fspath(source)))
         with snapshot_destination(destination) as out:
-            process = await asyncio.create_subprocess_exec(
-                *command, stdout=out, stderr=asyncio.subprocess.PIPE
-            )
-            with _transport_errors(f"snapshot {source}"):
-                await _completed_process(process, command)
+            await self._download_to(source, out, operation="snapshot")
         return Path(destination)
+
+    async def _download_to(self, source, output, *, operation):
+        """Stream remote bytes to an open local file without stability checks."""
+        command = self._command(("cat", "--", os.fspath(source)))
+        process = await asyncio.create_subprocess_exec(
+            *command, stdout=output, stderr=asyncio.subprocess.PIPE,
+        )
+        with _transport_errors(f"{operation} {source}"):
+            await _completed_process(process, command)
 
     async def query_files(self, sources, *, root=None, digest=False):
         results = await self.call(
