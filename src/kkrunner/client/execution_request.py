@@ -8,6 +8,7 @@ guessed from the file handle's local .name.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import asdict
 
@@ -35,11 +36,13 @@ def target_request(spec, directory, files, *, path, staged_paths=None, transform
     # Staged input patterns already contribute exact members. Cache patterns
     # also protect pre-existing target-side files that were not uploaded.
     patterns = (*files.inputs, *caches) if staged_paths is None else caches
+    mpi = asdict(spec.mpi)
+    mpi["launcher"] = list(mpi["launcher"])
     request = {
-        "argv": transform(spec.argv),
-        "mpi_argv": None if spec.mpi_argv is None else transform(spec.mpi_argv),
+        "argv": list(transform(spec.argv)),
+        "mpi_argv": None if spec.mpi_argv is None else list(transform(spec.mpi_argv)),
         "mpi_uses_stdin": spec.mpi_uses_stdin,
-        "mpi": asdict(spec.mpi),
+        "mpi": mpi,
         "directory": directory,
         "input_file": None if files.input is None else path(files.input),
         "stdin": None if files.stdin is None else path(files.stdin),
@@ -50,6 +53,6 @@ def target_request(spec, directory, files, *, path, staged_paths=None, transform
         "output_files": [path(entry) for entry in files.outputs],
         "output_directories": [path(entry) for entry in files.outputs if entry.kind == "directory"],
     }
-    import json
-    # Validate before contacting a target, not after a possibly accepted submit.
-    return json.loads(json.dumps(request, allow_nan=False))
+    # Validate before contacting a target, without decoding the request again.
+    json.dumps(request, allow_nan=False)
+    return request
