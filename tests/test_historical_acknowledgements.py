@@ -70,12 +70,16 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     assert acknowledged == []
     assert clients == []
 
-    assert manager.reconcile_acknowledgements() == (record.id,)
+    def unexpected_history_scan(*args, **kwargs):
+        pytest.fail("Retrying a selected receipt does not enumerate history")
+
+    monkeypatch.setattr(store, "runs", unexpected_history_scan)
+    assert manager.reconcile_acknowledgements(record.id) is True
     assert acknowledged == [record.id]
     assert len(loops) == 2 and loops[0] is loops[1]
     assert clients == [record.id]
     loops.clear()
-    assert manager.reconcile_acknowledgements() == ()
+    assert manager.reconcile_acknowledgements(record.id) is False
     assert len(loops) == 2 and loops[0] is loops[1]
     assert acknowledged == [record.id]
     assert clients == [record.id, record.id]
@@ -107,7 +111,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     assert queries == ["active-job", "active-job"]
     assert acknowledged == []
 
-    assert manager.reconcile_acknowledgements() == ()
+    assert manager.reconcile_acknowledgements(record.id) is False
     assert acknowledged == [record.execution.submission_key]
 
 
@@ -156,7 +160,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     ended = save_snapshot(unknown, state=RunState.FINISHED, return_code=0,
                                execution=unknown.execution.submitted("known-native-job"),
                                file_state=RunFileState.DONE)
-    assert manager.reconcile_acknowledgements() == (ended.id,)
+    assert manager.reconcile_acknowledgements(unknown) is True
 
 
 def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, monkeypatch):
