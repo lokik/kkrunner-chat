@@ -602,3 +602,24 @@ def test_cleanup_still_protects_missing_declared_input_name(tmp_path):
     with pytest.raises(ValueError, match="conflicts with input/cache"):
         _prepare_outputs((output, missing), protected_paths=(missing,))
     assert output.read_bytes() == b"old"
+
+
+def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tmp_path, monkeypatch):
+    from kkrunner.files import paths
+
+    candidate = tmp_path / "result.dat"
+    candidate.write_text("result")
+    manifest = FileManifest(
+        inputs=(FileEntry(remote_path="/remote/input"),),
+        outputs=(FileEntry(tmp_path / "*.dat"),),
+        caches=(CacheEntry(FileEntry(remote_path="/remote/cache")),),
+    )
+
+    def unexpected(path):
+        pytest.fail(f"No local exclusion to compare with {path}")
+
+    monkeypatch.setattr(paths, "local_path_identities", unexpected)
+    found = discover_local_files(manifest)
+    assert not manifest.output_excluded(candidate)
+    assert found.outputs[0].availability_state == "available"
+    assert found.outputs[1].local_path == str(candidate)
