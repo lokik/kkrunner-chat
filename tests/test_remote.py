@@ -914,6 +914,49 @@ def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch)
         session.close()
 
 
+@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
+@pytest.mark.parametrize("rewrite", (False, True))
+def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, monkeypatch, policy, rewrite):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import availability, versions
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("exact.dat", "part-1.dat", "part-2.dat")
+    client = _executor(_OperationLoopbackTransport())
+    session = client.file_session(ExecutionSpec(
+        ("unused",), directory=local, output_files=("exact.dat", "part-*.dat"),
+        staging=_launch(local, remote, output_files=policy),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        for name in names:
+            (local / name).write_text(name)
+            (remote / name).write_text(name)
+        digest = versions.file_digest
+        hashes = []
+
+        def observe_hash(path, **kwargs):
+            hashes.append(Path(path).name)
+            return digest(path, **kwargs)
+
+        def sync(path):
+            if rewrite and Path(path).name == "exact.dat":
+                Path(path).write_text("changed after comparison")
+
+        monkeypatch.setattr(versions, "file_digest", observe_hash)
+        monkeypatch.setattr(availability, "sync_file_data", sync)
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        assert sorted(hashes) == sorted((*names, *(("exact.dat",) if rewrite else ())))
+        assert {version.path.name for version in files.output_versions} == set(names)
+        for version in files.output_versions:
+            assert version.digest == digest(version.path)
+            assert version.is_current()
+    finally:
+        session.close()
+
+
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     from kkrunner.execution import ExecutionStatus
 

@@ -371,7 +371,7 @@ class FileSession:
         )
 
     async def _collect_regular_files(self, entries, *, kind, required, before, changes,
-                                     declaration=None, all_members=True):
+                                     declaration=None, all_members=True, versions):
         """Observe, decide and transfer concrete files, independent of declaration syntax.
 
         A wildcard group permits individual missing members and batches its
@@ -413,11 +413,14 @@ class FileSession:
             local, remote = entry.local_path, entry.remote_path
             item = by_path[remote]
             if compare:
-                available, transfer = self._output_file_action(
+                transfer, version = self._output_file_action(
                     local, remote,
                     required and (declaration is None or item["status"] != "missing"),
                     item, compare=digest,
                 )
+                available = transfer or version is not None
+                if version is not None and kind == "output":
+                    versions[local] = version
             else:
                 signature = ((item["size"], item["mtime_ns"])
                              if item["status"] == "ok" and item["type"] == "file" else None)
@@ -473,6 +476,7 @@ class FileSession:
         before = {cache.file.remote_path: cache.before for cache in manifest.caches
                   if cache.file.remote_path is not None and cache.file.source_pattern is None}
         progress = {}
+        versions = {}
         available = {entry.local_path for entry in manifest.result_files
                      if entry.availability_state == "available"}
         try:
@@ -518,7 +522,7 @@ class FileSession:
                             await self._collect_regular_files(
                                 candidates, kind=kind, before=before, changes=changes,
                                 required=mandatory, declaration=declaration,
-                                all_members=len(candidates) == len(entries),
+                                all_members=len(candidates) == len(entries), versions=versions,
                             )
                         available.difference_update(changes)
                         available.update(path for path, (state, _) in changes.items() if state == "available")
@@ -546,6 +550,7 @@ class FileSession:
                                   declaration=declaration)
         finally:
             self._files = self._files.with_file_availabilities(progress)
+        return versions
 
     async def _query_output_candidates(self, candidates):
         """Hash a batch only when a local comparison can affect its decision."""
@@ -588,20 +593,24 @@ class FileSession:
         return True
 
     def _output_file_action(self, local, remote, required, entry, *, compare=True):
-        """Decide availability and transfer using the same exact/pattern policy."""
+        """Return whether to transfer and the identity of a matching retained file."""
         if entry["status"] != "ok" or entry["type"] != "file":
             if required:
                 raise FileNotFoundError(f"Declared remote output file was not created: {remote}")
-            return False, False
+            return False, None
         policy = self.context.output_files
         if policy == FileSyncPolicy.ALWAYS or not compare:
-            return True, True
+            return True, None
         remote_digest = entry["digest"]
-        local_digest = file_digest(local, missing_ok=True)
+        try:
+            version = FileVersion.capture(local, require_digest=True)
+        except FileNotFoundError:
+            version = None
+        local_digest = None if version is None else version.digest
         if policy.should_transfer(remote_digest, local_digest):
-            return True, True
+            return True, None
         # MISSING can preserve a stale copy which must not become an artifact.
-        return local_digest is not None and local_digest == remote_digest, False
+        return False, version if local_digest == remote_digest else None
 
     async def _prepare_request(self, remote_directory, manifest, *, sync):
         from kkrunner.support.durability import fsync_directory, sync_file_data
@@ -798,6 +807,7 @@ class FileSession:
                 return self._files
             required = status.state == RunState.FINISHED and status.return_code == 0
             local = self.files_are_local
+            versions = None
             if local:
                 from kkrunner.files.availability import local_manifest
                 self._files = local_manifest(self._files, status)
@@ -805,7 +815,7 @@ class FileSession:
                 await self._resolve_result_patterns(
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
-                await self._collect_remote_results(required)
+                versions = await self._collect_remote_results(required)
                 # A previously discovered wildcard child may have disappeared
                 # before a retry. Only a synchronization decision can publish it.
                 self._files = self._files.skip_pending_files()
@@ -815,7 +825,7 @@ class FileSession:
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = snapshot_result_files(self._files, sync=sync)
+            self._files = snapshot_result_files(self._files, sync=sync, previous=versions)
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_files(str(exc))

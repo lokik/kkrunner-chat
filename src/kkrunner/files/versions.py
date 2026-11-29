@@ -95,7 +95,8 @@ class FileVersion:
             if require_digest:
                 raise FileVersionCaptureError(f"Expected {kind} at {resolved}")
             return cls(path=resolved, fingerprint=fingerprint, kind=kind)
-        if previous is not None and kind == "file" and fingerprint == previous.fingerprint:
+        if (previous is not None and kind == "file" and fingerprint == previous.fingerprint
+                and (not require_digest or previous.digest is not None)):
             return previous
         if not digest:
             return cls(path=resolved, fingerprint=fingerprint, kind=kind)
@@ -145,9 +146,10 @@ class FileVersion:
         identity = self.digest if self.digest is not None else self.fingerprint
         return hash((self.path, self.kind, identity))
 
-    def current(self) -> "FileVersion":
+    def current(self, *, require_digest=False) -> "FileVersion":
         """Return the current disk version, reusing an unchanged file fingerprint."""
-        return type(self)._capture(self.path, kind=self.kind, previous=self)
+        return type(self)._capture(self.path, kind=self.kind, previous=self,
+                                   require_digest=require_digest)
 
     def is_current(self) -> bool:
         return self.state() is FileState.CURRENT
