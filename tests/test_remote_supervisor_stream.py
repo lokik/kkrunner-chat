@@ -559,7 +559,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
                 subscriber_writer.write(b'{"command":"follow","offsets":{"out":0,"err":null}}\n')
                 await subscriber_writer.drain()
                 subscriber = receive(subscriber_reader)
-                assert await asyncio.wait_for(anext(subscriber), 2) == ("out", 0, b"before")
+                assert await asyncio.wait_for(subscriber.__anext__(), 2) == ("out", 0, b"before")
                 subscriber_writer.close()
                 await subscriber_writer.wait_closed()
                 await subscriber.aclose()
@@ -602,14 +602,14 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
             await streams.publish("out", b"before")
             writer.write(b"follow\n")
             await writer.drain()
-            assert await asyncio.wait_for(anext(frames), 2) == ("out", 0, b"before")
+            assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 0, b"before")
             writer.write(b"unfollow\n")
             await writer.drain()
             await asyncio.wait_for(wait_for_unsubscribe(), 2)
             await streams.publish("out", b"after")
             assert not streams.disconnected.is_set()
             streams.terminal({"state": "finished", "return_code": 0})
-            assert await asyncio.wait_for(anext(frames), 2) == (
+            assert await asyncio.wait_for(frames.__anext__(), 2) == (
                 "terminal", 0, {"state": "finished", "return_code": 0, "output_drained": False},
             )
             assert (tmp_path / "out").read_bytes() == b"beforeafter"

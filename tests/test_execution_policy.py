@@ -3,6 +3,7 @@ import sys
 
 import pytest
 
+from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.client.execution_request import command_request, execution_request
@@ -49,25 +50,28 @@ def test_postprocessing_failure_does_not_change_raw_execution_state(tmp_path):
 
     runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False, process_result=fail)
     raw = runner._job
-    runner.submit()
     with pytest.raises(ValueError, match="parser failed"):
-        runner.wait()
+        runner.run()
     assert raw.state == RunState.FINISHED
-    assert runner.state == RunState.FAILED
-    assert runner.failure_phase == FailurePhase.POSTPROCESSING
+    assert runner.state == RunState.FINISHED
+    assert runner.file_state == RunFileState.FAILED
+    assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
 
 
 def test_callback_failure_does_not_change_local_execution_state(tmp_path):
     runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False,
         callback=lambda result: (_ for _ in ()).throw(ValueError("callback failed")),
     )
-    runner.submit()
     with pytest.raises(ValueError, match="callback failed"):
-        runner.wait()
+        runner.run()
     assert runner.state == RunState.FINISHED
 
 
 class _UnknownRunner:
+    def status(self):
+        from kkrunner.backends.contracts import JobStatus
+        return JobStatus(self.state, return_code=self.return_code)
+
     result = object()
     return_code = None
     backend_id = None
@@ -79,10 +83,14 @@ class _UnknownRunner:
     def configure_submission(self, request, **options):
         pass
 
-    def submit(self):
+    async def run_async(self, *, on_submitted=None):
+        self.backend_id = "native"
         self.state = RunState.UNKNOWN
+        if on_submitted is not None:
+            await on_submitted()
+        return self.result
 
-    def wait(self):
+    async def wait_async(self):
         return self.result
 
     def add_output_listener(self, callback):
@@ -101,8 +109,8 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     parts.job = raw
     runner = Run(parts, client=client,
                  process_result=lambda outcome: processed.append(outcome))
-    runner.submit()
-    outcome = runner.wait()
+    outcome = runner.run()
+    assert outcome.return_code is None
     assert processed == []
     assert runner.result is outcome
     assert runner.state == RunState.UNKNOWN
@@ -123,7 +131,7 @@ class _NotStartedRunner:
     def configure_detached(self, detached):
         pass
 
-    def submit(self):
+    async def run_async(self, *, on_submitted=None):
         raise SubmissionNotStarted("input staging failed")
 
     def add_output_listener(self, callback):
@@ -134,7 +142,7 @@ class _NotStartedRunner:
 
 
 class _UncertainRunner(_NotStartedRunner):
-    def submit(self):
+    async def run_async(self, *, on_submitted=None):
         raise OSError("connection lost during submit")
 
 
@@ -154,10 +162,11 @@ def _project_wrapper(tmp_path, runner):
 def test_definite_pre_submit_failure_becomes_submission_failure(tmp_path):
     manager, runner = _project_wrapper(tmp_path, _NotStartedRunner())
     with pytest.raises(SubmissionNotStarted, match="input staging failed"):
-        runner.submit()
+        runner.run()
     record = manager.store.get(runner.id)
     assert record.state == RunState.FAILED
     assert record.failure_phase == FailurePhase.SUBMISSION
+    assert record.file_state == RunFileState.DONE
     assert record.execution.backend_id is None
     assert record.message == "input staging failed"
 
@@ -165,10 +174,13 @@ def test_definite_pre_submit_failure_becomes_submission_failure(tmp_path):
 def test_uncertain_submit_without_reference_stays_submitting(tmp_path):
     manager, runner = _project_wrapper(tmp_path, _UncertainRunner())
     with pytest.raises(OSError, match="connection lost during submit"):
-        runner.submit()
+        runner.run()
     record = manager.store.get(runner.id)
     assert record.state == RunState.SUBMITTING
     assert record.execution.backend_id is None
+    assert record.message == "connection lost during submit"
+    assert runner.state == record.state
+    assert runner.failure_message == record.message
 
 
 def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
@@ -180,7 +192,7 @@ def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
         processing_required=True,
     )
     record = manager.store.save(record)
-    record = manager.transition(record, state=RunState.FINISHED)
+    record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE)
     record = manager.update_artifact_availability(
         record, str(tmp_path / "out"), ArtifactAvailabilityState.FAILED, "ssh disconnected"
     )

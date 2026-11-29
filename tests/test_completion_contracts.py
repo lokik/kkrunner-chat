@@ -1,7 +1,10 @@
 from subprocess import CalledProcessError
 
+from unittest.mock import AsyncMock
+
 import pytest
 
+from kkrunner import RunFileState
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner import RunState, RunStore
 from kkrunner.runs import RunStatus
@@ -20,7 +23,8 @@ def test_missing_output_respects_optionality(tmp_path, optional):
         files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),)),
     )
     record = manager.complete(record, state=RunState.FINISHED, return_code=0, artifacts_available=True)
-    assert record.state == (RunState.FINISHED if optional else RunState.FAILED)
+    assert record.state == RunState.FINISHED
+    assert record.file_state == (RunFileState.DONE if optional else RunFileState.FAILED)
 
 
 @pytest.mark.parametrize("terminal_state", [RunState.FINISHED, RunState.FAILED, RunState.CANCELLED])
@@ -29,11 +33,14 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     calls = []
     client = ExecutionClient(SupervisedBackend)
 
-    def acknowledge(record):
+    async def acknowledge(record):
         assert manager.store.get(record.id).state == terminal_state
+        lock = manager.store.observation_lock(record)
+        assert lock.acquire(blocking=False)
+        lock.release()
         calls.append(record.id)
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge)
+    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     manager.register_client(client)
     record = manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
@@ -42,8 +49,8 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
         record, state=RunState.RUNNING, execution=record.execution.submitted("receipt"),
     )
     status = RunStatus(terminal_state, backend_id="receipt", return_code=0)
-    monkeypatch.setattr(client, "status", lambda *runs: (status,))
-    monkeypatch.setattr(client, "acknowledge_submission", lambda run: None)
+    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (status,)))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda run: None))
     (finished,) = manager.refresh((record,))
     assert finished.state == terminal_state
     assert calls == [record.id]
@@ -58,15 +65,15 @@ def test_completion_callback_can_read_its_own_finished_result(tmp_path):
     run = None
 
     def completed(outcome):
-        results.append(run.wait())
+        results.append(run.result)
         ended.set()
 
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec(["true"], directory=tmp_path), tracked=False,
         callback=completed,
     )
-    run.submit()
-    assert ended.wait(3), "completion callback deadlocked waiting for its own completion event"
+    run.run()
+    assert ended.is_set()
     assert results == [run.result]
 
 
@@ -76,12 +83,13 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     calls = []
     client = ExecutionClient(SupervisedBackend)
 
-    def acknowledge(record):
+    async def acknowledge(record):
         calls.append(record.id)
         if len(calls) == 1:
             raise error
+        return True
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge)
+    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     manager.register_client(client)
     record = manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
@@ -105,7 +113,7 @@ def test_failed_artifact_observation_prevents_processing_success(tmp_path):
     record = manager.new_record(
         directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(path)))
     )
-    record = manager.complete(record, state=RunState.POSTPROCESSING, return_code=0, artifacts_available=True)
+    record = manager.complete(record, state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING, return_code=0, artifacts_available=True)
 
     def process(outcome):
         manager.update_artifact_availability(record, path, ArtifactAvailabilityState.FAILED, "lost artifact")
@@ -113,7 +121,8 @@ def test_failed_artifact_observation_prevents_processing_success(tmp_path):
 
     with pytest.raises(OSError, match="lost artifact"):
         manager.retry_postprocessing(record.id, process)
-    assert manager.store.get(record.id).state != RunState.FINISHED
+    assert manager.store.get(record.id).state == RunState.FINISHED
+    assert manager.store.get(record.id).file_state == RunFileState.FAILED
 
 
 def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypatch):
@@ -122,7 +131,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     acknowledgements = []
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge", lambda record: acknowledgements.append(record.id))
+    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: acknowledgements.append(record.id)))
     manager.register_client(client)
     path = tmp_path / "out"
     record = manager.new_record(
@@ -133,16 +142,16 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     )
     failed = manager.complete(
         record,
-        state=RunState.FAILED,
+        state=RunState.FINISHED,
         return_code=0,
-        failure_phase=FailurePhase.DOWNLOAD,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.DOWNLOAD,
         execution=record.execution.submitted("receipt"),
     )
     assert acknowledgements == []
     assert manager.reconcile_acknowledgements() == ()
-    downloading = manager.resume_download(failed)
     path.write_text("retried output")
-    completed = manager.complete(downloading, state=RunState.FINISHED, return_code=0, artifacts_available=True)
+    completed = manager.collect_files(failed)
     assert completed.state == RunState.FINISHED
     assert acknowledgements == [record.id]
 
@@ -152,7 +161,7 @@ def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, 
     manager = RunManager(RunStore(tmp_path / "runs"))
     stale = manager.new_record(directory=tmp_path)
     manager.complete(stale, state=state, return_code=0)
-    with pytest.raises(RuntimeError, match="already terminal"):
+    with pytest.raises(RuntimeError, match="already finalized"):
         manager.attach(stale)
 
 
@@ -166,7 +175,7 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
     assert completed.state == RunState.FINISHED
 
     called = []
-    with pytest.raises(ValueError, match="Only postprocessing failures"):
+    with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
         manager.retry_postprocessing(completed.id, lambda outcome: called.append(outcome))
     assert called == []
     assert manager.store.get(completed.id).state == RunState.FINISHED
@@ -176,8 +185,8 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
     """Use real Run/Job/FileSession, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_submission", lambda record: None)
-    monkeypatch.setattr(client, "acknowledge", lambda record: None)
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda record: None))
+    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: None))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(ExecutionSpec(("instant",), directory=tmp_path), tracked=manager,
         process_result=process_result,
@@ -194,97 +203,92 @@ def _accept_job(job, *, identity="native-1", state=RunState.FINISHED):
     ))
 
 
-@pytest.mark.parametrize("operation", ("submit", "start"))
-def test_raw_terminal_state_is_not_persisted_before_run_completion(tmp_path, monkeypatch, operation):
-    run, manager = _tracked_test_run(
-        tmp_path, monkeypatch, process_result=lambda outcome: outcome,
-    )
+def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch):
+    from kkrunner.backends.contracts import JobStatus
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=lambda outcome: outcome)
     job = run._job
-    monkeypatch.setattr(job, "wait", lambda: job.result)
-    if operation == "submit":
-        monkeypatch.setattr(job, "submit", lambda: _accept_job(job))
-    else:
-        # A reattached Run has already committed a job reference.
-        manager.store.save(run.record)
-        run._record = manager.transition(
-            run.record, state=RunState.RUNNING,
-            execution=run.record.execution.submitted("native-1"),
-        )
-        _accept_job(job, state=RunState.RUNNING)
-        monkeypatch.setattr(job, "start", lambda: _accept_job(job))
-    # Hold the client completion monitor, then drive its result manually.
-    monkeypatch.setattr(run, "_start_completion", lambda: setattr(run, "_started", True))
-    getattr(run, operation)()
-    assert manager.store.get(run.id).state == RunState.RUNNING
-    run._finish()
+    observed = []
+
+    async def submit(request, on_output, *, output_requested=None):
+        _accept_job(job)
+        return job.status()
+
+    async def observe(on_output, *, output_requested=None):
+        observed.append(manager.store.get(run.id))
+        return JobStatus(RunState.FINISHED, return_code=0)
+
+    monkeypatch.setattr(job.execution, "submit", submit)
+    monkeypatch.setattr(job.execution, "observe", observe)
+    run.run()
+    assert len(observed) == 1
+    assert observed[0].state == RunState.FINISHED
+    assert observed[0].file_state == RunFileState.WAITING
+    assert observed[0].execution.backend_id == "native-1"
     assert manager.store.get(run.id).state == RunState.FINISHED
 
 
-def test_confirmed_identity_is_durable_before_client_monitor_starts(tmp_path, monkeypatch):
+def test_observation_interrupted_after_acceptance_is_not_submission_failure(tmp_path, monkeypatch):
+    import asyncio
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch,
+                                     process_result=lambda outcome: pytest.fail("No confirmed outcome"))
+    callbacks = []
+    run.callback = callbacks.append
+
+    async def submit(*args, **kwargs):
+        _accept_job(run._job, state=RunState.RUNNING)
+        return run._job.status()
+
+    async def observe(*args, **kwargs):
+        assert manager.store.get(run.id).execution.backend_id == "native-1"
+        raise asyncio.CancelledError("observation interrupted")
+
+    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._job.execution, "observe", observe)
+    # Python 3.9 may discard the message when propagating cancellation
+    # across a Task boundary. The native identity and outcome must survive.
+    with pytest.raises(asyncio.CancelledError):
+        run.run()
+    saved = manager.store.get(run.id)
+    assert saved.execution.backend_id == "native-1"
+    assert saved.state == RunState.UNKNOWN
+    assert saved.failure_phase is None
+    assert callbacks == [None]
+    owner = manager.store.observation_lock(saved)
+    assert owner.acquire(blocking=False)
+    owner.release()
+
+
+def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatch):
+    from kkrunner.backends.contracts import ObservationUnavailable
+
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    monkeypatch.setattr(run._job, "submit", lambda: _accept_job(run._job))
-    observed = []
 
-    def start_monitor():
-        observed.append(manager.store.get(run.id))
-        run._started = True
+    async def submit(request, on_output, *, output_requested=None):
+        raise ObservationUnavailable("Backend accepted no execution identity")
 
-    monkeypatch.setattr(run, "_start_completion", start_monitor)
-    run.submit()
-    assert len(observed) == 1
-    assert observed[0].state == RunState.SUBMITTING
-    assert observed[0].execution.backend_id == "native-1"
-    assert manager.store.get(run.id).state == RunState.RUNNING
+    async def observe(*args, **kwargs):
+        pytest.fail("No identity to observe")
 
-
-def test_missing_submit_identity_does_not_start_completion(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import JobStatus
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        run._job, "submit",
-        lambda: run._job._apply_status(JobStatus(RunState.UNKNOWN)),
-    )
-    monkeypatch.setattr(
-        run, "_start_completion",
-        lambda: pytest.fail("Completion must not start without a job identity"),
-    )
-    with pytest.raises(RuntimeError, match="without a job identity"):
-        run.submit()
+    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._job.execution, "observe", observe)
+    with pytest.raises(ObservationUnavailable, match="no execution identity"):
+        run.run()
     assert not run._started
     saved = manager.store.get(run.id)
     assert saved.state == RunState.SUBMITTING
     assert saved.execution.backend_id is None
 
 
-def test_failed_monitor_thread_start_keeps_confirmed_identity(tmp_path, monkeypatch):
-    class FailingThread:
-        def __init__(self, *, target, daemon):
-            pass
-
-        def start(self):
-            raise RuntimeError("client thread unavailable")
-
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    monkeypatch.setattr(run._job, "submit", lambda: _accept_job(run._job))
-    monkeypatch.setattr("kkrunner.runs.run.Thread", FailingThread)
-    with pytest.raises(RuntimeError, match="client thread unavailable"):
-        run.submit()
-    assert not run._started
-    assert run._thread is None
-    saved = manager.store.get(run.id)
-    assert saved.state == RunState.UNKNOWN
-    assert saved.execution.backend_id == "native-1"
-
-
 def test_known_backend_identity_survives_failed_client_submission(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    def accepted_but_reply_lost():
+    async def accepted_but_reply_lost(*args, **kwargs):
         _accept_job(run._job)
         raise ConnectionError("client could not start observer")
 
-    monkeypatch.setattr(run._job, "submit", accepted_but_reply_lost)
+    monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
     with pytest.raises(ConnectionError, match="could not start observer"):
         run.submit()
     saved = manager.store.get(run.id)
@@ -293,8 +297,9 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
     assert not saved.state.is_terminal
 
 
+@pytest.mark.parametrize("operation", ["run", "submit"])
 def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persistence(
-    tmp_path, monkeypatch, caplog,
+    tmp_path, monkeypatch, caplog, operation,
 ):
     from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
@@ -306,13 +311,13 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
         close_calls.append(True)
         raise OSError("cleanup also failed")
 
-    def failed_submit():
+    async def failed_submit(*args, **kwargs):
         raise original
 
-    monkeypatch.setattr(run._job, "submit", failed_submit)
+    monkeypatch.setattr(run._job.execution, "submit", failed_submit)
     monkeypatch.setattr(run._parts, "close", failed_cleanup)
     with pytest.raises(SubmissionNotStarted) as caught:
-        run.submit()
+        (run.run if operation == "run" else run.submit)()
     assert "cleanup also failed" in caplog.text
     assert caught.value is original
     assert len(close_calls) == 1
@@ -336,8 +341,9 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
     record = manager.new_record(directory=tmp_path, files=manifest,
                                 processing_required=operation == "processing")
     failed = manager.complete(
-        record, state=RunState.FAILED, return_code=0,
-        failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
         execution=record.execution.submitted("receipt"), artifacts_available=operation == "processing",
     )
     active = other.reserve(other.new_record(directory=tmp_path, files=manifest), preprocessing=True)
@@ -347,13 +353,13 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
             if operation == "processing":
                 manager.retry_postprocessing(failed, lambda outcome: pytest.fail("parser started"))
             else:
-                manager.resume_download(failed)
+                manager.collect_files(failed)
         assert disk.get(failed.id) == failed
     other.complete(active, state=RunState.FAILED)
     if operation == "processing":
         assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     else:
-        assert manager.resume_download(failed).state == RunState.DOWNLOADING
+        assert manager.collect_files(failed).file_state == RunFileState.DONE
 
 
 def test_uncertain_submission_relinquishes_application_resources(tmp_path, monkeypatch):
@@ -364,11 +370,11 @@ def test_uncertain_submission_relinquishes_application_resources(tmp_path, monke
     resources = ExecutionResources(on_detach=lambda: calls.append("detached"))
     run._owned_resources = resources
 
-    def accepted_but_reply_lost():
+    async def accepted_but_reply_lost(*args, **kwargs):
         _accept_job(run._job)
         raise ConnectionError("lost reply")
 
-    monkeypatch.setattr(run._job, "submit", accepted_but_reply_lost)
+    monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
     with pytest.raises(ConnectionError, match="lost reply"):
         run.submit()
     assert calls == ["detached"]
@@ -376,7 +382,7 @@ def test_uncertain_submission_relinquishes_application_resources(tmp_path, monke
     assert manager.store.get(run.id).state == RunState.UNKNOWN
 
 
-@pytest.mark.parametrize("failure", ["capture", "persist"])
+@pytest.mark.parametrize("failure", ["prepare_record", "persist"])
 def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_path, monkeypatch, failure):
     from kkrunner.runs.base import ExecutionResources
 
@@ -392,13 +398,13 @@ def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_p
     def fail(*args, **kwargs):
         raise OSError("history unavailable")
 
-    if failure == "capture":
+    if failure == "prepare_record":
         monkeypatch.setattr(manager, "completion_fields", fail)
     else:
-        monkeypatch.setattr(manager, "transition", fail)
+        monkeypatch.setattr(manager.store, "update", fail)
     with pytest.raises(OSError, match="history unavailable"):
-        run._complete_record(record, state=RunState.FINISHED, return_code=0,
-                             files=manifest, artifacts_available=True)
+        run._persist_completion(record, state=RunState.FINISHED, return_code=0,
+                             files=manifest, file_state=RunFileState.DONE)
     assert calls == ["detach"]
     assert resources.closed
     assert path.read_text() == "answer"
@@ -465,7 +471,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
     assert manager.store.get(record.id) == record
 
 
-def test_failed_submission_ack_does_not_prevent_status_refresh(tmp_path, monkeypatch):
+def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
     manager.register_client(client)
@@ -474,16 +480,40 @@ def test_failed_submission_ack_does_not_prevent_status_refresh(tmp_path, monkeyp
     )
     record = manager.transition(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("receipt"))
-    monkeypatch.setattr(client, "status", lambda *runs: (RunStatus(RunState.RUNNING, backend_id="receipt"),))
+    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (RunStatus(RunState.RUNNING, backend_id="receipt"),)))
     attempts = []
 
-    def acknowledge(run):
+    async def acknowledge(run):
         attempts.append(run.id)
         if len(attempts) == 1:
             raise CalledProcessError(255, ["ssh"])
 
-    monkeypatch.setattr(client, "acknowledge_submission", acknowledge)
+    monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
     (running,) = manager.refresh((record,))
     assert running.state == RunState.RUNNING
     assert manager.refresh((running,))[0].state == RunState.RUNNING
+    assert attempts == []
+    manager.reconcile_acknowledgements()
+    manager.reconcile_acknowledgements()
     assert attempts == [record.id, record.id]
+
+
+def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = ExecutionClient(SupervisedBackend)
+    manager.register_client(client)
+    calls = []
+
+    async def acknowledge(record):
+        calls.append(record.id)
+
+    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    stale = manager.new_record(directory=tmp_path, target=client.target, backend=client.backend_config)
+    stale = manager.transition(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                               execution=stale.execution.submitted("receipt"))
+    status = RunStatus(RunState.FINISHED, backend_id="receipt", return_code=0)
+    monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(status,)))
+    finished, = manager.refresh((stale,))
+    assert finished.file_state == RunFileState.DONE
+    assert manager.refresh((stale,)) == (finished,)
+    assert calls == [finished.id]

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from datetime import datetime, timezone
+from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.availability import file_is_current
@@ -16,7 +17,7 @@ from kkrunner.files.manifest import ArtifactAvailabilityState
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.files.versions import file_digest
 from kkrunner.runs.stores import resolve_record, store_for
-from kkrunner.runs.states import NO_EXECUTION_FAILURES
+from kkrunner.execution import NO_EXECUTION_FAILURES, RunState
 from kkrunner.support.async_utils import run_coro_sync
 
 
@@ -85,7 +86,7 @@ class RunFiles:
 
     def output_file_is_current(self, run):
         record = resolve_record(run, self.store)
-        if record.failure_phase in NO_EXECUTION_FAILURES:
+        if record.state == RunState.NEW or record.failure_phase in NO_EXECUTION_FAILURES:
             return False
         files = record.files
         return file_is_current(files, files.output_file, files.output_versions)
@@ -101,6 +102,8 @@ class RunFiles:
             return record
 
         def update(latest):
+            if latest.is_active and latest.files.captured_at is None:
+                raise RuntimeError("Uncaptured file progress belongs to the collection owner")
             files = latest.files
             for path, state, message in changes:
                 files = files.with_file_availability(path, state.value, message)
@@ -118,18 +121,20 @@ class RunFiles:
         files or affect persistent artifact metadata.
         """
         record = resolve_record(run, self.store)
-        if record.execution.backend_id is None:
-            raise RuntimeError(f"Run {record.id} has not been submitted")
+        if record.execution.backend_id is None and record.files.captured_at is None:
+            raise RuntimeError(f"Run {record.id} has not been submitted and has no captured artifacts")
         return FileAccess(record.execution.target).snapshot_file(record, file, destination=destination)
 
     def retrieve_result_files(self, record, *, reserve):
         """Restore files of the current record under its caller's history ownership."""
-        if not record.state.is_terminal:
+        if record.is_active or not record.state.is_terminal:
             raise RuntimeError(f"Run {record.id} is not finished")
 
         if not record.execution.target.transfers_files(shared_filesystem=record.files.shared_filesystem):
             return record  # There is no separate target copy to restore.
-        if record.execution.backend_id is None or not record.execution.target.available:
+        if not record.execution.target.available:
+            return record
+        if record.execution.backend_id is None and record.files.captured_at is None:
             return record
         missing = _missing_result_files(
             record.files, include_outputs=record.failure_phase not in NO_EXECUTION_FAILURES,
@@ -159,13 +164,13 @@ class RunFiles:
         by_destination = {}
         try:
             groups = access.resolve_result_groups(record, missing)
-        except OSError as exc:
+        except (OSError, SubprocessError) as exc:
             # A context-level failure affects every requested declaration.
             groups = dict.fromkeys(missing, exc)
         for path in missing:
             try:
                 entries = groups.get(path, ())
-                if isinstance(entries, OSError):
+                if isinstance(entries, (OSError, SubprocessError)):
                     raise entries
                 if not entries:
                     raise FileNotFoundError(f"Historical artifact was not retrieved: {path}")
@@ -183,7 +188,7 @@ class RunFiles:
                         if prior != version.digest:
                             raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
                 planned[path] = entries
-            except OSError as exc:
+            except (OSError, SubprocessError) as exc:
                 errors[path] = str(exc)
 
         async def restore():
@@ -196,7 +201,7 @@ class RunFiles:
                 try:
                     if not await access.download_result_file(entry, verify=verify):
                         raise FileExistsError(f"Historical artifact was not retrieved: {path} already exists")
-                except (OSError, RuntimeError) as exc:
+                except (OSError, SubprocessError, RuntimeError) as exc:
                     failures[path] = str(exc)
             return failures
 

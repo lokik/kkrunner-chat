@@ -12,11 +12,15 @@ def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
                                  status={"state": "running"})
     job = Job(execution, ExecutionSpec(("true",)))
 
-    async def fail():
+    import asyncio
+    import pytest
+
+    async def fail(*args, **kwargs):
         raise ValueError("result parsing failed")
 
     job._monitor = fail
-    job._thread_main()
+    with pytest.raises(ValueError, match="result parsing failed"):
+        asyncio.run(job.wait_async())
     assert isinstance(job.exception, ValueError)
     assert job.state == RunState.UNKNOWN
     assert job.failure_phase is None

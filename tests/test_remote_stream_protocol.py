@@ -263,24 +263,25 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
         remote_id = None
         frames = read_stream_frames(process.stdout)
         try:
-            kind, facts = await asyncio.wait_for(anext(frames), 10)
+            kind, facts = await asyncio.wait_for(frames.__anext__(), 10)
             assert kind == "started"
             remote_id = facts["remote_id"]
             process.stdin.close()
             # No signal to the helper: closing stdin alone must be sufficient.
             code = await asyncio.wait_for(process.wait(), 5)
             assert code == 0, (await process.stderr.read()).decode(errors="replace")
-            kind, facts = await asyncio.wait_for(anext(frames), 5)
+            kind, facts = await asyncio.wait_for(frames.__anext__(), 5)
             assert kind == "terminal"
             assert facts["state"] == "unknown"
             assert facts["return_code"] is None
+            assert [frame async for frame in frames] == []
             assert SupervisedBackend.status(remote_id)["state"] == "running"
             gate.touch()
 
             async def finished():
                 while True:
                     facts = SupervisedBackend.status(remote_id)
-                    if RunState(facts["state"]).is_terminal:
+                    if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
                         return facts
                     await asyncio.sleep(.01)
 
@@ -297,3 +298,55 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
                 SupervisedBackend.cancel(remote_id)
 
     asyncio.run(exercise())
+
+
+def test_supervised_cancel_does_not_contact_ended_process_awaiting_publication(monkeypatch):
+    from kkrunner.backends.implementations.supervised import backend
+
+    facts = {"state": "finished", "return_code": 0, "output_pending": True}
+    monkeypatch.setattr(backend, "decode_handle", lambda _: {"kind": "kkrunner"})
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda _: facts))
+    monkeypatch.setattr(backend.socket, "socket", lambda *args: pytest.fail("No cancellation socket needed"))
+    assert SupervisedBackend.cancel("saved") == facts
+
+
+@pytest.mark.parametrize("reply", [b"", ConnectionResetError(), BrokenPipeError()])
+@pytest.mark.parametrize("ended", [True, False])
+def test_supervised_cancel_handles_worker_retirement_race(monkeypatch, reply, ended):
+    from kkrunner.backends.implementations.supervised import backend
+
+    running = {"state": "running", "return_code": None}
+    latest = {"state": "finished", "return_code": 0} if ended else running
+    observations = iter((running, latest))
+    monkeypatch.setattr(backend, "decode_handle", lambda _: {
+        "kind": "kkrunner", "socket_path": "/unused",
+    })
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda _: next(observations)))
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def settimeout(self, timeout):
+            pass
+
+        def connect(self, path):
+            pass
+
+        def sendall(self, data):
+            pass
+
+        def recv(self, size):
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
+
+    monkeypatch.setattr(backend.socket, "socket", lambda *args: Connection())
+    if ended:
+        assert SupervisedBackend.cancel("saved") == latest
+    else:
+        with pytest.raises(type(reply) if isinstance(reply, BaseException) else RuntimeError):
+            SupervisedBackend.cancel("saved")

@@ -93,7 +93,6 @@ def _run(tmp_path, state=RunState.FINISHED):
 
 def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
     run, transport, destination = _run(tmp_path)
-    run.start()
     outcome = run.wait()
     assert outcome.return_code == 0
     assert outcome.output_file == str(destination)
@@ -112,7 +111,6 @@ def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp
         raise AssertionError("Unknown execution must not download results")
 
     run._file_session._synchronize = fail_sync
-    run.start()
     outcome = run.wait()
     assert outcome.output_file == str(destination)
     assert run.state == RunState.UNKNOWN
@@ -134,15 +132,13 @@ def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, ex
         raise OSError("download unavailable")
 
     run._file_session._synchronize = unavailable
-    run.start()
-    if state == RunState.FINISHED:
-        with pytest.raises(OSError, match="download unavailable"):
-            run.wait()
-        assert run.state == RunState.FAILED
-    else:
+    from kkrunner import RunFileState
+    with pytest.raises(OSError, match="download unavailable"):
         run.wait()
-        assert run.state == state
-    assert run.failure_phase == expected_phase
+    assert run.state == state
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.DOWNLOAD
+    assert run.failure_phase == (FailurePhase.EXECUTION if state == RunState.FAILED else None)
     assert run.files.stdout.availability_state == "failed"
     assert run.files.stdout.availability_message == "download unavailable"
 
@@ -166,7 +162,6 @@ def test_remote_transport_failure_is_recoverable_unknown(tmp_path, kind):
         object.__setattr__(transport, "follow_error", ConnectionError("SSH disconnected"))
     else:
         object.__setattr__(transport, "status_error", OSError("SSH status unavailable"))
-    run.start()
     result = run.wait()
     assert result.return_code is None
     assert run.state == RunState.UNKNOWN
@@ -178,7 +173,6 @@ def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_pa
     object.__setattr__(
         transport, "follow_error", subprocess.CalledProcessError(17, ("ssh",)),
     )
-    run.start()
     assert run.wait().return_code == 0
     assert run._job.state == RunState.FINISHED
     assert isinstance(run._job.output_error, subprocess.CalledProcessError)
@@ -191,15 +185,14 @@ def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_pa
 def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_path, terminal):
     run, transport, destination = _run(tmp_path, RunState.RUNNING)
     object.__setattr__(transport, "follow_error", ConnectionError("SSH disconnected"))
-    run.start()
     run.wait()
     assert run.state == RunState.UNKNOWN
 
     for native, expected in (
         (RunState.RUNNING, RunState.RUNNING),
-        (RunState.FINISHING, RunState.FINISHING),
+        (RunState.RUNNING, RunState.RUNNING),
         (RunState.UNKNOWN, RunState.UNKNOWN),
-        (terminal, RunState.DOWNLOADING),
+        (terminal, terminal),
     ):
         object.__setattr__(transport, "backend_state", native)
         assert run.refresh() == expected
@@ -207,7 +200,7 @@ def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_p
         assert destination.read_bytes() == b"old local output"
         assert run.files.stdout.availability_state == "pending"
     assert run.return_code == (0 if terminal == RunState.FINISHED else 17 if terminal == RunState.FAILED else None)
-    assert run.refresh() == RunState.DOWNLOADING
+    assert run.refresh() == terminal
     assert transport.follow_calls == 1
 
 

@@ -17,7 +17,9 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     output.write_text("old result")
     files = FileManifest(stdout=FileEntry(str(output)))
     record = manager.new_record(directory=tmp_path, files=files)
-    record = manager.transition(record, state=state, execution=record.execution.submitted("old-id"))
+    from kkrunner import RunFileState
+    record = manager.transition(record, state=state, execution=record.execution.submitted("old-id"),
+                                file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING)
     path = next(manager.store.directory.rglob("*.json"))
     data = json.loads(path.read_text())
     if component == "backend":

@@ -349,9 +349,8 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     stale.write_text("unrelated old local data")
     (remote / "result-new.dat").write_text("current result")
 
-    # A previous attempt discovered the old child but failed to retrieve
-    # it. Retrying resets its failed availability to pending; the remote
-    # child is now gone while another member of the pattern remains.
+    # A previous attempt froze membership but failed to retrieve the old
+    # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
         outputs=(
             FileEntry(str(pattern), str(remote / pattern.name)),
@@ -359,8 +358,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
                       source_pattern=str(pattern)),
         ),
-        mapping=FileMapping(str(local), str(remote)),
-        remote_patterns_resolved=True,
+        mapping=FileMapping(str(local), str(remote)), remote_patterns_resolved=True,
     ).initialize_availability()
     (remote / "result-late.dat").write_text("not in the frozen set")
     staging = StagingSpec.from_mapping(files.mapping)
@@ -370,15 +368,13 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
         files=files, remote_directory=str(remote),
     )
     try:
-        final = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
-        artifacts = {entry.local_path: entry for entry in final.outputs}
-        assert artifacts[str(stale)].availability_state == "skipped"
-        assert artifacts[str(pattern)].availability_state == "available"
-        assert artifacts[str(local / "result-new.dat")].availability_state == "available"
-        assert {version.path.name for version in final.output_versions} == {"result-new.dat"}
+        files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+        assert files.captured_at is not None
+        assert not files.failed_artifacts
         assert stale.read_text() == "unrelated old local data"
         assert (local / "result-new.dat").read_text() == "current result"
         assert not (local / "result-late.dat").exists()
+        assert tuple(version.path.name for version in files.output_versions) == ("result-new.dat",)
     finally:
         session.close()
 
