@@ -25,8 +25,7 @@ class FileOperations:
     Neither TaskResult nor RunRecord should retain this cache.
     """
 
-    def __init__(self, *, cache: bool = True):
-        self.cache = cache
+    def __init__(self):
         self.invalidate()
 
     def invalidate(self) -> None:
@@ -58,22 +57,21 @@ class FileOperations:
     def stat(self, path: str | os.PathLike, *, refresh: bool = False) -> os.stat_result:
         """Return os.stat information; refresh writes through to the cache."""
         path = self._path(path)
-        if self.cache and not refresh and path in self._stats:
+        if not refresh and path in self._stats:
             return self._stats[path]
         try:
             result = os.stat(path)
         except OSError:
-            if self.cache and refresh:
+            if refresh:
                 self._stats.pop(path, None)
                 self._drop_versions(path)
             raise
-        if self.cache:
-            self._stats[path] = result
-            if refresh:
-                # Metadata alone cannot validate a content digest.  This
-                # matters especially for directory versions: descendants
-                # may change without changing the parent's stat data.
-                self._drop_versions(path)
+        self._stats[path] = result
+        if refresh:
+            # Metadata alone cannot validate a content digest.  This
+            # matters especially for directory versions: descendants
+            # may change without changing the parent's stat data.
+            self._drop_versions(path)
         return result
 
     def exists(self, path: str | os.PathLike, *, refresh: bool = False) -> bool:
@@ -99,21 +97,20 @@ class FileOperations:
     def listdir(self, directory: str | os.PathLike, *, refresh: bool = False) -> tuple[str, ...]:
         """Sorted entry names including dotfiles."""
         directory = self._path(directory)
-        if self.cache and not refresh and directory in self._directories:
+        if not refresh and directory in self._directories:
             return self._directories[directory]
         try:
             names = tuple(sorted(os.listdir(directory)))
         except OSError:
-            if self.cache and refresh:
+            if refresh:
                 self._directories.pop(directory, None)
             raise
-        if self.cache:
-            self._directories[directory] = names
-            if refresh:
-                # Listing a directory does not validate a previous tree
-                # digest or the directory's cached stat observation.
-                self._stats.pop(directory, None)
-                self._drop_versions(directory)
+        self._directories[directory] = names
+        if refresh:
+            # Listing a directory does not validate a previous tree
+            # digest or the directory's cached stat observation.
+            self._stats.pop(directory, None)
+            self._drop_versions(directory)
         return names
 
     def iterdir(self, directory: str | os.PathLike, *, refresh: bool = False) -> tuple[Path, ...]:
@@ -125,11 +122,10 @@ class FileOperations:
              refresh: bool = False) -> tuple[Path, ...]:
         """Sorted Python glob results, not root-confined remote discovery."""
         key = os.fspath(self._path(pattern)), recursive
-        if self.cache and not refresh and key in self._globs:
+        if not refresh and key in self._globs:
             return self._globs[key]
         paths = tuple(sorted(Path(name) for name in glob_module.glob(key[0], recursive=recursive)))
-        if self.cache:
-            self._globs[key] = paths
+        self._globs[key] = paths
         return paths
 
     def capture_version(self, path: str | os.PathLike, *, digest: bool = True,
@@ -142,36 +138,34 @@ class FileOperations:
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
         key = self._path(path), digest, require_digest, kind
-        if self.cache and not refresh and key in self._versions:
+        if not refresh and key in self._versions:
             return self._versions[key]
         try:
             version = FileVersion.capture(key[0], digest=digest, require_digest=require_digest, kind=kind)
         except OSError:
-            if self.cache:
-                # A failed fresh capture disproves all previous cached versions
-                # of this path, even when refresh=False was requested.
-                self._stats.pop(key[0], None)
-                self._drop_versions(key[0])
+            # A failed fresh capture disproves all previous cached versions
+            # of this path, even when refresh=False was requested.
+            self._stats.pop(key[0], None)
+            self._drop_versions(key[0])
             raise
-        if self.cache:
-            # FileVersion.capture deliberately performs its own fresh pre/post
-            # reads around hashing.  An observed change must invalidate ALL
-            # cached variants of this path, not only the requested digest mode.
-            self._drop_inconsistent_stat(version)
-            incompatible = any(
-                existing_key[0] == key[0] and (
-                    cached.fingerprint != version.fingerprint
-                    or (
-                        cached.digest is not None and version.digest is not None
-                        and cached.digest != version.digest
-                    )
+        # FileVersion.capture deliberately performs its own fresh pre/post
+        # reads around hashing.  An observed change must invalidate ALL
+        # cached variants of this path, not only the requested digest mode.
+        self._drop_inconsistent_stat(version)
+        incompatible = any(
+            existing_key[0] == key[0] and (
+                cached.fingerprint != version.fingerprint
+                or (
+                    cached.digest is not None and version.digest is not None
+                    and cached.digest != version.digest
                 )
-                for existing_key, cached in self._versions.items()
             )
-            if refresh or incompatible:
-                self._drop_versions(key[0])
-            if version.fingerprint is not None and (not digest or version.available):
-                self._versions[key] = version
+            for existing_key, cached in self._versions.items()
+        )
+        if refresh or incompatible:
+            self._drop_versions(key[0])
+        if version.fingerprint is not None and (not digest or version.available):
+            self._versions[key] = version
         return version
 
 __all__ = ["FileOperations"]

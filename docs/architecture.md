@@ -258,7 +258,9 @@ identity to `FileVersion` instead of introducing a second hashing or
 provenance format. A caller constructs one per import or work batch and
 discards it afterwards; it is not part of `RunManager` or persistent history.
 
-Every cacheable filesystem query accepts `refresh`. With `False`,
+Each instance caches filesystem observations. For an uncached read, use the
+underlying filesystem operation directly, or request a fresh observation with
+`refresh=True`. With `refresh=False`,
 existing cached observations may be reused. With `True`, the filesystem
 is queried again and the new observation replaces the cached entry.
 A refreshed missing path also evicts stale positive stat/version entries.
