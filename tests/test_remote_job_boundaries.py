@@ -586,6 +586,34 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
+def test_attached_cancellation_uses_native_identity(backend_name):
+    from kkrunner.backends import configured_backend
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner.client.backend_execution import bind_execution
+
+    async def scenario():
+        calls = []
+
+        class Transport:
+            async def call(self, operation, token):
+                calls.append((operation.method, token))
+                return {"state": "cancelled", "return_code": -15}
+
+        execution = bind_execution(configured_backend(backend_name), Transport(), backend_id="native")
+        status = await execution.cancel()
+        assert status.state == RunState.CANCELLED
+        assert status.return_code == -15
+        assert calls == [("cancel", "native")]
+
+        execution = bind_execution(configured_backend(backend_name), Transport())
+        with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
+            await execution.cancel()
+        assert calls == [("cancel", "native")]
+
+    asyncio.run(scenario())
+
+
 def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
     from threading import Event
 
