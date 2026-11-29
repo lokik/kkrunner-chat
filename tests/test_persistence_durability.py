@@ -16,7 +16,8 @@ from kkrunner.runs.records import RunStore
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="strong directory fsync semantics are currently POSIX-only")
 
 
-def test_durable_write_orders_file_fsync_before_replace_and_directory_fsync(tmp_path, monkeypatch):
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(tmp_path, monkeypatch, overwrite):
     path = tmp_path / "state.json"
     from threading import get_ident
 
@@ -24,6 +25,7 @@ def test_durable_write_orders_file_fsync_before_replace_and_directory_fsync(tmp_
     events = []
     real_fsync = durability.os.fsync
     real_replace = durability.os.replace
+    real_link = durability.os.link
 
     def tracked_fsync(descriptor):
         kind = "directory" if stat.S_ISDIR(os.fstat(descriptor).st_mode) else "file"
@@ -36,22 +38,40 @@ def test_durable_write_orders_file_fsync_before_replace_and_directory_fsync(tmp_
             events.append(("replace", Path(destination).name))
         return real_replace(source, destination)
 
+    def tracked_link(source, destination):
+        if get_ident() == owner_thread:
+            events.append(("link", Path(destination).name))
+        return real_link(source, destination)
+
     monkeypatch.setattr(durability.os, "fsync", tracked_fsync)
     monkeypatch.setattr(durability.os, "replace", tracked_replace)
-    durability.durable_write_json(path, {"state": "running"})
-    assert events == [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
+    monkeypatch.setattr(durability.os, "link", tracked_link)
+    assert durability.durable_write_json(path, {"state": "running"}, overwrite=overwrite)
+    action = "replace" if overwrite else "link"
+    assert events == [("fsync", "file"), (action, "state.json"), ("fsync", "directory")]
+    assert list(tmp_path.iterdir()) == [path]
 
 
-def test_durable_write_propagates_directory_barrier_failure(tmp_path, monkeypatch):
+def test_durable_write_no_overwrite_preserves_first_publication(tmp_path):
+    path = tmp_path / "receipt.json"
+    assert durability.durable_write_json(path, {"state": "finished"}, overwrite=False)
+    assert not durability.durable_write_json(path, {"state": "cancelled"}, overwrite=False)
+    assert path.read_text() == '{"state": "finished"}'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_durable_write_propagates_directory_barrier_failure(tmp_path, monkeypatch, overwrite):
     path = tmp_path / "state.json"
-    path.write_text("old")
+    if overwrite:
+        path.write_text("old")
 
     def fail_directory_fsync(_directory):
         raise OSError("directory fsync failed")
 
     monkeypatch.setattr(durability, "fsync_directory", fail_directory_fsync)
     with pytest.raises(OSError, match="directory fsync failed"):
-        durability.durable_write_text(path, "new")
+        durability.durable_write_text(path, "new", overwrite=overwrite)
     assert path.read_text() == "new"
     assert not tuple(tmp_path.glob(".*.tmp"))
 

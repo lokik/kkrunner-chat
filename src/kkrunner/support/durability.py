@@ -98,13 +98,17 @@ def durable_replace(source, destination, *, directory_fsync="strict"):
         _sync_directory_for_replace(source.parent, directory_fsync)
 
 
-def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsync="strict"):
-    """Atomically replace text after synchronizing contents and its new name.
+def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsync="strict", overwrite=True):
+    """Atomically publish text after synchronizing contents and its new name.
+
+    Return True on publication; overwrite=False returns False if the name
+    already exists, without modifying its contents.
 
     mode controls new-file permissions (e.g. 0o600 for private data).
     directory_fsync='best_effort' relaxes only the final directory barrier;
-    file-content fsync and os.replace errors always propagate. A failed strict
-    directory barrier may raise *after* the destination has been replaced.
+    file-content fsync and publication errors always propagate, except for
+    an existing destination when overwrite=False. A failed strict directory
+    barrier may raise *after* publication.
     """
     _check_directory_fsync(directory_fsync)
     path = Path(path)
@@ -127,7 +131,18 @@ def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsy
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        durable_replace(temporary, path, directory_fsync=directory_fsync)
+        if overwrite:
+            durable_replace(temporary, path, directory_fsync=directory_fsync)
+            return True
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            published = False
+        else:
+            published = True
+        temporary.unlink()
+        _sync_directory_for_replace(path.parent, directory_fsync)
+        return published
     finally:
         if descriptor is not None:
             os.close(descriptor)
@@ -137,13 +152,14 @@ def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsy
             pass
 
 
-def durable_write_json(path, data, *, mode=None, directory_fsync="strict", **json_options):
+def durable_write_json(path, data, *, mode=None, directory_fsync="strict", overwrite=True, **json_options):
     """Serialize JSON and commit it with :func:`durable_write_text`."""
-    durable_write_text(
+    return durable_write_text(
         path,
         json.dumps(data, **json_options),
         mode=mode,
         directory_fsync=directory_fsync,
+        overwrite=overwrite,
     )
 
 
