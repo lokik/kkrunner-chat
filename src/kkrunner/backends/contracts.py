@@ -274,20 +274,17 @@ class ManagedOperations(Protocol):
         job_ref: str, stdout: Union[ByteSink, AsyncByteSink], stderr: Union[ByteSink, AsyncByteSink], **options: Unpack[FollowOptions],
     ) -> ObservationReply: ...
 
-    @staticmethod
-    async def stream(job_ref: str, **options: Unpack[FollowOptions]) -> ObservationReply: ...
-
 class Backend:
     """Configured native backend with a class-level static-operation interface.
 
-    Every backend implements ``stream(subject, **options)``. Session-bound
-    backends receive an execution request and return authoritative status. Durable
-    backends receive a job reference and return authoritative terminal facts;
-    they also declare submit, status, cancel, recover and acknowledgement.
+    Session-bound backends implement ``stream(request, **options)`` to execute
+    a request and return authoritative status. Managed backends submit a job
+    and observe its reference through ``follow``; they also declare status,
+    cancel, recover and acknowledgement.
     Short operations are synchronous and exchange JSON-compatible values.
     ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its
     sinks; cancelling it releases observation without cancelling execution.
-    stream is asynchronous too, using interpreter streams at the SSH boundary.
+    Direct stream execution is asynchronous too, with explicit sinks.
     recover(key, request, submitted_at=...) returns a receipt, None when
     indeterminate, or an explicit unsupported reply. It never resubmits.
     Each instance owns validated immutable options and its actual capabilities.

@@ -13,7 +13,7 @@ from kkrunner.client.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow",
-                      "stream", "acknowledge", "acknowledge_submission"}
+                      "acknowledge", "acknowledge_submission"}
 
 
 @pytest.mark.parametrize("kind", ("kkrunner", "psij"))
@@ -63,10 +63,19 @@ def test_operation_command_dispatches_static_method(kind):
 @pytest.mark.parametrize("kind", ("direct", "kkrunner", "psij"))
 def test_backend_operation_reference_is_well_formed(kind):
     backend = backend_class(kind)
-    operation = Operation.for_backend(backend, "stream")
+    method = "stream" if kind == "direct" else "follow"
+    operation = Operation.for_backend(backend, method)
     assert operation.backend is backend
-    assert operation.method == "stream"
+    assert operation.method == method
     assert operation.function is None
+
+
+@pytest.mark.parametrize("kind", ("kkrunner", "psij"))
+def test_managed_backend_has_no_stream_operation(kind):
+    backend = backend_class(kind)
+    assert not hasattr(backend, "stream")
+    with pytest.raises(ValueError, match="not a static backend operation"):
+        Operation.for_backend(backend, "stream")
 
 
 def test_portable_direct_stream_is_self_contained():
