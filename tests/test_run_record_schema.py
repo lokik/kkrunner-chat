@@ -162,3 +162,27 @@ def test_history_mutations_require_existing_record(tmp_path):
     with pytest.raises(FileNotFoundError):
         store.forget("missing")
     assert store.runs() == ()
+
+
+def test_dated_history_lookup_and_order(tmp_path):
+    store = RunStore(tmp_path / "runs")
+    records = []
+    for day in (19, 17, 18):
+        created = f"2026-10-{day}T12:34:56+00:00"
+        records.append(store.save(RunRecord(
+            id=f"run-{day}", state=RunState.FINISHED, file_state=RunFileState.DONE,
+            created_at=created, updated_at=created, finished_at=created, return_code=0,
+            execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
+            files=FileManifest(),
+        )))
+    newest, oldest, middle = records
+    assert store.runs(active=False) == (oldest, middle, newest)
+    assert store.runs(active=False, newest=True, limit=2) == (newest, middle)
+    assert store.get(middle.id) == middle
+
+    duplicate = replace(middle, created_at=newest.created_at)
+    path = store.directory / "2026-10-19" / f"{middle.id}.json"
+    path.write_text(json.dumps(duplicate.to_dict()))
+    with pytest.raises(CorruptRunRecord, match="duplicate run identity") as error:
+        store.get(middle.id)
+    assert error.value.path == path
