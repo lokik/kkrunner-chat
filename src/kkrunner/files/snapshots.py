@@ -20,13 +20,17 @@ def matching_file(manifest, path):
         if os.path.abspath(entry.local_path) == path:
             return entry
 
+    # Exclusion is a property of the requested path, not of each output
+    # pattern. Once excluded, only independent cache declarations may match.
+    excluded = False
     for entry in entries:
-        if not manifest.is_pattern(entry):
+        if not manifest.is_pattern(entry) or not path_matches(path, os.path.abspath(entry.local_path)):
             continue
-        if entry in manifest.outputs and manifest.output_excluded(path):
-            continue
-        if path_matches(path, os.path.abspath(entry.local_path)):
-            return entry
+        if entry in manifest.outputs:
+            if excluded or manifest.output_excluded(path):
+                excluded = True
+                continue
+        return entry
     return None
 
 

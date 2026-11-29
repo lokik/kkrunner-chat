@@ -373,3 +373,31 @@ def test_captured_snapshot_without_native_identity(tmp_path):
     historical = reader.store.save(historical)
     assert snapshot_file(historical, "result.dat") == b"captured result"
     assert FileAccess(historical.execution.target).snapshot_file(historical, "result.dat") == b"captured result"
+
+
+def test_snapshot_pattern_matching_checks_exclusions_only_for_matching_outputs(tmp_path, monkeypatch):
+    from kkrunner.files.snapshots import matching_file
+
+    manifest = FileManifest(
+        inputs=(FileEntry(tmp_path / "input*.dat"),),
+        outputs=(
+            FileEntry(tmp_path / "unrelated*.dat"),
+            FileEntry(tmp_path / "*.dat"),
+            FileEntry(tmp_path / "input*.dat"),
+        ),
+        caches=(CacheEntry(FileEntry(tmp_path / "*.bin")),),
+    )
+    exclusions = []
+    original = FileManifest.output_excluded
+
+    def observe(self, path, **kwargs):
+        exclusions.append(path)
+        return original(self, path, **kwargs)
+
+    monkeypatch.setattr(FileManifest, "output_excluded", observe)
+    assert matching_file(manifest, tmp_path / "cache.bin") == manifest.caches[0].file
+    assert matching_file(manifest, tmp_path / "unknown.txt") is None
+    assert exclusions == []
+    assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs[1]
+    assert matching_file(manifest, tmp_path / "input1.dat") is None
+    assert exclusions == [str(tmp_path / "result.dat"), str(tmp_path / "input1.dat")]
