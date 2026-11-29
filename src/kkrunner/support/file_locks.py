@@ -28,7 +28,6 @@ class FileLock:
 
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         file = self.path.open("a+b")
-        acquired = False
         try:
             if os.name == "nt":
                 import msvcrt
@@ -52,10 +51,9 @@ class FileLock:
                 except BlockingIOError:
                     return False
             self._file = file
-            acquired = True
             return True
         finally:
-            if not acquired:
+            if self._file is not file:
                 file.close()
 
     def release(self):
