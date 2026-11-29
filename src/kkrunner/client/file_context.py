@@ -73,13 +73,11 @@ class FileContext:
         path = posixpath.normpath(os.fspath(path))
         if not posixpath.isabs(path):
             raise ValueError(f"Remote path must be absolute: {path}")
-        try:
-            common = posixpath.commonpath((remote_root, path))
-        except ValueError as exc:
-            raise ValueError(f"Remote path {path} is outside mapped root {remote_root}") from exc
-        if common != remote_root:
+        if not posixpath.isabs(remote_root):
             raise ValueError(f"Remote path {path} is outside mapped root {remote_root}")
         relative = posixpath.relpath(path, remote_root)
+        if relative == ".." or relative.startswith("../"):
+            raise ValueError(f"Remote path {path} is outside mapped root {remote_root}")
         if relative == ".":
             return self.local_root
         local = self.local_root.joinpath(*PurePosixPath(relative).parts)
