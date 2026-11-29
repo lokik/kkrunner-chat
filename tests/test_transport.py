@@ -1045,3 +1045,47 @@ def test_local_staging_success_removes_only_remaining_temporary_name(tmp_path, m
     assert destination.read_bytes() == b"new"
     assert list(tmp_path.iterdir()) == [destination]
     assert removed == ([] if overwrite else [temporary])
+
+
+@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
+def test_publish_directory_rejects_non_directory_destination(tmp_path, kind):
+    from kkrunner.files.staging import publish_directory
+
+    staged, destination = tmp_path / "staged", tmp_path / "destination"
+    staged.mkdir()
+    (staged / "new").write_text("new")
+    if kind == "file":
+        destination.write_text("original")
+    else:
+        other = tmp_path / "other"
+        if kind == "symlink":
+            other.mkdir()
+            (other / "original").write_text("original")
+        destination.symlink_to(other, target_is_directory=True)
+    with pytest.raises(ValueError, match="destination is not a regular directory"):
+        publish_directory(staged, destination)
+    assert (staged / "new").read_text() == "new"
+    if kind == "file":
+        assert destination.read_text() == "original"
+    else:
+        assert destination.is_symlink()
+        assert destination.readlink() == other
+        if kind == "symlink":
+            assert (other / "original").read_text() == "original"
+        else:
+            assert not other.exists()
+
+
+def test_publish_directory_rejects_symlink_source(tmp_path):
+    from kkrunner.files.staging import publish_directory
+
+    source = tmp_path / "source"
+    source.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(source, target_is_directory=True)
+    destination = tmp_path / "destination"
+    with pytest.raises(ValueError, match="Invalid staged directory"):
+        publish_directory(alias, destination)
+    assert alias.is_symlink()
+    assert source.is_dir()
+    assert not destination.exists()
