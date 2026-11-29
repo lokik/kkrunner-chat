@@ -88,6 +88,42 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("finished", [False, True])
+def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monkeypatch, finished):
+    import io
+    from kkrunner.backends.implementations.supervised import backend
+
+    async def check():
+        target = tmp_path / "merged"
+        alias = str(tmp_path / "unused") + "/../merged"
+        (tmp_path / "unused").mkdir()
+        streams = SupervisorStreams(target, alias)
+        await streams.start()
+        path = streams.socket_path
+        facts = {"state": "finished", "return_code": 0}
+        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+        monkeypatch.setattr(backend, "_status", lambda handle: facts)
+        try:
+            await streams.publish("out", b"stdout")
+            await streams.publish("err", b"stderr")
+            streams.terminal(facts)
+            if finished:
+                await streams.finish()
+            out, err = io.BytesIO(), io.BytesIO()
+            result = await asyncio.wait_for(backend.SupervisedBackend.follow(
+                "unused", out, err, stdout_path=target, stderr_path=alias,
+                stdout_offset=3,
+            ), 2)
+            assert result == facts
+            assert out.getvalue() == b"outstderr"
+            assert err.getvalue() == b""
+        finally:
+            if not finished:
+                await streams.finish()
+
+    asyncio.run(check())
+
+
 def test_supervisor_rejects_offsets_outside_spool(tmp_path):
 
     async def run():

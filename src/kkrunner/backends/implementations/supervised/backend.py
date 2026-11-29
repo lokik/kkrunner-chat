@@ -25,6 +25,7 @@ from kkrunner.backends.implementations.supervised.streams import (
     SupervisorConnectionError,
     follow_socket,
     output_callback,
+    stream_paths,
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV, _START_FD_ENV
 from kkrunner.backends.support.messages import (
@@ -154,11 +155,9 @@ class SupervisedBackend(Backend):
     ):
         """Wait for a supervisor; request output only when explicitly selected."""
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        offsets = {"out": stdout_offset, "err": stderr_offset}
-        paths = {
-            "out": stdout_path,
-            "err": stderr_path,
-        }
+        paths = stream_paths(stdout_path, stderr_path)
+        offsets = {kind: offset for kind, offset in (("out", stdout_offset), ("err", stderr_offset))
+                   if kind in paths}
 
         path = handle["socket_path"]
 
@@ -168,8 +167,6 @@ class SupervisedBackend(Backend):
         )
 
         requested = dict(offsets)
-        if stdout_path is not None and stdout_path == stderr_path:
-            requested.pop("err")
         for kind, offset in requested.items():
             if offset is not None and (type(offset) is not int or offset < 0):
                 raise ValueError(f"Invalid {kind} output offset")
@@ -202,8 +199,8 @@ class SupervisedBackend(Backend):
             for path in set(paths.values()) - {None}:
                 os.stat(path)
             return await replay_named_output(
-                facts, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
-                stdout_offset=offsets["out"], stderr_offset=offsets["err"],
+                facts, stdout, stderr, stdout_path=paths["out"], stderr_path=paths.get("err"),
+                stdout_offset=offsets["out"], stderr_offset=offsets.get("err"),
                 poll_interval=poll_interval, output=output, control=control,
             )
 
