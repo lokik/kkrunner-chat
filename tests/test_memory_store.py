@@ -20,6 +20,7 @@ def test_record_owner_and_serialization(tmp_path, memory):
     manager = RunManager(store)
     record = manager.new_record(directory=tmp_path)
     assert record.store is store
+    assert store.runs() == ()
     saved = store.save(record)
     assert store.get(record.id).store is store
     assert store.runs()[0].store is store
