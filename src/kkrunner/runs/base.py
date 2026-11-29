@@ -13,7 +13,6 @@ from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotSta
 from kkrunner.client.staging import StagingSpec
 from kkrunner.execution import FailurePhase, MpiSpec, RunState
 from kkrunner.files.streams import _close_distinct
-from kkrunner.runs.model import ExecutionMetadata
 
 
 class OutputObserverWarning(RuntimeWarning):
@@ -157,7 +156,6 @@ class RunStatus:
 
     state: RunState
     backend_id: Optional[str] = None
-    execution: Optional[ExecutionMetadata] = None
     return_code: Optional[int] = None
     message: Optional[str] = None
     failure_phase: Optional[FailurePhase] = None
@@ -165,10 +163,10 @@ class RunStatus:
     file_error: Optional[str] = None
 
     @classmethod
-    def from_job_status(cls, status, *, backend_id=None, execution=None):
+    def from_job_status(cls, status, *, backend_id=None):
         """Add client identity to already-decoded backend facts."""
         return cls(
-            state=status.state, backend_id=backend_id, execution=execution,
+            state=status.state, backend_id=backend_id,
             return_code=status.return_code, message=status.message,
             failure_phase=None if status.failure_phase is None else status.failure_phase.value,
             output_pending=status.output_pending, file_error=status.file_error,

@@ -125,6 +125,24 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
     assert result.execution == recovered.execution
 
 
+def test_status_binds_identity_without_replacing_submission_configuration(tmp_path):
+    from kkrunner.runs import RunStatus
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote/work",
+    ))
+    submitting = manager.transition(record, state=RunState.SUBMITTING)
+    status = RunStatus(RunState.RUNNING, backend_id="native")
+    running = manager.update(submitting, status)
+    assert running.execution == submitting.execution.submitted("native")
+    assert manager.update(running, status) == running
+    with pytest.raises(ValueError, match="another identity"):
+        manager.update(running, RunStatus(RunState.RUNNING, backend_id="different"))
+    assert manager.store.get(running.id) == running
+
+
 def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import RunStatus

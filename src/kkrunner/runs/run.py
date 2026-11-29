@@ -274,7 +274,7 @@ class Run:
         if self.manager is not None:
             with self._completion_lock:
                 self._record = self.manager._record_execution(
-                    self._record, RunStatus.from_job_status(status, execution=self.execution),
+                    self._record, RunStatus.from_job_status(status, backend_id=self.backend_id),
                     observed_from=self._monitor_record,
                 )
                 from dataclasses import replace
@@ -879,7 +879,7 @@ class Run:
                 if status is not None and (status.state.is_terminal or status.file_error is not None) and self._started:
                     with self._completion_lock:
                         self._record = self.manager.update(
-                            self._record, RunStatus.from_job_status(status, execution=self.execution),
+                            self._record, RunStatus.from_job_status(status, backend_id=self.backend_id),
                         )
                 published.set_result(status)
             except BaseException as exc:
