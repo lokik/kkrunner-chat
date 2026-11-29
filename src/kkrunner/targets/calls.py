@@ -80,3 +80,24 @@ class _Call:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def wait_with_completion(self, subscription, completion):
+        """Forward client-owned scheduler completion on the existing control channel."""
+        import json
+
+        async def notify():
+            facts = await completion
+            await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
+
+        waiting = asyncio.create_task(self.wait_with_output(subscription))
+        notification = asyncio.create_task(notify())
+        try:
+            done, _ = await asyncio.wait((waiting, notification), return_when=asyncio.FIRST_COMPLETED)
+            if waiting in done:
+                return waiting.result()
+            notification.result()
+            return await waiting
+        finally:
+            for task in (waiting, notification):
+                task.cancel()
+            await asyncio.gather(waiting, notification, return_exceptions=True)

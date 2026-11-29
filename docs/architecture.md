@@ -221,9 +221,10 @@ command and framed delivery. A calculation's exit code is payload data,
 independent of the SSH command's exit status. No additional local interpreter
 or worker thread runs the direct backend.
 
-Native supervisor and scheduler internals live in `backends/supervised` and
-`backends/psij`, split into worker, streams, receipts, submission and scheduler
-operations. The supervisor remains an independent process with its existing
+Native supervisor and scheduler internals live in `backends/implementations`.
+Slurm and PSI/J are independent implementations. Slurm submits scripts on
+stdin, shares batched status waits on the client and leaves output following
+independent of scheduler queries. PSI/J uses only its public API. The supervisor remains an independent process with its existing
 release barrier. Its output pump publishes synchronously to LIVE followers;
 per-follower asynchronous REPLAY catches up from the spool and returns to LIVE
 without yielding between the EOF check and mode switch.
@@ -330,7 +331,7 @@ manager) controls where the record is stored. Pass it explicitly as `tracked=man
 when selecting a store other than the user-level default.
 
 All backends default to untracked execution. Direct local and direct SSH
-default to attached execution; supervisor and PSI/J jobs are detached.
+default to attached execution; supervisor and scheduler jobs are detached.
 Tracking is independent of backend identity, process lifetime and recovery.
 
 A detached direct process outlives the client's connection, but it need not
@@ -375,13 +376,13 @@ method. Recovery returns `RecoveryResult` with found/indeterminate/
 unsupported semantics; having an identity does not imply recovery support.
 Direct execution can reattach to named output files and observe process
 liveness, but cannot recover the original exit code or an uncertain
-submission. Supervisor recovery needs retained receipts; PSI/J recovery
-depends on the configured scheduler. Unsupported or uncertain recovery never
+submission. Supervisor recovery needs retained receipts; native Slurm searches scheduler
+metadata. PSI/J does not implement submission discovery. Unsupported or uncertain recovery never
 authorizes a duplicate submission.
 
 | Role | Implementations |
 | --- | --- |
-| Static target operations | `DirectBackend`, `SupervisedBackend`, `PsijBackend` |
+| Static target operations | `DirectBackend`, `SupervisedBackend`, `SlurmBackend`, `PsijBackend` |
 | Client lifecycle, cached backend status, result and listeners | `client.job.Job` |
 | Local and SSH session composition | `ExecutionClient` |
 | Path previews and resolved manifest projection | `client.file_context.FileContext` |

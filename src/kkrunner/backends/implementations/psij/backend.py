@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
-
 from kkrunner.backends.contracts import (
     Backend,
     BackendCapability,
@@ -11,8 +9,6 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import (
     ExecutionRequest,
-    RecoveryReply,
-    RecoveryRequest,
     StatusReply,
     SubmissionReply,
     normalize_request,
@@ -20,15 +16,13 @@ from kkrunner.backends.support.messages import (
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
 
-from . import slurm
-from .submission import prepare_job, prepare_outputs
+from kkrunner.backends.support.scheduler import prepare_outputs
+from .submission import prepare_job
 from .support import (
     _attach_job,
     _create_executor,
     _follow_scheduler,
-    job_status,
     psij_status,
-    is_local_slurm,
 )
 
 
@@ -62,21 +56,13 @@ class PsijBackend(Backend):
     _supports = frozenset({BackendCapability.REATTACH, BackendCapability.STATUS, BackendCapability.CANCEL,
                            BackendCapability.INDEPENDENT_OUTCOME})
 
-    @classmethod
-    def supports_options(cls, options):
-        supports = super().supports_options(options)
-        if is_local_slurm(options):
-            return supports | {BackendCapability.RECOVER}
-        return supports
-
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
         try:
             options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
             request = normalize_request(request)
             psij, executor = _create_executor(options)
-            job = prepare_job(psij, request, executor_name=options["executor_name"],
-                              submission_key=request.get("submission_key") or uuid4().hex)
+            job = prepare_job(psij, request)
             prepare_outputs(request)
         except Exception as exc:
             raise SubmissionNotStarted(str(exc)) from exc
@@ -99,7 +85,7 @@ class PsijBackend(Backend):
     @staticmethod
     def status(remote_id: str) -> StatusReply:
         handle = decode_handle(remote_id, expected_kind="psij")
-        facts = job_status(handle)
+        facts = psij_status(_attach_job(handle).status, attached=True)
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,
@@ -110,29 +96,11 @@ class PsijBackend(Backend):
         handle = decode_handle(remote_id, expected_kind="psij")
         job = _attach_job(handle)
         job.cancel()
-        facts = job_status(handle, native=job.status)
+        facts = psij_status(job.status, attached=True)
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,
         )
-
-    @staticmethod
-    def recover(
-        run_id: str, request: RecoveryRequest, *, submitted_at: str | None = None,
-    ) -> RecoveryReply:
-        options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
-        if not is_local_slurm(options):
-            raise NotImplementedError("Submission recovery requires a local Slurm executor")
-        facts = slurm.recover(run_id, request["directory"], submitted_at=submitted_at)
-        if facts is None:
-            return None
-        remote_id = _job_handle(options, facts["native_id"])
-        return {
-            "remote_id": remote_id,
-            "directory": facts["directory"],
-            "output_file": facts["stdout"],
-            "error_file": facts["stderr"],
-        }
 
     @staticmethod
     async def follow(

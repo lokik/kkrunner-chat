@@ -22,7 +22,7 @@ output. The supervised backend establishes its initial observation connection
 as part of submission, before starting the calculation. It needs no separate
 FOLLOW request or observer-start timeout. Detached execution continues after
 the observer disconnects; missed live-only bytes cannot be replayed.
-For PSI/J or detached direct execution, declare named output files to capture
+For scheduler or detached direct execution, declare named output files to capture
 their streams. Named files are also necessary for replay after disconnect.
 
 Use a target address to run on another computer, and select the backend
@@ -33,7 +33,7 @@ independently. The default is direct execution, local or over SSH.
    from kkrunner import run
 
    run("program", target="user@cluster", mpi=8)
-   run("program", target="user@cluster", backend="psij",
+   run("program", target="user@cluster", backend="slurm",
        output_file="stdout.txt")
 
 Submit without waiting

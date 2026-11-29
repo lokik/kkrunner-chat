@@ -30,8 +30,8 @@ For documentation dependencies and the local HTML build, see
 For SSH execution with managed backends, install a compatible KKRunner version
 in the Python environment selected by the SSH target's ``python_command``.
 Portable Direct operations do not require a KKRunner installation on the target.
-Scheduler execution needs the PSI/J extra and a configured scheduler on the
-execution host. MPI execution needs a compatible MPI launcher there.
+Native Slurm execution requires Slurm command-line tools on the execution host.
+The generic PSI/J backend additionally needs the PSI/J extra and a configured scheduler. MPI execution needs a compatible MPI launcher there.
 
 Platforms
 -----------

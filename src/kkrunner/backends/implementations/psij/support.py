@@ -11,8 +11,6 @@ from kkrunner.backends.support.messages import (
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 from kkrunner.support.growing_file_tail import follow_growing_files, observe_file_subscription
 
-from . import slurm
-
 _STATE_MAP = {
     "NEW": RunState.NEW,
     "STAGE_IN": RunState.QUEUED,
@@ -46,10 +44,6 @@ def psij_status(status, *, attached=False):
     )
 
 
-def is_local_slurm(options):
-    return options.get("executor_name", "slurm").lower() == "slurm" and options.get("url") is None
-
-
 def _load_psij():
     try:
         import psij
@@ -69,20 +63,6 @@ def _attach_job(handle):
     job = psij.Job()
     executor.attach(job, str(handle["native_id"]))
     return job
-
-
-def job_status(handle, *, native=None):
-    """Resolve the authoritative status for both STATUS and FOLLOW.
-
-    For local Slurm use scheduler facts. PSI/J attachment callbacks only
-    signal that terminal status may now be available; for other executors
-    PSI/J itself provides the status.
-    """
-    if is_local_slurm(handle):
-        return slurm.status(str(handle["native_id"]))
-    if native is None:
-        native = _attach_job(handle).status
-    return psij_status(native, attached=True)
 
 
 async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, output=True, control=None):
@@ -108,14 +88,6 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
 
     async def wait_terminal():
         facts = await finished
-        if is_local_slurm(handle):
-            # The callback only wakes us; Slurm supplies the authoritative
-            # terminal status, possibly after its accounting record catches up.
-            while True:
-                facts = await asyncio.to_thread(job_status, handle)
-                if facts.state.is_terminal:
-                    break
-                await asyncio.sleep(max(poll_interval, 1.0))
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,

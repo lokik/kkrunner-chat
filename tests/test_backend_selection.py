@@ -8,7 +8,7 @@ from kkrunner.targets.contracts import Operation
 
 def test_backend_selection_matches_target_capabilities():
 
-    assert available_backend_names() == {"direct", "kkrunner", "psij"}
+    assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
     for kind in available_backend_names():
         cls = backend_class(kind)
         assert isinstance(vars(cls)["status"], staticmethod)

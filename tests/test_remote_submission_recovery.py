@@ -1,11 +1,10 @@
 import hashlib
 import pytest
 
-from kkrunner import RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.remote.handles import decode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
-from kkrunner.backends.implementations.psij import backend as scheduler_operations
+from kkrunner.backends.implementations.slurm import backend as scheduler_operations
 
 
 def test_direct_remote_process_without_pending_identity_returns_none(tmp_path, monkeypatch):
@@ -13,61 +12,55 @@ def test_direct_remote_process_without_pending_identity_returns_none(tmp_path, m
     assert SupervisedBackend.recover("a" * 32, {"directory": "/scratch/case"}) is None
 
 
-def test_psij_recovery_uses_backend_native_identity(monkeypatch):
+def test_slurm_recovery_uses_backend_native_identity(monkeypatch):
     calls = []
 
-    def recover(run_id, directory, *, submitted_at=None):
-        calls.append((run_id, directory, submitted_at))
-        return {
-            "native_id": "scheduler-42",
-            "state": RunState.RUNNING,
-            "directory": "/scratch/case",
-            "stdout": "/scratch/case/run.out",
-            "stderr": "/scratch/case/run.err",
-            "return_code": None,
-        }
+    def recover(run_id, *, submitted_at=None, cluster=None):
+        calls.append((run_id, submitted_at))
+        return "42"
 
-    monkeypatch.setattr(scheduler_operations.slurm, "recover", recover)
-    recovered = scheduler_operations.PsijBackend.recover(
+    monkeypatch.setattr(scheduler_operations.scheduler, "recover", recover)
+    recovered = scheduler_operations.SlurmBackend.recover(
         "client-run",
-        {"backend_options": {"executor_name": "slurm", "url": None}, "directory": "/scratch/case"},
+        {"backend_options": {}, "directory": "/scratch/case"},
         submitted_at="2026-10-13T08:00:00+02:00",
     )
-    assert calls == [("client-run", "/scratch/case", "2026-10-13T08:00:00+02:00")]
+    assert calls == [("client-run", "2026-10-13T08:00:00+02:00")]
     assert "state" not in recovered
     assert "return_code" not in recovered
     assert recovered["directory"] == "/scratch/case"
-    assert recovered["output_file"] == "/scratch/case/run.out"
+    assert recovered["output_file"] is None
+    assert recovered["error_file"] is None
     handle = decode_handle(recovered["remote_id"])
-    assert handle == {"kind": "psij", "executor_name": "slurm", "url": None, "native_id": "scheduler-42"}
+    assert handle == {"kind": "slurm", "cluster": None, "native_id": "42",
+                      "name": scheduler_operations.scheduler.submission_marker("client-run")}
 
 
-def test_psij_recovery_returns_none_when_backend_has_no_match(monkeypatch):
+def test_slurm_recovery_returns_none_when_backend_has_no_match(monkeypatch):
 
-    monkeypatch.setattr(scheduler_operations.slurm, "recover", lambda *args, **kwargs: None)
+    monkeypatch.setattr(scheduler_operations.scheduler, "recover", lambda *args, **kwargs: None)
     assert (
-        scheduler_operations.PsijBackend.recover(
-            "client-run", {"backend_options": {"executor_name": "slurm"}, "directory": "/scratch/case"}
+        scheduler_operations.SlurmBackend.recover(
+            "client-run", {"backend_options": {}, "directory": "/scratch/case"}
         )
         is None
     )
 
 
 def test_slurm_accounting_delay_keeps_recovery_retryable(monkeypatch):
-    slurm = scheduler_operations.slurm
-    monkeypatch.setattr(slurm, "_slurm_current_matches", lambda key: ())
-    monkeypatch.setattr(slurm, "_slurm_accounting_stores_comments", lambda: True)
+    slurm = scheduler_operations.scheduler
+    monkeypatch.setattr(slurm, "_slurm_current_matches", lambda key, cluster: ())
     accounting = []
-    monkeypatch.setattr(slurm, "_slurm_accounting_matches", lambda key, since: accounting)
+    monkeypatch.setattr(slurm, "_slurm_accounting_matches", lambda key, since, cluster: accounting)
 
     request = {"directory": "/scratch/case"}
     since = "2026-10-13T08:00:00+02:00"
-    assert scheduler_operations.PsijBackend.recover(
+    assert scheduler_operations.SlurmBackend.recover(
         "client-run", request, submitted_at=since,
     ) is None
 
-    accounting.append(("42", "/scratch/case", None, None))
-    result = scheduler_operations.PsijBackend.recover(
+    accounting.append("42")
+    result = scheduler_operations.SlurmBackend.recover(
         "client-run", request, submitted_at=since,
     )
     assert decode_handle(result["remote_id"])["native_id"] == "42"

@@ -42,6 +42,17 @@ def decode_handle(value, *, expected_kind=None):
             and isinstance(data.get("socket_path"), str)
             and bool(data["socket_path"])
         )
+    elif kind == "slurm":
+        valid = (
+            isinstance(data.get("native_id"), str)
+            and re.fullmatch(r"[1-9][0-9]*", data["native_id"]) is not None
+            and isinstance(data.get("name"), str)
+            and re.fullmatch(r"kkrunner:[0-9a-f]{32}", data["name"]) is not None
+            and (data.get("cluster") is None or (
+                isinstance(data["cluster"], str)
+                and re.fullmatch(r"[A-Za-z0-9_.-]+", data["cluster"]) is not None
+            ))
+        )
     elif kind == "psij":
         valid = (
             isinstance(data.get("executor_name"), str)

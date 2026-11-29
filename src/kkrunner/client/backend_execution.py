@@ -40,6 +40,18 @@ async def cancel_native(backend, target, backend_id):
     return decode_job_status(facts)
 
 
+async def follow_native(backend, target, backend_id, on_output, *, subscription=None, **options):
+    """Observe one backend; Slurm completion is shared on the client."""
+    operation = Operation.for_backend(backend, "follow")
+    if backend.name == "slurm":
+        from kkrunner.client.slurm import follow_slurm
+        return await follow_slurm(target, operation, backend_id, on_output,
+                                  subscription=subscription, **options)
+    if subscription is not None:
+        options["subscription"] = subscription
+    return await target.follow(operation, backend_id, on_output, **options)
+
+
 class _Execution:
     def __init__(self, backend, transport, *, backend_id=None, submission_key=None):
         self.backend = backend
@@ -105,9 +117,10 @@ class _Execution:
 
     async def observe(self, on_output, *, output_requested=None):
         if self._call is None:
-            facts = await self.target.follow(
-                self._operation("follow"), self.backend_id, self._output_receiver(on_output),
-                **self._follow_options, subscription=output_requested,
+            facts = await follow_native(
+                self.backend.implementation, self.target, self.backend_id,
+                self._output_receiver(on_output), **self._follow_options,
+                subscription=output_requested,
             )
         elif output_requested is None:
             facts = await self._call.wait()

@@ -15,7 +15,7 @@ MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow"}
 SUPERVISED_OPERATIONS = {"submit_and_follow", "acknowledge", "acknowledge_submission"}
 
 
-@pytest.mark.parametrize("kind", ("kkrunner", "psij"))
+@pytest.mark.parametrize("kind", ("kkrunner", "psij", "slurm"))
 def test_backend_imports_in_fresh_interpreter(kind):
     backend = backend_class(kind)
     script = ("import importlib,json,sys\n"
@@ -23,7 +23,13 @@ def test_backend_imports_in_fresh_interpreter(kind):
               "print(json.dumps(sorted(k for k,v in vars(cls).items() if isinstance(v,staticmethod))))\n")
     result = subprocess.run([sys.executable, "-c", script, backend.__module__, backend.__name__],
                             check=True, capture_output=True, text=True)
-    expected = MANAGED_OPERATIONS | (SUPERVISED_OPERATIONS if kind == "kkrunner" else set())
+    expected = MANAGED_OPERATIONS
+    if kind == "kkrunner":
+        expected = expected | SUPERVISED_OPERATIONS
+    elif kind == "psij":
+        expected = expected - {"recover"}
+    elif kind == "slurm":
+        expected = expected | {"status_many"}
     assert set(json.loads(result.stdout)) == expected
 
 
@@ -35,7 +41,7 @@ def test_direct_backend_exposes_its_own_operations():
     }
 
 
-@pytest.mark.parametrize("kind", ("kkrunner", "psij"))
+@pytest.mark.parametrize("kind", ("kkrunner", "psij", "slurm"))
 def test_ssh_helper_imports_one_backend_method(kind):
     backend = backend_class(kind)
     operation = Operation.for_backend(backend, "submit")
@@ -47,7 +53,7 @@ def test_ssh_helper_imports_one_backend_method(kind):
     assert source.count("def ") == 1
 
 
-@pytest.mark.parametrize("kind", ("kkrunner", "psij"))
+@pytest.mark.parametrize("kind", ("kkrunner", "psij", "slurm"))
 def test_operation_command_dispatches_static_method(kind):
     backend = backend_class(kind)
     operation = Operation.for_backend(backend, "status")
@@ -57,7 +63,7 @@ def test_operation_command_dispatches_static_method(kind):
     assert f"return {backend.__name__}.status" in command[2]
 
 
-@pytest.mark.parametrize("kind", ("direct", "kkrunner", "psij"))
+@pytest.mark.parametrize("kind", ("direct", "kkrunner", "psij", "slurm"))
 def test_backend_operation_reference_is_well_formed(kind):
     backend = backend_class(kind)
     operation = Operation.for_backend(backend, "follow")

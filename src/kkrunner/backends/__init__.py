@@ -1,6 +1,6 @@
 """Select native backend types and immutable configurations.
 
-No registration framework: the three supported implementations are fixed,
+No registration framework: supported implementations are fixed,
 imported lazily only by the target that executes them.
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ _BACKENDS = {
     "direct": (".implementations.direct.backend", "DirectBackend"),
     "kkrunner": (".implementations.supervised.backend", "SupervisedBackend"),
     "psij": (".implementations.psij.backend", "PsijBackend"),
+    "slurm": (".implementations.slurm.backend", "SlurmBackend"),
 }
 
 

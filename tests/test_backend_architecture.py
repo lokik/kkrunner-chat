@@ -14,7 +14,7 @@ import psutil
 import pytest
 
 from kkrunner import ExecutionSpec, Run
-from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend
+from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget, StagingSpec
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
@@ -33,7 +33,7 @@ class LoopbackSshTransport(SshTarget):
         return argv
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend))
+@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
 @pytest.mark.parametrize("location", ("local", "ssh"))
 def test_backend_and_location_round_trip_independently(backend, location):
     transport = LocalTarget() if location == "local" else SshTarget("example")
@@ -143,10 +143,12 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
 
 def test_native_scheduler_status_contains_only_execution_facts(monkeypatch):
     from kkrunner.execution import ExecutionStatus
-    from kkrunner.backends.implementations.psij import slurm
+    from kkrunner.backends.implementations.slurm import scheduler
 
-    monkeypatch.setattr(slurm, "_slurm_details", lambda identity: {"JobState": "COMPLETED", "ExitCode": "7:0"})
-    status = slurm.status("42")
+    name = scheduler.submission_marker("run-42")
+    monkeypatch.setattr(scheduler, "_scheduler_output",
+                        lambda argv: f"42|{name}|COMPLETED|7:0\n" if argv[0] == "sacct" else "")
+    status = scheduler.statuses([("42", name)])[("42", name)]
     assert isinstance(status, ExecutionStatus)
     assert status.state.value == "failed"
     assert status.return_code == 7
@@ -173,11 +175,11 @@ def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
 
 def test_native_psij_status_contains_only_execution_facts(monkeypatch):
     from types import SimpleNamespace
-    from kkrunner.backends.implementations.psij import support as psij_support
     from kkrunner.remote.handles import encode_handle
 
     native_status = SimpleNamespace(state=SimpleNamespace(name="COMPLETED"), exit_code=7, message="native")
-    monkeypatch.setattr(psij_support, "_attach_job", lambda identity: SimpleNamespace(status=native_status))
+    from kkrunner.backends.implementations.psij import backend as psij_backend
+    monkeypatch.setattr(psij_backend, "_attach_job", lambda identity: SimpleNamespace(status=native_status))
     remote_id = encode_handle({"kind": "psij", "executor_name": "pbs", "url": None, "native_id": "42"})
     facts = PsijBackend.status(remote_id)
     assert facts["state"] == "failed"

@@ -14,13 +14,16 @@ Choose an execution backend
    * - ``SupervisedBackend``
      - A reconnectable process on the client machine
      - POSIX process groups and Unix sockets, plus retained supervisor receipts.
+   * - ``SlurmBackend``
+     - A Slurm scheduler visible from the execution target
+     - Slurm command-line tools; no PSI/J dependency.
    * - ``PsijBackend``
      - A scheduler visible from the client
      - PSI/J extra and scheduler configuration; scheduler IDs are backend facts.
 
 
 The backend identifiers are ``direct``, ``kkrunner`` (the
-supervised-process implementation) and ``psij``. The choice of backend
+supervised-process implementation), ``slurm`` and ``psij``. The choice of backend
 is separate from whether the application stores a persistent run record.
 
 Location and execution mode are independent. ``ExecutionClient(BackendClass)``
@@ -62,12 +65,16 @@ does **not** create a new job state machine.
      - Installed KKRunner and a POSIX execution host
      - Dedicated supervisor worker, socket streams, durable receipts and
        status/recovery operations
+   * - Slurm
+     - Import-only helper
+     - Installed KKRunner and Slurm commands
+     - Native sbatch, scancel, batched squeue/controller status, sacct and recovery
    * - PSI/J
      - Import-only helper
      - Installed KKRunner with `psij-python` and the scheduler integration
-     - Native PSI/J submission, callback observation and scheduler/accounting operations
+     - PSI/J public submission, attach, callback and cancellation APIs
 
-Transferring the full supervised or PSI/J runtime would duplicate installed
+Transferring the full managed runtime would duplicate installed
 dependencies and complicate persistence and recovery. Their helper source
 contains only delegated method imports; actual code is imported on the target
 host. Direct SSH is deliberately independent and sends the compact worker
@@ -165,14 +172,45 @@ was supplied. The same manager interface accepts a scheduler client:
    from kkrunner.backends import BackendConfig
    from kkrunner.client import ExecutionClient
 
-   client = ExecutionClient(BackendConfig("psij", {"executor_name": "slurm"}))
+   client = ExecutionClient("slurm")
    # manager and spec are created as in the persistent-run example.
    run = client.create_run(spec, tracked=manager)
    run.submit()
 
-Backend configurations and configured targets can be created without PSI/J
-installed; executing a scheduler operation needs the extra. A scheduler job is only the backend part of
-a run: downloads and application processing may continue after that job exits.
+Native Slurm uses ``sbatch --parsable`` with a script supplied on standard input.
+The script uses ``exec`` so the batch exit code reflects the application or MPI
+launcher; no submission script, exit-code file or persistent observer is created
+by KKRunner on the target. Named output files are owned by Slurm. Site defaults
+and standard SBATCH environment options provide resource configuration;
+an optional ``cluster`` backend option selects one cluster. KKRunner owns the native
+job name, using it as a stable submission marker and matching it together with
+the numeric job ID in status, recovery and cancellation. Do not rename these jobs.
+Cancellation requests use the controller and the job-name filter. On older Slurm
+versions the CLI may evaluate this filter client-side rather than atomically. Arrays and multi-cluster
+selection are not supported. MPI defaults to srun for this backend; explicit
+launchers are honored. A missing return code remains unknown.
+
+Active waits share one scheduler-status batch per client process and configured
+target (grouped by cluster), at most once per minute after an initial query.
+If every waiter has received output during the preceding minute, the batch is
+deferred, up to five minutes since the last query. When every waited job is
+queued, consecutive queued batches back off from one to five minutes.
+A silent, unsubscribed or newly attached job can require the normal batch;
+no extra file monitoring or output transfer is started for this optimization.
+The scheduler remains the sole authority for terminal state.
+Explicit refresh and cancellation may request immediate status separately.
+Retained controller records are consulted in one batch before accounting;
+two consecutive unknown observations end the wait without marking the job
+finished. File subscription is independent of scheduler status, including over
+SSH, and does not create scheduler polling in the output follower.
+
+Use ``ExecutionClient("psij", backend_options={"executor_name": "pbs"})`` for
+a generic PSI/J executor. This backend does not interpret scheduler internals,
+create Slurm-specific recovery metadata or query scheduler commands directly.
+It inherits PSI/J's status accuracy, polling, retention and auxiliary-file
+behavior. Its optional dependency is required only when executing it.
+A scheduler job is only the backend part of a run: downloads and application
+processing may continue after that job exits.
 
 Target identity and reuse
 -----------------------------
@@ -192,8 +230,7 @@ Recovery capabilities
 A configured backend exposes an immutable set of capabilities through
 ``client.backend.supports``. ``REATTACH`` means reconnecting with a known
 job ID is supported; ``RECOVER`` means the selected configuration implements
-submission discovery without a known job ID. ``BackendConfig("psij", {"executor_name": "slurm", "url": None})`` supports both. Other PSI/J schedulers, and Slurm with an explicit
-URL, support reattachment but not ``RECOVER``. ``INDEPENDENT_OUTCOME`` distinguishes
+submission discovery without a known job ID. ``BackendConfig("slurm")`` supports both. PSI/J supports reattachment but not ``RECOVER``. ``INDEPENDENT_OUTCOME`` distinguishes
 backends that can report the terminal execution outcome independently of the
 original observer from liveness-only status (Direct). Backend capabilities describe
 available operations, not guaranteed success or retention of scheduler records.
@@ -216,11 +253,11 @@ record without that ID, even though the backend accepted the command.
    * - Managed local execution
      - Supported through the supervisor and its durable receipts.
      - Supported while the service retains the receipt indexed by the run ID.
-   * - PSI/J Slurm, local scheduler access
+   * - Native Slurm
      - Supported through the scheduler, subject to job retention.
      - Searches live jobs by the KKRunner run marker; completed jobs require
-       Slurm accounting that stores job comments.
-   * - Other PSI/J backends, or a PSI/J executor with a URL
+       retained Slurm accounting records.
+   * - PSI/J
      - Uses the selected PSI/J backend's attach/status capabilities.
      - Backend discovery is not implemented.
    * - SSH direct
@@ -234,9 +271,11 @@ record without that ID, even though the backend accepted the command.
        local Slurm recovery is implemented, with the same accounting limits.
 
 Managed recovery requires the service state and working/output files to remain
-available. Slurm discovery needs ``squeue`` and ``scontrol`` on the scheduler
-host. Discovery after completion also needs ``sacct``, a recorded submission
-time and ``AccountingStoreFlags`` containing ``job_comment``. The scheduler
+available. Slurm discovery needs ``squeue`` on the scheduler host.
+Discovery after completion also needs ``sacct`` and a recorded submission
+time. Recovery retains the working directory and stream paths already
+persisted before submission; it does not depend on scheduler path metadata.
+The scheduler
 must retain the corresponding records. SSH runs need those tools on the target.
 These requirements concern discovery without an ID; they are not blanket
 requirements for every attach operation.
@@ -292,7 +331,7 @@ Direct local and direct SSH execution share the same client Job lifecycle.
 Their adapters receive command specifications and processes and report transport
 observations; required application output verification belongs to the client,
 not to a native Job. The host-side MPI launcher decision and safe deletion of
-stale output files are shared with supervised and PSI/J launch paths.
+stale output files are shared with supervised and scheduler launch paths.
 SSH-direct transfers these independent native functions as source when no
 KKRunner is installed on the target.
 
@@ -308,7 +347,7 @@ Later attachment uses the named FOLLOW socket. Cancelling observation closes
 only the follower; a detached calculation continues. The separate backend
 ``cancel`` operation terminates the calculation. Standalone ``submit`` starts a
 detached calculation without an observer. PSI/J observation uses native status
-callbacks and releases them on detach.
+callbacks and releases them on detach. Slurm waits batch queries on the client and signal completion to the optional file follower.
 
 Runtime ownership and immutable declarations
 --------------------------------------------

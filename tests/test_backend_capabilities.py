@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from kkrunner.backends import (
-    DirectBackend, PsijBackend, SupervisedBackend, backend_class, configured_backend,
+    DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, backend_class, configured_backend,
 )
 from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
@@ -21,8 +21,9 @@ MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER, Back
 def test_capabilities_are_immutable_and_configuration_specific():
     assert BackendConfig("direct").supports == frozenset({BackendCapability.STATUS, BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
     assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.SUBMIT_AND_FOLLOW, BackendCapability.ACKNOWLEDGE, BackendCapability.FLEXIBLE_DETACHMENT}
-    assert BackendConfig("psij").supports == MANAGED
-    assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED
+    assert BackendConfig("slurm").supports == MANAGED | {BackendCapability.BATCH_STATUS}
+    assert BackendConfig("psij").supports == MANAGED - {BackendCapability.RECOVER}
+    assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED - {BackendCapability.RECOVER}
     for name in ("pbs", "local", "flux"):
         assert BackendConfig("psij", {"executor_name": name}).supports == MANAGED - {BackendCapability.RECOVER}
     assert BackendConfig("psij", {"executor_name": "slurm", "url": "ssh://scheduler"}).supports == MANAGED - {BackendCapability.RECOVER}
@@ -65,7 +66,7 @@ def test_create_backend_from_name_class_or_config():
 
 @pytest.mark.parametrize("location", ("local", "ssh"))
 @pytest.mark.parametrize("executor_name,url,recover", (
-    ("slurm", None, True), ("SLURM", None, True), ("pbs", None, False),
+    ("slurm", None, False), ("SLURM", None, False), ("pbs", None, False),
     ("slurm", "remote://pbs", False),
 ))
 def test_configuration_roundtrip_preserves_capabilities(location, executor_name, url, recover):
@@ -99,7 +100,7 @@ def test_unsupported_recovery_is_rejected_before_transport_use(location):
 
 
 def test_package_layout_and_ssh_operation_are_class_based():
-    for kind in ("direct", "kkrunner", "psij"):
+    for kind in ("direct", "kkrunner", "psij", "slurm"):
         backend_type = backend_class(kind)
         assert backend_type.__module__.endswith(".backend")
         assert any(isinstance(value, staticmethod) for value in vars(backend_type).values())
@@ -129,7 +130,7 @@ def test_psij_configuration_validates_options():
         BackendConfig("psij", {"url": ""})
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend))
+@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
 def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
     with pytest.raises(TypeError, match="static"):
         backend()
@@ -144,7 +145,7 @@ def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
     assert ExecutionClient(config).backend is config
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, PsijBackend))
+@pytest.mark.parametrize("backend", (DirectBackend, PsijBackend, SlurmBackend))
 def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monkeypatch):
     client = ExecutionClient(backend, target=SshTarget("invalid.invalid"))
 
@@ -159,7 +160,7 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
     # helper which is only used for receipt-owning backends.
     from types import SimpleNamespace
 
-    runner = SimpleNamespace(record=None, run=lambda: "result")
+    runner = SimpleNamespace(manager=None, run=lambda: "result")
     monkeypatch.setattr(client, "_command_run", lambda *args, **kwargs: runner)
     monkeypatch.setattr(client, "_run_one_shot", unexpected)
     assert client.run("command") == "result"
@@ -204,7 +205,7 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     assert BackendConfig("unavailable").reference_unavailable_reason(BackendCapability.CANCEL, "id")
 
 
-@pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend])
+@pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend])
 @pytest.mark.parametrize("unsupported", [False, True])
 def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path, backend_type, unsupported):
     from kkrunner.client import execution_client

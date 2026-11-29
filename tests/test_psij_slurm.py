@@ -1,4 +1,4 @@
-"""Explicit Docker/Slurm integration test for the PSI/J executor."""
+"""Explicit Docker/Slurm integration test for native Slurm and PSI/J."""
 
 import os
 import subprocess
