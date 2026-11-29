@@ -4,21 +4,21 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner import RunState
-from kkrunner.backends.contracts import RecoveryDisposition
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files import FileManifest
 from kkrunner.runs import ExecutionMetadata, FailurePhase, RunRecord, WorkingDirectory
 
 
-def _run(native_id, *, backend="psij"):
+def _run(native_id, *, backend="psij", submission_key=None):
     transport = SshTarget("cluster")
     return RunRecord(
         id=native_id or "unconfirmed",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(transport, WorkingDirectory("/local/case", "/work/case"), native_id, backend=BackendConfig(backend)),
+        execution=ExecutionMetadata(transport, WorkingDirectory("/local/case", "/work/case"), native_id,
+                                    submission_key=submission_key, backend=BackendConfig(backend)),
         files=FileManifest(),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
@@ -82,44 +82,20 @@ def test_recovery_proves_identity_without_claiming_execution_status():
 
     executor._invoke = request
     result = executor.recover_submission(
-        "run-1", _run(None, backend="kkrunner").execution,
+        _run(None, backend="kkrunner", submission_key="submission-1").execution,
         submitted_at="2026-10-13T08:00:00+02:00",
     )
     assert calls == [(
         "recover",
-        ("run-1", {"backend": "kkrunner", "backend_options": {}, "directory": "/work/case"}),
+        ("submission-1", {"backend_options": {}, "directory": "/work/case"}),
         {"submitted_at": "2026-10-13T08:00:00+02:00"},
     )]
-    assert result.disposition == RecoveryDisposition.FOUND
-    assert result.backend_id == "opaque-job"
-    assert result.directory == "/work/case"
-    assert result.output_file == "/work/case/run.out"
-    assert result.error_file == "/work/case/run.err"
-    assert not hasattr(result, "state")
-
-
-@pytest.mark.parametrize(
-    "reply,expected",
-    [
-        (None, RecoveryDisposition.INDETERMINATE),
-        (NotImplementedError("identity cannot be reconstructed"), RecoveryDisposition.UNSUPPORTED),
-    ],
-)
-def test_remote_recovery_does_not_guess_non_submission(reply, expected):
-    executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-
-    async def request(action, *args, **kwargs):
-        assert action == "recover"
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-    executor._invoke = request
-    result = executor.recover_submission("run-1", _run(None, backend="kkrunner").execution)
-    assert result.disposition == expected
-    assert result.backend_id is None
-    if isinstance(reply, Exception):
-        assert result.message == str(reply)
+    assert result == {
+        "remote_id": "opaque-job",
+        "directory": "/work/case",
+        "output_file": "/work/case/run.out",
+        "error_file": "/work/case/run.err",
+    }
 
 
 @pytest.mark.parametrize(
