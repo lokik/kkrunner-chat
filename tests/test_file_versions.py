@@ -148,12 +148,18 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
         stat = member.stat()
         os.utime(member, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
 
-    assert original.current() is original
+    refreshed = original.current()
+    assert refreshed == original
     assert calls == [path]
     calls.clear()
+    if kind == "file":
+        # Equal contents can have a new fingerprint. Retaining it avoids
+        # rehashing the unchanged file on every subsequent observation.
+        assert refreshed.current() is refreshed
+        assert calls == []
 
     member.write_bytes(b"new contents")
-    refreshed = original.current()
+    refreshed = refreshed.current()
     assert refreshed.available
     assert refreshed != original
     assert calls == [path]
