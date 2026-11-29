@@ -258,7 +258,7 @@ class RunManager:
         self, record, *, state=None, file_state=None, execution=_UNCHANGED,
         return_code=_UNCHANGED, message=_UNCHANGED, failure_phase=_UNCHANGED,
         files=_UNCHANGED, file_failure_phase=_UNCHANGED, file_message=_UNCHANGED,
-        observed_from=None, expected_record=None,
+        expected_record=None,
     ):
         """Merge native facts; the caller must own any file mutation."""
         def merge(latest):
@@ -269,8 +269,7 @@ class RunManager:
                 # A nonterminal observation is conditional on the native
                 # facts it started from, not on file or project changes.
                 # Terminal evidence can still refine the record at any time.
-                baseline = record if observed_from is None else observed_from
-                if (self._native_status(latest) != self._native_status(baseline)
+                if (self._native_status(latest) != self._native_status(record)
                         or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
                             and requested in (RunState.NEW, RunState.SUBMITTING))):
                     requested = None
@@ -629,7 +628,7 @@ class RunManager:
         finally:
             owner.release()
 
-    def _record_execution(self, record, status, *, observed_from=None):
+    def _record_execution(self, record, status):
         execution = None
         if status.backend_id is not None:
             if record.execution.backend_id is None:
@@ -640,7 +639,6 @@ class RunManager:
             record, state=status.state, execution=execution,
             return_code=status.return_code, message=status.message,
             failure_phase=status.failure_phase,
-            observed_from=observed_from,
         )
 
     @staticmethod
