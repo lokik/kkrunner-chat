@@ -38,11 +38,15 @@ RunStore.save creates a new record with a unique ID; all subsequent changes
 use its atomic update API. Updates require an existing record and never
 recreate forgotten history. Date sharding does not permit multiple records
 with the same ID.
-RunRecord schema_version is 1 throughout pre-release development, even when
-its structure changes. Only the current shape is accepted. Development records
-are not migrated. Earlier record formats are unsupported; copying their JSON
-into the current store raises CorruptRunRecord. User configuration
-and Project generation/versioning are separate contracts.
+Only the current RunRecord schema and storage layout are supported. Active
+records belong in `active/`; terminal history is sharded by creation date.
+Development records and old layouts are not migrated. Before upgrading from
+an incompatible schema or layout, finish or recover active calculations with
+their original KKRunner version, then archive the old store or select a new
+empty one. An unmarked store with dated shards is rejected for active queries
+and reservations; the layout marker is initialized only for a store without
+dated shards. User configuration and Project generation/versioning are separate
+contracts.
 
 Native state covers submission, execution and confirmed termination.
 The file lifecycle covers preprocessing, waiting for published output,
