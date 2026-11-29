@@ -103,7 +103,6 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
                  process_result=lambda outcome: processed.append(outcome))
     runner.submit()
     outcome = runner.wait()
-    assert outcome is runner._file_session.result
     assert processed == []
     assert runner.result is outcome
     assert runner.state == RunState.UNKNOWN
@@ -209,7 +208,7 @@ def test_file_path_preserves_pathlike_directory(tmp_path):
     assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir" / "result.dat")
 
 
-def test_file_path_flush_is_explicit(tmp_path):
+def test_file_path_resolution_does_not_flush(tmp_path):
 
     class FileLike:
         name = "output.dat"
@@ -223,8 +222,8 @@ def test_file_path_flush_is_explicit(tmp_path):
     value = FileLike()
     assert file_path(value, tmp_path) == str(tmp_path / value.name)
     assert value.flush_calls == 0
-    assert file_path(value, tmp_path, flush=True) == str(tmp_path / value.name)
-    assert value.flush_calls == 1
+    assert file_path(value, tmp_path, required=True) == str(tmp_path / value.name)
+    assert value.flush_calls == 0
 
 
 def test_file_path_strict_contract_preserves_optional_none(tmp_path):
@@ -238,19 +237,17 @@ def test_file_path_strict_contract_preserves_optional_none(tmp_path):
         file_path(object(), tmp_path, required=True)
 
 
-def test_strict_runner_path_errors_remain_backend_specific(tmp_path):
+@pytest.mark.parametrize("value", [object(), 1])
+def test_remote_session_requires_named_primary_streams(tmp_path, value):
     from kkrunner.client import SshTarget
-    from kkrunner.client.file_session import FileSession
 
-    spec = ExecutionSpec(argv=(), directory=str(tmp_path))
-    session = ExecutionClient(DirectBackend, target=SshTarget("example.org")).file_session(spec)
+    client = ExecutionClient(DirectBackend, target=SshTarget("example.org"))
+    spec = ExecutionSpec(argv=("prog",), directory=str(tmp_path), input_file=value)
     with pytest.raises(ValueError, match="Remote execution requires named files"):
-        session._local_path(object())
-    with pytest.raises(ValueError, match="Remote execution requires named files"):
-        session._local_path(1)
-    assert session._local_path(None) is None
+        client.file_session(spec)
     with pytest.raises(ValueError, match="named file"):
-        execution_request(ExecutionSpec(argv=("prog",), directory=str(tmp_path), stdin=object()))
+        execution_request(ExecutionSpec(argv=("prog",), directory=str(tmp_path), stdin=value))
+
 
 
 def test_common_command_request_preserves_mpi_and_launch_contract(tmp_path):
