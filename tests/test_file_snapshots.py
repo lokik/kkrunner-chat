@@ -387,6 +387,10 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
     assert matching_file(manifest, tmp_path / "input.dat") is None
     assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.caches[0].file
     assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs[1]
+    # A cache still takes precedence over all matching output patterns when
+    # its namespace excludes those outputs, including later output patterns.
+    assert matching_file(manifest, tmp_path / "cache-2.dat") is manifest.caches[0].file
+    assert matching_file(manifest, tmp_path / "another.txt") is manifest.outputs[2]
 
 
 def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path):

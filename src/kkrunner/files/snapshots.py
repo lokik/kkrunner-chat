@@ -14,29 +14,24 @@ from kkrunner.files.paths import declaration_matches, file_path, has_file_magic,
 def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
-    def entries():
-        candidates = chain(
-            (manifest.stdout, manifest.stderr),
-            (entry for entry in manifest.outputs if entry.collect),
-            (cache.file for cache in manifest.caches),
-        )
-        return (entry for entry in candidates if entry is not None and entry.local_path is not None)
-
-    for entry in entries():
-        if os.path.abspath(entry.local_path) == path:
+    candidates = chain(
+        (manifest.stdout, manifest.stderr),
+        (entry for entry in manifest.outputs if entry.collect),
+        (cache.file for cache in manifest.caches),
+    )
+    for entry in candidates:
+        if entry is not None and entry.local_path is not None and os.path.abspath(entry.local_path) == path:
             return entry
 
-    excluded = None
-    for entry in entries():
-        if not manifest.is_pattern(entry) or not path_matches(path, os.path.abspath(entry.local_path)):
-            continue
-        if entry in manifest.outputs:
-            if excluded is None:
-                excluded = manifest.output_excluded(path)
-            if excluded:
-                continue
-        return entry
-    return None
+    def matches(entry):
+        return manifest.is_pattern(entry) and path_matches(path, os.path.abspath(entry.local_path))
+
+    for entry in manifest.outputs:
+        if entry.collect and matches(entry):
+            if not manifest.output_excluded(path):
+                return entry
+            break  # Exclusion applies to every output pattern, but not caches.
+    return next((cache.file for cache in manifest.caches if matches(cache.file)), None)
 
 
 def snapshot_request(manifest, directory, file, destination):
