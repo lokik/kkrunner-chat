@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
+from subprocess import SubprocessError
 
 from kkrunner.client.execution_request import local_request, target_request
 from kkrunner.files.manifest import (
@@ -17,7 +18,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.paths import file_path, path_matches, rooted_literal_pattern
-from kkrunner.files.queries import directory_digest, directory_digests, local_file_signature
+from kkrunner.files.queries import directory_digest, local_file_signature
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -612,12 +613,11 @@ class FileSession:
         files = [target for target, (_, kind) in paths.items() if kind == "file"]
         observed = await transport.query_files(files, digest=True) if files else ()
         digests = {item["path"]: item["digest"] for item in observed if "digest" in item}
-        directories = [target for target, (_, kind) in paths.items() if kind == "directory"]
-        if directories:
-            digests.update(await transport.call(Operation.standalone(directory_digests), directories))
         versions = []
         for target, (local, kind) in paths.items():
             digest = digests.get(target)
+            if kind == "directory":
+                digest = await transport.call(Operation.standalone(directory_digest), target)
             if digest is not None:
                 versions.append(FileVersion(local, fingerprint=None, digest=digest, kind=kind))
         return tuple(versions)
@@ -694,6 +694,26 @@ class FileSession:
         context = FileContext(target, files.mapping)
         return cls(context, None, files=files, local_directory=execution.directory.local,
                    remote_directory=execution.directory.target)
+
+    @classmethod
+    async def finalize_record_async(cls, record, status, *, on_resolved=None, sync=True):
+        """Finalize saved files, returning the manifest and any collection error.
+
+        The caller owns the file reservation and any history update.
+        Retain partial progress even if transfer or session setup fails.
+        """
+        if not status.state.is_terminal:
+            raise ValueError("File collection requires terminal execution status")
+        if record.files.captured_at is not None:
+            return record.files, None
+
+        session = None
+        try:
+            session = cls.from_attachment(record.execution.target, record.execution, record.files)
+            return await session.finalize_async(status, on_resolved=on_resolved, sync=sync), None
+        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+            files = record.files.fail_pending_files(str(exc)) if session is None else session.files
+            return files, exc
 
     @property
     def working_directory(self):

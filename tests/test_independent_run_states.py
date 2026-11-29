@@ -517,7 +517,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path):
 @pytest.mark.parametrize("pending", [False, True])
 def test_manager_cancel_records_publication_without_collecting_files(tmp_path, monkeypatch, remote, pending):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import FileAccess
+    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus
     from kkrunner.targets import LocalTarget, SshTarget
@@ -548,7 +548,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
 
     monkeypatch.setattr(client, "cancel_async", cancel)
     monkeypatch.setattr(client, "acknowledge_async", unexpected)
-    monkeypatch.setattr(FileAccess, "collect_ended_files_async", unexpected)
+    monkeypatch.setattr(FileSession, "finalize_record_async", unexpected)
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15

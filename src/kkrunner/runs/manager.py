@@ -597,8 +597,8 @@ class RunManager:
         # A separate target copy requires explicit retrieval.
         if transfers and not retrieve_ended:
             return current, False
-        from kkrunner.client.file_access import FileAccess
-        files, error = await FileAccess(current.execution.target).collect_ended_files_async(
+        from kkrunner.client.file_session import FileSession
+        files, error = await FileSession.finalize_record_async(
             current, ExecutionStatus.from_record(current),
             on_resolved=lambda manifest: self._record_files_owned(current, files=manifest),
             sync=self._store_for(current).durable,
