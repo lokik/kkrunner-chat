@@ -652,3 +652,27 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
             await streams.finish()
 
     asyncio.run(run())
+
+def test_completed_supervisor_fallback_resumes_after_delivered_bytes(tmp_path, monkeypatch):
+    import io
+    from kkrunner.backends.implementations.supervised import backend
+    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
+
+    output = tmp_path / "out"
+    output.write_bytes(b"firstsecond")
+    facts = {"state": "finished", "return_code": 0}
+    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": "unused"})
+    monkeypatch.setattr(backend, "_status", lambda handle: facts)
+
+    async def interrupted(path, offsets, on_chunk, **kwargs):
+        await on_chunk("out", 0, b"first")
+        raise SupervisorConnectionError("retired")
+
+    monkeypatch.setattr(backend, "follow_socket", interrupted)
+    sink = io.BytesIO()
+    outcome = asyncio.run(backend.SupervisedBackend.follow(
+        "unused", sink, io.BytesIO(), stdout_path=str(output),
+        stdout_offset=0, stderr_offset=None,
+    ))
+    assert outcome == facts
+    assert sink.getvalue() == b"firstsecond"
