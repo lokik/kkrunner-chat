@@ -123,7 +123,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     phase = None if return_code == 0 else FailurePhase.EXECUTION
     message = None if return_code == 0 else "program failed"
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *records: tuple(
-        RunStatus(state, backend_id=record.execution.backend_id,
+        RunStatus(state, backend_id=record.backend_id,
                   return_code=return_code, failure_phase=phase, message=message)
         for record in records
     )))
@@ -207,7 +207,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
             assert entered.wait(5)
             for state in (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED):
                 monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *records: tuple(
-                    RunStatus(state, backend_id=record.execution.backend_id,
+                    RunStatus(state, backend_id=record.backend_id,
                               return_code=0 if state == RunState.FINISHED else None)
                     for record in records
                 )))
