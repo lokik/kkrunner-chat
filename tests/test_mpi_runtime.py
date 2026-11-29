@@ -140,6 +140,24 @@ def test_target_prepares_serial_or_parallel_command_without_changing_source(monk
     assert spec.argv == ("serial-program",)
 
 
+@pytest.mark.parametrize("mpi, parallel", [
+    (True, None), ("auto", None), (("custom-mpi",), None), (False, ["parallel"]),
+])
+def test_serial_preparation_validates_only_serial_command(monkeypatch, mpi, parallel):
+    checked = []
+    monkeypatch.setattr(mpi_runtime, "validate_executable",
+                        lambda executable, *, directory: checked.append((executable, directory)))
+    monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("serial launch must not probe MPI"))
+    request = {
+        "argv": ["serial"], "mpi_argv": parallel, "mpi": MpiSpec.from_value(mpi).to_dict(),
+        "directory": "/work", "stdin": "input", "mpi_uses_stdin": False,
+    }
+    assert mpi_runtime.prepare_mpi(request) == {
+        "request": request, "warning": None, "use_stdin": True,
+    }
+    assert checked == [("serial", "/work")]
+
+
 def test_required_mpi_without_launcher_fails(monkeypatch, tmp_path):
     monkeypatch.delenv("SLURM_NODELIST", raising=False)
     monkeypatch.setattr(shutil, "which", lambda _: None)
