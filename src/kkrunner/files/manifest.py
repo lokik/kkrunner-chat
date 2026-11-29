@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from itertools import chain
 from typing import Optional
 
 from kkrunner.files.versions import FileState, FileVersion
@@ -294,11 +295,8 @@ class FileManifest:
         from kkrunner.files.paths import declaration_matches, local_path_identities
 
         candidates = None
-        entries = (
-            *self.input_entries, *(cache.file for cache in self.caches),
-            *(entry for entry in self.outputs if not entry.collect),
-        )
-        for entry in entries:
+        for entry in chain(self.input_entries, (cache.file for cache in self.caches),
+                           (entry for entry in self.outputs if not entry.collect)):
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
                 continue

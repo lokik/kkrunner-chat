@@ -460,14 +460,26 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
 
 
 
-def test_output_exclusions_use_literal_directory_identity(tmp_path):
-    directory = tmp_path / "cache[1]"
-    other = tmp_path / "cache1"
-    files = FileManifest(caches=(CacheEntry(FileEntry(directory, kind="directory")),))
-    assert files.output_excluded(directory)
-    assert files.output_excluded(directory / ".hidden" / "data")
-    assert not files.output_excluded(other / "data")
-    assert not files.output_excluded(tmp_path / "cache[1]-other" / "data")
+@pytest.mark.parametrize("remote", [False, True])
+def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
+    from pathlib import PurePosixPath
+
+    root = PurePosixPath("/remote") if remote else tmp_path
+    def entry(name, **kwargs):
+        return FileEntry(local_path=tmp_path / name, remote_path=str(root / name), **kwargs)
+
+    files = FileManifest(
+        input=entry("input.dat"),
+        stdin=entry("stdin.dat"),
+        inputs=(entry("additional.dat"),),
+        caches=(CacheEntry(entry("cache[1]", kind="directory")),),
+        outputs=(entry("scratch*.dat", collect=False), entry("*.dat")),
+    )
+    for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
+                 "cache[1]/.hidden/data", "scratch-1.dat"):
+        assert files.output_excluded(str(root / name), remote=remote)
+    for name in ("cache1/data", "cache[1]-other/data", "result.dat"):
+        assert not files.output_excluded(str(root / name), remote=remote)
 
 
 def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
