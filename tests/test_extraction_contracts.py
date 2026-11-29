@@ -147,9 +147,12 @@ def test_cancel_and_failed_submit_do_not_deadlock():
     submitting.join(3)
     assert not submitting.is_alive()
     assert len(errors) == 1
-    assert isinstance(errors[0], RuntimeError)
+    from kkrunner.backends.contracts import SubmissionNotStarted
+    assert isinstance(errors[0], SubmissionNotStarted)
     assert str(errors[0]) == "submission rejected"
     assert future.result(timeout=3) is None
+    assert job.state == RunState.FAILED
+    assert execution.cancel_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -195,7 +198,7 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     )
     run = ExecutionClient(DirectBackend, target=_LoopbackSshTransport()).create_run(spec, tracked=False)
 
-    async def rejected(self, request, on_output):
+    async def rejected(self, request, on_output, *, output_requested=None):
         raise RuntimeError("lost submit response")
 
     monkeypatch.setattr(DirectExecution, "submit", rejected)
