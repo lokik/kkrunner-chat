@@ -16,9 +16,9 @@ from kkrunner.client.staging import StagingSpec
 class FileContext:
     """Per-run filesystem and synchronization policy."""
 
-    def __init__(self, target, staging):
-        if not isinstance(staging, StagingSpec):
-            staging = StagingSpec(**dict(staging))
+    def __init__(self, target, staging: StagingSpec | FileMapping | None):
+        if staging is None:
+            staging = StagingSpec()
         self.target = target
         self.filesystem_id = staging.filesystem_id
         self.shared_filesystem = staging.shared_filesystem

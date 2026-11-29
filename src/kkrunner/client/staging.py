@@ -19,17 +19,6 @@ class StagingSpec:
     filesystem_id: str | None = None
     shared_filesystem: bool = False
 
-    @classmethod
-    def from_mapping(cls, mapping):
-        """Restore per-run staging policy from a resolved file mapping."""
-        if mapping is None:
-            return cls()
-        return cls(
-            local_root=mapping.local_root, remote_root=mapping.remote_root,
-            input_sync=mapping.input_sync, output_sync=mapping.output_sync,
-            filesystem_id=mapping.filesystem_id, shared_filesystem=mapping.shared_filesystem,
-        )
-
     def __post_init__(self):
         if type(self.shared_filesystem) is not bool:
             raise TypeError("shared_filesystem must be a bool")

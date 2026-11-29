@@ -332,3 +332,26 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         assert not stale.exists()
     finally:
         session.close()
+
+
+def test_file_context_uses_saved_mapping_directly(tmp_path):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.files.manifest import FileMapping, FileSyncPolicy
+    from kkrunner.targets import SshTarget
+
+    target = SshTarget("cluster")
+    mapping = FileMapping(str(tmp_path), "/remote/project", input_sync="missing",
+                          output_sync="always", filesystem_id="project-fs")
+    context = FileContext(target, mapping)
+    assert context.local_root == tmp_path.resolve()
+    assert context.remote_root == "/remote/project"
+    assert context.filesystem_id == "project-fs"
+    assert context.input_files is FileSyncPolicy.MISSING
+    assert context.output_files is FileSyncPolicy.ALWAYS
+    assert context.preview_path(tmp_path / "run.out") == "/remote/project/run.out"
+
+    shared = FileMapping(str(tmp_path), "/shared/project", shared_filesystem=True)
+    context = FileContext(target, shared)
+    assert not context.transfers_files
+    assert context.input_files is FileSyncPolicy.NEVER
+    assert context.output_files is FileSyncPolicy.NEVER
