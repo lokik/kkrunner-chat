@@ -98,33 +98,12 @@ class SupervisedBackend(Backend, ManagedOperations):
     @staticmethod
     def status(remote_id: str) -> StatusReply:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        outcome = mailbox.read_outcome(handle["receipt_id"])
-        if outcome is None:
-            active = Path(handle["socket_path"]).with_name("active")
-            try:
-                facts = json.loads(active.read_text())
-            except FileNotFoundError:
-                facts = None
-            running = ProcessIdentity.from_dict(handle["identity"]).is_running()
-            if facts is not None and running:
-                return facts
-            # Completion may have been published while checking liveness.
-            outcome = mailbox.read_outcome(handle["receipt_id"])
-            if outcome is None:
-                if running:
-                    return status_reply(RunState.UNKNOWN)
-                error = "Supervisor exited without an available output receipt"
-                if facts is not None and facts.get("output_pending"):
-                    return dict(facts, output_pending=False, file_error=error)
-                # The receipt may already have been acknowledged. Only a
-                # client awaiting publication can interpret its absence.
-                return status_reply(RunState.UNKNOWN, file_error=error)
-        return outcome
+        return _status(handle)
 
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        status = SupervisedBackend.status(remote_id)
+        status = _status(handle)
         if RunState(status["state"]).is_terminal:
             # Native termination precedes output publication. There is
             # nothing left to cancel even if the receipt is not yet ready.
@@ -136,15 +115,15 @@ class SupervisedBackend(Backend, ManagedOperations):
                 conn.sendall(b'{"command":"cancel"}\n')
                 reply = conn.recv(256)
         except (FileNotFoundError, ConnectionRefusedError):
-            return SupervisedBackend.status(remote_id)
+            return _status(handle)
         except (ConnectionResetError, BrokenPipeError):
             # The worker may have retired between the status read and the
             # cancellation request. Do not mask failures of a live worker.
-            status = SupervisedBackend.status(remote_id)
+            status = _status(handle)
             if RunState(status["state"]).is_terminal:
                 return status
             raise
-        status = SupervisedBackend.status(remote_id)
+        status = _status(handle)
         if b'"accepted":true' not in reply and not RunState(status["state"]).is_terminal:
             raise RuntimeError("Supervisor rejected cancellation")
         return status
@@ -201,7 +180,7 @@ class SupervisedBackend(Backend, ManagedOperations):
         except (SupervisorClosedBeforeFollow, SupervisorConnectionError) as exc:
             # A completed supervisor has removed its transient socket. Replay
             # declared spools once, without the historical polling lifecycle.
-            facts = SupervisedBackend.status(remote_id)
+            facts = _status(handle)
             if not RunState(facts["state"]).is_terminal or facts.get("output_pending"):
                 raise
             if not output:
@@ -236,6 +215,32 @@ class SupervisedBackend(Backend, ManagedOperations):
                 paths, {"out": stdout, "err": stderr}, offsets, lambda: facts,
                 poll_interval, output=output, control=control,
             )
+
+
+def _status(handle) -> StatusReply:
+    """Observe an already validated supervisor handle."""
+    outcome = mailbox.read_outcome(handle["receipt_id"])
+    if outcome is None:
+        active = Path(handle["socket_path"]).with_name("active")
+        try:
+            facts = json.loads(active.read_text())
+        except FileNotFoundError:
+            facts = None
+        running = ProcessIdentity.from_dict(handle["identity"]).is_running()
+        if facts is not None and running:
+            return facts
+        # Completion may have been published while checking liveness.
+        outcome = mailbox.read_outcome(handle["receipt_id"])
+        if outcome is None:
+            if running:
+                return status_reply(RunState.UNKNOWN)
+            error = "Supervisor exited without an available output receipt"
+            if facts is not None and facts.get("output_pending"):
+                return dict(facts, output_pending=False, file_error=error)
+            # The receipt may already have been acknowledged. Only a
+            # client awaiting publication can interpret its absence.
+            return status_reply(RunState.UNKNOWN, file_error=error)
+    return outcome
 
 
 def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> SubmissionReply:
