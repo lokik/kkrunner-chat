@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import Future
 from dataclasses import replace
+from threading import RLock
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.base import (
@@ -28,7 +29,7 @@ class Run:
     """Client-side execution with one completion and processing state machine.
 
     Every Run owns a RunRecord. Only tracked runs register it in a store.
-    The supplied job handles raw execution and observation, not client
+    Its Job handles raw execution and observation, not client
     postprocessing or persistence.
 
     preprocess is an optional zero-argument client callback, invoked before
@@ -43,10 +44,13 @@ class Run:
     """
 
     def __init__(
-        self, job, file_session, *, client, manager=None, record=None,
+        self, execution, file_session, *, client, manager=None, record=None,
         process_result=None, callback=None, owned_resources=None,
         preprocess=None, detached=False, observation_lock=None,
+        initial_status=None, output_listener=None,
     ):
+        from kkrunner.client.job import Job
+
         if record is None:
             if manager is not None:
                 raise ValueError("A tracked Run requires a record")
@@ -56,11 +60,10 @@ class Run:
                 target=client.target, backend=client.backend, files=file_session.files,
                 detached=detached, processing_required=process_result is not None,
             )
-            if job.backend_id is not None:
-                record = _changed_record(
-                    record, file_state=RunFileState.WAITING,
-                    **_native_changes(record, record, job.status(), backend_id=job.backend_id),
-                )
+            if execution.backend_id is not None:
+                record = _changed_record(record, file_state=RunFileState.WAITING)
+                if initial_status is None:
+                    initial_status = ExecutionStatus(RunState.UNKNOWN)
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
@@ -70,7 +73,6 @@ class Run:
         self._owned_resources = owned_resources
         self._busy = False
         self._closed = False
-        self._job = job
         self._file_session = file_session
         self.client = client
         self.detached = record.detached
@@ -87,9 +89,11 @@ class Run:
         self._settled = False
         self._started = False
         # One lock for the client lifecycle and its native operations.
-        self._lock = job._lock
+        self._lock = RLock()
         self._observation_lock = observation_lock
-        job.bind_run(self)
+        self._job = Job(self, execution, output_listener=output_listener)
+        if initial_status is not None:
+            self._job._apply_status(initial_status)
 
     @classmethod
     def create(
@@ -148,7 +152,7 @@ class Run:
             raise ValueError("A result callback requires processing_required=True")
 
         submission_key = uuid4().hex if manager is not None else None
-        job, file_session = client.create_run_parts(spec, submission_key=submission_key)
+        execution, file_session = client.create_run_parts(spec, submission_key=submission_key)
         record = RunRecord.new(
             files=file_session.files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
@@ -156,13 +160,12 @@ class Run:
             run_id=run_id, project_id=project_id, submission_key=submission_key,
             detached=detached,
         )
-        job.configure_detached(detached)
-        if output_listener is not None:
-            job.add_output_listener(output_listener)
+        execution.configure_detached(detached)
         return cls(
-            job, file_session, client=client, manager=manager, record=record,
+            execution, file_session, client=client, manager=manager, record=record,
             process_result=process_result, callback=callback, detached=detached,
             owned_resources=owned_resources, preprocess=preprocess,
+            output_listener=output_listener,
         )
 
     @property

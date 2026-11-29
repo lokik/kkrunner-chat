@@ -1,5 +1,7 @@
 """Behavioral regression coverage for orthogonal persistence and detachment."""
 
+from tests._helpers import create_job_parts
+
 import json
 import os
 from pathlib import Path
@@ -155,7 +157,7 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
 
 
 def test_supervised_job_never_owns_client_manifest(tmp_path):
-    job, _ = ExecutionClient(SupervisedBackend).create_run_parts(
+    job, _ = create_job_parts(ExecutionClient(SupervisedBackend), 
         ExecutionSpec((sys.executable, "-c", "print('ok')"), directory=str(tmp_path)),
     )
     assert not hasattr(job, "set_manifest")

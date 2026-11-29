@@ -1,3 +1,4 @@
+from tests._helpers import create_job_parts
 from kkrunner.backends.config import BackendConfig
 """Public names and dependency boundaries for the standalone package."""
 
@@ -122,9 +123,9 @@ def test_local_process_backend_selects_one_execution_strategy(tmp_path):
 
     client = ExecutionClient()
     spec = ExecutionSpec(argv=("dummy",), directory=str(tmp_path), input_file=None)
-    assert isinstance(client.create_run_parts(spec)[0], Job)
-    assert isinstance(client.create_run_parts(spec, submission_key="run-1")[0], Job)
-    assert isinstance(ExecutionClient(SupervisedBackend).create_run_parts(spec, submission_key="run-1")[0], Job)
+    assert isinstance(create_job_parts(client, spec)[0], Job)
+    assert isinstance(create_job_parts(client, spec, submission_key="run-1")[0], Job)
+    assert isinstance(create_job_parts(ExecutionClient(SupervisedBackend), spec, submission_key="run-1")[0], Job)
 
 
 def test_direct_process_import_does_not_load_supervisor():

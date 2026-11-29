@@ -1,5 +1,7 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
+from tests._helpers import create_job_parts
+
 import asyncio
 import json
 import sys
@@ -82,7 +84,7 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
 def test_direct_ssh_persistence_is_separate_from_job_mechanism(tmp_path):
     spec = ExecutionSpec(argv=("true",), directory=str(tmp_path))
     backend = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
-    part_job, part_files = backend.create_run_parts(spec, submission_key="client-submission-key")
+    part_job, part_files = create_job_parts(backend, spec, submission_key="client-submission-key")
     from kkrunner.client.job import Job
     assert type(part_job) is Job
     assert BackendCapability.REATTACH in backend.backend.supports
@@ -131,8 +133,8 @@ def test_direct_ssh_query_source_reports_metadata(tmp_path):
 def test_direct_ssh_uses_same_job_type_as_local_direct(tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.client.job import Job
-    local = ExecutionClient(DirectBackend).create_run_parts(ExecutionSpec(argv=("true",), directory=str(tmp_path)))[0]
-    remote = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).create_run_parts(
+    local = create_job_parts(ExecutionClient(DirectBackend), ExecutionSpec(argv=("true",), directory=str(tmp_path)))[0]
+    remote = create_job_parts(ExecutionClient(DirectBackend, target=LoopbackSshTransport()), 
         ExecutionSpec(argv=("true",), directory=str(tmp_path))
     )[0]
     assert type(local) is Job
@@ -229,9 +231,9 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
 
     spec = ExecutionSpec(argv=("true",), directory=tmp_path)
     client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
-    part_job, part_files = client.create_run_parts(spec)
+    part_job, part_files = create_job_parts(client, spec)
     assert isinstance(part_job.execution, DirectExecution)
-    assert part_job.spec is spec
+    assert part_job._run.spec is spec
     assert part_files.spec is spec
     assert part_job.execution.target is client.target
 

@@ -1,5 +1,7 @@
 """Direct/supervised process strategy is an explicit backend decision."""
 
+from tests._helpers import create_job_parts
+
 import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunStore
@@ -12,8 +14,8 @@ from kkrunner.backends.config import BackendConfig
 def test_direct_mode_never_switches_implicitly(tmp_path):
     backend = ExecutionClient()
     spec = ExecutionSpec(("echo", "example"), directory=str(tmp_path))
-    assert isinstance(backend.create_run_parts(spec)[0], Job)
-    assert isinstance(backend.create_run_parts(spec, submission_key="run-id")[0], Job)
+    assert isinstance(create_job_parts(backend, spec)[0], Job)
+    assert isinstance(create_job_parts(backend, spec, submission_key="run-id")[0], Job)
     manager = RunManager(RunStore(tmp_path / "runs"))
     assert backend.create_run(spec, tracked=manager).record is not None
 
@@ -21,8 +23,8 @@ def test_direct_mode_never_switches_implicitly(tmp_path):
 def test_supervised_mode_is_explicit_and_persistable(tmp_path):
     backend = ExecutionClient(SupervisedBackend)
     spec = ExecutionSpec(("echo", "example"), directory=str(tmp_path))
-    assert isinstance(backend.create_run_parts(spec)[0], Job)
-    assert isinstance(backend.create_run_parts(spec, submission_key="run-id")[0], Job)
+    assert isinstance(create_job_parts(backend, spec)[0], Job)
+    assert isinstance(create_job_parts(backend, spec, submission_key="run-id")[0], Job)
     assert backend.target == LocalTarget()
     assert backend.backend == BackendConfig("kkrunner")
     restored = ExecutionClient.from_config(backend.target.to_dict(), backend.backend)

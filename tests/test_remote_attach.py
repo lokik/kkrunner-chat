@@ -1,3 +1,4 @@
+from tests._helpers import open_job_parts
 import asyncio
 import sys
 import time
@@ -47,7 +48,7 @@ def _record(runner):
     )
 
 
-def _processed(raw, client):
+def _processed(raw, client, *, output_listener=None):
 
     def process(outcome):
         return SimpleNamespace(
@@ -56,7 +57,9 @@ def _processed(raw, client):
             error=b"" if outcome.error_file is None else Path(outcome.error_file).read_bytes(),
         )
 
-    return Run(*raw, client=client, process_result=process)
+    binding, files, status = raw
+    return Run(binding, files, client=client, process_result=process,
+               initial_status=status, output_listener=output_listener)
 
 
 def _wait_for_state(runner, expected, timeout=5):
@@ -114,9 +117,9 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
             executor = _executor()
             attached_parts = asyncio.run(executor.open_run_parts_async(
                 run.execution, run.files,
-                output_listener=lambda text, kind: attached_ready.set() if "ready" in text else None,
             ))
-            attached = _processed(attached_parts, executor)
+            attached = _processed(attached_parts, executor,
+                                  output_listener=lambda text, kind: attached_ready.set() if "ready" in text else None)
             attached_result = pool.submit(attached.wait)
             assert attached_ready.wait(5)
             assert not output_file.exists()
@@ -236,7 +239,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
         return {"state": "running"}
 
     monkeypatch.setattr(type(endpoint.target), "call", status)
-    part_job, part_files = asyncio.run(endpoint.open_run_parts_async(run.execution, run.files))
+    part_job, part_files = asyncio.run(open_job_parts(endpoint, run.execution, run.files))
     assert calls == ["opaque-handle"]
     assert part_job.status().state == RunState.RUNNING
     assert part_files.spec is None

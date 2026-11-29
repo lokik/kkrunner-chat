@@ -75,9 +75,9 @@ without exposing a durable record to a backend. An untracked or managed
 client `Run` owns execution completion, transfers and optional result processing.
 An SSH `Job` owns FOLLOW observation, while its separate
 `FileSession` owns staging, output persistence, synchronization and
-verification. The client constructs the Job and FileSession directly;
-`RunManager` owns persisted lifecycle transitions and `RunFiles` updates file
-availability in the same store. Native termination and file completion can be
+verification. The client prepares the backend binding and FileSession; `Run`
+constructs its Job and owns the RunRecord. `RunManager` coordinates persisted
+lifecycle transitions and file availability in the same store. Native termination and file completion can be
 published independently. Live completion and recovery use the same file
 progression rules.
 
@@ -367,8 +367,8 @@ Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.
 Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
-Only an `ExecutionClient` creates or reopens the Job and FileSession pair.
-Backends do not manufacture client Jobs.
+`ExecutionClient` creates or reopens the native binding and FileSession.
+The owning `Run` constructs the Job; backends never manufacture client Jobs.
 
 `BackendCapability.REATTACH` explicitly describes native reattachment. Manager
 checks this capability rather than inferring support from the presence of a
@@ -383,7 +383,8 @@ authorizes a duplicate submission.
 | Role | Implementations |
 | --- | --- |
 | Static target operations | `DirectBackend`, `SupervisedBackend`, `SlurmBackend`, `PsijBackend` |
-| Client lifecycle, cached backend status, result and listeners | `client.job.Job` |
+| Native observation, cancellation and listeners | `client.job.Job` |
+| Native facts and file progress | `RunRecord` |
 | Local and SSH session composition | `ExecutionClient` |
 | Path previews and resolved manifest projection | `client.file_context.FileContext` |
 | Backend execution semantics bound to a transport | `client.backend_execution`, `client.contracts.BackendExecution` |

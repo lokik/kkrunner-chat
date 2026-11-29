@@ -1,5 +1,7 @@
 """Output listeners on reopened jobs must be installed before observation."""
 
+from tests._helpers import open_job_parts
+
 import asyncio
 from dataclasses import replace
 
@@ -90,7 +92,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = asyncio.run(client.open_run_parts_async(
+    part_job, part_files = asyncio.run(open_job_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
@@ -105,7 +107,7 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
 def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = asyncio.run(client.open_run_parts_async(
+    part_job, part_files = asyncio.run(open_job_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:

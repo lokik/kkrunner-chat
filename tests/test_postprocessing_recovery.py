@@ -18,8 +18,9 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-
 class _RawRunner:
+    can_stop_observation = True
+
     def __init__(self):
         self.state = RunState.NEW
         self.backend_id = None
@@ -33,38 +34,29 @@ class _RawRunner:
     def return_code(self):
         return self.result.return_code
 
-    @property
-    def requires_stream_retrieval(self):
-        return False
-
     def configure_detached(self, detached):
         pass
 
-    def configure_submission(self, request, **observation):
+    def configure_observation(self, **observation):
         pass
 
-    def status(self):
+    async def status(self):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    async def run_async(self, *, on_submitted=None):
+    async def submit(self, request, on_output, **options):
         self.backend_id = "job-1"
         self.state = RunState.FINISHED
-        if on_submitted is not None:
-            await on_submitted()
-        return self.status()
+        return await self.status()
 
-    async def wait_async(self):
-        return self.status()
+    async def observe(self, on_output, **options):
+        return await self.status()
 
-    def cancel(self):
+    async def cancel(self):
         self.state = RunState.CANCELLED
+        return await self.status()
 
-    def add_output_listener(self, callback):
+    async def close(self):
         pass
-
-    def add_output_error_listener(self, callback):
-        pass
-
 
 class _Executor(ExecutionClient):
     def __init__(self):
@@ -81,7 +73,6 @@ class _Executor(ExecutionClient):
         self.runner.spec = spec
         return self.runner, self.file_session(spec)
 
-
 def test_finished_run_is_persisted_before_callback(tmp_path):
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -97,7 +88,6 @@ def test_finished_run_is_persisted_before_callback(tmp_path):
     record = store.get(run.id)
     assert record.state == RunState.FINISHED
     assert record.finished_at is not None
-
 
 def test_result_processor_failure_is_postprocessing_failure(tmp_path):
     store = RunStore(tmp_path / "runs")
@@ -120,8 +110,6 @@ def test_result_processor_failure_is_postprocessing_failure(tmp_path):
     assert record.file_failure_phase == FailurePhase.POSTPROCESSING
     assert record.file_message == "result parsing failed"
     assert record.finished_at is not None
-
-
 
 @pytest.mark.parametrize("processor", [None, 42])
 def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
@@ -153,7 +141,6 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
     assert completed.file_state == RunFileState.POSTPROCESSED
     assert completed.file_failure_phase is None
     assert completed.file_message is None
-
 
 @pytest.mark.parametrize("during_retry", ["failed", "refreshed"])
 def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retry):
@@ -196,7 +183,6 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     assert latest.state == RunState.FINISHED
     assert latest.message is None
 
-
 def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
 
@@ -233,7 +219,6 @@ def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
     assert current.file_state == RunFileState.FAILED
     assert current.file_failure_phase == FailurePhase.POSTPROCESSING
     assert current.file_message == "parser error"
-
 
 @pytest.mark.parametrize("input_change", ("overwritten", "missing"))
 def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path, input_change):
@@ -286,7 +271,6 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
     current = manager.store.get(failed.id)
     assert current.state is RunState.FINISHED
     assert current.files == failed.files
-
 
 def test_historical_retry_releases_global_locks_before_file_validation(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
@@ -341,7 +325,6 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
             release.set()
         assert future.result(timeout=5) == "parsed"
     assert disk.get(record.id).state == RunState.FINISHED
-
 
 @pytest.mark.parametrize("shared", [False, True])
 def test_processing_reservation_protects_reads_not_original_producer(tmp_path, shared):
@@ -420,7 +403,6 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
 
     assert manager.retry_postprocessing(failed, process) == "answer"
     assert manager.store.get(failed.id).file_state == RunFileState.POSTPROCESSED
-
 
 def test_owned_processing_uses_collected_manifest_and_preserves_project_reassignment(tmp_path, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest

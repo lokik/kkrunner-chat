@@ -1,5 +1,7 @@
 """Output streams belong to FileSession, not backend Job state."""
 
+from tests._helpers import native_job
+
 import asyncio
 
 import pytest
@@ -70,7 +72,7 @@ def _managed_job():
         client.backend, client.target,
         backend_id="job-1",
     )
-    return Job(binding, initial_status=ExecutionStatus(RunState.RUNNING))
+    return native_job(binding, client=client, initial_status=ExecutionStatus(RunState.RUNNING))
 
 
 def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):
@@ -162,13 +164,15 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     client = ExecutionClient(SupervisedBackend)
     files = client.file_session(spec)
     asyncio.run(files.prepare_submission_async())
-    job = _managed_job()
+    from kkrunner.client.backend_execution import bind_execution
+    binding = bind_execution(client.backend, client.target, backend_id="job-1")
+    run = Run(binding, files, client=client, initial_status=ExecutionStatus(RunState.RUNNING))
+    job = run._job
 
     async def finished(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(job.execution, "observe", finished)
-    run = Run(job, files, client=client)
     with pytest.raises(OSError, match="cannot close output"):
         run.wait()
     assert job.state is RunState.FINISHED

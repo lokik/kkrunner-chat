@@ -12,7 +12,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, Run, RunState
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client.job import Job
+from tests._helpers import native_job, prepare_native_submission
 from kkrunner.runs.base import FailurePhase
 
 
@@ -61,7 +61,7 @@ class _BackendExecution:
 
 
 def _configure(job, tmp_path):
-    job.configure_submission(
+    prepare_native_submission(job,
         {"directory": str(tmp_path)},
         stream_offsets={"out": None, "err": None},
         stream_paths=(None, None),
@@ -70,11 +70,11 @@ def _configure(job, tmp_path):
 
 def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     execution = _BackendExecution(submit_error=ConnectionError("reply lost"))
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
         job.submit()
-    assert job.state == RunState.UNKNOWN
+    assert job.state == RunState.SUBMITTING
     assert job.backend_id is None
     with pytest.raises(RuntimeError, match="prepared"):
         job.submit()
@@ -91,7 +91,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
                 await release.wait()
                 return await super().submit(*args, **kwargs)
 
-        job = Job(SlowSubmission())
+        job = native_job(SlowSubmission())
         _configure(job, tmp_path)
         task = asyncio.create_task(job.submit_async())
         await entered.wait()
@@ -110,7 +110,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
 
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     _configure(job, tmp_path)
     job.submit()
     result = job.wait()
@@ -134,7 +134,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     from threading import Event
 
     execution = _BackendExecution()
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     _configure(job, tmp_path)
     closing, release = Event(), Event()
     observations = []
@@ -164,7 +164,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
 
 
 def test_pre_submit_configuration_failure_leaves_no_publishable_request(tmp_path):
-    job = Job(_BackendExecution())
+    job = native_job(_BackendExecution())
     with pytest.raises(TypeError):
         job.configure_submission(
             {"directory": str(tmp_path)},
@@ -176,7 +176,9 @@ def test_pre_submit_configuration_failure_leaves_no_publishable_request(tmp_path
     assert job._request is not None
 
 
-class _FinishedJob:
+class _FinishedExecution:
+    can_stop_observation = True
+
     def __init__(self, events):
         self.events = events
         self.state = RunState.NEW
@@ -184,36 +186,31 @@ class _FinishedJob:
         self.return_code = 0
         self.failure_phase = None
         self.failure_message = None
-        self.exception = None
         self.backend_id = None
+        self.submitted = False
 
-    def configure_submission(self, request, **observation):
+    def configure_observation(self, **observation):
         self.events.append("configure")
 
-    def submit(self):
+    async def submit(self, request, on_output, **options):
         self.events.append("submit")
         self.backend_id = "opaque-job"
         self.state = RunState.FINISHED
+        self.submitted = True
+        return await self.status()
 
-    async def run_async(self, *, on_submitted=None):
-        self.submit()
-        if on_submitted is not None:
-            await on_submitted()
-        self.events.append("observe")
-        return self.status()
+    async def observe(self, on_output, **options):
+        self.events.append("observe" if self.submitted else "wait")
+        return await self.status()
 
-    def wait(self):
-        self.events.append("wait")
-        return ExecutionOutcome(return_code=0)
-
-    async def wait_async(self):
-        return self.wait()
-
-    def status(self):
+    async def status(self):
         return ExecutionStatus(
             self.state, return_code=self.return_code,
             failure_phase=self.failure_phase, message=self.failure_message,
         )
+
+    async def close(self):
+        pass
 
 
 class _Files:
@@ -221,6 +218,8 @@ class _Files:
         self.events = events
         self.error = error
         self.spec = ExecutionSpec(["true"], directory=tmp_path)
+        from kkrunner.runs.model import WorkingDirectory
+        self.working_directory = WorkingDirectory(str(tmp_path))
         from kkrunner.files import FileEntry, FileManifest
         self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"), availability_state="pending"))
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
@@ -255,13 +254,18 @@ def _run_with_job(job, files=None, **options):
     client = ExecutionClient()
     if files is None:
         files = client.file_session(ExecutionSpec(("true",)))
-    return Run(job, files, client=client, **options)
+    initial_status = None
+    if job.state != RunState.NEW:
+        job.backend_id = "existing"
+        initial_status = ExecutionStatus(job.state, return_code=job.return_code,
+                                         failure_phase=job.failure_phase, message=job.failure_message)
+    return Run(job, files, client=client, initial_status=initial_status, **options)
 
 
 def test_run_synchronizes_before_postprocessing(tmp_path):
     events = []
     files = _Files(tmp_path, events)
-    run = _run_with_job(_FinishedJob(events), files, process_result=lambda outcome: (
+    run = _run_with_job(_FinishedExecution(events), files, process_result=lambda outcome: (
         events.append("process") or outcome.return_code
     ))
     assert run.run() == 0
@@ -275,12 +279,12 @@ def test_run_synchronizes_before_postprocessing(tmp_path):
 
 def test_download_failure_does_not_change_successful_job_state(tmp_path):
     events = []
-    job = _FinishedJob(events)
+    job = _FinishedExecution(events)
     files = _Files(tmp_path, events, error=OSError("download unavailable"))
     run = _run_with_job(job, files)
     with pytest.raises(OSError, match="download unavailable"):
         run.run()
-    assert job.state == RunState.FINISHED
+    assert run._job.state == RunState.FINISHED
     assert run.state == RunState.FINISHED
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.DOWNLOAD
@@ -293,10 +297,10 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
 
     events = []
     files = _Files(tmp_path, events)
-    job = _FinishedJob(events)
+    job = _FinishedExecution(events)
     def fail_preparation(*args, **kwargs):
         raise ValueError("invalid mapped files")
-    job.configure_submission = fail_preparation
+    job.configure_observation = fail_preparation
     run = _run_with_job(job, files)
     with pytest.raises(SubmissionNotStarted, match="invalid mapped files"):
         run.run()
@@ -319,32 +323,32 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
 ):
     """The authoritative backend result is independent of lost live output."""
     observed = []
-    job = _FinishedJob(observed)
+    job = _FinishedExecution(observed)
     job.state = backend_state
     job.failure_phase = FailurePhase.EXECUTION if backend_state is RunState.FAILED else None
     delivery_error = OSError("local FOLLOW stream interrupted")
     job.output_error = delivery_error
     run = _run_with_job(job)
-    asyncio.run(run._finish_async())
-    assert job.state is backend_state
+    run.wait()
+    assert run._job.state is backend_state
     assert run.state is expected_state
     assert run.failure_phase is expected_phase
     if backend_state is RunState.FINISHED:
         assert run.exception is None
-        assert job.output_error is delivery_error
+        assert run._job.output_error is delivery_error
         assert run.result.return_code == 0
 
 
 def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow():
     observed = []
-    job = _FinishedJob(observed)
+    job = _FinishedExecution(observed)
     job.state = RunState.FINISHED
     job.output_error = RuntimeError("FOLLOW decoder failed")
     run = _run_with_job(job, process_result=lambda outcome: observed.append("processed"))
-    asyncio.run(run._finish_async())
+    run.wait()
     assert run.state is RunState.FINISHED
     assert run.failure_phase is None
-    assert observed == ["wait", "processed"]
+    assert observed == ["configure", "wait", "processed"]
 
 
 def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
@@ -358,14 +362,14 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
     )
     for name in ("stdout.txt", "stderr.txt", "other-result.dat"):
         (tmp_path / name).write_text("authoritative output")
-    job = _FinishedJob([])
+    job = _FinishedExecution([])
     job.state = RunState.FINISHED
     job.output_error = OSError("FOLLOW stream truncated")
     files = ExecutionClient(DirectBackend).file_session(spec)
     run = _run_with_job(job, files)
-    asyncio.run(run._finish_async())
+    run.wait()
     assert run.state is RunState.FINISHED
-    assert job.output_error is not None
+    assert run._job.output_error is not None
     assert all(entry.availability_state == "available" for entry in run.files.result_files)
 
 
@@ -395,7 +399,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
         BackendConfig("kkrunner"), FollowTransport(),
         backend_id="opaque",
     )
-    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
+    job = native_job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     if when == "before_start":
         job.stop_observation()
     from concurrent.futures import ThreadPoolExecutor
@@ -415,7 +419,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     from threading import Event, Thread
 
     execution = _BackendExecution()
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     entered = Event()
     release_query = Event()
     finish = Event()
@@ -508,7 +512,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
     execution = bind_execution(
         BackendConfig("direct"), Transport(), backend_id="existing",
     )
-    job = Job(execution, initial_status=ExecutionStatus(RunState.FINISHED, return_code=0))
+    job = native_job(execution, initial_status=ExecutionStatus(RunState.FINISHED, return_code=0))
     result = job.wait()
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
@@ -536,7 +540,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         execution = bind_execution(backend, Transport(), backend_id="existing")
         cancellation = asyncio.create_task(execution.cancel())
         await entered.wait()
-        job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
+        job = native_job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
         result = await job.wait_async()
         release.set()
         assert (await cancellation).state == RunState.RUNNING
@@ -660,7 +664,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
 
     execution.observe = observe
     execution.status = status
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(job.wait)
@@ -686,7 +690,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
         return final
 
     execution.status = status
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     before = job.status()
     observed = job.refresh_status()
     assert observed.state == RunState.FINISHED
@@ -708,7 +712,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
         return ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution")
 
     execution.status = status
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     assert job.refresh_status().return_code == 7
     assert job.state == RunState.FAILED
 
@@ -722,7 +726,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     execution.cancel = cancel
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     assert job.cancel().result().return_code == 0
     assert job.status() == ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -736,7 +740,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
         return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution")
 
     execution.observe = observe
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     assert job.wait() == ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
 
@@ -754,7 +758,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
         return ExecutionStatus(RunState.QUEUED)
 
     execution.status = status
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     query = Thread(target=job.refresh_status)
     query.start()
     try:
@@ -779,7 +783,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
             pytest.fail("No independent status query is supported")
 
     execution = ManagedExecution(BackendConfig("direct"), Target(), backend_id="existing")
-    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
+    job = native_job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     job.stop_observation()
     job.wait()
     assert job.state == RunState.UNKNOWN

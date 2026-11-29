@@ -1,5 +1,7 @@
 """Direct attachments follow saved output without re-submitting a computation."""
 
+from tests._helpers import open_job_parts
+
 import asyncio
 import subprocess
 import sys
@@ -40,7 +42,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
     files = FileManifest(stdout=FileEntry(local_path=str(output)))
-    part_job, part_files = asyncio.run(endpoint.open_run_parts_async(execution, files))
+    part_job, part_files = asyncio.run(open_job_parts(endpoint, execution, files))
     try:
         assert part_job.backend_id == "legacy-opaque-id"
         assert part_files.spec is None

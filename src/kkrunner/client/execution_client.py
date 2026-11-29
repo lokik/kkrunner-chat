@@ -12,7 +12,6 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
-from kkrunner.client.job import Job
 from kkrunner.client.staging import StagingSpec
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
@@ -260,9 +259,9 @@ class ExecutionClient:
             self.backend, self.target, local_io=files.local_call_io,
             submission_key=submission_key,
         )
-        return Job(execution), files
+        return execution, files
 
-    async def open_run_parts_async(self, execution, manifest, *, output_listener=None):
+    async def open_run_parts_async(self, execution, manifest):
         """Open an existing execution for observation."""
         if BackendCapability.REATTACH not in self.backend.supports:
             from kkrunner.backends.contracts import UnsupportedCapability
@@ -276,5 +275,4 @@ class ExecutionClient:
         status = await binding.status()
         if status is None:
             raise ValueError("Reattachment requires independently observable execution status")
-        job = Job(binding, initial_status=status, output_listener=output_listener)
-        return job, FileSession.from_attachment(self.target, execution, manifest)
+        return binding, FileSession.from_attachment(self.target, execution, manifest), status

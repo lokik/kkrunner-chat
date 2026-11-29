@@ -14,7 +14,6 @@ from kkrunner.client import ExecutionClient, StagingSpec
 from kkrunner.client.backend_execution import ManagedExecution
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
-from kkrunner.client.job import Job
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.runs.base import FailurePhase
@@ -87,8 +86,8 @@ def _run(tmp_path, state=RunState.FINISHED):
     execution = ManagedExecution(
         client.backend, transport, backend_id="opaque-handle",
     )
-    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
-    return Run(job, session, client=client), transport, destination
+    return Run(execution, session, client=client,
+               initial_status=ExecutionStatus(RunState.RUNNING)), transport, destination
 
 
 def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
@@ -253,7 +252,6 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     execution = ManagedExecution(
         client.backend, client.target, backend_id="opaque-handle",
     )
-    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())
@@ -271,16 +269,19 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     if observer == "historical":
         result = manager.update(record, status)
     else:
+        result = Run(execution, session, client=client, manager=manager, record=record,
+                     initial_status=ExecutionStatus(RunState.RUNNING))
+        job = result._job
+
         async def wait():
             job._apply_status(status)
 
-        async def acknowledge(record):
+        async def acknowledge(record, **kwargs):
             pass
 
         monkeypatch.setattr(job, "wait_async", wait)
         if manager is not None:
-            monkeypatch.setattr(manager, "_acknowledge_result_async", acknowledge)
-        result = Run(job, session, client=client, manager=manager, record=record)
+            monkeypatch.setattr(manager, "_acknowledge_receipts_async", acknowledge)
         with pytest.raises(OSError, match="publisher lost"):
             result.wait()
     assert result.state == RunState.FINISHED

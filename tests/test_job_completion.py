@@ -1,5 +1,7 @@
 """Completion behavior on caller-owned execution handles."""
 
+from tests._helpers import create_job_parts, prepare_native_submission
+
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import sys
@@ -13,12 +15,12 @@ from kkrunner.client import ExecutionClient
 
 
 def test_job_wait_repeats_submission_failure(tmp_path):
-    job, files = ExecutionClient().create_run_parts(
+    job, files = create_job_parts(ExecutionClient(), 
         ExecutionSpec([str(tmp_path / "missing-executable")], directory=tmp_path),
     )
     try:
         request = asyncio.run(files.prepare_submission_async())
-        job.configure_submission(request, **files.observation())
+        prepare_native_submission(job, request, **files.observation())
         with pytest.raises(SubmissionNotStarted) as original:
             job.run()
         with pytest.raises(SubmissionNotStarted) as repeated:

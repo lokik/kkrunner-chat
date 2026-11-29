@@ -50,11 +50,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )
-    part_job, part_files = client.create_run_parts(spec)
-    job = part_job
-    assert type(job) is Job
-    job.execution.backend_id = record.execution.backend_id
-    job._apply_status(ExecutionStatus(RunState.RUNNING))
+    binding, part_files = client.create_run_parts(spec)
+    binding.backend_id = record.execution.backend_id
+    run = Run(binding, part_files, client=client, manager=manager, record=record, callback=callback,
+              initial_status=ExecutionStatus(RunState.RUNNING))
+    job = run._job
     complete = Event()
 
     observed = None
@@ -78,9 +78,6 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     job.wait_async = wait_for_backend
     job.observation_entered = observation_entered
     job.finish = finish
-    run = Run(
-        part_job, part_files, client=client, manager=manager, record=record, callback=callback,
-    )
     return run, job, manager, client
 
 

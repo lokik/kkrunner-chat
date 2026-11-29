@@ -17,8 +17,9 @@ from kkrunner.client import ExecutionClient
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-
 class _RawRunner:
+    can_stop_observation = True
+
     def __init__(self, on_submit=None):
         self.on_submit = on_submit
         self.state = RunState.NEW
@@ -37,28 +38,26 @@ class _RawRunner:
     def configure_detached(self, detached):
         pass
 
-    def configure_submission(self, request, **observation):
-        pass
-
-    def status(self):
+    async def status(self):
         return ExecutionStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
-    async def submit_async(self, *, on_submitted=None):
+    async def submit(self, request, on_output, **options):
         if self.on_submit:
             self.on_submit()
         self.backend_id = "native-1"
         self.state = RunState.QUEUED
-        if on_submitted is not None:
-            await on_submitted()
-        return self.status()
+        return await self.status()
 
     def configure_observation(self, **observation):
         pass
 
-    async def wait_async(self):
+    async def observe(self, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return self.status()
+        return await self.status()
+
+    async def close(self):
+        pass
 
     def finish(self, return_code=0):
         self.result.return_code = return_code
@@ -72,16 +71,10 @@ class _RawRunner:
             self.failure_message = f"process exited with {return_code}"
         self._done.set()
 
-    def cancel(self):
+    async def cancel(self):
         self.state = RunState.CANCELLED
         self._done.set()
-
-    def add_output_listener(self, callback):
-        pass
-
-    def add_output_error_listener(self, callback):
-        pass
-
+        return await self.status()
 
 class _Executor(ExecutionClient):
     def __init__(self):
@@ -106,7 +99,6 @@ class _Executor(ExecutionClient):
         self.status_calls.append(runs)
         return tuple((ExecutionStatus(RunState.RUNNING) for run in runs))
 
-
 def _spec(tmp_path, *, dataset="case"):
     return ExecutionSpec(
         argv=("test-executable",),
@@ -115,10 +107,8 @@ def _spec(tmp_path, *, dataset="case"):
         output_file=str(tmp_path / f"{dataset}.out"),
     )
 
-
 def _manager(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
-
 
 def test_submit_persists_submitting_before_backend_call(tmp_path):
     manager = _manager(tmp_path)
@@ -139,7 +129,6 @@ def test_submit_persists_submitting_before_backend_call(tmp_path):
     assert stored.execution.backend_id == executor.runners[0].backend_id
     assert stored.metadata["test"]["task"] == "ARPES"
     assert stored.metadata["test"]["dataset"] == "case"
-
 
 @pytest.mark.parametrize(
     "return_code, expected_state, expected_phase",
@@ -173,7 +162,6 @@ def test_completion_postprocesses_native_outcomes(tmp_path, return_code, expecte
     else:
         assert stored.return_code == return_code
 
-
 def test_refresh_batches_status_queries(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
@@ -205,7 +193,6 @@ def test_refresh_batches_status_queries(tmp_path, monkeypatch):
     assert len(clients) == 1
     assert clients[0].status_calls == [tuple(record.execution for record in records)]
 
-
 def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
     manager = _manager(tmp_path)
     executor = _Executor()
@@ -222,7 +209,6 @@ def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
     )
     with pytest.raises(DuplicateSubmissionError):
         second.submit()
-
 
 @pytest.mark.parametrize("error", [OSError("unreachable"), CalledProcessError(255, ["ssh"])])
 def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch, error):
@@ -253,7 +239,6 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     assert "Cannot query execution status" in refreshed[1].message
     assert refreshed[2].return_code == 0
 
-
 def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     client = ExecutionClient(SupervisedBackend)
@@ -274,8 +259,6 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
     assert refreshed.state == RunState.RUNNING
     assert refreshed.message is None
 
-
-
 def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
     manager = _manager(tmp_path)
     executor = _Executor()
@@ -292,7 +275,6 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
     assert refreshed.state == RunState.RUNNING
     assert executor.status_calls == [(queued.execution,)]
 
-
 def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     manager = _manager(tmp_path)
     executor = _Executor()
@@ -306,7 +288,6 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     refreshed, = manager.refresh((stale,))
     assert refreshed.state == RunState.RUNNING
     assert executor.status_calls == [(current.execution,)]
-
 
 def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
