@@ -197,7 +197,9 @@ class RunRecord:
             if file_state is not None:
                 changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                                file_message=file_message)
-                if latest.is_active and file_state.is_terminal:
+                if not file_state.is_terminal:
+                    changes["finished_at"] = None
+                elif latest.is_active:
                     changes["finished_at"] = _now()
             return _changed_record(latest, **changes)
 

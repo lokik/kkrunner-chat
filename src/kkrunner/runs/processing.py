@@ -4,8 +4,6 @@ Processing is coordinated by Run and durably claimed by RunManager.
 """
 
 
-from dataclasses import replace
-
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 
 
@@ -112,19 +110,11 @@ def verify_processing_files(record):
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
-def activate_processing(current):
-    from kkrunner.runs.records import _now
-
-    return replace(current, file_state=RunFileState.POSTPROCESSING,
-                   updated_at=_now(), finished_at=None,
-                   file_failure_phase=None, file_message=None)
-
-
 def begin_processing(record, *, retry=False):
     """Enter postprocessing when the caller already owns the files."""
     check_processing(record, retry=retry)
     verify_processing_files(record)
-    return record.update(activate_processing)
+    return record.update_files(file_state=RunFileState.POSTPROCESSING)
 
 
 def captured_outcome(files, status):
