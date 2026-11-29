@@ -46,8 +46,14 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     assert errors[0].path == path
     assert path.read_bytes() == original
 
-    # Filtering and limits count only successfully decoded records.
-    assert store.runs(active=True, limit=1, on_error=errors.append) == (good,)
+    # Filtering and limits count only successfully decoded records. Strict
+    # readers must still validate the entire selected directory before sorting.
+    for active in (True, None):
+        with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
+            store.runs(active=active, limit=1)
+        errors.clear()
+        assert store.runs(active=active, limit=1, on_error=errors.append) == (good,)
+        assert [error.path for error in errors] == [path]
 
 
 def test_manager_refresh_skips_bad_history_only_when_explicitly_requested(tmp_path):

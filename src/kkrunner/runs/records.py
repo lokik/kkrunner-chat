@@ -443,10 +443,9 @@ class RunStore:
                     yield path
 
     def _records_in_directory(self, directory, *, on_error=None):
-        records = []
         for path in directory.glob("*.json"):
             try:
-                records.append(self._decode(path))
+                record = self._decode(path)
             except FileNotFoundError:
                 # A scoped reservation or forgotten record can disappear
                 # between directory enumeration and opening the file.
@@ -455,7 +454,8 @@ class RunStore:
                 if on_error is None:
                     raise
                 on_error(exc)
-        return records
+            else:
+                yield record
 
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
         """List run history.
