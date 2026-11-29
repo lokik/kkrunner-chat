@@ -21,7 +21,7 @@ def loopback_file_transport(monkeypatch):
 
     This test verifies FileAccess path mapping, not the SSH process protocol.
     """
-    monkeypatch.setattr(SshTarget, "expand_files", LocalTarget.expand_files)
+    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
     monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
@@ -97,12 +97,12 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
     import os
 
     expanded, downloaded = [], []
-    native_expand = LocalTarget.expand_files
+    native_expand = LocalTarget.query_files
     native_get = LoopbackFileTransfer.get_file
 
-    async def observed_expand(self, sources, root):
+    async def observed_expand(self, sources, *, root=None, digest=False):
         expanded.append(os.fspath(sources))
-        return await native_expand(self, sources, root)
+        return await native_expand(self, sources, root=root, digest=digest)
 
     async def observed_get(self, source, destination, **kwargs):
         downloaded.append(os.fspath(source))
@@ -135,7 +135,7 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     )
-    with patch.object(SshTarget, "expand_files", observed_expand), patch.object(SshTarget, "get_file", observed_get):
+    with patch.object(SshTarget, "query_files", observed_expand), patch.object(SshTarget, "get_file", observed_get):
         _download_discovered(executor, run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
     assert expanded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-b.dat")]
@@ -228,17 +228,17 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     use_test_client(manager, ExecutionClient(target=SshTarget("loopback")))
     loops = []
 
-    async def expand(self, source, root):
+    async def expand(self, source, *, root=None, digest=False):
         loops.append(asyncio.get_running_loop())
         if query_error and source == str(remote / auxiliary.name):
             raise PermissionError("cannot inspect auxiliary")
-        return await LocalTarget.expand_files(self, source, root)
+        return await LocalTarget.query_files(self, source, root=root, digest=digest)
 
     async def download(self, source, destination, **kwargs):
         assert loops and asyncio.get_running_loop() is loops[0]
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "expand_files", expand)
+    monkeypatch.setattr(SshTarget, "query_files", expand)
     monkeypatch.setattr(SshTarget, "get_file", download)
     update = store.update
     writes = []
@@ -611,13 +611,13 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
         file_state=RunFileState.DONE,
     )
     expanded = []
-    original = LocalTarget.expand_files
+    original = LocalTarget.query_files
 
-    async def expand(self, sources, root):
+    async def expand(self, sources, *, root=None, digest=False):
         expanded.append(sources)
-        return await original(self, sources, root)
+        return await original(self, sources, root=root, digest=digest)
 
-    monkeypatch.setattr(SshTarget, "expand_files", expand)
+    monkeypatch.setattr(SshTarget, "query_files", expand)
     restored = manager.retrieve_result_files(record)
     assert expanded == [str(remote / "part-*.dat")]
     assert (local / "part-result.dat").read_text() == "result"
@@ -1725,11 +1725,11 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
 
         monkeypatch.setattr(FileContext, "_resolved_remote_root", resolve_root)
     elif operation == "discover":
-        async def expand(self, source, root):
+        async def expand(self, source, *, root=None, digest=False):
             if str(source).endswith("/first"):
                 raise error
-            return await LocalTarget.expand_files(self, source, root)
-        monkeypatch.setattr(SshTarget, "expand_files", expand)
+            return await LocalTarget.query_files(self, source, root=root, digest=digest)
+        monkeypatch.setattr(SshTarget, "query_files", expand)
     else:
         async def download(self, source, destination, **kwargs):
             if str(source).endswith("/first"):

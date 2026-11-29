@@ -12,7 +12,6 @@ from typing import Literal
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.queries import (
     checked_files,
-    expand_local_files,
     query_files,
 )
 from kkrunner.files.snapshots import local_snapshot
@@ -94,9 +93,6 @@ class LocalTarget(Target):
 
     async def query_files(self, sources, *, root=None, digest=False):
         return checked_files(await asyncio.to_thread(query_files, sources, root=root, digest=digest))
-
-    async def expand_files(self, sources, root):
-        return expand_local_files(sources, root)
 
     async def read_file(self, path):
         return await asyncio.to_thread(Path(path).read_bytes)

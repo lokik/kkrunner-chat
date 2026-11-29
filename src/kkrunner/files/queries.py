@@ -161,17 +161,6 @@ def checked_files(results):
     return results
 
 
-def expand_local_files(sources, root):
-    """Select regular files using the same metadata/discovery path as SSH."""
-    return tuple(
-        dict.fromkeys(
-            os.fspath(Path(item["path"]).resolve())
-            for item in checked_files(query_files(sources, root=root))
-            if item["status"] == "ok" and item["type"] == "file"
-        )
-    )
-
-
 def local_file_signature(path):
     """Return (size, mtime_ns) for a local regular file, or None."""
     try:
