@@ -77,9 +77,10 @@ class ExecutionClient:
         try:
             return await runner.run_async()
         finally:
-            if runner.backend_id is not None and receipt_ready_to_acknowledge(runner):
+            execution = runner.execution
+            if execution.backend_id is not None and receipt_ready_to_acknowledge(runner):
                 try:
-                    await self._acknowledge_outcome(runner.backend_id)
+                    await self.acknowledge_async(execution)
                 except (OSError, SubprocessError, RuntimeError, ValueError):
                     pass
 
@@ -174,12 +175,9 @@ class ExecutionClient:
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
         self._validate_execution(execution)
-        return await self._acknowledge_outcome(execution.backend_id)
-
-    async def _acknowledge_outcome(self, backend_id):
-        if backend_id is None:
+        if execution.backend_id is None:
             return False
-        return await self._invoke("acknowledge", backend_id)
+        return await self._invoke("acknowledge", execution.backend_id)
 
     def status(self, *executions):
         return _run_sync(self.status_async(*executions))
