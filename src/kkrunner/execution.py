@@ -170,20 +170,15 @@ class MpiSpec:
             if process_count is not None:
                 raise ValueError("process_count requires MPI")
             return cls(warning=warning)
-        if isinstance(mpi, bool):
+        if isinstance(mpi, int):
+            if mpi is not True:
+                if process_count is not None:
+                    raise ValueError("MPI process count was specified twice")
+                process_count = mpi
             return cls(
                 required=True,
                 autodetect=True,
                 process_count=process_count,
-                warning=warning,
-            )
-        if isinstance(mpi, int):
-            if process_count is not None:
-                raise ValueError("MPI process count was specified twice")
-            return cls(
-                required=True,
-                autodetect=True,
-                process_count=mpi,
                 warning=warning,
             )
         if mpi == "auto":
@@ -201,4 +196,4 @@ class MpiSpec:
 
     @property
     def requested(self) -> bool:
-        return self.required or self.autodetect or bool(self.launcher)
+        return self.required or self.autodetect
