@@ -771,3 +771,21 @@ def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_
     prepare_target_outputs(request)
     assert protected.read_text() == "input"
     assert not stale.exists()
+
+
+@pytest.mark.parametrize("role,field", [("stdout", "output_file"), ("stderr", "error_file")])
+def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_path, role, field):
+    from kkrunner import ExecutionSpec, FileSpec
+
+    path = tmp_path / "stream[1].log"
+    # Named streams are required regular files, regardless of optionality or
+    # kind on a general FileSpec declaration.
+    spec = ExecutionSpec(
+        ("true",), directory=tmp_path, output_files=(path,),
+        **{field: FileSpec(path, optional=True, kind="directory", write=True)},
+    )
+    files = FileManifest.from_spec(spec)
+    entry = getattr(files, role)
+    assert entry == FileEntry(path, availability_state="pending", write=True)
+    assert not files.is_pattern(entry)
+    assert not files.outputs
