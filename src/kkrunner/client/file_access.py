@@ -32,7 +32,7 @@ class FileAccess:
         if run.execution.target != self.target:
             raise ValueError("Run belongs to a different transport")
 
-    async def collect_ended_files_async(self, run, status, *, on_resolved=None):
+    async def collect_ended_files_async(self, run, status, *, on_resolved=None, sync=True):
         """Return (manifest, error) after finalizing an ended run's files.
 
         The caller owns the file reservation and any history update. A transfer
@@ -52,7 +52,7 @@ class FileAccess:
             session = FileSession.from_attachment(
                 self.target, run.execution, run.files,
             )
-            return await session.finalize_async(status, on_resolved=on_resolved), None
+            return await session.finalize_async(status, on_resolved=on_resolved, sync=sync), None
         except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
             # A session that failed to initialize has no partial state yet.
             files = run.files.fail_pending_files(str(exc)) if session is None else session.files

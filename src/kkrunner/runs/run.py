@@ -352,7 +352,7 @@ class Run:
 
                     await self._file_session.finalize_async(
                         status, on_resolved=persist_plan if self.manager is not None else None,
-                        sync=self.manager is not None,
+                        sync=self.manager is not None and store_for(self._record, self.manager.store).durable,
                     )
                 except Exception as exc:
                     error = exc
@@ -518,9 +518,10 @@ class Run:
                 self._preprocess()
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
-            # Stage using the same session operations for tracked/untracked
-            # execution. Only the optional durable snapshot differs.
-            request = await self._file_session.prepare_submission_async(sync=manager is not None)
+            # Only disk-backed history requires a durability barrier.
+            request = await self._file_session.prepare_submission_async(
+                sync=manager is not None and store_for(self._record, manager.store).durable,
+            )
             if manager is not None:
                 self._record = manager._commit(self._record, files=self.files)
 

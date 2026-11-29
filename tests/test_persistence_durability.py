@@ -142,10 +142,12 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     assert events == []
 
 
-def test_artifact_publication_syncs_outputs_before_terminal_record(tmp_path, monkeypatch):
+@pytest.mark.parametrize("durable", [False, True])
+def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypatch, durable):
+    from kkrunner import MemoryRunStore
     output_file = tmp_path / "output.out"
     output_file.write_text("result")
-    store = RunStore(tmp_path / "runs")
+    store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
     manager = RunManager(store)
     record = manager.new_record(
         directory=tmp_path,
@@ -170,7 +172,11 @@ def test_artifact_publication_syncs_outputs_before_terminal_record(tmp_path, mon
     monkeypatch.setattr(store, "update", tracked_update)
     finalized = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert finalized.state == RunState.FINISHED
-    assert events[:2] == [("sync", "output.out"), ("capture", "committed")]
+    assert events[0] == (("sync", "output.out") if durable else ("capture", "committed"))
+    if durable:
+        assert events[1] == ("capture", "committed")
+    else:
+        assert not any(event[0] == "sync" for event in events)
     assert len(finalized.files.output_versions) == 1
 
 
@@ -257,11 +263,11 @@ def test_private_mode_remains_enforced_with_permissive_umask(tmp_path):
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_run_syncs_artifact_provenance_only_for_tracked_history(tmp_path, monkeypatch, tracked):
+@pytest.mark.parametrize("tracked", ["untracked", "memory", "disk"])
+def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatch, tracked):
     import sys
 
-    from kkrunner import ExecutionSpec
+    from kkrunner import ExecutionSpec, MemoryRunStore
     from kkrunner.client import ExecutionClient
 
     source = tmp_path / "input.txt"
@@ -269,7 +275,11 @@ def test_run_syncs_artifact_provenance_only_for_tracked_history(tmp_path, monkey
     source.write_text("input")
     synced = []
     monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: synced.append(Path(path)))
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
+    manager = {
+        "untracked": False,
+        "memory": RunManager(MemoryRunStore()),
+        "disk": RunManager(RunStore(tmp_path / "runs")),
+    }[tracked]
     run = ExecutionClient().create_run(
         ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
                       input_files=(source,), output_file=output),
@@ -277,7 +287,7 @@ def test_run_syncs_artifact_provenance_only_for_tracked_history(tmp_path, monkey
     )
     assert run.run().return_code == 0
     assert output.read_text() == "output\n"
-    assert synced == ([source, output] if tracked else [])
+    assert synced == ([source, output] if tracked == "disk" else [])
     assert len(run.files.input_versions) == 1
     assert len(run.files.output_versions) == 1
 

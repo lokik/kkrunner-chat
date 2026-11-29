@@ -656,6 +656,7 @@ class RunManager:
         files, error = await FileAccess(current.execution.target).collect_ended_files_async(
             current, RunStatus.from_record(current),
             on_resolved=lambda manifest: self._commit(current, files=manifest),
+            sync=self._store_for(current).durable,
         )
         fields = collection_fields(
             files, processing_required=current.processing_required,
