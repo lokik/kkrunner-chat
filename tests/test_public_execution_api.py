@@ -244,7 +244,12 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="out"),
     )
-    run.submit()
+    async def unexpected_call(*args, **kwargs):
+        pytest.fail("Standalone submission must not open a live FOLLOW call")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalTarget, "open_call", unexpected_call)
+        run.submit()
     assert run.backend_id is not None
     assert observations == []
     assert run.wait().return_code == 0
@@ -272,13 +277,14 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     calls = []
     run = None
 
-    async def submit(self, request, on_output, *, output_requested=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
         assert run.state == kkrunner.RunState.SUBMITTING
         assert run.return_code is None
         assert run.failure_phase is None
         assert run.failure_message is None
         calls.append((self, output_requested.enabled))
-        return await launch(self, request, on_output, output_requested=output_requested)
+        return await launch(self, request, on_output, output_requested=output_requested,
+                            submit_only=submit_only)
 
     monkeypatch.setattr(binding, "submit", submit)
     client = ExecutionClient(backend)

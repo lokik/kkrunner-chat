@@ -149,7 +149,7 @@ class DirectExecution(_Execution):
             raise ValueError("Session-bound execution requires empty output streams")
         super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
-    async def submit(self, request, on_output, *, output_requested=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
         request = self._submission_request(request)
         try:
             prepared = await self.target.call(self._operation("prepare_mpi"), request)
@@ -207,9 +207,9 @@ class DirectExecution(_Execution):
 class ManagedExecution(_Execution):
     """Backend binding for independently observable supervisor/scheduler jobs."""
 
-    async def submit(self, request, on_output, *, output_requested=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
         request = self._submission_request(request)
-        if BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
+        if not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
             self._initial_output = output_requested is None or output_requested.enabled
             facts = await self._open_call(
                 "submit_and_follow", request, on_output, observe_only=True,

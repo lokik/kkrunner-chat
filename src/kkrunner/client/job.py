@@ -193,6 +193,7 @@ class Job:
                 try:
                     status = await self.execution.submit(
                         request, self._observed_output, output_requested=subscription,
+                        submit_only=submit_only,
                     )
                 except SubmissionNotStarted as exc:
                     self._apply_status(exc.status or JobStatus(
