@@ -786,3 +786,32 @@ def test_unsupported_status_does_not_restore_stale_running_state():
     job.wait()
     assert job.state == RunState.UNKNOWN
     assert job.refresh_status().state == RunState.UNKNOWN
+
+
+@pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
+def test_observation_cannot_replace_accepted_native_identity(backend_name):
+    from kkrunner.backends import configured_backend
+    from kkrunner.client.backend_execution import bind_execution
+
+    async def scenario():
+        calls = []
+
+        class Transport:
+            async def follow(self, operation, token, *args, **kwargs):
+                assert token == "accepted"
+                # A completion reply may echo an identity (Direct does).
+                # Observation is not a new submission.
+                return {"state": "finished", "return_code": 0, "remote_id": "other"}
+
+            async def call(self, operation, token):
+                calls.append((operation.method, token))
+                return {"state": "finished", "return_code": 0}
+
+        execution = bind_execution(configured_backend(backend_name), Transport(), backend_id="accepted")
+        status = await execution.observe(lambda *_: None)
+        assert status.state == RunState.FINISHED
+        assert execution.backend_id == "accepted"
+        await execution.status()
+        assert calls == [("status", "accepted")]
+
+    asyncio.run(scenario())

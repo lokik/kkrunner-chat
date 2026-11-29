@@ -44,7 +44,7 @@ class _Execution:
     def _operation(self, name):
         return Operation.for_backend(type(self.backend), name)
 
-    def _decode_reply(self, facts):
+    def _accept_submission(self, facts):
         token = facts.get("remote_id")
         if token:
             self.backend_id = str(token)
@@ -92,7 +92,7 @@ class _Execution:
             facts = await self._call.wait()
         else:
             facts = await self._call.wait_with_output(output_requested)
-        status = self._decode_reply(facts)
+        status = decode_job_status(facts)
         if facts.get("output_error") is not None:
             self.output_error = OSError(facts["output_error"])
             return status
@@ -171,7 +171,7 @@ class DirectExecution(_Execution):
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
             raise
-        status = self._decode_reply(facts)
+        status = self._accept_submission(facts)
         if self.backend_id is None:
             if status.state == RunState.FAILED:
                 raise SubmissionNotStarted(status.message or "Backend rejected execution", status=status)
@@ -215,7 +215,7 @@ class ManagedExecution(_Execution):
             )
         else:
             facts = await self.target.call(self._operation("submit"), request)
-        status = self._decode_reply(facts)
+        status = self._accept_submission(facts)
         if self.backend_id is None:
             if status.state == RunState.FAILED and status.failure_phase == FailurePhase.SUBMISSION:
                 raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
