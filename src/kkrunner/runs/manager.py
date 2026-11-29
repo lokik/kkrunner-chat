@@ -396,14 +396,14 @@ class RunManager:
     def _observation_scope(self, record, status):
         """Claim files only for observations that can change file progress."""
         if status.output_pending or (not status.state.is_terminal and status.file_error is None):
-            yield self._record_execution(record, status)
+            yield False
             return
         owner = self._store_for(record).observation_lock(record)
         if not owner.acquire(blocking=False):
-            yield self._record_execution(record, status)
+            yield False
             return
         try:
-            yield None
+            yield True
         finally:
             owner.release()
 
@@ -435,17 +435,15 @@ class RunManager:
 
     def update(self, record, status: ExecutionStatus):
         """Apply supplied facts; never query the backend or collect files."""
-        with self._observation_scope(record, status) as existing:
-            if existing is not None:
-                return existing
+        with self._observation_scope(record, status) as owned:
             current = self._record_execution(record, status)
-            return self._apply_file_observation(current, status)
+            return self._apply_file_observation(current, status) if owned else current
 
     async def _observe_async(self, record, status, *, client, retrieve_ended=False):
         """Own file collection only until its changes have been committed."""
-        with self._observation_scope(record, status) as existing:
-            if existing is not None:
-                return existing
+        with self._observation_scope(record, status) as owned:
+            if not owned:
+                return self._record_execution(record, status)
             current, acknowledge = await self._record_observation_owned(
                 record, status, retrieve_ended=retrieve_ended,
             )

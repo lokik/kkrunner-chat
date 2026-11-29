@@ -57,7 +57,13 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     job._apply_status(ExecutionStatus(RunState.RUNNING))
     complete = Event()
 
+    observed = None
+    observation_entered = Event()
+
     async def wait_for_backend():
+        nonlocal observed
+        observed = run.record
+        observation_entered.set()
         assert await asyncio.to_thread(complete.wait, 5), "fake backend never completed"
         return job.status()
 
@@ -66,10 +72,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
             state,
             return_code=0 if state == RunState.FINISHED else None,
             message=message, file_error=file_error,
-        ))
+        ), before=observed)
         complete.set()
 
     job.wait_async = wait_for_backend
+    job.observation_entered = observation_entered
     job.finish = finish
     run = Run(
         part_job, part_files, client=client, manager=manager, record=record, callback=callback,
@@ -158,7 +165,10 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     assert run.files.captured_at is not None
     assert run.files == run.record.files
 
-    monkeypatch.setattr(job, "cancel", lambda: pytest.fail("Native execution already finished"))
+    async def unexpected_cancel():
+        pytest.fail("Native execution already finished")
+
+    monkeypatch.setattr(job.execution, "cancel", unexpected_cancel)
     assert run.cancel().result(timeout=1) is None
 
 
@@ -216,14 +226,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
     from kkrunner.execution import ExecutionStatus
 
     run, job, manager, client = _run(tmp_path)
-    entered = Event()
-    wait = job.wait_async
-
-    async def observing():
-        entered.set()
-        return await wait()
-
-    job.wait_async = observing
+    entered = job.observation_entered
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
@@ -237,7 +240,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
                 expected = state
                 assert run.refresh() == expected
                 assert run.record.state == expected
-                assert run.state == expected
+                assert run.state == job.state == expected
                 assert run.record.is_active
                 assert run.record.file_state == RunFileState.WAITING
         finally:
@@ -276,14 +279,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
     from kkrunner.execution import ExecutionStatus
 
     run, job, manager, client = _run(tmp_path)
-    entered = Event()
-    wait = job.wait_async
-
-    async def observing():
-        entered.set()
-        return await wait()
-
-    job.wait_async = observing
+    entered = job.observation_entered
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
@@ -296,6 +292,103 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
         finally:
             job.finish(RunState.UNKNOWN, "old observer disconnected")
         future.result(timeout=5)
-    assert run.state == RunState.QUEUED
-    assert run.failure_message == "requeued"
+    assert run.state == job.state == RunState.QUEUED
+    assert run.failure_message == job.status().message == "requeued"
     assert manager.store.get(run.id).state == RunState.QUEUED
+
+
+def test_live_native_exit_is_immediately_visible_in_record(tmp_path):
+    run, job, manager, _ = _run(tmp_path)
+    job.finish(RunState.FINISHED)
+    assert run.state == run.record.state == job.state == RunState.FINISHED
+    assert run.return_code == run.record.return_code == 0
+    assert manager.store.get(run.id).return_code == 0
+    assert run.file_state == RunFileState.WAITING
+    assert run.wait().return_code == 0
+
+
+def test_refresh_does_not_overwrite_native_exit_committed_during_query(tmp_path, monkeypatch):
+    run, job, manager, _ = _run(tmp_path)
+
+    def refresh(records):
+        job.finish(RunState.FINISHED)
+        return records
+
+    monkeypatch.setattr(manager, "refresh", refresh)
+    assert run.refresh() == RunState.FINISHED
+    assert run.record.return_code == 0
+    assert run.wait().return_code == 0
+
+
+def test_live_exit_code_refines_confirmed_cancellation(tmp_path, monkeypatch):
+    run, job, manager, _ = _run(tmp_path)
+
+    def refresh(records):
+        saved = save_snapshot(records[0], state=RunState.CANCELLED, return_code=None)
+        job.finish(RunState.FINISHED)
+        return (saved,)
+
+    monkeypatch.setattr(manager, "refresh", refresh)
+    assert run.refresh() == RunState.CANCELLED
+    assert run.return_code == 0
+    assert run.wait().state == RunState.CANCELLED
+    assert manager.store.get(run.id).return_code == 0
+
+
+def test_application_cleanup_does_not_hold_native_lock(tmp_path):
+    from kkrunner.runs.base import ExecutionResources
+
+    run, job, manager, _ = _run(tmp_path)
+    checked = []
+
+    def inspect():
+        assert job.status().state == RunState.FINISHED
+        return run.refresh()
+
+    # The durable path detaches application resources rather than deleting
+    # their files; the detach callback must also remain outside the lock.
+    def detach():
+        from threading import Thread
+        from concurrent.futures import Future
+
+        result = Future()
+
+        def worker():
+            try:
+                result.set_result(inspect())
+            except BaseException as exc:
+                result.set_exception(exc)
+
+        thread = Thread(target=worker, daemon=True)
+        thread.start()
+        checked.append(result.result(timeout=5))
+        thread.join(5)
+
+    run._owned_resources = ExecutionResources(on_detach=detach)
+    job.finish(RunState.FINISHED)
+    assert run.wait().state == RunState.FINISHED
+    assert checked == [RunState.FINISHED]
+    assert manager.store.get(run.id).file_state == RunFileState.DONE
+
+
+def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
+    run, job, manager, _ = _run(tmp_path)
+    job.wait_async = Job.wait_async.__get__(job)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
+
+    monkeypatch.setattr(job.execution, "observe", observe)
+    attempted = []
+
+    def fail_commit(record, updater):
+        attempted.append(updater(record).state)
+        raise OSError("history unavailable")
+
+    monkeypatch.setattr(manager.store, "update", fail_commit)
+    with pytest.raises(OSError, match="history unavailable"):
+        run.wait()
+    assert attempted == [RunState.FINISHED]
+    saved = manager.store.get(run.id)
+    assert saved.state == RunState.RUNNING
+    assert saved.file_state == RunFileState.WAITING
