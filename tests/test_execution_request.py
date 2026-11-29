@@ -428,6 +428,16 @@ def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, b
     assert json.loads(json.dumps(request)) == request
     assert spec.mpi.launcher == ("mpiexec", "-n", "4")
 
+    from kkrunner.backends.support.messages import normalize_request
+
+    normalized = normalize_request(request)
+    assert normalized["mpi"] == request["mpi"]
+    assert json.loads(json.dumps(normalized)) == normalized
+    normalized["mpi"]["launcher"].append("other")
+    assert request["mpi"]["launcher"] == ["mpiexec", "-n", "4"]
+    with pytest.raises(ValueError, match="must be required"):
+        normalize_request(dict(request, mpi=dict(request["mpi"], required=False)))
+
 
 def test_local_request_rejects_nonserializable_command_before_submission(tmp_path):
     spec = ExecutionSpec((b"program",), directory=tmp_path)

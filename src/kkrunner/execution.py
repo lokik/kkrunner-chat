@@ -150,6 +150,16 @@ class MpiSpec:
         if not self.requested and self.process_count is not None:
             raise ValueError("process_count requires MPI")
 
+    def to_dict(self):
+        """Return the JSON-native MPI request, with a fresh launcher list."""
+        return {
+            "required": self.required,
+            "autodetect": self.autodetect,
+            "launcher": list(self.launcher),
+            "process_count": self.process_count,
+            "warning": self.warning,
+        }
+
     @classmethod
     def from_value(cls, mpi, *, process_count=None, warning=True):
         if isinstance(mpi, cls):
