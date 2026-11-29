@@ -378,7 +378,7 @@ class FileManifest:
         changes = {}
         for name, remote in (("stdout", stdout), ("stderr", stderr)):
             current = getattr(self, name)
-            if remote and current is not None:
+            if remote and current is not None and current.remote_path != remote:
                 changes[name] = replace(current, remote_path=remote)
         return replace(self, **changes) if changes else self
 
