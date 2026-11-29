@@ -39,11 +39,10 @@ def _missing_result_files(result_files, *, include_outputs=True):
         if captured:
             versions += result_files.output_versions
         else:
-            entries += (
-                result_files.stdout, result_files.stderr,
-                *(entry for entry in result_files.outputs if entry.collect and entry.local_path is not None
-                  and (result_files.remote_patterns_resolved is not True
-                       or not result_files.is_pattern(entry))),
+            entries += tuple(
+                entry for entry in result_files.collected_output_entries
+                if entry.local_path is not None and (result_files.remote_patterns_resolved is not True
+                                                    or not result_files.is_pattern(entry))
             )
 
     # Retrieval needs existence, not content identity. Only verify the
