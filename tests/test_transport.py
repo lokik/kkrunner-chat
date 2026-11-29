@@ -326,7 +326,7 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
 
     class SlowDownloadTransport(_LoopbackSshTransport):
         def _command(self, argv, cwd=None):
-            if argv[0] == "cat":
+            if argv[0] == "cat" or (len(argv) > 2 and argv[1] == "-c" and "kkrunner.complete" in argv[2]):
                 return (
                     sys.executable,
                     "-c",
@@ -335,7 +335,7 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
             return super()._command(argv, cwd)
 
     async def check():
-        task = asyncio.create_task(getattr(SlowDownloadTransport(), method)(source, destination=destination))
+        task = asyncio.create_task(getattr(SlowDownloadTransport(compression=None), method)(source, destination=destination))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -364,12 +364,12 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
 
     class FailingDownloadTransport(_LoopbackSshTransport):
         def _command(self, argv, cwd=None):
-            if argv[0] == "cat":
+            if argv[0] == "cat" or (len(argv) > 2 and argv[1] == "-c" and "kkrunner.complete" in argv[2]):
                 return (sys.executable, "-c", "import sys; sys.stderr.write('download failed'); sys.exit(17)")
             return super()._command(argv, cwd)
 
     with pytest.raises(OSError, match="exit status 17.*download failed") as failure:
-        asyncio.run(getattr(FailingDownloadTransport(), method)(source, destination=destination))
+        asyncio.run(getattr(FailingDownloadTransport(compression=None), method)(source, destination=destination))
     assert isinstance(failure.value.__cause__, subprocess.CalledProcessError)
     assert not destination.exists()
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
@@ -529,11 +529,7 @@ def test_ssh_upload_reports_connection_failure(tmp_path):
 
 
 def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, monkeypatch):
-    class UnavailableTarget(SshTarget):
-        async def file_signature(self, path):
-            return (5, 1000000000)
-
-    transport = UnavailableTarget("unused", ssh="/missing-kkrunner-ssh-executable")
+    transport = SshTarget("unused", ssh="/missing-kkrunner-ssh-executable", compression=None)
     cleanup_calls = []
     unlink = Path.unlink
 
@@ -547,7 +543,7 @@ def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, 
 
     async def check():
         with pytest.raises(FileNotFoundError) as original:
-            await transport.get_file("/remote/output", tmp_path / "result")
+            await transport.get_file("/remote/output", tmp_path / "result", overwrite=False)
         assert "missing-kkrunner-ssh-executable" in str(original.value)
 
     asyncio.run(check())
@@ -963,6 +959,7 @@ def test_archive_sender_propagates_directory_read_error(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("failure_phase", ["discovery", "download"])
 def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monkeypatch, failure_phase):
+    from pathlib import PurePosixPath
     from kkrunner import RunManager, RunState, RunStore
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.manifest import FileMapping
@@ -976,13 +973,23 @@ def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monk
 
     def command(self, argv, cwd=None):
         assert cwd is None
-        if argv[0] == "cat" and os.fspath(argv[-1]) == str(remote / bad.name):
-            if failure_phase == "download":
-                return (sys.executable, "-c",
-                        "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
         return tuple(os.fspath(part) for part in argv)
 
     monkeypatch.setattr(SshTarget, "_command", command)
+    if failure_phase == "download":
+        transfer = SshTarget._transfer_tar
+
+        async def fail_selected(self, producer, consumer, *, producer_input=None):
+            if producer_input is not None:
+                pairs = json.load(producer_input)
+                producer_input.seek(0)
+                if any(PurePosixPath(pair if isinstance(pair, str) else pair[0]).name == bad.name
+                       for pair in pairs):
+                    producer = (sys.executable, "-c",
+                                "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
+            return await transfer(self, producer, consumer, producer_input=producer_input)
+
+        monkeypatch.setattr(SshTarget, "_transfer_tar", fail_selected)
     if failure_phase == "discovery":
         original = SshTarget.run
 
@@ -1190,3 +1197,55 @@ def test_tree_archive_rejects_non_directory_root(tmp_path, monkeypatch, kind):
     with pytest.raises(ValueError, match="Invalid source directory"):
         send_archive(source, tree=True)
     assert b"kkrunner.complete" not in output.getvalue()
+
+
+def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_path):
+    source = tmp_path / "source"
+    source.write_bytes(b"stable result")
+    destination = tmp_path / "result"
+
+    class Target(_LoopbackSshTransport):
+        async def query_files(self, *args, **kwargs):
+            pytest.fail("A stable download must not probe source metadata separately")
+
+    transport = Target(compression=None)
+
+    async def check():
+        await transport.get_file(source, destination)
+        assert destination.read_bytes() == b"stable result"
+        destination.unlink()
+
+        def mismatch(path):
+            assert path.read_bytes() == b"stable result"
+            raise OSError("digest mismatch")
+
+        with pytest.raises(OSError, match="digest mismatch"):
+            await transport.get_file(source, destination, verify=mismatch, overwrite=False)
+        assert not destination.exists()
+
+        def concurrent_writer(path):
+            assert path.read_bytes() == b"stable result"
+            destination.write_bytes(b"another producer")
+
+        with pytest.raises(FileExistsError):
+            await transport.get_file(source, destination, verify=concurrent_writer, overwrite=False)
+        assert destination.read_bytes() == b"another producer"
+        assert not list(tmp_path.glob(".*.tmp"))
+
+    asyncio.run(check())
+
+
+def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_path):
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    target = tmp_path / "actual"
+    target.write_bytes(b"payload")
+    source = source_dir / "alias"
+    source.symlink_to(target)
+    result = tmp_path / "result"
+    transport = _LoopbackSshTransport(compression=None)
+    asyncio.run(transport.get_file(source, result))
+    assert result.read_bytes() == b"payload"
+    with pytest.raises(OSError):
+        asyncio.run(transport.get_files(("alias",), source_dir, tmp_path / "batch"))
+    assert not (tmp_path / "batch" / "alias").exists()
