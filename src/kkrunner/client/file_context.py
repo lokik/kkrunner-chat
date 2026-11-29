@@ -91,12 +91,10 @@ class FileContext:
         """
         source = self._unmap_path(entry.remote_path, remote_root)
         matches = []
-        for item in checked_files(query_files((source,), root=self.local_root)):
+        for item in checked_files(query_files((source,), root=self.local_root, reject_file_aliases=True)):
             if item["status"] != "ok" or item["type"] != "file":
                 continue
             path = item["path"]
-            if os.path.realpath(path) != path:
-                raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
             # The rooted query and alias check establish the concrete local
             # identity. Map its relative name without resolving it again.
             relative = Path(path).relative_to(self.local_root)

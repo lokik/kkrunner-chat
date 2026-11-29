@@ -537,3 +537,37 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
         ("input.dat", "file", queries.file_digest(remote / "input.dat")),
         ("second", "directory", queries.directory_digest(remote / "second")),
     ]
+
+
+@pytest.mark.parametrize("directory_alias", [False, True])
+def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.staging import StagingSpec
+    from kkrunner.files.manifest import FileEntry
+
+    root = tmp_path.resolve()
+    actual = root / "actual"
+    actual.mkdir()
+    (actual / "one.dat").write_text("data")
+    if directory_alias:
+        (root / "alias").symlink_to(actual, target_is_directory=True)
+        pattern = "alias*/*.dat"
+    else:
+        (root / "alias.dat").symlink_to(actual / "one.dat")
+        pattern = "alias*.dat"
+
+    # Generic rooted discovery still permits aliases inside the root.
+    items = queries.query_files(pattern, root=root)
+    assert len(items) == 1 and items[0]["type"] == "file"
+
+    context = FileContext(_LoopbackSshTransport(), StagingSpec(local_root=root, remote_root="/remote"))
+    entry = FileEntry(root / pattern, "/remote/" + pattern)
+    with pytest.raises(ValueError, match="symbolic-link alias"):
+        context.expand_input(entry, "/remote")
+
+    concrete = context.expand_input(
+        FileEntry(root / "actual/*.dat", "/remote/actual/*.dat"), "/remote",
+    )
+    assert [(item.local_path, item.remote_path) for item in concrete] == [
+        (str(actual / "one.dat"), "/remote/actual/one.dat"),
+    ]
