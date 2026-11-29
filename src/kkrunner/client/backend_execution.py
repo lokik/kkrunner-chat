@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import warnings
 from functools import partial
+from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
     BackendCapability, ObservationUnavailable,
@@ -17,6 +18,15 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.targets.contracts import Operation
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
+
+
+async def status_or_unknown(reply):
+    """Decode a native status reply, treating transport failure as unknown."""
+    try:
+        facts = await reply
+    except (OSError, SubprocessError) as exc:
+        return ExecutionStatus(RunState.UNKNOWN, message=f"Cannot query execution status: {exc}")
+    return decode_job_status(facts)
 
 
 async def cancel_native(backend, target, backend_id):

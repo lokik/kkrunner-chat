@@ -30,7 +30,6 @@ async def status_record(record):
     cannot be independently observed with the recorded configuration.
     """
     from kkrunner.backends.contracts import BackendCapability
-    from kkrunner.client import ExecutionClient
 
     facts = record_facts(record)
     if record.state.is_terminal:
@@ -39,8 +38,12 @@ async def status_record(record):
     if (execution.backend_id is None or not execution.available
             or BackendCapability.STATUS not in execution.backend.supports):
         return facts
-    client = ExecutionClient.from_config(execution.target, execution.backend)
-    status, = await client.status_async(execution)
+    from kkrunner.client.backend_execution import status_or_unknown
+
+    status = await status_or_unknown(execution.target.call(
+        Operation.for_backend(backend_class(execution.backend.name), "status"),
+        execution.backend_id,
+    ))
     return {**facts, **_native_facts(status)}
 
 

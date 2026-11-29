@@ -6,14 +6,13 @@ from subprocess import SubprocessError
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import BackendCapability, decode_job_status
-from kkrunner.client.backend_execution import bind_execution, cancel_native
+from kkrunner.backends.contracts import BackendCapability
+from kkrunner.client.backend_execution import bind_execution, cancel_native, status_or_unknown
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.job import Job
 from kkrunner.client.staging import StagingSpec
-from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -206,19 +205,10 @@ class ExecutionClient:
             if not execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
 
-        result = []
-        for execution in executions:
-            token = execution.backend_id
-            try:
-                facts = await self._invoke("status", token)
-            except (OSError, SubprocessError) as exc:
-                result.append(ExecutionStatus(
-                    RunState.UNKNOWN,
-                    message=f"Cannot query execution status: {exc}",
-                ))
-            else:
-                result.append(decode_job_status(facts))
-        return tuple(result)
+        return tuple([
+            await status_or_unknown(self._invoke("status", execution.backend_id))
+            for execution in executions
+        ])
 
     def cancel(self, execution):
         return _run_sync(self.cancel_async(execution))
