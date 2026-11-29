@@ -311,7 +311,7 @@ class RunManager:
         finally:
             lock.release()
         if acknowledge:
-            await self._acknowledge_receipts_async(recovered, result=True)
+            await self._acknowledge_receipts_async(recovered, result=True, client=client)
         return recovered
 
     def recover_preprocessing(self, record):
