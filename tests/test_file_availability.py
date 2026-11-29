@@ -520,3 +520,30 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert updated.caches[0] is cache
     assert updated.caches[0].before == (10, 20)
     assert files.stdout.availability_state == "available"
+
+
+def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_path):
+    failed = str(tmp_path / "out-failed.dat")
+    exact = str(tmp_path / "out-exact.dat")
+    outputs = [str(tmp_path / f"out-{i}.dat") for i in range(3)]
+    caches = [str(tmp_path / f"cache-{i}.pot") for i in range(3)]
+    from pathlib import Path
+
+    for path in (failed, exact, *outputs, *caches):
+        Path(path).write_text("data")
+    first, second = str(tmp_path / "out-*.dat"), str(tmp_path / "out-[0-9].dat")
+    cache_first, cache_second = str(tmp_path / "cache-*.pot"), str(tmp_path / "cache-[0-9].pot")
+    manifest = FileManifest(
+        stdout=FileEntry(failed, availability_state="failed"),
+        outputs=(FileEntry(first), FileEntry(second), FileEntry(exact)),
+        caches=(CacheEntry(FileEntry(cache_first)), CacheEntry(FileEntry(cache_second))),
+    )
+    found = discover_local_files(manifest, include_streams=False)
+    assert found.stdout == manifest.stdout
+    assert [entry.local_path for entry in found.outputs] == [first, second, exact, *outputs]
+    assert all(entry.availability_state == "available" for entry in found.outputs)
+    assert all(entry.source_pattern == first for entry in found.outputs[3:])
+    assert [entry.file.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
+    assert all(entry.file.availability_state == "available" for entry in found.caches)
+    assert all(entry.file.source_pattern == cache_first for entry in found.caches[2:])
+    assert discover_local_files(found, include_streams=False) == found
