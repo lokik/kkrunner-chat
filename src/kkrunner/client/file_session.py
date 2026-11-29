@@ -420,12 +420,14 @@ class FileSession:
         # of the live FOLLOW stream. NEVER disables transfers for all outputs;
         # existing identical copies (including shared mounts) remain usable.
         required = required and self.context.output_files != FileSyncPolicy.NEVER
-        declarations = tuple(entry for entry in (self._files.stdout, self._files.stderr, *self._files.outputs)
+        manifest = self._files
+        declarations = tuple(entry for entry in (manifest.stdout, manifest.stderr, *manifest.outputs)
                              if entry is not None and entry.collect and entry.source_pattern is None
                              and entry.remote_path is not None and entry.local_path is not None)
+        patterns = [entry for entry in declarations if manifest.is_pattern(entry)]
         seen_remote = set()
         for entry in declarations:
-            if self._files.is_pattern(entry) or entry.remote_path in seen_remote:
+            if manifest.is_pattern(entry) or entry.remote_path in seen_remote:
                 continue
             seen_remote.add(entry.remote_path)
             # A completed transfer belongs to this run even if its remote
@@ -437,7 +439,6 @@ class FileSession:
                 kind=entry.kind,
             )
 
-        patterns = [entry for entry in declarations if self._files.is_pattern(entry)]
         if patterns:
             await self._sync_patterns(
                 patterns, kind="output", required=required, seen_remote=seen_remote,
