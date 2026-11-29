@@ -9,7 +9,7 @@ import pytest
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
-from kkrunner.client.contracts import JobAttachment, Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 
@@ -35,14 +35,12 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
     output = tmp_path / "output.txt"
     output.write_text("existing")
     endpoint = ExecutionClient(DirectBackend)
-    attachment = JobAttachment(
-        ExecutionMetadata(
-            LocalTarget(), WorkingDirectory(str(tmp_path)),
-            backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
-        ),
-        FileManifest(stdout=FileEntry(local_path=str(output))),
+    execution = ExecutionMetadata(
+        LocalTarget(), WorkingDirectory(str(tmp_path)),
+        backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
-    part_job, part_files = endpoint.open_run_parts(attachment)
+    files = FileManifest(stdout=FileEntry(local_path=str(output)))
+    part_job, part_files = endpoint.open_run_parts(execution, files)
     try:
         assert part_job.backend_id == "legacy-opaque-id"
         assert part_job.spec.argv is None

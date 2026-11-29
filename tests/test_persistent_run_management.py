@@ -119,7 +119,6 @@ def test_cancel_after_native_exit_does_not_contact_backend(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("entrypoint", ["manager", "client"])
 def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
-    from kkrunner.client.contracts import JobAttachment
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path, backend="direct")
@@ -127,7 +126,7 @@ def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
         if entrypoint == "manager":
             manager.cancel(record.id)
         else:
-            ExecutionClient("direct").cancel(JobAttachment(record.execution, record.files))
+            ExecutionClient("direct").cancel(record.execution)
     assert manager.store.get(record.id) == record
 
 
@@ -182,8 +181,7 @@ def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
         calls.append((operation, args))
         return {"state": "cancelled", "return_code": 130}
     monkeypatch.setattr(client, "_invoke", invoke)
-    from kkrunner.client.contracts import JobAttachment
-    status = client.cancel(JobAttachment(record.execution, record.files))
+    status = client.cancel(record.execution)
     assert calls == [("cancel", ("opaque-42",))]
     assert status.state == RunState.CANCELLED
     assert status.backend_id == "opaque-42"

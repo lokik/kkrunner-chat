@@ -74,7 +74,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda record: acknowledged.append(record.id)))
 
     async def status(*runs):
-        queries.extend(run.execution.backend_id for run in runs)
+        queries.extend(run.backend_id for run in runs)
         return tuple(RunStatus(RunState.RUNNING, backend_id=run.execution.backend_id) for run in runs)
 
     monkeypatch.setattr(client, "status_async", status)

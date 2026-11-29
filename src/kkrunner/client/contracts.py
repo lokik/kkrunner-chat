@@ -3,26 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional, Protocol
 
 if TYPE_CHECKING:
     from kkrunner.backends.contracts import JobRef, JobStatus
-    from kkrunner.files.manifest import FileManifest
-    from kkrunner.runs.model import ExecutionMetadata
 
 
 # Re-export the transport contract for established client imports.
 from kkrunner.targets.contracts import Operation as Operation
 from kkrunner.targets.contracts import RunningCommand as RunningCommand
-
-@dataclass(frozen=True)
-class JobAttachment:
-    """Client-only snapshot for rebuilding a Job and its FileSession."""
-
-    execution: ExecutionMetadata
-    files: FileManifest
-
 
 class OutputSubscription:
     """The desired output subscription on one Job's asyncio loop."""

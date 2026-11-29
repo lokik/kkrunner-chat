@@ -11,13 +11,12 @@ from kkrunner.backends.contracts import JobStatus
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient
 from kkrunner.client.backend_execution import ManagedExecution
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
 
-def _client_and_attachment(tmp_path, monkeypatch, backend_type=SupervisedBackend):
+def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
     client = ExecutionClient(backend_type)
     backend_id = "test-backend-id"
     execution = ExecutionMetadata(
@@ -35,7 +34,7 @@ def _client_and_attachment(tmp_path, monkeypatch, backend_type=SupervisedBackend
         raise AssertionError(f"Unexpected backend operation: {name}")
 
     monkeypatch.setattr(client, "_invoke", status)
-    return client, JobAttachment(execution, files)
+    return client, execution, files
 
 
 @pytest.fixture
@@ -50,16 +49,16 @@ def replay_observer(monkeypatch):
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer, asynchronous):
-    client, attachment = _client_and_attachment(tmp_path, monkeypatch)
+    client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=tmp_path, backend=client.backend_config,
-        target=client.target, files=attachment.files,
+        target=client.target, files=files,
     )
     manager.store.save(replace(
         record, state=RunState.RUNNING,
-        execution=record.execution.submitted(attachment.execution.backend_id),
+        execution=record.execution.submitted(execution.backend_id),
     ))
     output = []
     options = dict(client=client, output_listener=lambda text, kind: output.append((text, kind)))
@@ -89,10 +88,10 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("backend_type", [SupervisedBackend, PsijBackend])
 def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
-    client, attachment = _client_and_attachment(tmp_path, monkeypatch, backend_type)
+    client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
     part_job, part_files = client.open_run_parts(
-        attachment, output_listener=lambda text, kind: events.append((text, kind)),
+        execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     )
     try:
         part_job.configure_observation(**part_files.observation())
@@ -104,10 +103,10 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
 
 @pytest.mark.parametrize("backend_type", [SupervisedBackend, PsijBackend])
 def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
-    client, attachment = _client_and_attachment(tmp_path, monkeypatch, backend_type)
+    client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
     part_job, part_files = client.open_run_parts(
-        attachment, output_listener=lambda text, kind: events.append((text, kind)),
+        execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     )
     try:
         assert not part_job.observing

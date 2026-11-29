@@ -66,7 +66,7 @@ effects); exactly-once side effects are not promised.
 A backend `Job` owns only execution submission, observation and cancellation.
 `JobStatus` describes backend facts, with no downloading or postprocessing.
 `JobRef` is an opaque backend-scoped identity rather than a client `run_id`.
-`JobAttachment` supplies the execution context needed for reattachment
+Execution metadata and the file manifest supply the context for reattachment
 without exposing a durable record to a backend. An untracked or managed
 client `Run` owns execution completion, transfers and optional result processing.
 An SSH `Job` owns FOLLOW observation, while its separate
@@ -368,8 +368,8 @@ not unpack it into a scheduler ID and reconstruct it from transport options.
 A client `Job` may expose `JobRef(backend.name, handle)` without interpreting
 the handle. Native scheduler IDs remain native backend facts.
 
-`JobAttachment` combines execution metadata with persisted file declarations
-for observation. Submission recovery uses the execution metadata.
+Reattachment takes execution metadata and persisted file declarations directly.
+Status, cancellation and submission recovery need only execution metadata.
 Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
 Only an `ExecutionClient` creates or reopens the Job and FileSession pair.

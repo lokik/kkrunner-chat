@@ -34,7 +34,7 @@ class _Executor(ExecutionClient):
     async def status_async(self, *runs):
         return tuple(
             RunStatus(
-                backend_id=run.execution.backend_id,
+                backend_id=run.backend_id,
                 state=self.status_value,
                 return_code=(0 if self.status_value == RunState.FINISHED else
                              1 if self.status_value in (RunState.FAILED, RunState.CANCELLED) else None),
@@ -174,8 +174,8 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
     manager, record = _record(tmp_path, executor)
     calls = []
 
-    async def cancel(attachment):
-        return RunStatus(RunState.CANCELLED, backend_id=attachment.execution.backend_id)
+    async def cancel(execution):
+        return RunStatus(RunState.CANCELLED, backend_id=execution.backend_id)
     monkeypatch.setattr(executor, "cancel_async", cancel)
 
     async def collect(access, current, status, *, on_resolved=None):
@@ -231,7 +231,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
     record = manager.transition(
         record, files=FileManifest(stdout=FileEntry(local_path=str(output))),
     )
-    status, = executor.status(record)
+    status, = executor.status(record.execution)
 
     updated = manager.update(record, status)
     assert updated.state == state

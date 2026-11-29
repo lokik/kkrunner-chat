@@ -500,8 +500,8 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                 execution=record.execution.submitted("native-job"))
 
-    async def cancel(attachment):
-        assert attachment.execution.backend_id == "native-job"
+    async def cancel(execution):
+        assert execution.backend_id == "native-job"
         return RunStatus(RunState.CANCELLED, backend_id="native-job",
                          return_code=-15, output_pending=pending)
 

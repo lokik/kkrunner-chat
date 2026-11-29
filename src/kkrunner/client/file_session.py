@@ -701,13 +701,12 @@ class FileSession:
             raise SubmissionNotStarted(str(exc)) from exc
 
     @classmethod
-    def from_attachment(cls, target, attachment):
+    def from_attachment(cls, target, execution, files):
         """Restore file declarations and their mapping without target I/O."""
         from kkrunner.client.file_context import FileContext
         from kkrunner.client.staging import StagingSpec
         from kkrunner.runs.base import ExecutionSpec
 
-        execution, files = attachment.execution, attachment.files
         if not target.is_local and execution.directory.remote is None:
             raise ValueError("Remote run lacks working directory")
         spec = ExecutionSpec(

@@ -199,22 +199,22 @@ class ExecutionClient:
             return False
         return (await self._invoke("acknowledge", backend_id))["acknowledged"]
 
-    def status(self, *runs):
-        return _run_sync(self.status_async(*runs))
+    def status(self, *executions):
+        return _run_sync(self.status_async(*executions))
 
-    async def status_async(self, *runs):
+    async def status_async(self, *executions):
         """Query each native job; a failed connection leaves only that observation unknown."""
         if BackendCapability.STATUS not in self.backend.supports:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This backend has no independent status query")
-        for run in runs:
-            self._validate_execution(run.execution)
-            if not run.execution.backend_id:
+        for execution in executions:
+            self._validate_execution(execution)
+            if not execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
 
         result = []
-        for run in runs:
-            token = run.execution.backend_id
+        for execution in executions:
+            token = execution.backend_id
             try:
                 facts = await self._invoke("status", token)
             except (OSError, SubprocessError) as exc:
@@ -226,10 +226,10 @@ class ExecutionClient:
                 result.append(RunStatus.from_job_status(decode_job_status(facts), backend_id=token))
         return tuple(result)
 
-    def cancel(self, attachment):
-        return _run_sync(self.cancel_async(attachment))
+    def cancel(self, execution):
+        return _run_sync(self.cancel_async(execution))
 
-    async def cancel_async(self, attachment):
+    async def cancel_async(self, execution):
         """Cancel an accepted job using its persisted native reference.
 
         Return backend facts, not a synthetic terminal cancellation status.
@@ -237,8 +237,8 @@ class ExecutionClient:
         from kkrunner.backends.contracts import UnsupportedCapability
         if BackendCapability.CANCEL not in self.backend.supports:
             raise UnsupportedCapability("Backend does not support cancellation after restart")
-        self._validate_execution(attachment.execution)
-        native_id = attachment.execution.backend_id
+        self._validate_execution(execution)
+        native_id = execution.backend_id
         if native_id is None:
             raise ValueError("Run has no native execution identity")
 
@@ -291,17 +291,16 @@ class ExecutionClient:
         )
         return Job(execution, spec), files
 
-    async def open_run_parts_async(self, attachment, *, output_listener=None):
+    async def open_run_parts_async(self, execution, manifest, *, output_listener=None):
         """Open an existing execution for observation."""
         if BackendCapability.REATTACH not in self.backend.supports:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("The selected backend does not support reattachment")
-        execution = attachment.execution
         self._validate_execution(execution)
         if execution.backend_id is None:
             raise ValueError("Run lacks a backend identity")
         facts = await self._invoke("status", execution.backend_id)
-        files = FileSession.from_attachment(self.target, attachment)
+        files = FileSession.from_attachment(self.target, execution, manifest)
         try:
             binding = bind_execution(
                 self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id), status=facts,
@@ -312,5 +311,5 @@ class ExecutionClient:
             files.close()
             raise
 
-    def open_run_parts(self, attachment, *, output_listener=None):
-        return _run_sync(self.open_run_parts_async(attachment, output_listener=output_listener))
+    def open_run_parts(self, execution, manifest, *, output_listener=None):
+        return _run_sync(self.open_run_parts_async(execution, manifest, output_listener=output_listener))

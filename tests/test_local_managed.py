@@ -13,7 +13,6 @@ from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import RecoveryDisposition, SubmissionNotStarted
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.availability import local_manifest
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
@@ -75,10 +74,6 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
                           backend=backend, backend_options=backend_options)[0]
 
 
-def _attachment(record):
-    return JobAttachment(record.execution, record.files)
-
-
 def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     executor = ExecutionClient(SupervisedBackend)
     runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
@@ -90,7 +85,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert runner.state == RunState.FINISHED
     assert not ProcessIdentity.from_dict({"pid": 1, "start_time": 0, "time_basis": "epoch"}).is_running()
     assert (tmp_path / "out.txt").read_text() == "output\n"
-    assert executor.status(_attachment(_record(tmp_path, handle)))[0].state == RunState.FINISHED
+    assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     with monkeypatch.context() as patch:
         def unexpected_status(*args, **kwargs):
             pytest.fail("Recovering a submission receipt must not observe the process")
@@ -104,9 +99,9 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
         assert recovered.directory == str(tmp_path)
     executor.acknowledge_submission(_record(tmp_path, handle))
     assert recover_submission(RUN_ID) is None
-    assert executor.status(_attachment(_record(tmp_path, handle)))[0].state == RunState.FINISHED
+    assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
-    attached = open_job(executor, _attachment(_record(tmp_path, handle)), output_listener=lambda text, kind: seen.append((text, kind)))
+    attached = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
     assert attached.spec.is_partial
     assert attached.spec.argv is None
     assert attached.wait().return_code == 0
@@ -164,7 +159,7 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path):
             "socket_path": "/missing/socket",
         }
     )
-    assert ExecutionClient(SupervisedBackend).status(_attachment(_record(tmp_path, handle)))[0].state == RunState.UNKNOWN
+    assert ExecutionClient(SupervisedBackend).status(_record(tmp_path, handle).execution)[0].state == RunState.UNKNOWN
 
 
 def test_wildcards_track_concrete_file_availability(tmp_path):
@@ -216,7 +211,7 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached = open_job(ExecutionClient(SupervisedBackend), _attachment(_record(tmp_path, runner.backend_id, stdout=False, stderr=False)))
+    attached = open_job(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
     assert attached.spec.output_file is None
     assert attached.spec.error_file is None
@@ -244,7 +239,7 @@ def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
     runner.wait()
     assert SupervisedBackend.acknowledge_submission(RUN_ID)["acknowledged"]
     assert ExecutionClient(SupervisedBackend).status(
-        _attachment(_record(tmp_path, runner.backend_id))
+        _record(tmp_path, runner.backend_id).execution
     )[0].state == RunState.FINISHED
 
 

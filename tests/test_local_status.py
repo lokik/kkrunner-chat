@@ -10,7 +10,6 @@ import pytest
 from kkrunner import RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import RecoveryDisposition
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.files import FileEntry, FileManifest
@@ -37,7 +36,7 @@ def test_disappeared_local_process_is_unknown(monkeypatch):
     )
     monkeypatch.setattr(process_operations.mailbox, "read_outcome", lambda receipt_id: None)
     monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
-    (status,) = executor.status(JobAttachment(record.execution, record.files))
+    (status,) = executor.status(record.execution)
     assert status.state == RunState.UNKNOWN
 
 
@@ -77,9 +76,9 @@ def test_local_status_projection_and_identity_recovery_are_independent(
         staticmethod(lambda identity: facts if identity == backend_id else pytest.fail("Unexpected backend identity")),
     )
     endpoint = ExecutionClient(SupervisedBackend)
-    queried = endpoint.status(JobAttachment(
-        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, backend=BackendConfig("kkrunner")), files,
-    ))[0]
+    queried = endpoint.status(
+        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, backend=BackendConfig("kkrunner")),
+    )[0]
     from kkrunner.files.availability import local_manifest
     projected = local_manifest(files, queried) if state.is_terminal else None
     def recover(run_id, request, **options):
@@ -92,12 +91,11 @@ def test_local_status_projection_and_identity_recovery_are_independent(
         return {"remote_id": backend_id, "directory": str(tmp_path)}
 
     monkeypatch.setattr(SupervisedBackend, "recover", staticmethod(recover))
-    submission = JobAttachment(
-        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend=BackendConfig("kkrunner")),
-        files,
+    submission = ExecutionMetadata(
+        LocalTarget(), WorkingDirectory(str(tmp_path)), backend=BackendConfig("kkrunner"),
     )
     recovered = ExecutionClient(SupervisedBackend).recover_submission(
-        "test-run", submission.execution,
+        "test-run", submission,
     )
     assert recovered.disposition is RecoveryDisposition.FOUND
     assert recovered.ref.backend == "kkrunner"
@@ -117,11 +115,10 @@ def test_local_status_projection_and_identity_recovery_are_independent(
 def test_local_status_without_manifest_keeps_backend_facts(monkeypatch, tmp_path):
     facts = {"state": "finished", "return_code": 0, "error": None, "failure_phase": None}
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda backend_id: facts))
-    attachment = JobAttachment(
-        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), "opaque", backend=BackendConfig("kkrunner")),
-        FileManifest(),
+    execution = ExecutionMetadata(
+        LocalTarget(), WorkingDirectory(str(tmp_path)), "opaque", backend=BackendConfig("kkrunner"),
     )
-    status = ExecutionClient(SupervisedBackend).status(attachment)[0]
+    status = ExecutionClient(SupervisedBackend).status(execution)[0]
     assert status.state == RunState.FINISHED
     assert status.backend_id == "opaque"
     assert status.files is None

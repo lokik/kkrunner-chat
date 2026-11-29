@@ -4,7 +4,6 @@ from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.client.job import Job
 from kkrunner.client.pool import ClientPool
 from kkrunner.runs.manager import RunManager
@@ -75,8 +74,8 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
     openings = []
 
-    async def fake_open(client, attachment, *, callback=None, output_listener=None):
-        openings.append((client, attachment, callback, output_listener))
+    async def fake_open(client, execution, manifest, *, callback=None, output_listener=None):
+        openings.append((client, execution, manifest, callback, output_listener))
         spec = ExecutionSpec(argv=None, directory=str(tmp_path))
         files = client.file_session(spec)
         from kkrunner.backends.contracts import JobRef
@@ -84,7 +83,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
         binding = bind_execution(
             client.backend, client.target,
-            ref=JobRef(client.backend.name, attachment.execution.backend_id),
+            ref=JobRef(client.backend.name, execution.backend_id),
             status={"state": "running"},
         )
         job = Job(binding, spec)
@@ -97,8 +96,8 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
     try:
         assert pool.lookups == [(transport, backend)]
         assert attached.client is openings[0][0]
-        assert openings[0][1] == JobAttachment(record.execution, record.files)
-        assert openings[0][2:] == (None, None)
+        assert openings[0][1:3] == (record.execution, record.files)
+        assert openings[0][3:] == (None, None)
         assert attached.backend_id == "native-job-42"
         assert not attached._job.observing
     finally:

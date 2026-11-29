@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition, UnsupportedCapability
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.client.pool import default_client_pool
 from kkrunner.targets import (
     LocalTarget,
@@ -448,7 +447,7 @@ class RunManager:
             # status. A failed observation must not lose the recovered identity.
             attached = self._commit(record, execution=execution, files=files)
             await self._acknowledge_submission_async(attached, client=client)
-            status, = await client.status_async(JobAttachment(attached.execution, attached.files))
+            status, = await client.status_async(attached.execution)
             return await self._record_observation_owned(attached, status)
         if recovery.disposition is RecoveryDisposition.UNSUPPORTED:
             return self._commit(
@@ -1111,7 +1110,7 @@ class RunManager:
                     )
                 continue
             statuses = await client.status_async(
-                *(JobAttachment(record.execution, record.files) for record in group)
+                *(record.execution for record in group)
             )
             if len(statuses) != len(group):
                 raise RuntimeError("Target returned wrong number of run statuses")
@@ -1169,7 +1168,7 @@ class RunManager:
         if record.execution.backend_id is None:
             raise UnsupportedCapability("No durable execution reference is available for cancellation")
         client = self.client_for(record)
-        status = await client.cancel_async(JobAttachment(record.execution, record.files))
+        status = await client.cancel_async(record.execution)
         return self.update(record, status)
 
     def attach(
@@ -1204,7 +1203,7 @@ class RunManager:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
             job, files = await client.open_run_parts_async(
-                JobAttachment(record.execution, record.files),
+                record.execution, record.files,
                 output_listener=output_listener,
             )
             self.register_client(client)

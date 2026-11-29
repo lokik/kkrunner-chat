@@ -11,7 +11,6 @@ from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, SshTarget
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.files import FileEntry, FileManifest, FileMapping
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.manager import RunManager
@@ -82,17 +81,14 @@ def test_recycled_pid_does_not_make_old_direct_job_run_again(process):
 def test_ssh_status_uses_portable_operation_and_no_supervisor(process, tmp_path, ssh_loopback):
     ref = _linux_ref(process.pid)
     endpoint = ExecutionClient(DirectBackend, target=ssh_loopback)
-    attachment = JobAttachment(
-        ExecutionMetadata(
-            endpoint.target, WorkingDirectory(str(tmp_path), str(tmp_path)),
-            ref, backend=BackendConfig("direct"),
-        ),
-        FileManifest(),
+    execution = ExecutionMetadata(
+        endpoint.target, WorkingDirectory(str(tmp_path), str(tmp_path)),
+        ref, backend=BackendConfig("direct"),
     )
-    assert endpoint.status(attachment)[0].state == RunState.RUNNING
+    assert endpoint.status(execution)[0].state == RunState.RUNNING
     process.terminate()
     process.wait(timeout=5)
-    result = endpoint.status(attachment)[0]
+    result = endpoint.status(execution)[0]
     assert result.state == RunState.FINISHED
     assert result.return_code is None
 
