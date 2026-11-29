@@ -627,3 +627,35 @@ def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tr
     assert run.file_failure_phase == FailurePhase.ARTIFACTS
     if tracked:
         assert manager.store.get(run.id).file_failure_phase == FailurePhase.ARTIFACTS
+
+
+@pytest.mark.parametrize("processing_required", [False, True])
+def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeypatch, processing_required):
+    from kkrunner.backends import BackendConfig
+    from kkrunner.files import FileManifest, FileEntry
+
+    output = tmp_path / "out"
+    output.write_text("finished output")
+    manager = RunManager(MemoryRunStore())
+    manifest = FileManifest(stdout=FileEntry(local_path=str(output)))
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, processing_required=processing_required,
+        backend=BackendConfig("not-installed"), files=manifest,
+    ))
+    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+                                file_state=RunFileState.COLLECTING)
+    assert not record.execution.available
+    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
+    competing = manager.new_record(directory=tmp_path, files=manifest)
+
+    if processing_required:
+        with pytest.raises(DuplicateSubmissionError):
+            manager.reserve(competing, recover_conflicts=True)
+    else:
+        reserved = manager.reserve(competing, recover_conflicts=True)
+        assert reserved.state == RunState.SUBMITTING
+
+    saved = manager.store.get(record.id)
+    assert saved.file_state == (RunFileState.READY if processing_required else RunFileState.DONE)
+    assert saved.files.captured_at is not None
+    assert output.read_text() == "finished output"
