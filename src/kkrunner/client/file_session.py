@@ -574,7 +574,7 @@ class FileSession:
             out.append(replacement or value)
         return out
 
-    async def _prepare_request(self, remote_directory, manifest):
+    async def _prepare_request(self, remote_directory, manifest, *, sync):
         from kkrunner.support.durability import sync_file
 
         used = {}
@@ -591,16 +591,17 @@ class FileSession:
             if entry in manifest.inputs and not entry.optional and not input_patterns[entry.local_path]:
                 raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
 
-        local_inputs = dict.fromkeys(
-            path for entry in manifest.input_entries
-            for path in (
-                tuple(match.local_path for match in input_patterns[entry.local_path])
-                if entry.local_path in input_patterns else (entry.local_path,)
+        if sync:
+            local_inputs = dict.fromkeys(
+                path for entry in manifest.input_entries
+                for path in (
+                    tuple(match.local_path for match in input_patterns[entry.local_path])
+                    if entry.local_path in input_patterns else (entry.local_path,)
+                )
             )
-        )
-        for path in local_inputs:
-            if os.path.isfile(path):
-                sync_file(path)
+            for path in local_inputs:
+                if os.path.isfile(path):
+                    sync_file(path)
         await self._stage_file(manifest.input, used)
         await self._stage_file(manifest.stdin, used)
         for entry in manifest.inputs:
@@ -673,7 +674,7 @@ class FileSession:
             seen.add(id(value))
             value.flush()
 
-    async def _prepare_async(self):
+    async def _prepare_async(self, *, sync):
         from kkrunner.files.availability import snapshot_file_entries
 
         if self.is_local:
@@ -685,7 +686,7 @@ class FileSession:
             try:
                 self._flush_declared_handles()
                 versions = snapshot_file_entries(
-                    manifest.input_entries, sync=True,
+                    manifest.input_entries, sync=sync,
                     is_pattern=manifest.is_pattern,
                 )
                 return request, replace(manifest, input_versions=versions)
@@ -699,7 +700,7 @@ class FileSession:
                 raise ValueError("Remote stdout and stderr must have distinct output files")
             self._flush_declared_handles()
             await self.context.target.run(("mkdir", "-p", "--", directory.target))
-            return await self._prepare_request(directory.target, manifest)
+            return await self._prepare_request(directory.target, manifest, sync=sync)
         except Exception as exc:
             # No native calculation has been launched.
             raise SubmissionNotStarted(str(exc)) from exc
@@ -733,7 +734,7 @@ class FileSession:
                 self._files = manifest
         return self.working_directory, self._files
 
-    async def prepare_submission_async(self):
+    async def prepare_submission_async(self, *, sync=True):
         """Stage files before backend submit; persistent Run records the manifest."""
         if self.spec is None:
             raise SubmissionNotStarted("An observation-only file session cannot submit")
@@ -743,7 +744,7 @@ class FileSession:
             # or other file use. Path targets are opened only when needed.
             if self._streams is None:
                 self._streams = OutputStreams(self.spec.output_file, self.spec.error_file)
-            request, manifest = await self._prepare_async()
+            request, manifest = await self._prepare_async(sync=sync)
             self._prepared = request
             self._remote_directory = request["directory"]
             self._files = manifest
@@ -801,7 +802,7 @@ class FileSession:
         # before a retry. Only a synchronization decision can publish it.
         self._files = self._files.skip_pending_artifacts()
 
-    async def finalize_async(self, status, *, on_resolved=None):
+    async def finalize_async(self, status, *, on_resolved=None, sync=True):
         """Finalize owned files on the existing event loop, if any."""
         if not status.state.is_terminal or status.output_pending:
             raise RuntimeError("Cannot finalize files before backend output is ready")
@@ -838,7 +839,7 @@ class FileSession:
             from kkrunner.files.availability import snapshot_result_files
 
             self._files = snapshot_result_files(
-                self._files,
+                self._files, sync=sync,
                 cache_versions=None if self.files_are_local else await self._target_cache_versions(),
             )
             if self._files.failed_artifacts:

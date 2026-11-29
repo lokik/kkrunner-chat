@@ -144,7 +144,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
 
-    async def rejected():
+    async def rejected(**kwargs):
         raise failure
 
     async def unexpected_submit(*args, **kwargs):

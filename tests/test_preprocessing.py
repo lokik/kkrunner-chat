@@ -153,10 +153,10 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
     prepare = run._file_session.prepare_submission_async
 
-    async def observe():
+    async def observe(**kwargs):
         assert run.record.file_state == RunFileState.PREPROCESSING
         assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
-        return await prepare()
+        return await prepare(**kwargs)
 
     monkeypatch.setattr(run._file_session, "prepare_submission_async", observe)
     run.run()
@@ -222,7 +222,7 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     run = ExecutionClient().create_run(ExecutionSpec(
         (sys.executable, "-c", "pass"), directory=tmp_path,
     ), tracked=manager)
-    async def reject():
+    async def reject(**kwargs):
         assert run.record.file_state == RunFileState.PREPROCESSING
         raise OSError("staging failed")
     monkeypatch.setattr(run._file_session, "prepare_submission_async", reject)
