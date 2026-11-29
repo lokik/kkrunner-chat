@@ -27,7 +27,51 @@ def parse_cancel_identity(remote_id):
 
 
 @portable
-@depends_on(parse_cancel_identity)
+def observe_linux_process(pid, start, boot):
+    """Observe the original group using a parsed Linux process identity."""
+    import os
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return "unknown", "Linux process identity cannot be verified on this host"
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
+            current_boot = source.read().strip()
+        if current_boot != boot:
+            return "finished", "Process belongs to an earlier boot; exit code unavailable"
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as source:
+                fields = source.read().rsplit(")", 1)[1].split()
+            if int(fields[19]) != start:
+                return "finished", "Original process identity ended; exit code unavailable"
+            if int(fields[2]) != pid or int(fields[3]) != pid:
+                return "unknown", "Original process group cannot be verified"
+            if fields[0] not in ("Z", "X", "x"):
+                return "running", None
+        except FileNotFoundError:
+            pass  # Its children can retain the original group and session.
+
+        with os.scandir("/proc") as entries:
+            for entry in entries:
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    with open(entry.path + "/stat", encoding="ascii") as source:
+                        fields = source.read().rsplit(")", 1)[1].split()
+                except FileNotFoundError:
+                    continue
+                if int(fields[2]) != pid or fields[0] in ("Z", "X", "x"):
+                    continue
+                if int(fields[3]) != pid or int(fields[19]) < start:
+                    return "unknown", "Original process group cannot be verified"
+                return "running", None
+    except (OSError, ValueError, IndexError) as exc:
+        return "unknown", f"Cannot verify process identity or group: {exc}"
+    return "finished", "Process ended; exit code unavailable"
+
+
+@portable
+@depends_on(parse_cancel_identity, observe_linux_process)
 def observe_process(remote_id):
     """Return (state, explanation), including descendants of an ended leader.
 
@@ -41,54 +85,19 @@ def observe_process(remote_id):
     parts = remote_id.split(":") if isinstance(remote_id, str) else ()
     if len(parts) != 4 or parts[0] not in ("direct", "ps"):
         return "unknown", "A verifiable direct process identity is unavailable"
-    try:
-        pid = int(parts[1])
-        if pid <= 0:
-            raise ValueError("Invalid PID")
-    except (ValueError, TypeError):
-        return "unknown", "Invalid direct process identity"
-
     if parts[0] == "direct":
-        if not sys.platform.startswith("linux"):
-            return "unknown", "Linux process identity cannot be verified on this host"
         try:
             pid, start, boot = parse_cancel_identity(remote_id)
-        except (TypeError, ValueError, OverflowError):
+        except ValueError:
             return "unknown", "Invalid direct process identity"
-        try:
-            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
-                current_boot = source.read().strip()
-            if current_boot != boot:
-                return "finished", "Process belongs to an earlier boot; exit code unavailable"
-            try:
-                with open(f"/proc/{pid}/stat", encoding="ascii") as source:
-                    fields = source.read().rsplit(")", 1)[1].split()
-                if int(fields[19]) != start:
-                    return "finished", "Original process identity ended; exit code unavailable"
-                if int(fields[2]) != pid or int(fields[3]) != pid:
-                    return "unknown", "Original process group cannot be verified"
-                if fields[0] not in ("Z", "X", "x"):
-                    return "running", None
-            except FileNotFoundError:
-                pass  # Its children can retain the original group and session.
-
-            with os.scandir("/proc") as entries:
-                for entry in entries:
-                    if not entry.name.isdecimal():
-                        continue
-                    try:
-                        with open(entry.path + "/stat", encoding="ascii") as source:
-                            fields = source.read().rsplit(")", 1)[1].split()
-                    except FileNotFoundError:
-                        continue
-                    if int(fields[2]) != pid or fields[0] in ("Z", "X", "x"):
-                        continue
-                    if int(fields[3]) != pid or int(fields[19]) < start:
-                        return "unknown", "Original process group cannot be verified"
-                    return "running", None
-        except (OSError, ValueError, IndexError) as exc:
-            return "unknown", f"Cannot verify process identity or group: {exc}"
+        return observe_linux_process(pid, start, boot)
     else:
+        try:
+            pid = int(parts[1])
+            if pid <= 0:
+                raise ValueError("Invalid PID")
+        except ValueError:
+            return "unknown", "Invalid direct process identity"
         if sys.platform.startswith("linux"):
             return "unknown", "Non-Linux process identity cannot be verified on this host"
         if parts[3] != str(pid):
