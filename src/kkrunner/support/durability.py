@@ -113,10 +113,9 @@ def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsy
     _check_directory_fsync(directory_fsync)
     path = Path(path)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    descriptor = None
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    descriptor = os.open(temporary, flags, 0o666 if mode is None else mode)
     try:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        descriptor = os.open(temporary, flags, 0o666 if mode is None else mode)
         if mode is not None:
             # Preserve the old best-effort permission contract.  Supplying the
             # mode to os.open prevents a wider-permission window before chmod,
@@ -132,24 +131,25 @@ def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsy
             stream.flush()
             os.fsync(stream.fileno())
         if overwrite:
-            durable_replace(temporary, path, directory_fsync=directory_fsync)
-            return True
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            published = False
-        else:
+            os.replace(temporary, path)
             published = True
-        temporary.unlink()
-        _sync_directory_for_replace(path.parent, directory_fsync)
-        return published
-    finally:
+        else:
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                published = False
+            else:
+                published = True
+            temporary.unlink()
+    except BaseException:
         if descriptor is not None:
             os.close(descriptor)
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+        temporary.unlink(missing_ok=True)
+        raise
+    # Both publication modes have consumed the temporary name. A directory
+    # barrier failure must propagate, without attempting to clean that name.
+    _sync_directory_for_replace(path.parent, directory_fsync)
+    return published
 
 
 def durable_write_json(path, data, *, mode=None, directory_fsync="strict", overwrite=True, **json_options):
