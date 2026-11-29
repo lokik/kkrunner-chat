@@ -133,20 +133,30 @@ class SupervisedBackend(Backend, ManagedOperations):
         handle = decode_handle(remote_id)
         if handle["kind"] != "kkrunner":
             raise ValueError("Not a KKRunner supervisor job reference")
-        outcome = _process_outcome(handle["receipt_id"])
-        if outcome is not None:
-            return SupervisedBackend.status(remote_id)
+        status = SupervisedBackend.status(remote_id)
+        if RunState(status["state"]).is_terminal:
+            # Native termination precedes output publication. There is
+            # nothing left to cancel even if the receipt is not yet ready.
+            return status
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(timeout)
                 conn.connect(handle["socket_path"])
                 conn.sendall(b'{"command":"cancel"}\n')
                 reply = conn.recv(256)
-                if b'"accepted":true' not in reply:
-                    raise RuntimeError("Supervisor rejected cancellation")
         except (FileNotFoundError, ConnectionRefusedError):
             return SupervisedBackend.status(remote_id)
-        return SupervisedBackend.status(remote_id)
+        except (ConnectionResetError, BrokenPipeError):
+            # The worker may have retired between the status read and the
+            # cancellation request. Do not mask failures of a live worker.
+            status = SupervisedBackend.status(remote_id)
+            if RunState(status["state"]).is_terminal:
+                return status
+            raise
+        status = SupervisedBackend.status(remote_id)
+        if b'"accepted":true' not in reply and not RunState(status["state"]).is_terminal:
+            raise RuntimeError("Supervisor rejected cancellation")
+        return status
 
     @staticmethod
     def acknowledge(remote_id: str) -> AcknowledgeReply:
