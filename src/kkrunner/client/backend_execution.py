@@ -112,21 +112,24 @@ class _Execution:
             paths = {name: self._follow_options.get(name + "_path") for name in ("stdout", "stderr")}
             if any(paths.values()):
                 from kkrunner.support.growing_file_tail import replay_named_output
-                replay = await self.target.follow(
-                    Operation.standalone(replay_named_output), facts, self._output_receiver(on_output),
-                    stdout_path=paths["stdout"], stderr_path=paths["stderr"],
-                    stdout_offset=self._output_offsets["out"], stderr_offset=self._output_offsets["err"],
-                    subscription=output_requested,
-                )
-                if replay.get("output_error") is not None:
-                    self.output_error = OSError(replay["output_error"])
+                try:
+                    replay = await self.target.follow(
+                        Operation.standalone(replay_named_output), facts, self._output_receiver(on_output),
+                        stdout_path=paths["stdout"], stderr_path=paths["stderr"],
+                        stdout_offset=self._output_offsets["out"], stderr_offset=self._output_offsets["err"],
+                        subscription=output_requested,
+                    )
+                except Exception as exc:
+                    self.output_error = exc
+                else:
+                    if replay.get("output_error") is not None:
+                        self.output_error = OSError(replay["output_error"])
         return status
 
     async def status(self):
-        """Query native facts without replacing the live call's outcome."""
-        if (self.ref is None or (self.snapshot.state.is_terminal and not self.snapshot.output_pending)
-                or BackendCapability.STATUS not in self.backend.supports):
-            return self.snapshot
+        """Query native facts only when independently observable."""
+        if self.ref is None or BackendCapability.STATUS not in self.backend.supports:
+            return None
         return decode_job_status(await self.target.call(self._operation("status"), self.ref.token))
 
     async def _cancel_native(self):
