@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from kkrunner.support.decorators import portable
 
 
@@ -50,12 +49,3 @@ def _close_distinct(resources, *, suppress_errors=False):
                 first_error = exc
     if first_error is not None and not suppress_errors:
         raise first_error
-
-
-def close_output_files(*files):
-    """Close distinct output handles, including merged stdout/stderr.
-
-    Paths and absent streams need no closing. An error must not leave another
-    open output handle behind; propagate the first error after cleanup.
-    """
-    _close_distinct(file for file in files if not isinstance(file, (str, bytes, os.PathLike, int)))
