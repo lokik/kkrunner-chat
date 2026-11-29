@@ -565,3 +565,48 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     assert completed.file_state == RunFileState.DONE
     assert completed.files.stdout.availability_state == "available"
     assert completed.files.output_versions[0].is_current()
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, monkeypatch, tracked):
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.backends.contracts import JobRef, JobStatus
+
+    manager = RunManager(MemoryRunStore()) if tracked else False
+    run = ExecutionClient(SupervisedBackend).create_run(
+        ExecutionSpec(("true",), directory=tmp_path), tracked=manager,
+    )
+    binding = run._job.execution
+
+    async def accept(request, on_output, *, output_requested=None):
+        assert run.state == RunState.SUBMITTING
+        binding.ref = JobRef("kkrunner", "accepted-job")
+        binding.snapshot = JobStatus(RunState.QUEUED)
+        return binding.snapshot
+
+    monkeypatch.setattr(binding, "submit", accept)
+    if tracked:
+        async def acknowledge(*args, **kwargs):
+            pass
+        monkeypatch.setattr(manager, "_acknowledge_submission_async", acknowledge)
+
+    original_close = run._file_session.close
+    failed = False
+
+    def close():
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("local file session close failed")
+        original_close()
+
+    monkeypatch.setattr(run._file_session, "close", close)
+    with pytest.raises(OSError, match="local file session close failed"):
+        run.submit()
+    assert run.backend_id == "accepted-job"
+    assert run.state == RunState.QUEUED
+    assert run.file_state == RunFileState.WAITING
+    if tracked:
+        record = manager.store.get(run.id)
+        assert record.state == RunState.QUEUED
+        assert record.file_state == RunFileState.WAITING
