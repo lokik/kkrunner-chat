@@ -645,3 +645,21 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
     if excluded:
         assert path.read_bytes() == b"input"
 
+
+
+@pytest.mark.parametrize("message", [None, "first failure"])
+@pytest.mark.parametrize("transfers", [False, True])
+def test_collection_reports_first_failed_file(tmp_path, message, transfers):
+    from kkrunner.execution import FailurePhase, RunFileState
+    from kkrunner.runs.processing import collection_fields
+
+    files = FileManifest(outputs=(
+        FileEntry(tmp_path / "first", availability_state="failed", availability_message=message),
+        FileEntry(tmp_path / "second", availability_state="failed", availability_message="later failure"),
+    ))
+    fields = collection_fields(files, processing_required=False, failure_phase=None,
+                               transfers_files=transfers)
+    assert fields["files"] is files
+    assert fields["file_state"] == RunFileState.FAILED
+    assert fields["file_failure_phase"] == (FailurePhase.DOWNLOAD if transfers else FailurePhase.FILES)
+    assert fields["file_message"] == (message or "File collection failed")
