@@ -8,7 +8,7 @@ import pytest
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_payload, operation_result
-from kkrunner.targets.implementations.ssh.source import function_definition, portable_bundle
+from kkrunner.targets.implementations.ssh.source import portable_bundle
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -44,7 +44,8 @@ def test_transitive_dependencies_execute_in_isolated_stdlib_python(tmp_path):
     command = operation_command(
         Operation.standalone(dependent_operation), python=(sys.executable, "-I", "-S"),
     )
-    assert command[-1].count("def increment(") == 1
+    symbol, _ = portable_bundle(increment)
+    assert command[-1].count(f"def {symbol}(") == 1
     reply = subprocess.run(command, input=operation_payload((39,), {}),
                            text=True, capture_output=True, check=True, cwd=tmp_path)
     assert operation_result(reply.stdout) == 42
@@ -55,11 +56,7 @@ def test_transitive_dependencies_execute_in_isolated_stdlib_python(tmp_path):
     (increment, 40), (twice_increment, 41), (reversed_decorators, 40),
 ])
 def test_portable_functions_support_both_decorator_orders_and_no_dependencies(function, expected):
-    # Both source delivery formats must execute the same declared dependency graph.
-    namespace = {}
-    exec(function_definition(function), namespace)
-    assert namespace[function.__name__](39) == expected
-
+    # The same compiled graph serves both pooled and one-shot operations.
     entrypoint, definitions = portable_bundle(function)
     namespace = {}
     for _name, source in definitions:
@@ -69,16 +66,15 @@ def test_portable_functions_support_both_decorator_orders_and_no_dependencies(fu
 
 def test_source_extraction_does_not_validate_undeclared_globals():
     # The marker is a declaration; direct-backend portability is tested separately.
-    definition = function_definition(undeclared_operation)
-    assert "def undeclared_operation(" in definition
-    assert "def increment(" not in definition
+    symbol, definitions = portable_bundle(undeclared_operation)
+    assert [name for name, _ in definitions] == [symbol]
 
 
 def test_dependency_cycles_are_rejected(monkeypatch):
     monkeypatch.setattr(increment, "__source_dependencies__", (twice_increment,))
-    for assemble in (function_definition, portable_bundle):
-        with pytest.raises(TypeError, match="Cyclic"):
-            assemble(dependent_operation)
+    portable_bundle.cache_clear()
+    with pytest.raises(TypeError, match="Cyclic"):
+        portable_bundle(dependent_operation)
 
 
 def test_conflicting_dependency_names_are_rejected():
@@ -99,4 +95,4 @@ def test_conflicting_dependency_names_are_rejected():
         first=first, second=second,
     ))
     with pytest.raises(TypeError, match="Conflicting"):
-        function_definition(combined)
+        portable_bundle(combined)

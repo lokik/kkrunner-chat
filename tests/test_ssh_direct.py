@@ -11,14 +11,12 @@ from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.client import LocalTarget, ExecutionClient, SshTarget, StagingSpec
 from kkrunner.files.queries import query_files
 from kkrunner.files.transfer import send_archive, receive_archive
-from kkrunner.targets.implementations.ssh.source import function_definition
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
 
-_ARCHIVE_SOURCES = tuple(function_definition(function) for function in (send_archive, receive_archive))
 _QUERY_SOURCE = operation_command(Operation.standalone(query_files), python=(sys.executable,))[-1]
 WORKER_SOURCE = operation_command(
     Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), framed="execute",
@@ -35,7 +33,10 @@ class LoopbackSshTransport(SshTarget):
 
 
 def test_remote_helper_sources_are_valid_python():
-    for source in (WORKER_SOURCE, *_ARCHIVE_SOURCES, _QUERY_SOURCE):
+    target = LoopbackSshTransport()
+    archives = tuple(target._archive_command(function, ".", "", remote=False)[2]
+                     for function in (send_archive, receive_archive))
+    for source in (WORKER_SOURCE, *archives, _QUERY_SOURCE):
         compile(source, "<ssh direct target>", "exec")
 
 

@@ -399,7 +399,10 @@ def test_ssh_file_queries_distinguish_absence_and_errors(method, expected, statu
     assert len(calls) == 1
     command, payload, checked = calls[0]
     assert command[:2] == ("python3", "-c")
-    assert "def query_files(" in command[2]
+    from kkrunner.files.queries import query_files
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+    symbol, _ = portable_bundle(query_files)
+    assert f"def {symbol}(" in command[2]
     assert payload == {
         "args": [[path]],
         "kwargs": {"root": None, "digest": method == "file_digest"},
