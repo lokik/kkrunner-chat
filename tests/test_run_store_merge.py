@@ -174,7 +174,8 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
     )
 
 
-def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
+@pytest.mark.parametrize("repeat_identity", [False, True])
+def test_stale_status_cannot_revert_recovered_working_directory(tmp_path, repeat_identity):
     from dataclasses import replace
     from kkrunner.runs import WorkingDirectory
     from kkrunner.execution import ExecutionStatus
@@ -187,7 +188,11 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
                                execution=record.execution.submitted("native"))
     recovered = save_snapshot(stale, state=RunState.RUNNING,
         execution=replace(stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work")))
-    result = manager.update(stale, ExecutionStatus(RunState.RUNNING))
+    status = ExecutionStatus(RunState.RUNNING)
+    if repeat_identity:
+        result = manager._record_execution(stale, status, backend_id="native")
+    else:
+        result = manager.update(stale, status)
     assert result.execution == recovered.execution
 
 
