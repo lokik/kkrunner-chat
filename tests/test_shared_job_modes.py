@@ -1,5 +1,7 @@
 """Shared Job lifecycle across local and remote targets."""
 
+from tests._helpers import create_job_parts, prepare_native_submission
+
 import asyncio
 import sys
 
@@ -13,8 +15,8 @@ from kkrunner.client.job import Job
 
 def test_direct_local_and_direct_remote_share_job_class(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "print('ready')"), directory=str(tmp_path))
-    local = ExecutionClient(DirectBackend).create_run_parts(spec)[0]
-    remote = ExecutionClient(DirectBackend, target=SshTarget("cluster")).create_run_parts(spec)[0]
+    local = create_job_parts(ExecutionClient(DirectBackend), spec)[0]
+    remote = create_job_parts(ExecutionClient(DirectBackend, target=SshTarget("cluster")), spec)[0]
     assert type(local) is type(remote) is Job
     assert local.state is remote.state is RunState.NEW
     assert local.execution.target.is_local
@@ -23,7 +25,7 @@ def test_direct_local_and_direct_remote_share_job_class(tmp_path):
 
 def test_direct_cancel_before_submit_is_final(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=str(tmp_path))
-    job = ExecutionClient(DirectBackend).create_run_parts(spec)[0]
+    job = create_job_parts(ExecutionClient(DirectBackend), spec)[0]
     job.cancel()
     assert job.state is RunState.CANCELLED
     assert job.wait().return_code is None
@@ -34,9 +36,9 @@ def test_direct_cancel_before_submit_is_final(tmp_path):
 def test_direct_failed_launch_retains_launch_failure(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted, FailurePhase
     spec = ExecutionSpec(("this-command-does-not-exist-kkrunner",), directory=str(tmp_path))
-    part_job, part_files = ExecutionClient(DirectBackend).create_run_parts(spec)
+    part_job, part_files = create_job_parts(ExecutionClient(DirectBackend), spec)
     request = asyncio.run(part_files.prepare_submission_async())
-    part_job.configure_submission(request, **part_files.observation())
+    prepare_native_submission(part_job, request, **part_files.observation())
     job = part_job
     with pytest.raises(SubmissionNotStarted):
         job.run()

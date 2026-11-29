@@ -1,5 +1,7 @@
 """Cancellation races at the current Job/Run ownership boundary."""
 
+from tests._helpers import native_job, prepare_native_submission
+
 import asyncio
 from threading import Event, Thread
 
@@ -74,22 +76,20 @@ class _ControlledExecution:
         pass
 
 
-def _controlled_job(*, fail_submit=False, already_running=False):
+def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, **options):
     execution = _ControlledExecution(fail_submit=fail_submit, already_running=already_running)
-    job = Job(execution, initial_status=execution.native_status)
-    if not already_running:
-        job.configure_submission(
+    job = native_job(execution, initial_status=execution.native_status, **options)
+    if not already_running and prepare:
+        prepare_native_submission(job,
             {"argv": ["program"]}, stream_offsets={}, stream_paths={},
         )
     return job, execution
 
 
 def test_public_run_latches_cancel_before_submit(tmp_path):
-    job, execution = _controlled_job()
     resource = _Resource()
-    client = ExecutionClient()
-    run = Run(job, client.file_session(ExecutionSpec(("program",))), client=client,
-              owned_resources=ExecutionResources(resource))
+    job, execution = _controlled_job(prepare=False, owned_resources=ExecutionResources(resource))
+    run = job._run
     run.cancel().result(timeout=3)
     assert run.state is RunState.CANCELLED
     assert resource.closed
@@ -128,11 +128,10 @@ def test_cancel_during_submit_is_dispatched_after_submission():
 
 
 def test_cancel_started_run_does_not_close_owned_resources_before_monitor_finishes():
-    job, execution = _controlled_job(already_running=True)
     resource = _Resource()
-    client = ExecutionClient()
     resources = ExecutionResources(resource)
-    run = Run(job, client.file_session(ExecutionSpec(("program",))), client=client, owned_resources=resources)
+    job, execution = _controlled_job(already_running=True, owned_resources=resources)
+    run = job._run
     future = run.cancel()
     future.result(timeout=5)
     assert not resources.closed
@@ -235,7 +234,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
 def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
     execution = _ControlledExecution()
     execution.native_status = ExecutionStatus(RunState.UNKNOWN)
-    job = Job(execution, initial_status=execution.native_status)
+    job = native_job(execution, initial_status=execution.native_status)
     with pytest.raises(RuntimeError, match="No execution reference"):
         job.cancel().result(timeout=5)
     assert execution.cancel_calls == 0
@@ -283,7 +282,7 @@ def test_cancel_during_uncertain_submission_does_not_claim_success():
     assert not thread.is_alive()
     assert len(errors) == 1
     assert isinstance(errors[0], OSError)
-    assert job.state == RunState.UNKNOWN
+    assert job.state == RunState.SUBMITTING
     with pytest.raises(RuntimeError, match="before cancellation was dispatched"):
         future.result(timeout=5)
     assert execution.cancel_calls == 0
@@ -334,10 +333,10 @@ def test_cancel_between_record_submission_and_native_caller(tmp_path, monkeypatc
     from concurrent.futures import ThreadPoolExecutor
 
     execution = _ControlledExecution()
-    job = Job(execution)
     client = ExecutionClient()
-    run = Run(job, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
+    run = Run(execution, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
               client=client)
+    job = run._job
     entered, release = Event(), Event()
     original = job.run_async
 

@@ -1,5 +1,7 @@
 """Managed process and PSI/J client handles share the same lifecycle class."""
 
+from tests._helpers import create_job_parts
+
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import PsijBackend
 from kkrunner.client.job import Job
@@ -8,7 +10,7 @@ from kkrunner.client import ExecutionClient
 
 def test_psij_local_client_does_not_construct_target_runtime(tmp_path):
     client = ExecutionClient(PsijBackend, backend_options={"executor_name": "slurm"})
-    job = client.create_run_parts(
+    job = create_job_parts(client, 
         ExecutionSpec(("true",), directory=str(tmp_path)),
         submission_key="request",
     )[0]

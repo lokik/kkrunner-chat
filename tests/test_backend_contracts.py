@@ -1,5 +1,7 @@
 """Backend contract invariants, independent of backend implementation."""
 
+from tests._helpers import create_job_parts, native_job
+
 import pytest
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
@@ -60,10 +62,15 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert not hasattr(backend, "create_run_parts")
         endpoint = ExecutionClient(backend)
         assert callable(endpoint.create_run_parts)
-        job = endpoint.create_run_parts(
-            ExecutionSpec(("true",), directory=str(tmp_path))
-        )[0]
+        spec = ExecutionSpec(("true",), directory=str(tmp_path))
+        binding, files = endpoint.create_run_parts(spec)
+        assert not isinstance(binding, Job)
+        assert files.spec is spec
+        run = endpoint.create_run(spec)
+        job = run._job
         assert type(job) is Job
+        assert job._run is run
+        assert job.status().state is run.record.state
         assert job.execution.backend is endpoint.backend
         assert job.execution.target is endpoint.target
         assert all(hasattr(job, name) for name in ("submit", "wait", "cancel", "status", "backend_id"))
@@ -91,8 +98,8 @@ def test_local_and_ssh_managed_endpoints_use_one_client_job_class(tmp_path):
         ("true",), directory=str(tmp_path),
         staging=StagingSpec(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
     )
-    local = ExecutionClient(SupervisedBackend).create_run_parts(spec)[0]
-    remote = ExecutionClient(SupervisedBackend, target=SshTarget("example")).create_run_parts(spec)[0]
+    local = create_job_parts(ExecutionClient(SupervisedBackend), spec)[0]
+    remote = create_job_parts(ExecutionClient(SupervisedBackend, target=SshTarget("example")), spec)[0]
     assert type(local) is type(remote) is Job
     assert local.execution.target.is_local
     assert not remote.execution.target.is_local
@@ -104,12 +111,12 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.runs.base import ExecutionSpec
 
-    part_job, part_files = ExecutionClient(PsijBackend).create_run_parts(
+    part_job, part_files = create_job_parts(ExecutionClient(PsijBackend),
         ExecutionSpec(("true",), directory=str(tmp_path))
     )
-    part_job.configure_detached(True)
+    part_job.execution.configure_detached(True)
     with pytest.raises(ValueError, match="fixed by the selected backend"):
-        part_job.configure_detached(False)
+        part_job.execution.configure_detached(False)
 
 
 def test_client_execution_binding_provides_backend_identity(tmp_path):
@@ -123,6 +130,6 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
         endpoint.backend, endpoint.target,
         backend_id="opaque-id",
     )
-    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
+    job = native_job(execution, client=endpoint, initial_status=ExecutionStatus(RunState.RUNNING))
     assert job.backend_id == "opaque-id"
     assert job.status().state is RunState.RUNNING

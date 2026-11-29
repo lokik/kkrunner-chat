@@ -1,5 +1,7 @@
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
+from tests._helpers import create_job_parts, native_job, prepare_native_submission
+
 import asyncio
 from tests._helpers import open_job
 
@@ -66,9 +68,9 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
 def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
     """Prepare one client session without introducing an alternate Job implementation."""
     client = ExecutionClient(backend, backend_options=backend_options)
-    part_job, part_files = client.create_run_parts(spec, submission_key=submission_key)
+    part_job, part_files = create_job_parts(client, spec, submission_key=submission_key)
     request = asyncio.run(part_files.prepare_submission_async())
-    part_job.configure_submission(request, **part_files.observation())
+    prepare_native_submission(part_job, request, **part_files.observation())
     return part_job, part_files
 
 
@@ -110,7 +112,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)
     assert runner.state == RunState.FINISHED
-    assert runner.return_code == 0
+    assert runner.status().return_code == 0
 
 
 def test_project_file_objects_are_not_serialized(tmp_path):
@@ -281,7 +283,7 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
         BackendConfig("kkrunner"), LocalTarget(),
         backend_id="opaque-target-id",
     )
-    return Job(binding, initial_status=ExecutionStatus(state, return_code=return_code))
+    return native_job(binding, initial_status=ExecutionStatus(state, return_code=return_code))
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
@@ -292,7 +294,7 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
 
     monkeypatch.setattr(runner.execution, "status", forbidden_status)
     assert runner.state is RunState.FINISHED
-    assert runner.return_code == 0
+    assert runner.status().return_code == 0
 
 
 def test_project_request_flushes_each_declared_file_once(tmp_path):
@@ -365,7 +367,7 @@ def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runner.execution, "status", forbidden_status)
     assert runner.state is RunState.FINISHED
-    assert runner.return_code == 0
+    assert runner.status().return_code == 0
 
 
 def test_local_project_invalid_output_is_known_non_submission(tmp_path):
@@ -379,7 +381,7 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     spec = replace(_spec(tmp_path), cache_files=(str(existing),), output_files=(str(extra),))
     client = ExecutionClient(SupervisedBackend)
     with pytest.raises(ValueError, match="cache collision"):
-        client.create_run_parts(spec, submission_key=RUN_ID)
+        create_job_parts(client, spec, submission_key=RUN_ID)
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert recover_submission(RUN_ID) is None

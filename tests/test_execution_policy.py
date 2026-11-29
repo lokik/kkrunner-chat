@@ -89,47 +89,33 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
     assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
 
 
-class _UnknownRunner:
-    def status(self):
-        from kkrunner.execution import ExecutionStatus
-        return ExecutionStatus(self.state, return_code=self.return_code)
-
-    result = object()
-    return_code = None
+class _UnknownExecution:
     backend_id = None
-    state = RunState.NEW
-    exception = None
-    failure_phase = None
-    failure_message = None
+    output_error = None
+    can_stop_observation = True
 
-    def configure_submission(self, request, **options):
+    def configure_observation(self, **options):
         pass
 
-    async def run_async(self, *, on_submitted=None):
+    async def submit(self, request, on_output, **options):
+        from kkrunner.execution import ExecutionStatus
         self.backend_id = "native"
-        self.state = RunState.UNKNOWN
-        if on_submitted is not None:
-            await on_submitted()
-        return self.result
+        return ExecutionStatus(RunState.QUEUED)
 
-    async def wait_async(self):
-        return self.result
+    async def observe(self, on_output, **options):
+        from kkrunner.execution import ExecutionStatus
+        return ExecutionStatus(RunState.UNKNOWN)
 
-    def add_output_listener(self, callback):
-        pass
-
-    def add_output_error_listener(self, callback):
+    async def close(self):
         pass
 
 
 def test_unknown_raw_state_is_preserved_and_not_postprocessed():
-    raw = _UnknownRunner()
+    raw = _UnknownExecution()
     processed = []
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), directory=".")
-    part_job, part_files = client.create_run_parts(spec)
-    part_job = raw
-    runner = Run(part_job, part_files, client=client,
+    runner = Run(raw, client.file_session(spec), client=client,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None

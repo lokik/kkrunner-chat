@@ -10,8 +10,9 @@ from kkrunner.client import ExecutionClient
 from kkrunner.projects import ProjectRepository
 from kkrunner import ExecutionSpec, RunManager, RunState
 
-
 class _Runner:
+    can_stop_observation = True
+
     def __init__(self):
         self.state = RunState.NEW
         self.backend_id = None
@@ -24,34 +25,32 @@ class _Runner:
         self.submit_calls = 0
         self.on_submit = None
 
-    async def submit_async(self, *, on_submitted=None):
+    async def submit(self, request, on_output, **options):
         self.submit_calls += 1
         if self.on_submit:
             self.on_submit()
         self.backend_id = "native-1"
         self.state = RunState.FINISHED
-        if on_submitted is not None:
-            await on_submitted()
-        return self.status()
+        return await self.status()
 
     def configure_detached(self, detached):
         pass
 
-    def configure_submission(self, request, **observation):
+    def configure_observation(self, **observation):
         pass
 
-    def status(self):
+    async def status(self):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    def cancel(self):
+    async def cancel(self):
         self.state = RunState.CANCELLED
+        return await self.status()
 
-    def add_output_listener(self, callback):
+    async def observe(self, on_output, **options):
+        return await self.status()
+
+    async def close(self):
         pass
-
-    def add_output_error_listener(self, callback):
-        pass
-
 
 class _Executor(ExecutionClient):
     def __init__(self):
@@ -66,13 +65,11 @@ class _Executor(ExecutionClient):
         self.runner.spec = spec
         return self.runner, self.file_session(spec)
 
-
 def _fixture(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")
     project = projects.create("Project")
     manager = RunManager(project_repository=projects)
     return (manager, projects, project)
-
 
 def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path):
     manager, projects, project = _fixture(tmp_path)
@@ -94,7 +91,6 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path):
     assert stored.execution.backend_id == "native-1"
     assert manager.store.directory == tmp_path / "projects_runs"
     assert not hasattr(projects.project(project.id), "persistent_refs")
-
 
 @pytest.mark.parametrize("create_before_delete", [True, False])
 def test_deleted_project_cannot_reserve_a_new_run(tmp_path, create_before_delete):

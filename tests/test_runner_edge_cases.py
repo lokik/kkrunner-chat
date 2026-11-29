@@ -1,5 +1,7 @@
 """Early cancellation is a client lifecycle state, not a backend operation."""
 
+from tests._helpers import create_job_parts
+
 import pytest
 
 from kkrunner import ExecutionSpec, RunState
@@ -10,7 +12,7 @@ from kkrunner.runs.base import SubmissionNotStarted
 
 def test_managed_cancel_before_submit_never_contacts_backend(tmp_path, monkeypatch):
     spec = ExecutionSpec(argv=(), directory=str(tmp_path))
-    job = ExecutionClient(SupervisedBackend).create_run_parts(spec)[0]
+    job = create_job_parts(ExecutionClient(SupervisedBackend), spec)[0]
 
     def unexpected_cancel(*args, **kwargs):
         pytest.fail("Cancellation of an unsubmitted Job must not reach the backend")

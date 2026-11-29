@@ -12,8 +12,9 @@ from kkrunner.files import FileEntry, FileManifest
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
-
 class _Runner:
+    can_stop_observation = True
+
     def __init__(self):
         self.state = RunState.NEW
         self.backend_id = None
@@ -28,51 +29,36 @@ class _Runner:
     def return_code(self):
         return self.result.return_code
 
-    @property
-    def requires_stream_retrieval(self):
-        return False
-
     def configure_detached(self, detached):
-        pass
-
-    def configure_submission(self, request, **observation):
         pass
 
     def configure_observation(self, **observation):
         pass
 
-    def status(self):
+    async def status(self):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    def add_output_error_listener(self, callback):
-        pass
-
-    def submit(self):
+    async def submit(self, request, on_output, **options):
         self.backend_id = "job"
         self.state = RunState.QUEUED
+        return await self.status()
 
-    async def submit_async(self, *, on_submitted=None):
-        self.submit()
-        if on_submitted is not None:
-            await on_submitted()
-        return self.status()
-
-    async def wait_async(self):
+    async def observe(self, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return self.result
+        return await self.status()
 
-    def cancel(self):
+    async def cancel(self):
         self.state = RunState.CANCELLED
         self._done.set()
+        return await self.status()
 
-    def add_output_listener(self, callback):
+    async def close(self):
         pass
 
     def finish(self):
         self.result.return_code = 0
         self.state = RunState.FINISHED
         self._done.set()
-
 
 class _Executor(ExecutionClient):
     def __init__(self):
@@ -91,14 +77,12 @@ class _Executor(ExecutionClient):
         self.runners.append(runner)
         return runner, self.file_session(spec)
 
-
 def _run(manager, executor, directory, *, task="DOS", dataset="case"):
     return executor.create_run(
         ExecutionSpec(argv=("unused",), directory=str(directory), output_file=str(directory / f"{dataset}.out")), tracked=manager,
         process_result=lambda outcome: outcome,
         metadata={"test": {"task": str(task).upper(), "dataset": dataset}},
     )
-
 
 def test_duplicate_task_and_dataset_is_rejected_across_managers(tmp_path):
     directory = tmp_path / "work"
@@ -113,7 +97,6 @@ def test_duplicate_task_and_dataset_is_rejected_across_managers(tmp_path):
     assert exc.value.conflicts[0].id == first.id
     assert second.record.state == RunState.NEW
 
-
 def test_different_dataset_can_share_non_scf_directory(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     executor = _Executor()
@@ -124,7 +107,6 @@ def test_different_dataset_can_share_non_scf_directory(tmp_path):
     assert first.record.state == RunState.QUEUED
     assert second.record.state == RunState.QUEUED
 
-
 def test_task_names_do_not_create_conflicts_with_disjoint_manifests(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     executor = _Executor()
@@ -133,7 +115,6 @@ def test_task_names_do_not_create_conflicts_with_disjoint_manifests(tmp_path):
     scf.submit()
     dos.submit()
     assert dos.record.state == RunState.QUEUED
-
 
 def test_final_run_releases_submission_namespace(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -148,7 +129,6 @@ def test_final_run_releases_submission_namespace(tmp_path):
     second.submit()
     assert second.record.state == RunState.QUEUED
 
-
 def test_submitting_record_contains_submission_key_before_backend_submit(tmp_path):
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -158,10 +138,10 @@ def test_submitting_record_contains_submission_key_before_backend_submit(tmp_pat
     seen = []
     original_submit = backend.submit
 
-    def submit():
+    async def submit(*args, **kwargs):
         record = store.get(run.id)
         seen.append(record)
-        original_submit()
+        return await original_submit(*args, **kwargs)
 
     backend.submit = submit
     run.submit()
@@ -169,7 +149,6 @@ def test_submitting_record_contains_submission_key_before_backend_submit(tmp_pat
     assert seen[0].metadata["test"]["task"] == "DOS"
     assert seen[0].metadata["test"]["dataset"] == "case"
     assert seen[0].execution.directory.local == str(tmp_path.resolve())
-
 
 @pytest.mark.parametrize("overlap", (True, False), ids=("same-file", "separate-files"))
 def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, overlap):
@@ -196,7 +175,6 @@ def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, o
             manager.reserve(second)
     else:
         assert manager.reserve(second).state == RunState.SUBMITTING
-
 
 @pytest.mark.parametrize(
     "first_access, same_directory, conflict",
@@ -240,7 +218,6 @@ def test_declared_read_write_conflicts_respect_access_and_absolute_paths(
     else:
         assert manager.reserve(second).state == RunState.SUBMITTING
 
-
 @pytest.mark.parametrize(
     "first_pattern, second_pattern, second_is_stdout, conflict",
     [
@@ -272,7 +249,6 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
             manager.reserve(second)
     else:
         assert manager.reserve(second).state == RunState.SUBMITTING
-
 
 def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
     from kkrunner.client import SshTarget

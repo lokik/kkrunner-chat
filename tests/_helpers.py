@@ -3,8 +3,40 @@
 import asyncio
 
 
+def native_job(execution, *, initial_status=None, client=None, files=None, **options):
+    """Exercise native operations on a real Run without performing file orchestration."""
+    from kkrunner import ExecutionSpec, Run
+    from kkrunner.client import ExecutionClient
+
+    client = ExecutionClient() if client is None else client
+    if files is None:
+        files = client.file_session(ExecutionSpec(("true",)))
+    return Run(execution, files, client=client, initial_status=initial_status, **options)._job
+
+
+def create_job_parts(client, spec, *, submission_key=None):
+    execution, files = client.create_run_parts(spec, submission_key=submission_key)
+    return native_job(execution, client=client, files=files), files
+
+
+def prepare_native_submission(job, request, **observation):
+    """A native-only test explicitly crosses the same Run submission boundary."""
+    from kkrunner import RunFileState
+
+    job.configure_submission(request, **observation)
+    run = job._run
+    run._record = run.record.update_files(file_state=RunFileState.PREPROCESSING)
+    run._record = run.record.begin_submission()
+
+
+async def open_job_parts(endpoint, execution, manifest, *, output_listener=None):
+    binding, files, status = await endpoint.open_run_parts_async(execution, manifest)
+    return native_job(binding, initial_status=status, client=endpoint, files=files,
+                      output_listener=output_listener), files
+
+
 def open_job(endpoint, record, **options):
-    part_job, part_files = asyncio.run(endpoint.open_run_parts_async(record.execution, record.files, **options))
+    part_job, part_files = asyncio.run(open_job_parts(endpoint, record.execution, record.files, **options))
     part_job.configure_observation(**part_files.observation())
     return part_job, part_files
 
