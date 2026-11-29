@@ -286,7 +286,7 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
         assert run.return_code is None
         assert run.failure_phase is None
         assert run.failure_message is None
-        calls.append((self, output_requested.enabled))
+        calls.append((self, None if output_requested is None else output_requested.enabled))
         return await launch(self, request, on_output, output_requested=output_requested,
                             submit_only=submit_only)
 
@@ -313,7 +313,8 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
             assert result.return_code == 0
             seen.clear()
         assert (directory / "out").read_text() == "42\n"
-    assert [enabled for _, enabled in calls] == [True, False]
+    assert [enabled for _, enabled in calls] == [True, None]
+    assert "".join(seen) == "42\n"
 
 
 @pytest.mark.parametrize("processed", [False, True])
