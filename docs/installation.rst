@@ -27,9 +27,9 @@ For PSI/J scheduler backends, install the extra:
 For documentation dependencies and the local HTML build, see
 :ref:`build-documentation`.
 
-For SSH execution, install the same KKRunner version on the target and make
-``kkrunner-agent`` available to noninteractive SSH commands. An absolute
-command can be supplied as ``("/opt/kkrunner/bin/kkrunner-agent",)``.
+For SSH execution with managed backends, install a compatible KKRunner version
+in the Python environment selected by the SSH target's ``python_command``.
+Portable Direct operations do not require a KKRunner installation on the target.
 Scheduler execution needs the PSI/J extra and a configured scheduler on the
 execution host. MPI execution needs a compatible MPI launcher there.
 

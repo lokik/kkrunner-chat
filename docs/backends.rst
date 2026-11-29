@@ -110,10 +110,10 @@ Direct SSH execution
 --------------------
 
 ``ExecutionClient`` with ``backend=DirectBackend`` creates a connection-owned client ``Job``. No
-``kkrunner-agent`` or supervisor runs on the target; a minimal one-shot
+supervisor runs on the target; a minimal one-shot
 Python worker provides separate live stdout/stderr, cancellation and target-side
 file writing. File staging and synchronization still use ``FileSession``.
-Both directions of transfer use SSH; agentless file metadata queries and
+Both directions of transfer use SSH; portable file metadata queries and
 atomic upload publication execute source-transferred, stdlib-only Python functions.
 The same generic ``Job`` uses a transport-bound backend execution interface
 locally and over SSH. The backend reports acceptance and terminal status;
@@ -225,7 +225,7 @@ record without that ID, even though the backend accepted the command.
    * - Other PSI/J backends, or a PSI/J executor with a URL
      - Uses the selected PSI/J backend's attach/status capabilities.
      - Backend discovery is not implemented.
-   * - SSH direct (without agent)
+   * - SSH direct
      - Limited: with a saved process identity and output paths, status checks
        and output-only reattachment are supported, but completed exit status
        cannot be reconstructed after the original session ends.

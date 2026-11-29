@@ -46,11 +46,6 @@ def available_backend_names():
     return frozenset(_BACKENDS)
 
 
-def installed_backend_names():
-    """Backends the installed agent can submit and reattach."""
-    return available_backend_names() - {"direct"}
-
-
 __all__ = [name for _, name in _BACKENDS.values()] + ["BackendConfig"]
 
 

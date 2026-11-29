@@ -78,11 +78,11 @@ run = client.create_run(
 assert run.run().return_code == 0
 assert (local / "remote.out").read_text() == "44\n"
 commands = {entry.name for entry in md.distribution("kkrunner").entry_points if entry.group == "console_scripts"}
-assert commands == {"kkrunner", "kkrunner-agent"}, commands
+assert commands == {"kkrunner"}, commands
 assert importlib.util.find_spec("kkrunner_cli") is not None
-for command in ("kkrunner", "kkrunner-agent"):
-    for arguments in (("--help",), ("status", "--help")):
-        subprocess.run([str(Path(sys.executable).parent / command), *arguments], check=True, stdout=subprocess.DEVNULL)
+for arguments in (("--help",), ("status", "--help")):
+    subprocess.run([str(Path(sys.executable).parent / "kkrunner"), *arguments], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([sys.executable, "-m", "kkrunner_cli", "--help"], check=True, stdout=subprocess.DEVNULL)
 print(
     json.dumps(
         {

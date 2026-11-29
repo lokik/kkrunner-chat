@@ -63,8 +63,8 @@ persisted development records or a stable extension API.
 * ``Run`` accepts ``owned_resources=ExecutionResources(...)``. Resources remain
   available through postprocessing and durable completion, and survive uncertain
   execution. The ``ResourceOwnedRunner`` proxy has been removed.
-* ``kkrunner`` is the client CLI; ``kkrunner-agent`` is the one-shot execution-host
-  service. SSH stdout and stderr framing retains native execution outcomes
+* ``kkrunner`` is the client CLI and uses standard target operations.
+  SSH stdout and stderr framing retains native execution outcomes
   separately from observation and transfer errors.
 * Linux process identities include the kernel boot UUID. PSI/J query and follow
   reconcile scheduler state before reporting terminal execution facts.
