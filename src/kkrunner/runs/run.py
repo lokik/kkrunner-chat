@@ -623,7 +623,7 @@ class Run:
         if resources is not None:
             resources.close(suppress_errors=suppress_errors, detach=preserve)
 
-    def _persist_completion(self, record, *, file_state, files=None,
+    def _persist_completion(self, record, *, file_state, files,
                             file_failure_phase=None, file_message=None, status=None):
         """Release resources and record file completion before ending reservation."""
         manager = self.manager
