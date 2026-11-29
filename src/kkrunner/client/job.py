@@ -58,18 +58,6 @@ class Job:
         return self._status.state
 
     @property
-    def return_code(self):
-        return self.status().return_code
-
-    @property
-    def failure_phase(self):
-        return self.status().failure_phase
-
-    @property
-    def failure_message(self):
-        return self.status().message
-
-    @property
     def exception(self):
         return self._exception
 

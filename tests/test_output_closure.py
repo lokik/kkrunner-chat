@@ -148,8 +148,8 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     result = job.wait()
     assert job.wait() == result
     assert job.state is RunState.FINISHED
-    assert job.return_code == 0
-    assert job.failure_phase is None
+    assert job.status().return_code == 0
+    assert job.status().failure_phase is None
     assert job.output_error is error
     assert job.exception is None
 
@@ -171,8 +171,8 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     with pytest.raises(OSError, match="cannot close output"):
         run.wait()
     assert job.state is RunState.FINISHED
-    assert job.return_code == 0
-    assert job.failure_phase is None
+    assert job.status().return_code == 0
+    assert job.status().failure_phase is None
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
     assert run.file_failure_phase is FailurePhase.FILES

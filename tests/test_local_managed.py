@@ -511,7 +511,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
     monkeypatch.setattr(job.execution, "status", never_poll)
     job.wait()
     assert job.state is RunState.FINISHED
-    assert job.return_code == 0
+    assert job.status().return_code == 0
 
 def test_initial_supervised_named_streams_are_not_delivered_twice(tmp_path):
     spec = _spec(tmp_path, (sys.executable, "-c",
@@ -553,7 +553,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
     monkeypatch.setattr(job.execution, "observe", observe)
     job.wait()
     assert job.state is RunState.FINISHED
-    assert job.return_code == 0
+    assert job.status().return_code == 0
     assert job.output_error is None
     assert received == ["first", "second"]
 
@@ -573,8 +573,8 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
     monkeypatch.setattr(job.execution, "status", forbidden_status)
     job.wait()
     assert job.state is RunState.FINISHED
-    assert job.return_code == 0
-    assert job.failure_phase is None
-    assert job.failure_message is None
+    assert job.status().return_code == 0
+    assert job.status().failure_phase is None
+    assert job.status().message is None
     assert isinstance(job.output_error, OSError)
     assert str(job.output_error) == "cannot read stdout"

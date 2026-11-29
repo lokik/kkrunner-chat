@@ -41,4 +41,4 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
     with pytest.raises(SubmissionNotStarted):
         job.run()
     assert job.state is RunState.FAILED
-    assert job.failure_phase is FailurePhase.LAUNCH
+    assert job.status().failure_phase is FailurePhase.LAUNCH
