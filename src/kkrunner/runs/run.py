@@ -20,7 +20,8 @@ from kkrunner.runs.base import (
     wait_for_monitor,
 )
 from kkrunner.runs.processing import ProcessingPending
-from kkrunner.runs.states import NO_ARTIFACTS_FAILURES, NO_EXECUTION_FAILURES, project_run_state
+from kkrunner.execution import NO_EXECUTION_FAILURES
+from kkrunner.runs.states import NO_ARTIFACTS_FAILURES, project_run_state
 from kkrunner.runs.stores import resolve_record, store_for
 
 

@@ -181,8 +181,7 @@ def local_manifest(files, status):
     execution failure do not retract already written bytes.
     """
     import os
-    from kkrunner.execution import FailurePhase, RunState
-    from kkrunner.runs.states import NO_EXECUTION_FAILURES
+    from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunState
 
     if status.failure_phase in NO_EXECUTION_FAILURES:
         return files.skip_pending_artifacts()
