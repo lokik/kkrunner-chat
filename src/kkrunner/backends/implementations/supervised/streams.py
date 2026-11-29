@@ -65,7 +65,6 @@ async def receive(reader):
 class _Follower:
     writer: asyncio.StreamWriter
     offsets: dict
-    replay: bool = True
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     enabled: bool = True
@@ -136,13 +135,14 @@ class SupervisorStreams:
                 raise OSError("Incomplete process output write")
         self._sizes[kind] += len(data)
         wire = None
-        for follower in tuple(self._followers):
+        drain_writer = None
+        for follower in self._followers:
             # A terminal-only connection has no output cursors.
             if not follower.enabled or follower.writer.is_closing():
                 continue
-            # A spooled channel can catch up from disk. A live-only channel
-            # cannot: forward it even while another channel is replaying.
-            if follower.replay and self.paths[kind] is not None:
+            # A lagging named channel catches up from its original file.
+            # Other channels can still receive current bytes directly.
+            if self.paths[kind] is not None and follower.offsets[kind] < offset:
                 follower.wake.set()
                 continue
             if wire is None:
@@ -156,7 +156,7 @@ class SupervisorStreams:
                     writer.write(wire)
                     follower.offsets[kind] += len(data)
                     if writer.transport.get_write_buffer_size() >= _HIGH:
-                        await writer.drain()
+                        drain_writer = writer
                 except (ConnectionError, OSError):
                     self.disconnected.set()
                     writer.transport.abort()
@@ -170,9 +170,14 @@ class SupervisorStreams:
                 if self.paths[kind] is None:
                     # Live-only bytes cannot be recovered after disconnect.
                     follower.writer.transport.abort()
-                else:
-                    follower.replay = True
+                elif follower.offsets[kind] < self._sizes[kind]:
                     follower.wake.set()
+        if drain_writer is not None:
+            try:
+                await drain_writer.drain()
+            except (ConnectionError, OSError):
+                self.disconnected.set()
+                drain_writer.transport.abort()
 
     def sync(self):
         """Durability barrier before publishing successful terminal outcome."""
@@ -266,7 +271,6 @@ class SupervisorStreams:
                                 if path is None:
                                     follower.offsets[kind] = self._sizes[kind]
                             follower.enabled = True
-                            follower.replay = True
                     else:
                         raise ValueError("Unknown supervisor control command")
                     follower.wake.set()
@@ -286,7 +290,9 @@ class SupervisorStreams:
             while True:
                 if disconnect_watch is not None and disconnect_watch.done():
                     return
-                if follower.enabled and follower.replay:
+                if follower.enabled and any(
+                    offset < self._sizes[kind] for kind, offset in follower.offsets.items()
+                ):
                     await writer.drain()
                     if not follower.enabled:
                         continue
@@ -300,14 +306,9 @@ class SupervisorStreams:
                                 raise RuntimeError("Supervisor spool truncated")
                             writer.write(frame(kind, offset, data))
                             follower.offsets[kind] += len(data)
-                            await writer.drain()
                             break
-                    else:
-                        # No suspension between checking EOF and enabling LIVE.
-                        follower.replay = False
-                if self._terminal is not None and (not follower.enabled or all(
-                    offset == self._sizes[kind] for kind, offset in follower.offsets.items()
-                )):
+                    continue
+                if self._terminal is not None:
                     # Observation facts belong to this connection, not the
                     # durable native outcome shared by all clients.
                     payload = json.dumps(
@@ -317,9 +318,8 @@ class SupervisorStreams:
                     writer.write(_HEADER.pack(b"T", 0, len(payload)) + payload)
                     await writer.drain()
                     return
-                if not follower.enabled or not follower.replay:
-                    await follower.wake.wait()
-                    follower.wake.clear()
+                await follower.wake.wait()
+                follower.wake.clear()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, asyncio.IncompleteReadError):
             pass
         finally:
