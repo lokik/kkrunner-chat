@@ -148,3 +148,24 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         assert asyncio.run(access.resolve_result_groups_async(record, (source,))) == {}
     assert not destination.exists()
     assert source.read_text() == "result"
+
+
+def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monkeypatch):
+    from kkrunner.files import FileVersion
+
+    overwritten = tmp_path / "overwritten"
+    untouched = tmp_path / "untouched"
+    overwritten.write_bytes(b"old")
+    untouched.write_bytes(b"other")
+    versions = tuple(FileVersion.capture(path) for path in (overwritten, untouched))
+    manifest = FileManifest(output_versions=versions, captured_at="2026-01-01T00:00:00+00:00")
+    overwritten.write_bytes(b"new content")
+    original_state = FileVersion.state
+
+    def observe(version):
+        if version.path == untouched:
+            raise AssertionError("No further filesystem observation is needed")
+        return original_state(version)
+
+    monkeypatch.setattr(FileVersion, "state", observe)
+    assert manifest.state is FileState.OVERWRITTEN

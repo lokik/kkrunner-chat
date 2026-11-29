@@ -507,11 +507,13 @@ class FileManifest:
     def state(self):
         if self.captured_at is None:
             return FileState.CURRENT
-        states = tuple(version.state() for version in self.output_versions)
-        if all(value is FileState.CURRENT for value in states):
-            return FileState.CURRENT
-        if FileState.OVERWRITTEN in states:
-            return FileState.OVERWRITTEN
-        if FileState.UNAVAILABLE in states:
-            return FileState.UNAVAILABLE
-        return FileState.MISSING
+        state = FileState.CURRENT
+        for version in self.output_versions:
+            observed = version.state()
+            if observed is FileState.OVERWRITTEN:
+                return observed
+            if observed is FileState.UNAVAILABLE or (
+                observed is FileState.MISSING and state is FileState.CURRENT
+            ):
+                state = observed
+        return state
