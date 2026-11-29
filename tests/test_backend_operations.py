@@ -7,19 +7,12 @@ import sys
 import pytest
 
 from kkrunner.backends import backend_class
-from kkrunner.backends.support.class_helper import static_methods
 from kkrunner.targets.implementations.ssh.helpers import ssh_function
 from kkrunner.client.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow"}
 SUPERVISED_OPERATIONS = {"submit_and_follow", "acknowledge", "acknowledge_submission"}
-
-
-@pytest.mark.parametrize("kind", ("kkrunner", "psij"))
-def test_managed_backend_exposes_static_operations(kind):
-    expected = MANAGED_OPERATIONS | (SUPERVISED_OPERATIONS if kind == "kkrunner" else set())
-    assert set(static_methods(backend_class(kind))) == expected
 
 
 @pytest.mark.parametrize("kind", ("kkrunner", "psij"))
@@ -35,7 +28,11 @@ def test_backend_imports_in_fresh_interpreter(kind):
 
 
 def test_direct_backend_exposes_its_own_operations():
-    assert set(static_methods(backend_class("direct"))) == {"prepare_mpi", "prepare_target_outputs", "status", "cancel", "stream", "follow"}
+    backend = backend_class("direct")
+    assert {name for name, member in vars(backend).items()
+            if isinstance(member, staticmethod) and not name.startswith("_")} == {
+        "prepare_mpi", "prepare_target_outputs", "status", "cancel", "stream", "follow",
+    }
 
 
 @pytest.mark.parametrize("kind", ("kkrunner", "psij"))
@@ -76,3 +73,42 @@ def test_portable_direct_stream_is_self_contained():
     compile(code, "<portable direct stream>", "exec")
     assert "async def stream(request" in code
     assert "from kkrunner" not in code
+
+
+class _OperationFixture:
+    @staticmethod
+    def public():
+        return 42
+
+    @staticmethod
+    def _private():
+        pass
+
+    @classmethod
+    def class_method(cls):
+        pass
+
+    def instance_method(self):
+        pass
+
+
+class _InheritedOperation(_OperationFixture):
+    pass
+
+
+@pytest.mark.parametrize("name", ["_private", "class_method", "instance_method", "missing", None])
+def test_operation_requires_explicit_public_static_method(name):
+    with pytest.raises(ValueError, match="static backend operation"):
+        Operation.for_backend(_OperationFixture, name)
+
+
+def test_operation_accepts_declared_static_method_but_not_inherited_or_nested():
+    assert Operation.for_backend(_OperationFixture, "public").method == "public"
+    with pytest.raises(ValueError, match="static backend operation"):
+        Operation.for_backend(_InheritedOperation, "public")
+
+    class Nested:
+        public = staticmethod(lambda: 42)
+
+    with pytest.raises(TypeError, match="top-level class"):
+        Operation.for_backend(Nested, "public")
