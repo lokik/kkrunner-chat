@@ -145,11 +145,6 @@ async def _completed_process(process, argv, input=None, check=True):
         await process.wait()
         raise
     result = subprocess.CompletedProcess(tuple(argv), process.returncode, stdout, stderr)
-    if check and result.returncode:
-        raise subprocess.CalledProcessError(
-            result.returncode,
-            result.args,
-            output=result.stdout,
-            stderr=result.stderr,
-        )
+    if check:
+        result.check_returncode()
     return result
