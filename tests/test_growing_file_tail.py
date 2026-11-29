@@ -753,3 +753,33 @@ def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_p
         path.write_bytes(b"")
         with pytest.raises(ValueError, match="Offset is beyond the spool"):
             list(read_output_chunks(paths, offsets, sources))
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_path, controlled):
+    from kkrunner.support.growing_file_tail import replay_named_output
+
+    async def check():
+        path = tmp_path / "out"
+        path.write_bytes(b"output")
+        facts = {"state": "finished", "return_code": 0}
+
+        class Sink:
+            def write(self, data):
+                raise OSError("receiver unavailable")
+
+            def flush(self):
+                pass
+
+        result = await asyncio.wait_for(replay_named_output(
+            facts, Sink(), None, stdout_path=path, stderr_path=None,
+            stdout_offset=0, stderr_offset=0,
+            control=asyncio.StreamReader() if controlled else None,
+        ), 2)
+        expected = dict(facts, output_error="receiver unavailable")
+        if controlled:
+            expected["output_drained"] = False
+        assert result == expected
+        assert facts == {"state": "finished", "return_code": 0}
+
+    asyncio.run(check())
