@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict
 
 from kkrunner.files.paths import file_path
 
@@ -57,13 +56,18 @@ def target_request(spec, directory, files, *, path, staged_paths=None):
         if entry.kind == "directory":
             directories.append(target)
 
-    mpi = asdict(spec.mpi)
-    mpi["launcher"] = list(mpi["launcher"])
+    mpi = spec.mpi
     request = {
         "argv": arguments(spec.argv),
         "mpi_argv": None if spec.mpi_argv is None else arguments(spec.mpi_argv),
         "mpi_uses_stdin": spec.mpi_uses_stdin,
-        "mpi": mpi,
+        "mpi": {
+            "required": mpi.required,
+            "autodetect": mpi.autodetect,
+            "launcher": list(mpi.launcher),
+            "process_count": mpi.process_count,
+            "warning": mpi.warning,
+        },
         "directory": directory,
         "input_file": None if files.input is None else path(files.input),
         "stdin": None if files.stdin is None else path(files.stdin),

@@ -69,6 +69,12 @@ def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
     assert request["mpi_argv"] == ["parallel"]
     assert asdict(spec) == before
 
+    explicit = replace(spec, mpi=MpiSpec.from_value(("mpirun", "--bind"), process_count=3, warning=False))
+    request = local_execution_request(explicit)
+    assert request["mpi"] == json.loads(json.dumps(asdict(explicit.mpi)))
+    request["mpi"]["launcher"].append("extra")
+    assert explicit.mpi.launcher == ("mpirun", "--bind")
+
 
 def test_auto_disables_mpi_when_only_one_cpu_is_available(monkeypatch):
     monkeypatch.setattr(mpi_runtime.os, "sched_getaffinity", lambda _pid: {3})
