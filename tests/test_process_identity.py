@@ -159,6 +159,11 @@ def test_malformed_persisted_identity_is_rejected(value):
 def test_identity_roundtrips_in_a_new_interpreter():
     identity = ProcessIdentity.read(os.getpid())
     assert identity is not None
+    payload = identity.to_dict()
+    assert payload == {"pid": identity.pid, "start_time": identity.start_time,
+                       "time_basis": identity.time_basis, "boot_id": identity.boot_id}
+    payload["pid"] = 0
+    assert identity.pid == os.getpid()
     code = """
 import json, sys
 from kkrunner.support.process_identity import ProcessIdentity
