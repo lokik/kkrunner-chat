@@ -15,7 +15,6 @@ from kkrunner.client.file_access import FileAccess
 from kkrunner.files.availability import file_is_current
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry
 from kkrunner.files.paths import expand_local_candidates
-from kkrunner.files.versions import file_digest
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 
 
@@ -148,11 +147,6 @@ async def retrieve_result_files(record, *, reserve):
 
     expected = {}
 
-    def verify(target, temporary):
-        digest = expected.get(target)
-        if digest is not None and file_digest(temporary) != digest:
-            raise OSError(f"Historical result files have been overwritten: {target}")
-
     # Resolve all concrete pairs before reserving anything. Expansion is
     # read-only; the exact same pairs are passed to the transfer below.
     planned = {}
@@ -169,7 +163,7 @@ async def retrieve_result_files(record, *, reserve):
             errors[path] = str(entries)
             continue
         if not entries:
-            errors[path] = f"Historical artifact was not retrieved: {path}"
+            errors[path] = f"Historical file was not retrieved: {path}"
             continue
         for entry in entries:
             previous = by_destination.setdefault(entry.local_path, entry)
@@ -196,7 +190,7 @@ async def retrieve_result_files(record, *, reserve):
         for entry in by_destination.values():
             path = entry.local_path
             try:
-                await access.download_result_file(entry, verify=verify)
+                await access.download_result_file(entry, expected_digest=expected.get(path))
             except (OSError, SubprocessError, RuntimeError) as exc:
                 failures[path] = str(exc)
         for path, entries in planned.items():

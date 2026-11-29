@@ -4,13 +4,13 @@ import asyncio
 import glob
 import os
 import posixpath
-from functools import partial
 from subprocess import SubprocessError
 
 from kkrunner.client.file_context import FileContext
 from kkrunner.files.paths import relative_local_path, rooted_literal_pattern
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
+from kkrunner.files.versions import file_digest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
@@ -143,14 +143,19 @@ class FileAccess:
                 groups[value] = tuple(pairs.values())
         return groups
 
-    async def download_result_file(self, entry, *, verify=None):
-        """Publish one exact pair without replacing an existing destination."""
+    async def download_result_file(self, entry, *, expected_digest=None):
+        """Restore one file, verifying its recorded digest before publication."""
         target = entry.local_path
         if os.path.lexists(target):
-            raise FileExistsError(f"Historical artifact was not retrieved: {target} already exists")
+            raise FileExistsError(f"Historical file was not retrieved: {target} already exists")
+
+        def verify(temporary):
+            if file_digest(temporary) != expected_digest:
+                raise OSError(f"Historical result files have been overwritten: {target}")
+
         await self.target.get_file(
             entry.remote_path, target,
-            verify=None if verify is None else partial(verify, target),
+            verify=verify if expected_digest is not None else None,
             overwrite=False,
         )
 

@@ -702,18 +702,15 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
         files=FileManifest(mapping=FileMapping(str(local), str(remote))),
     )
 
-    def verify(path, temporary):
-        from pathlib import Path
-        assert path == str(destination)
-        assert not destination.exists()
-        assert Path(temporary).read_text() == "result"
-        raise ValueError("not the historical content")
+    from kkrunner.files.versions import file_digest
 
     entry, = asyncio.run(access.resolve_result_groups_async(run, (destination,)))[destination]
-    with pytest.raises(ValueError, match="not the historical content"):
-        asyncio.run(access.download_result_file(entry, verify=verify))
+    with pytest.raises(OSError, match="overwritten"):
+        asyncio.run(access.download_result_file(entry, expected_digest="wrong-digest"))
     assert not destination.exists()
-    asyncio.run(access.download_result_file(entry))
+    asyncio.run(access.download_result_file(
+        entry, expected_digest=file_digest(remote / destination.name),
+    ))
     assert destination.read_text() == "result"
 
 
