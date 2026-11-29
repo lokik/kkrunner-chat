@@ -97,8 +97,6 @@ class PsijBackend(Backend):
                 state, native_status.exit_code,
                 failure_phase=JobFailurePhase.EXECUTION if state == RunState.FAILED else None,
             ),
-            "directory": request["directory"],
-            "input_file": request.get("input_file"),
             "output_file": request.get("output_file"),
             "error_file": request.get("error_file"),
         }

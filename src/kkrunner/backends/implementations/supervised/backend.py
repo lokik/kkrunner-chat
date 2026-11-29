@@ -378,8 +378,6 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     reply: SubmissionReply = {
         **status_reply(RunState.RUNNING),
         "remote_id": remote_id,
-        "directory": os.fspath(directory),
-        "input_file": request["input_file"],
         "output_file": output_path,
         "error_file": error_path,
     }
