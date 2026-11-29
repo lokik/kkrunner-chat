@@ -736,3 +736,26 @@ def test_local_pattern_discovery_preserves_updated_declaration_availability(tmp_
     assert {entry.local_path for entry in found.outputs[3:]} == {
         str(tmp_path / "first-one.dat"), str(tmp_path / "out-x.dat"),
     }
+
+
+def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_path):
+    import pytest
+
+    protected = tmp_path / "input.dat"
+    stale = tmp_path / "result.dat"
+    protected.write_text("input")
+    stale.write_text("old output")
+    request = {
+        "directory": str(tmp_path),
+        "protected_files": [str(protected)],
+        "output_files": [str(tmp_path / "*.dat"), str(tmp_path / "result.*"), str(protected)],
+    }
+    with pytest.raises(ValueError, match="Explicit output conflicts"):
+        prepare_target_outputs(request)
+    assert protected.read_text() == "input"
+    assert stale.read_text() == "old output"
+
+    request["output_files"].pop()
+    prepare_target_outputs(request)
+    assert protected.read_text() == "input"
+    assert not stale.exists()
