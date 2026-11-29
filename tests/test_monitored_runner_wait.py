@@ -21,8 +21,8 @@ def test_wait_and_run_async_reuse_completed_result(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path)
     job, part_files = ExecutionClient().create_run_parts(spec)
     try:
-        asyncio.run(part_files.prepare_submission_async())
-        job.configure_submission(part_files.prepare_job(), **part_files.observation())
+        request = asyncio.run(part_files.prepare_submission_async())
+        job.configure_submission(request, **part_files.observation())
         result = job.run()
         assert result.state == RunState.FINISHED
         assert result.return_code == 0

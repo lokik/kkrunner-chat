@@ -42,7 +42,6 @@ class FileSession:
         self._local_directory = local_directory
         self._files = FileManifest.from_spec(spec) if files is None else files
         self._remote_directory = remote_directory
-        self._prepared = None
         self._streams = None
         if spec is not None and not context.target.is_local:
             for value, entry in (
@@ -734,29 +733,18 @@ class FileSession:
         return self.working_directory, self._files
 
     async def prepare_submission_async(self, *, sync=True):
-        """Stage files before backend submit; persistent Run records the manifest."""
+        """Stage files and return the request to the caller; retain only file state."""
         if self.spec is None:
             raise SubmissionNotStarted("An observation-only file session cannot submit")
-        if self._prepared is None:
-            # Run has acquired its reservation before entering this method.
-            # Borrowed output handles become owned together, before any flush
-            # or other file use. Path targets are opened only when needed.
-            if self._streams is None:
-                self._streams = OutputStreams(self.spec.output_file, self.spec.error_file)
-            request, manifest = await self._prepare_async(sync=sync)
-            self._prepared = request
-            self._remote_directory = request["directory"]
-            self._files = manifest
-
-    def prepare_job(self):
-        """Return the staged request; remote output is owned by the backend."""
-        if self._prepared is None:
-            raise SubmissionNotStarted("Files must be staged before preparing the job")
-        if not self.is_local:
-            # Release application-supplied handles before the remote producer
-            # starts and before any eventual atomic download replaces a path.
-            self.close()
-        return dict(self._prepared)
+        # Run has acquired its reservation before entering this method.
+        # Borrowed output handles become owned together, before any flush
+        # or other file use. Path targets are opened only when needed.
+        if self._streams is None:
+            self._streams = OutputStreams(self.spec.output_file, self.spec.error_file)
+        request, manifest = await self._prepare_async(sync=sync)
+        self._remote_directory = request["directory"]
+        self._files = manifest
+        return request
 
     def local_call_io(self, detached=False):
         """Borrow local live streams for an in-process backend invocation."""

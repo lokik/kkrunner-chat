@@ -197,18 +197,15 @@ class _Files:
         self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"))).initialize_availability()
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
 
-    async def prepare_submission_async(self):
+    async def prepare_submission_async(self, *, sync=True):
         self.events.append("stage")
-
-    def prepare_job(self):
-        self.events.append("prepare")
         return {"directory": "."}
 
     def observation(self):
         return {"stream_offsets": {},
                 "stream_paths": (None, None)}
 
-    async def finalize_async(self, status, *, on_resolved=None):
+    async def finalize_async(self, status, *, on_resolved=None, sync=True):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         try:
@@ -242,7 +239,8 @@ def test_run_synchronizes_before_postprocessing(tmp_path):
     assert run.run() == 0
     assert run.state == RunState.FINISHED
     # Owned streams must be flushed/closed before postprocessing sees files.
-    assert events.index("observe") < events.index("sync") < events.index("close") < events.index("process")
+    assert events.index("stage") < events.index("close") < events.index("submit")
+    assert events.index("observe") < events.index("sync") < events.index("close", events.index("sync")) < events.index("process")
     assert events.count("observe") == 1
     assert "wait" not in events
 
@@ -267,17 +265,17 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
 
     events = []
     files = _Files(tmp_path, events)
-    def fail_preparation():
-        raise ValueError("invalid mapped files")
-    files.prepare_job = fail_preparation
     job = _FinishedJob(events)
+    def fail_preparation(*args, **kwargs):
+        raise ValueError("invalid mapped files")
+    job.configure_submission = fail_preparation
     run = _run_with_job(job, files)
     with pytest.raises(SubmissionNotStarted, match="invalid mapped files"):
         run.run()
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert "submit" not in events
-    assert events == ["stage", "close"]
+    assert events == ["stage", "close", "close"]
 
 
 @pytest.mark.parametrize(

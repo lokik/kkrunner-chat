@@ -41,8 +41,6 @@ def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backen
     assert stdout.close_calls == stderr.close_calls == 0
     if acquire:
         asyncio.run(part_files.prepare_submission_async())
-        part_files.prepare_job()
-        part_files.prepare_job()
         assert stdout.close_calls == stderr.close_calls == 0
     part_files.close()
     part_files.close()

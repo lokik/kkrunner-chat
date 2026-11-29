@@ -183,8 +183,7 @@ def test_remote_input_file_and_stdin_staged_only_once(tmp_path):
     runner = executor.create_run(spec, tracked=False)
 
     try:
-        asyncio.run(runner._file_session.prepare_submission_async())
-        request = runner._file_session.prepare_job()
+        request = asyncio.run(runner._file_session.prepare_submission_async())
         target = remote_root / "calculation" / "input.txt"
         assert request["input_file"] == str(target)
         assert request["stdin"] == str(target)
@@ -657,8 +656,8 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
         runner.run()
 
 
-@pytest.mark.parametrize("preflight", (False, True))
-def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_path, monkeypatch, preflight):
+@pytest.mark.parametrize("method", ("run", "submit"))
+def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_path, monkeypatch, method):
     directory = tmp_path / "local"
     directory.mkdir()
     spec = ExecutionSpec(
@@ -675,11 +674,10 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
         raise OSError("backend submission uncertain")
 
     # Submission now belongs to the selected backend, not ExecutionClient.
-    monkeypatch.setattr(SupervisedBackend, "submit_and_follow", staticmethod(fail_after_preparation))
-    if preflight:
-        asyncio.run(runner._file_session.prepare_submission_async())
+    monkeypatch.setattr(SupervisedBackend, "submit_and_follow" if method == "run" else "submit",
+                        staticmethod(fail_after_preparation))
     with pytest.raises(OSError, match="backend submission uncertain"):
-        runner.submit()
+        getattr(runner, method)()
     assert runner.failure_phase is None
     assert runner.backend_id is None
     assert runner.state == RunState.UNKNOWN

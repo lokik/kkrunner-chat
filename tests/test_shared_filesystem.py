@@ -57,8 +57,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         cache_files=(local / "cache",), staging=staging,
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
-    asyncio.run(session.prepare_submission_async())
-    request = session.prepare_job()
+    request = asyncio.run(session.prepare_submission_async())
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
@@ -102,7 +101,6 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     asyncio.run(session.prepare_submission_async())
-    session.prepare_job()
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
         asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
 

@@ -122,8 +122,7 @@ def test_submission_binding_owns_effective_detachment(tmp_path, backend, detache
     part_job, part_files = client.create_run_parts(ExecutionSpec(("true",), directory=tmp_path),
                                     submission_key="native-submission")
     part_job.configure_detached(detached)
-    asyncio.run(part_files.prepare_submission_async())
-    prepared = part_files.prepare_job()
+    prepared = asyncio.run(part_files.prepare_submission_async())
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
     request = part_job.execution._submission_request(prepared)
     assert request["backend"] == client.backend.name
