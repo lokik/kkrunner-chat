@@ -70,15 +70,9 @@ def durable_mkdir(path, *, parents=False, exist_ok=False, mode=0o777):
             if parent == current:
                 break
             current = parent
-    elif not path.exists():
-        missing.append(path)
-
     path.mkdir(parents=parents, exist_ok=exist_ok, mode=mode)
-    if missing:
-        for created in reversed(missing):
-            fsync_directory(created.parent)
-    else:
-        fsync_directory(path.parent)
+    for created in reversed(missing or [path]):
+        fsync_directory(created.parent)
     return path
 
 
