@@ -12,6 +12,19 @@ def test_client_profile_identity_normalizes_backend_options_without_host_resolut
     assert SshTarget("cluster") != SshTarget("cluster.example.org")
     assert LocalTarget() != SshTarget("cluster")
 
+
+def test_client_pool_reuses_equivalent_serialized_configuration():
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.targets import SshTarget
+
+    pool = ClientPool()
+    target = SshTarget("cluster")
+    backend = BackendConfig("psij")
+    client = pool.for_config(target, backend)
+    assert pool.for_config(target.to_dict(), {"name": "psij", "options": {"executor_name": "slurm"}}) is client
+    assert pool.discard((target, backend)) is client
+
+
 def test_client_pool_discard_and_clear_only_forget_cached_clients():
     from kkrunner.client import ExecutionClient
 
