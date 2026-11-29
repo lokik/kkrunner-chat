@@ -1170,3 +1170,23 @@ def test_installed_backend_calls_propagate_native_errors_through_ssh(method, arg
     # serialized as a coroutine.
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         asyncio.run(_LoopbackSshTransport().call(operation, "!", *arguments))
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_tree_archive_rejects_non_directory_root(tmp_path, monkeypatch, kind):
+    import io
+    from types import SimpleNamespace
+    from kkrunner.files.transfer import send_archive
+
+    source = tmp_path / "source"
+    if kind == "file":
+        source.write_bytes(b"not a tree")
+    else:
+        directory = tmp_path / "directory"
+        directory.mkdir()
+        source.symlink_to(directory, target_is_directory=True)
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=output))
+    with pytest.raises(ValueError, match="Invalid source directory"):
+        send_archive(source, tree=True)
+    assert b"kkrunner.complete" not in output.getvalue()
