@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from threading import RLock
-from typing import Callable, Iterator, Iterable, Mapping
+from typing import Iterator, Iterable, Mapping
 from uuid import UUID, uuid4
 
 from platformdirs import user_state_dir
@@ -16,11 +14,8 @@ from platformdirs import user_state_dir
 from kkrunner.support.durability import durable_mkdir, durable_write_json, fsync_directory
 from kkrunner.support.file_locks import FileLock
 
-logger = logging.getLogger(__name__)
-
 _PROJECT_SCHEMA_VERSION = 2
 _HIERARCHY_LOCK = ".hierarchy.lock"
-ProjectChangedListener = Callable[[str], None]
 _UNCHANGED = object()
 
 
@@ -163,12 +158,11 @@ def validate_hierarchy(projects: tuple[Project, ...]) -> None:
 
 
 class ProjectRepository:
-    """Persist and publish generation-checked project JSON documents.
+    """Persist generation-checked project JSON documents.
 
-    Files remain authoritative. The in-memory snapshot exists only to report
-    changes discovered by :meth:`refresh`; every save still performs its
-    generation check against the current on-disk document while holding the
-    corresponding stable sidecar lock.
+    Files remain authoritative. Every save performs its generation check
+    against the current on-disk document under the corresponding stable
+    sidecar lock.
     """
 
     def __init__(self, directory: str | Path | None = None, *, run_store=None) -> None:
@@ -177,41 +171,11 @@ class ProjectRepository:
         self.directory = (Path(directory) if directory is not None else default_projects_directory()).expanduser().resolve()
         self._run_store = (RunStore(self.directory.parent / "projects_runs")
                            if run_store is None else run_store)
-        self._state_lock = RLock()
-        self._listeners: set[ProjectChangedListener] = set()
-        self._known: dict[str, Project] | None = None
 
     @property
     def run_store(self):
         """The shared run history for this project namespace."""
         return self._run_store
-
-    def subscribe(self, listener: ProjectChangedListener) -> Callable[[], None]:
-        """Subscribe to local changes; the first refresh establishes the external baseline."""
-        with self._state_lock:
-            self._listeners.add(listener)
-
-        def unsubscribe() -> None:
-            with self._state_lock:
-                self._listeners.discard(listener)
-                if not self._listeners:
-                    self._known = None
-
-        return unsubscribe
-
-    def _notify(self, project_id: str) -> None:
-        with self._state_lock:
-            listeners = tuple(self._listeners)
-        for listener in listeners:
-            try:
-                listener(project_id)
-            except Exception:  # noqa: BLE001 - subscriber isolation boundary
-                logger.exception("Project listener failed for %s", project_id)
-
-    def _remember_one(self, project: Project) -> None:
-        with self._state_lock:
-            if self._known is not None:
-                self._known[project.id] = project
 
     def projects(self) -> tuple[Project, ...]:
         """Load a structurally consistent project forest."""
@@ -225,26 +189,6 @@ class ProjectRepository:
     def project(self, project_id: str) -> Project:
         """Load one project by UUID."""
         return self._read_path(self._json_path(_project_id(project_id)))
-
-    def refresh(self) -> tuple[Project, ...]:
-        """Establish or compare the external change snapshot for active subscribers."""
-        projects = self.projects()
-        with self._state_lock:
-            if not self._listeners:
-                return projects
-            previous = self._known
-            current = {project.id: project for project in projects}
-            self._known = current
-        if previous is None:
-            return projects
-        changed = tuple(
-            project_id
-            for project_id in set(previous) | set(current)
-            if previous.get(project_id) != current.get(project_id)
-        )
-        for project_id in changed:
-            self._notify(project_id)
-        return projects
 
     def create(
         self,
@@ -270,8 +214,6 @@ class ProjectRepository:
                 if path.exists():
                     raise ProjectRepositoryError(f"Generated project id already exists: {project.id}")
                 self._write(project)
-        self._remember_one(project)
-        self._notify(project.id)
         return project
 
     def save(
@@ -319,9 +261,6 @@ class ProjectRepository:
                 validate_hierarchy(snapshot)
                 saved = self._save_locked(project, current)
 
-        if saved is not current:
-            self._remember_one(saved)
-            self._notify(saved.id)
         return saved
 
     def reassign_runs(
@@ -401,11 +340,6 @@ class ProjectRepository:
                     raise ProjectDeleteError("Cannot delete a project with active runs") from exc
                 except OSError as exc:
                     raise ProjectRepositoryError(f"Cannot delete project {canonical!r}: {exc}") from exc
-
-        with self._state_lock:
-            if self._known is not None:
-                self._known.pop(canonical, None)
-        self._notify(canonical)
 
     def _read_projects(self) -> tuple[Project, ...]:
         try:

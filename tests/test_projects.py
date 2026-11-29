@@ -98,16 +98,12 @@ def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
 
 
 
-def test_unchanged_save_preserves_generation_and_does_not_consume_external_change(tmp_path):
+def test_unchanged_save_preserves_generation(tmp_path):
     directory = tmp_path / "projects"
     repository = ProjectRepository(directory)
     original = repository.create("Original")
-    changed = []
-    repository.subscribe(changed.append)
-    repository.refresh()
 
     assert repository.save(original, expected_generation=original.generation) == original
-    assert changed == []
 
     writer = ProjectRepository(directory)
     renamed = writer.save(original.modify(name="Renamed"), expected_generation=original.generation)
@@ -115,12 +111,10 @@ def test_unchanged_save_preserves_generation_and_does_not_consume_external_chang
         repository.save(original, expected_generation=original.generation)
 
     # Overwriting with the same contents is also a no-op, even when the
-    # caller's generation is older. It must not consume the external change.
+    # caller's generation is older.
     assert repository.save(original.modify(name="Renamed"),
                            expected_generation=original.generation, overwrite=True) == renamed
-    assert changed == []
-    assert repository.refresh() == (renamed,)
-    assert changed == [original.id]
+    assert repository.projects() == (renamed,)
 
 
 def test_stale_save_conflicts_and_explicit_overwrite_replaces_snapshot(tmp_path):
@@ -164,36 +158,15 @@ def test_delete_rejects_root_and_project_with_children(tmp_path):
         repository.project(child.id)
 
 
-def test_repository_publishes_local_changes(tmp_path):
-    repository = ProjectRepository(tmp_path / "projects")
-    changed = []
-    repository.subscribe(changed.append)
-    root = repository.create("Root")
-    child = repository.create("Child", parent_id=root.id)
-    child = repository.save(child.modify(name="Renamed"), expected_generation=child.generation)
-    repository.delete(child.id, expected_generation=child.generation)
-    assert changed == [root.id, child.id, child.id, child.id]
-
-
-def test_refresh_publishes_external_project_change(tmp_path):
+def test_explicit_read_returns_external_project_change(tmp_path):
     directory = tmp_path / "projects"
     first = ProjectRepository(directory)
     project = first.create("Original")
-    changed = []
-    first.subscribe(changed.append)
-    first.refresh()
     second = ProjectRepository(directory)
     second_snapshot = second.project(project.id)
     second.save(second_snapshot.modify(name="Elsewhere"), expected_generation=second_snapshot.generation)
-    # Ordinary reads must not consume an externally published change.
     assert first.project(project.id).name == "Elsewhere"
     assert first.projects()[0].name == "Elsewhere"
-    assert changed == []
-    refreshed = first.refresh()
-    assert refreshed[0].name == "Elsewhere"
-    assert changed == [project.id]
-    first.refresh()
-    assert changed == [project.id]
 
 
 def test_project_lock_serializes_generation_check_and_write(tmp_path):
@@ -279,35 +252,10 @@ def test_modify_all_changeable_attributes_in_one_call(tmp_path):
     assert original.directory is None
 
 
-def test_first_refresh_after_subscription_establishes_current_project_forest(tmp_path):
-    directory = tmp_path / "projects"
-    observer = ProjectRepository(directory)
-    writer = ProjectRepository(directory)
-    project = writer.create("Original")
-    changed = []
-    unsubscribe = observer.subscribe(changed.append)
-    observer.refresh()
-    assert changed == []
-    unsubscribe()
-
-    project = writer.save(project.modify(name="While unsubscribed"),
-                          expected_generation=project.generation)
-    observer.subscribe(changed.append)
-    observer.refresh()
-    assert changed == []
-
-    writer.save(project.modify(name="While subscribed"),
-                expected_generation=project.generation)
-    observer.refresh()
-    assert changed == [project.id]
-
-
-
 def test_empty_repository_listing_does_not_create_directory(tmp_path):
     directory = tmp_path / "projects"
     repository = ProjectRepository(directory)
     assert repository.projects() == ()
-    assert repository.refresh() == ()
     assert not directory.exists()
 
 
