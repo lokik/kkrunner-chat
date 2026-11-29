@@ -602,3 +602,27 @@ def test_processing_rejects_changed_captured_output_before_callback(tmp_path, mo
     assert run.record.state == RunState.FINISHED
     if tracked:
         assert manager.store.get(run.id) == run.record
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_scoped_reservation_conflicts_and_releases_on_exception(tmp_path, memory):
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    scoped = RunManager(conflict_stores=(store,))
+    spec = ExecutionSpec(argv=(), directory=tmp_path,
+                         input_files=(FileSpec("input", write=True),))
+    proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
+    active = manager.reserve(proposed)
+    with pytest.raises(DuplicateSubmissionError):
+        with scoped.preprocessing_reservation(spec):
+            pytest.fail("Conflicting preprocessing reservation entered")
+    manager.forget(active, force=True)
+    with pytest.raises(RuntimeError, match="preprocessing failed"):
+        with scoped.preprocessing_reservation(spec):
+            with pytest.raises(DuplicateSubmissionError):
+                manager.reserve(proposed)
+            raise RuntimeError("preprocessing failed")
+    assert not store.runs()
+    assert manager.reserve(proposed).store is store

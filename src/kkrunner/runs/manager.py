@@ -223,10 +223,10 @@ class RunManager:
     @contextmanager
     def _scoped_reservation(self, reservation, *, conflict_stores=()):
         """Register a process-local filesystem operation until its scope exits."""
-        stores = self._reservation_stores(*conflict_stores)
-        with self._reservation_locks(stores):
-            self._check_conflicts(reservation, stores)
+        def activate():
             _TEMPORARY_RESERVATIONS[reservation.key] = reservation
+
+        self._reserve(reservation, activate, conflict_stores=conflict_stores)
         try:
             yield reservation
         finally:
@@ -312,7 +312,9 @@ class RunManager:
 
     def _reserve(self, record, activate, *, conflict_stores=()):
         """Check the footprint and activate a record under the same store locks."""
-        stores = self._reservation_stores(self._store_for(record), *conflict_stores)
+        if isinstance(record, RunRecord):
+            conflict_stores = (self._store_for(record), *conflict_stores)
+        stores = self._reservation_stores(*conflict_stores)
         with self._reservation_locks(stores):
             self._check_conflicts(record, stores)
             return activate()
