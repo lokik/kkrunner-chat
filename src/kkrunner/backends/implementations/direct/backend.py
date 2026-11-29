@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend, BackendCapability
-from kkrunner.backends.support.process import prepare_mpi
+from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -141,7 +141,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, validate_executable)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -389,6 +389,10 @@ class DirectBackend(Backend):
                         await wait_native()
 
         try:
+            # Serial requests need no separate MPI preparation round trip.
+            # Validate before removing or opening any existing outputs.
+            if request.get("mpi_argv") is None:
+                validate_executable(request["argv"][0], directory=request.get("directory"))
             prepare_target_outputs(request)
             code = await execute()
         except Exception as exc:

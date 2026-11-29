@@ -316,3 +316,38 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
         assert stale.read_text() == "keep until preflight succeeds"
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
+    from kkrunner.backends.contracts import SubmissionNotStarted
+    from kkrunner.execution import FailurePhase
+
+    class Target(LoopbackSshTransport):
+        async def call(self, operation, *args, **kwargs):
+            assert operation.method != "prepare_mpi"
+            return await super().call(operation, *args, **kwargs)
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    previous = remote / "result.dat"
+    previous.write_text("previous result")
+    argv = ((sys.executable, "-c", "from pathlib import Path; Path('result.dat').write_text('new')")
+            if valid else (str(remote / "missing-program"),))
+    spec = ExecutionSpec(
+        argv, directory=local, output_files=("result.dat",),
+        staging=StagingSpec(local_root=local, remote_root=remote),
+    )
+    run = ExecutionClient(DirectBackend, target=Target()).create_run(spec)
+    if valid:
+        assert run.run().return_code == 0
+        assert (local / "result.dat").read_text() == "new"
+        assert previous.read_text() == "new"
+    else:
+        with pytest.raises(SubmissionNotStarted):
+            run.run()
+        assert run.backend_id is None
+        assert run.failure_phase == FailurePhase.LAUNCH
+        assert "missing-program" in run.failure_message
+        assert previous.read_text() == "previous result"
