@@ -13,7 +13,7 @@ from kkrunner import ExecutionSpec, Run, RunManager, RunState, RunStore
 from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"), framed="execute")[-1]
 

@@ -7,7 +7,7 @@ import pytest
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import FileAccess
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.runs import WorkingDirectory

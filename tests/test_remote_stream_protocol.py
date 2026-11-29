@@ -233,7 +233,7 @@ def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkey
 
 def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path, monkeypatch):
     """EOF alone, without terminating SSH, must release a silent observation."""
-    from kkrunner.client.contracts import Operation
+    from kkrunner.targets.contracts import Operation
     from kkrunner.targets.implementations.ssh.rpc import operation_command
     from kkrunner.targets.rpc import operation_payload
 

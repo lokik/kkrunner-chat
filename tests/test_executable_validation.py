@@ -11,7 +11,7 @@ import pytest
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 from kkrunner.client.backend_execution import DirectExecution
 from kkrunner.targets import LocalTarget
 from kkrunner.targets.implementations.ssh.rpc import operation_command

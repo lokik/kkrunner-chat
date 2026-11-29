@@ -4,7 +4,7 @@ import pytest
 
 from kkrunner.backends import available_backend_names, backend_class
 from kkrunner.backends.support.class_helper import static_methods
-from kkrunner.client.contracts import Operation
+from kkrunner.targets.contracts import Operation
 
 
 def test_backend_selection_matches_target_capabilities():
