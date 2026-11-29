@@ -464,6 +464,16 @@ def test_callback_wakes_silent_file_follower_without_poll_timeout(tmp_path):
 
 
 
+def test_completed_named_replay_without_subscription_never_opens_stream(tmp_path):
+    from kkrunner.support.growing_file_tail import replay_named_output
+
+    facts = {"state": "finished", "return_code": 0}
+    assert asyncio.run(replay_named_output(
+        facts, None, None, stdout_path=tmp_path / "missing", stderr_path=None,
+        stdout_offset=0, stderr_offset=0, output=False,
+    )) == facts
+
+
 def test_completed_named_replay_stops_on_unsubscribe(tmp_path):
     from kkrunner.support.growing_file_tail import replay_named_output
 
