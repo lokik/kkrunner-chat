@@ -1,32 +1,24 @@
-"""Project-bound manager constraints are independent of applications."""
+"""Project validation belongs to new run reservation, not record construction."""
+
+from uuid import UUID
 
 import pytest
 
-from kkrunner import RunStore
-from kkrunner.projects import ProjectRunManager, ProjectRepository
+from kkrunner import RunManager, RunStore
+from kkrunner.projects import ProjectRepository
 
 
-def _manager(tmp_path):
-    return ProjectRunManager(
-        project_repository=ProjectRepository(tmp_path / "projects", run_store=RunStore(tmp_path / "runs"))
-    )
-
-
-def test_persistence_requires_an_existing_project(tmp_path):
-    manager = _manager(tmp_path)
-    with pytest.raises(ValueError, match="must belong to an existing project"):
-        manager.new_record()
-
-
-def test_project_manager_cannot_be_rebound(tmp_path):
-    manager = _manager(tmp_path)
-    first = manager.projects.create("First")
-    second = manager.projects.create("Second")
-    bound = manager.for_project(first)
-    assert bound.project_id == first.id
-    assert bound.for_project(first.id) is bound
-    assert manager.for_project(first.id).project_id == first.id
-    with pytest.raises(ValueError, match="Cannot replace"):
-        bound.for_project(second)
+def test_project_is_required_only_for_new_tracked_reservation(tmp_path):
+    projects = ProjectRepository(tmp_path / "projects", run_store=RunStore(tmp_path / "runs"))
+    manager = RunManager(project_repository=projects)
+    with pytest.raises(ValueError, match="existing project"):
+        manager.reserve(manager.new_record(directory=tmp_path))
     with pytest.raises(KeyError):
-        manager.for_project("00000000000000000000000000000000")
+        manager.reserve(manager.new_record(directory=tmp_path, project_id="0" * 32))
+    assert not manager.store.runs()
+    first = projects.create("First")
+    second = projects.create("Second")
+    for project in (first, second):
+        record = manager.reserve(manager.new_record(directory=tmp_path, project_id=str(UUID(project.id))))
+        assert record.project_id == project.id
+    assert {record.project_id for record in manager.store.runs()} == {first.id, second.id}

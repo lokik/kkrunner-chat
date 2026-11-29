@@ -38,7 +38,7 @@ class ExecutionClient:
     def create_run(
         self, spec, *, tracked=False, detached=None, process_result=None,
         callback=None, output_listener=None, owned_resources=None, preprocess=None,
-        metadata=None, processing_required=None, run_id=None,
+        metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Create an unstarted Run using this configured client."""
         from kkrunner.runs.run import Run
@@ -48,14 +48,14 @@ class ExecutionClient:
             tracked=tracked, detached=detached, process_result=process_result,
             callback=callback, output_listener=output_listener, owned_resources=owned_resources,
             preprocess=preprocess, metadata=metadata, processing_required=processing_required,
-            run_id=run_id,
+            run_id=run_id, project_id=project_id,
         )
 
     def run(
         self, argv, *, directory=".", input_file=None, output_file=None,
         stdin=None, error_file=None, input_files=(), output_files=(), cache_files=(),
         mpi_argv=None, mpi=None, staging=None, mpi_uses_stdin=True,
-        tracked=False, detached=None, process_result=None, output_listener=None,
+        tracked=False, detached=None, project_id=None, process_result=None, output_listener=None,
     ):
         """Run a command and wait; Direct attached displays unredirected output."""
         runner = self._command_run(
@@ -63,7 +63,7 @@ class ExecutionClient:
             stdin=stdin, error_file=error_file, input_files=input_files,
             output_files=output_files, cache_files=cache_files, mpi_argv=mpi_argv,
             mpi=mpi, staging=staging, mpi_uses_stdin=mpi_uses_stdin,
-            tracked=tracked, detached=detached, process_result=process_result,
+            tracked=tracked, detached=detached, project_id=project_id, process_result=process_result,
             output_listener=output_listener,
         )
         if runner.record is None and BackendCapability.ACKNOWLEDGE in self.backend.supports:
@@ -87,7 +87,7 @@ class ExecutionClient:
         self, argv, *, directory=".", input_file=None, output_file=None,
         stdin=None, error_file=None, input_files=(), output_files=(), cache_files=(),
         mpi_argv=None, mpi=None, staging=None, mpi_uses_stdin=True,
-        tracked=False, detached=None, process_result=None, output_listener=None,
+        tracked=False, detached=None, project_id=None, process_result=None, output_listener=None,
     ):
         """Submit a command and return its Run; managed output requires a listener."""
         runner = self._command_run(
@@ -95,7 +95,7 @@ class ExecutionClient:
             stdin=stdin, error_file=error_file, input_files=input_files,
             output_files=output_files, cache_files=cache_files, mpi_argv=mpi_argv,
             mpi=mpi, staging=staging, mpi_uses_stdin=mpi_uses_stdin,
-            tracked=tracked, detached=detached, process_result=process_result,
+            tracked=tracked, detached=detached, project_id=project_id, process_result=process_result,
             output_listener=output_listener,
         )
         runner.submit()
@@ -104,7 +104,7 @@ class ExecutionClient:
     def _command_run(
         self, argv, *, directory, input_file, output_file, stdin, error_file,
         input_files, output_files, cache_files, mpi_argv, mpi, staging,
-        mpi_uses_stdin, tracked, detached, process_result, output_listener,
+        mpi_uses_stdin, tracked, detached, project_id, process_result, output_listener,
     ):
         import sys
 
@@ -130,7 +130,7 @@ class ExecutionClient:
                     sys.stderr.flush()
 
         return self.create_run(
-            spec, tracked=tracked, detached=detached,
+            spec, tracked=tracked, detached=detached, project_id=project_id,
             process_result=process_result, output_listener=output_listener,
         )
 

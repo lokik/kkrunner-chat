@@ -7,7 +7,7 @@ import pytest
 import kkrunner
 from kkrunner import (
     DirectBackend, ExecutionClient, ExecutionSpec, LocalTarget, MemoryRunStore,
-    ProjectRepository, ProjectRunManager, Run, RunManager, RunStore, SshTarget, SupervisedBackend,
+    ProjectRepository, Run, RunManager, RunStore, SshTarget, SupervisedBackend,
 )
 
 
@@ -139,12 +139,12 @@ def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
 def test_project_binding_and_version_one_serialization(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")
     project = projects.create("Example")
-    manager = ProjectRunManager(project_repository=projects).for_project(project)
+    manager = RunManager(project_repository=projects)
     client = ExecutionClient()
     run = client.create_run(
         ExecutionSpec([sys.executable, "-c", "print(42)"], directory=tmp_path,
                       output_file="project.out"),
-        tracked=manager,
+        tracked=manager, project_id=project.id,
     )
     assert run.record.project_id == project.id
     assert run.record.files.output_file == str(tmp_path / "project.out")
@@ -174,7 +174,6 @@ def test_untracked_cannot_request_record_metadata():
 def test_removed_entry_points_are_not_aliases():
     assert not hasattr(Run, "untracked")
     assert not hasattr(RunManager, "create_run")
-    assert not hasattr(ProjectRunManager, "create_run")
     assert not hasattr(ExecutionClient(), "computer")
 
 
