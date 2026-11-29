@@ -129,42 +129,6 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
     assert not (local_root / "calc" / ".hidden.dat").exists()
 
 
-def test_remote_staged_result_keeps_canonical_file_absent(tmp_path):
-    local_root = tmp_path / "local"
-    remote_root = tmp_path / "remote"
-    local_dir = local_root / "calc"
-    remote_dir = remote_root / "calc"
-    local_dir.mkdir(parents=True)
-    remote_dir.mkdir(parents=True)
-    local = local_dir / "run.out"
-    local.write_bytes(b"original result")
-    captured = FileVersion.capture(local, require_digest=True)
-    local.unlink()
-    (remote_dir / "run.out").write_bytes(b"original result")
-    executor = FileAccess(SshTarget("loopback"))
-    run = RunRecord(
-        id="staged-result",
-        state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(
-            executor.target, WorkingDirectory(str(local_dir), str(remote_dir)), "backend-id"
-        ),
-        files=FileManifest(
-            mapping=FileMapping(str(local_root), str(remote_root)),
-            output_versions=(captured,),
-            captured_at="2026-10-13T08:00:00+00:00",
-        ),
-        metadata={"example": {"task": "DOS".upper()}},
-        processing_required=True,
-    )
-    staged = local_dir / ".staged-run.out"
-    executor.fetch_result_files(run, (local,), destinations={str(local): str(staged)})
-    assert not local.exists()
-    assert captured.state() is FileState.MISSING
-    assert staged.read_bytes() == b"original result"
-
-
 @pytest.mark.parametrize("wildcard", (False, True))
 def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
     local_root = tmp_path / "local"
@@ -202,39 +166,6 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
         executor.fetch_result_files(run, (local_path,))
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
-
-
-def test_fetch_validates_canonical_path_before_explicit_staging(tmp_path):
-    """An explicit destination must not bypass checks on mapped source paths."""
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
-    outside = tmp_path / "outside"
-    local.mkdir()
-    remote.mkdir()
-    outside.mkdir()
-    (local / "bad").symlink_to(outside, target_is_directory=True)
-    (remote / "bad").mkdir()
-    (remote / "bad" / "output.dat").write_bytes(b"remote")
-    canonical = local / "bad" / "output.dat"
-    staged = local / "staged-output.dat"
-    executor = FileAccess(SshTarget("loopback"))
-    run = RunRecord(
-        id="escaped-staged",
-        state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(executor.target, WorkingDirectory(str(local), str(remote)), "backend-id"),
-        files=FileManifest(
-            outputs=(FileEntry(str(canonical), str(remote / "bad" / "output.dat")),),
-            mapping=FileMapping(str(local), str(remote)),
-        ),
-        metadata={"example": {"task": "DOS".upper()}},
-        processing_required=True,
-    )
-    with pytest.raises(ValueError, match="outside mapped root"):
-        executor.fetch_result_files(run, (canonical,), destinations={str(canonical): str(staged)})
-    assert not staged.exists()
-    assert not (outside / "output.dat").exists()
 
 
 @pytest.mark.parametrize("query_error", [False, True])
@@ -705,49 +636,33 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
         assert "overwritten" in restored.files.outputs[1].availability_message
 
 
-@pytest.mark.parametrize("collision", ["explicit", "implicit", "alias"])
-def test_staged_result_destinations_must_be_distinct(tmp_path, collision):
+def test_exact_history_fetch_verifies_before_publication(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    first, second = local / "first.dat", local / "second.dat"
-    (remote / first.name).write_text("first")
-    (remote / second.name).write_text("second")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    destination = local / "result.dat"
+    (remote / destination.name).write_text("result")
+    access = FileAccess(SshTarget("loopback"))
     run = RunRecord(
-        id="staged-collision", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="verified-fetch", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(client.target, WorkingDirectory(str(local), str(remote)), "job"),
+        execution=ExecutionMetadata(access.target, WorkingDirectory(str(local), str(remote)), "job"),
         files=FileManifest(mapping=FileMapping(str(local), str(remote))),
     )
-    target = local / "staged.dat"
-    if collision == "implicit":
-        destinations = {first: second}
-    elif collision == "alias":
-        alias = tmp_path / "alias"
-        alias.symlink_to(local, target_is_directory=True)
-        destinations = {first: target, second: alias / target.name}
-    else:
-        destinations = {first: target, second: target}
-    with pytest.raises(ValueError, match="Different historical sources"):
-        FileAccess(client.target).fetch_result_files(run, (first, second), destinations=destinations)
-    assert not tuple(local.iterdir())
-
-    verified = []
 
     def verify(path, temporary):
         from pathlib import Path
-        verified.append((path, Path(temporary).read_text()))
+        assert path == str(destination)
+        assert not destination.exists()
+        assert Path(temporary).read_text() == "result"
+        raise ValueError("not the historical content")
 
-    staged = local / "other.dat"
-    restored = FileAccess(client.target).fetch_result_files(
-        run, (first, second), destinations={first: target, second: staged}, verify=verify,
-    )
-    assert restored == (str(first), str(second))
-    assert verified == [(str(first), "first"), (str(second), "second")]
-    assert target.read_text() == "first"
-    assert staged.read_text() == "second"
+    with pytest.raises(ValueError, match="not the historical content"):
+        access.fetch_result_files(run, (destination,), verify=verify)
+    assert not destination.exists()
+    assert access.fetch_result_files(run, (destination,)) == (str(destination),)
+    assert destination.read_text() == "result"
 
 
 @pytest.mark.parametrize("existing", (False, True))

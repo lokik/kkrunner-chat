@@ -4,7 +4,6 @@ import asyncio
 import glob
 import os
 import posixpath
-from dataclasses import replace
 from functools import partial
 from subprocess import SubprocessError
 
@@ -191,25 +190,9 @@ class FileAccess:
     def download_result_files(self, entries, *, verify=None):
         return _run_sync(self._download_result_files(entries, verify=verify))
 
-    def fetch_result_files(self, run, files, *, destinations=None, verify=None):
-        """Convenience for caller-coordinated retrieval outside a RunManager."""
+    def fetch_result_files(self, run, files, *, verify=None):
+        """Retrieve requested historical files at their recorded local paths."""
         entries = self.resolve_result_files(run, files)
-        if destinations is not None:
-            targets = {_destination_path(path): _destination_path(target)
-                       for path, target in destinations.items()}
-            originals = {}
-            staged = []
-            for entry in entries:
-                target = targets.get(entry.local_path, entry.local_path)
-                if target in originals:
-                    raise ValueError(f"Different historical sources map to {target}")
-                originals[target] = entry.local_path
-                staged.append(replace(entry, local_path=target))
-            entries = tuple(staged)
-            if verify is not None:
-                original_verify = verify
-                verify = lambda target, temporary: original_verify(originals[target], temporary)
-            return tuple(originals[path] for path in self.download_result_files(entries, verify=verify))
         return self.download_result_files(entries, verify=verify)
 
     async def _remote_cleanup(self, run, paths, *, expected=None):
