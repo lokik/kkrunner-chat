@@ -207,3 +207,57 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
 
     missing = replace(requested, input_versions=())
     assert saved.merge_result(missing).input_versions == (original,)
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_capture_does_not_retry_io_errors(tmp_path, monkeypatch, kind, strict):
+    from kkrunner.files import versions
+
+    path = tmp_path / "data"
+    if kind == "directory":
+        path.mkdir()
+        (path / "member").write_bytes(b"data")
+    else:
+        path.write_bytes(b"data")
+    name = "directory_digest" if kind == "directory" else "file_digest"
+    digest = getattr(versions, name)
+    error = PermissionError("cannot read data")
+    failed = False
+
+    def fail_once(path):
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise error
+        return digest(path)
+
+    monkeypatch.setattr(versions, name, fail_once)
+    if strict:
+        with pytest.raises(PermissionError) as raised:
+            FileVersion.capture(path, kind=kind, require_digest=True)
+        assert raised.value is error
+    else:
+        assert not FileVersion.capture(path, kind=kind).available
+
+
+def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
+    from kkrunner.files import versions
+
+    path = tmp_path / "data"
+    path.write_bytes(b"old")
+    digest = versions.file_digest
+    changed = False
+
+    def rewrite_once(path):
+        nonlocal changed
+        result = digest(path)
+        if not changed:
+            changed = True
+            path.write_bytes(b"new contents")
+        return result
+
+    monkeypatch.setattr(versions, "file_digest", rewrite_once)
+    captured = FileVersion.capture(path, require_digest=True)
+    assert captured.digest == digest(path)
+    assert captured.is_current()
