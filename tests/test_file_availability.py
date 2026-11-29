@@ -452,6 +452,15 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     assert {entry.local_path for entry in found.outputs if entry.source_pattern is not None} == {str(result)}
     assert {entry.file.local_path for entry in found.caches if entry.file.source_pattern is not None} == {str(link)}
 
+    # A required output glob matching only protected cache files is skipped,
+    # not failed and not expanded into output members.
+    result.unlink()
+    found = discover_local_files(files)
+    assert len(found.outputs) == 1
+    assert found.outputs[0].availability_state == "skipped"
+    assert found.outputs[0].availability_message is None
+    assert {entry.file.local_path for entry in found.caches if entry.file.source_pattern is not None} == {str(link)}
+
 
 def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path):
     stdin = FileEntry(tmp_path / "stdin")

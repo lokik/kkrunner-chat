@@ -145,6 +145,10 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
                 concrete for concrete in matches
                 if kind != "output" or not files.output_excluded(concrete)
             )
+            if matches and not collected:
+                # All matching files were explicitly excluded.
+                files = files.with_artifact_availabilities({path: ("skipped", None)})
+                continue
             # Preserve existing declarations and their availability (including
             # failed stdout). Publish all new members in one manifest update.
             known = {item.local_path: item.availability_state for item in files.artifacts}
@@ -160,17 +164,13 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
             state = "available" if members or any(
                 known.get(concrete) == "available" for concrete in collected
             ) else "skipped"
-            if matches and not collected:
-                # There were output files, but all were explicitly excluded.
-                files = files.with_file_availability(path, state)
-                continue
         else:
             exists = os.path.isdir(path) if entry.kind == "directory" else os.path.isfile(path)
             state = "available" if exists else "skipped"
         message = None
         if state == "skipped" and kind == "output" and require_outputs and not entry.optional:
             state, message = "failed", f"Required output file is missing: {path}"
-        files = files.with_file_availability(path, state, message)
+        files = files.with_artifact_availabilities({path: (state, message)})
     return files
 
 
