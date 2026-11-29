@@ -552,13 +552,7 @@ class Run:
             submitted = True
 
             async def accepted():
-                if manager is not None:
-                    self._record = manager._commit(
-                        self._record, state=self._job.state,
-                        execution=self.execution, files=self.files,
-                        return_code=self._job.return_code, message=self._job.failure_message,
-                        failure_phase=self._job.failure_phase,
-                    )
+                self._publish_execution()
                 self._started = True
                 if manager is not None:
                     await manager._acknowledge_submission_async(self._record, client=self.client)

@@ -531,3 +531,40 @@ def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monk
         assert calls == ["native-job"]
     finally:
         run.close()
+
+
+@pytest.mark.parametrize("observe", [False, True])
+def test_submission_publishes_identity_without_changing_prepared_manifest(tmp_path, observe):
+    from kkrunner import RunFileState
+    from kkrunner.files import TaskFile
+
+    (tmp_path / "input").write_text("prepared input")
+    manager = RunManager(MemoryRunStore())
+    run = ExecutionClient(SupervisedBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print(42)"), directory=tmp_path,
+                      input_files=(TaskFile("input"),), output_file="out"),
+        tracked=manager,
+    )
+    staged = []
+    accepted = []
+
+    def validate(files):
+        staged.append(manager.store.get(run.id))
+
+    def submitted(current):
+        accepted.append(manager.store.get(current.id))
+
+    try:
+        if observe:
+            run.run(validate_inputs=validate, on_submitted=submitted)
+        else:
+            run.submit(validate_inputs=validate, on_submitted=submitted)
+            run.wait()
+        before, = staged
+        after, = accepted
+        assert after.file_state == RunFileState.WAITING
+        assert after.execution.backend_id == run.backend_id
+        assert after.execution == before.execution.submitted(run.backend_id)
+        assert after.files == before.files
+    finally:
+        run.close()
