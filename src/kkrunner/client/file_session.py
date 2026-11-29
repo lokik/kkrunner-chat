@@ -325,11 +325,14 @@ class FileSession:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
             observations = []
+            by_pattern = {}
             for kind, declaration in patterns:
                 pattern = declaration.remote_path
-                observed = await self.context.target.query_files([pattern], root=root)
-                matches = tuple(item["path"] for item in observed
-                                if item["status"] == "ok" and item["type"] == "file")
+                if pattern not in by_pattern:
+                    observed = await self.context.target.query_files([pattern], root=root)
+                    by_pattern[pattern] = tuple(item["path"] for item in observed
+                                                if item["status"] == "ok" and item["type"] == "file")
+                matches = by_pattern[pattern]
                 if not matches and kind == "output" and required and not declaration.optional:
                     raise FileNotFoundError(f"Declared remote output pattern did not match any files: {pattern}")
                 observations.append((kind, declaration, matches))

@@ -588,3 +588,53 @@ def test_wildcard_output_hashes_only_when_batch_needs_comparison(tmp_path, polic
     entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
     assert entries[str(first)] == ("skipped" if preserved else "available")
     assert entries[str(second)] == "available"
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, present):
+    from kkrunner.client import StagingSpec
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.queries import query_files
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    (local / "alias").symlink_to(local, target_is_directory=True)
+    if present:
+        (remote / "part-one.dat").write_text("result")
+    pattern = str(remote / "part-*.dat")
+    declarations = tuple(str(path / "part-*.dat") for path in (local, local / "alias"))
+    calls = []
+
+    class Observed(_OperationLoopbackTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            calls.append(tuple(sources))
+            return query_files(sources, root=root, digest=digest)
+
+    files = FileManifest(outputs=tuple(FileEntry(path, pattern, optional=index == 0, availability_state="pending")
+                                       for index, path in enumerate(declarations)),
+                         mapping=FileMapping(str(local), str(remote)))
+    context = FileContext(Observed(), StagingSpec.from_mapping(files.mapping))
+    session = FileSession(context, None, files=files, local_directory=str(local), remote_directory=str(remote))
+    try:
+        if not present:
+            with pytest.raises(FileNotFoundError, match="did not match any files"):
+                asyncio.run(session._resolve_result_patterns(True, None))
+            assert calls == [(pattern,)]
+            assert session.files.remote_patterns_resolved is False
+            assert not session.files.result_pattern_members
+            return
+        asyncio.run(session._resolve_result_patterns(True, None))
+        member = str(local / "part-one.dat")
+        assert calls == [(pattern,)]
+        assert session.files.result_pattern_members == tuple(
+            ("output", path, (member,)) for path in declarations
+        )
+        assert session.files.remote_patterns_resolved is True
+        asyncio.run(session._resolve_result_patterns(True, None))
+        assert calls == [(pattern,)]
+    finally:
+        session.close()
