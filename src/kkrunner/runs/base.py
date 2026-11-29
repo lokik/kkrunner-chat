@@ -76,7 +76,7 @@ def _pathlike(value):
 
 def _sequence(value):
     """Treat a single path or argument as one item, not an iterable of characters."""
-    return (value,) if isinstance(value, (str, os.PathLike)) else tuple(value)
+    return (value,) if isinstance(value, (str, os.PathLike)) else value
 
 
 @dataclass(frozen=True)
