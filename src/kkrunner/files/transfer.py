@@ -105,6 +105,7 @@ def send_archive(directory, compression="", tree=False):
     """Stream exact pairs or one complete tree with tarfile's native codec."""
     import json
     import os
+    import stat
     import sys
     import tarfile
     from pathlib import Path
@@ -129,10 +130,20 @@ def send_archive(directory, compression="", tree=False):
         for value in files:
             source, destination = (value, value) if isinstance(value, str) else value
             path = transfer_path(root, source, source=True)
-            if tree and path.is_dir() and not path.is_symlink():
-                archive.addfile(archive.gettarinfo(path, arcname=destination))
-                continue
-            if not path.is_file():
+            if tree:
+                # A single fresh observation classifies the tree member
+                # without following a link introduced since enumeration.
+                try:
+                    mode = path.lstat().st_mode
+                except (FileNotFoundError, NotADirectoryError) as exc:
+                    raise ValueError(f"Not a regular transfer file: {path}") from exc
+                if stat.S_ISDIR(mode):
+                    archive.addfile(archive.gettarinfo(path, arcname=destination))
+                    continue
+                regular = stat.S_ISREG(mode)
+            else:
+                regular = path.is_file()
+            if not regular:
                 raise ValueError(f"Not a regular transfer file: {path}")
             with path.open("rb") as stream:
                 before = os.fstat(stream.fileno())
