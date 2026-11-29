@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.manifest import CacheEntry, FileEntry
-from kkrunner.support.durability import sync_file
+from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.support.decorators import portable
 
@@ -239,10 +239,14 @@ def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_patter
         if entry.availability_state == "available" or exists(entry.local_path):
             paths[os.path.abspath(entry.local_path)] = entry.kind
     versions = []
+    directories = set()
     for path, kind in sorted(paths.items()):
         if sync and kind == "file":
-            sync_file(path)
+            sync_file_data(path)
+            directories.add(os.path.dirname(path))
         versions.append(FileVersion.capture(path, require_digest=True, kind=kind))
+    for directory in sorted(directories):
+        fsync_directory(directory)
     return tuple(versions)
 
 
