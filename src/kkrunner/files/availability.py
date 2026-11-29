@@ -87,7 +87,7 @@ def prepare_target_outputs(request):
             raise ValueError("Output stream conflicts with input/cache: " + path)
     # Validate every declaration before deleting anything: a later collision
     # must not leave a partially cleared directory after a preflight failure.
-    removable = []
+    removable = {}
     for declaration in dict.fromkeys(patterns):
         if declaration in directory_outputs:
             normalized = os.path.normpath(declaration)
@@ -109,7 +109,7 @@ def prepare_target_outputs(request):
         wildcard = declaration not in directory_outputs and glob.has_magic(declaration)
         matches = glob.glob(declaration, recursive=True) if wildcard else [declaration]
         for path in matches:
-            if path in streams:
+            if path in streams or (wildcard and path in removable):
                 continue
             if is_protected(path):
                 if wildcard:
@@ -119,9 +119,9 @@ def prepare_target_outputs(request):
                 os.path.islink(path) or os.path.isfile(path)
             ):
                 raise IsADirectoryError(path)
-            removable.append(path)
+            removable[path] = None
 
-    for path in dict.fromkeys(removable):
+    for path in removable:
         if path in directory_outputs and os.path.isdir(path):
             shutil.rmtree(path)
         elif os.path.islink(path) or os.path.isfile(path):
