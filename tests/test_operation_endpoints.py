@@ -17,13 +17,6 @@ def portable_add(a, b):
     return a + b
 
 
-@portable
-def portable_stream(text):
-    import sys
-    sys.stdout.write(text)
-    sys.stdout.flush()
-
-
 class LoopbackSshTransport(SshTarget):
     """Execute the real target Python commands without an SSH daemon."""
 
@@ -51,17 +44,6 @@ def test_installed_call(endpoint_type):
         from kkrunner.backends import SupervisedBackend
         operation = Operation.for_backend(SupervisedBackend, "acknowledge_submission")
         assert await endpoint.call(operation, "missing-submission") == {"acknowledged": False}
-    asyncio.run(verify())
-
-
-def test_portable_stream_on_ssh_transport():
-    endpoint = LoopbackSshTransport()
-    async def verify():
-        running = await endpoint.start_operation(Operation.standalone(portable_stream), "live\\n")
-        out, err = await running.communicate()
-        assert out == b"live\\n"
-        assert err == b""
-        assert running.returncode == 0
     asyncio.run(verify())
 
 
@@ -95,20 +77,6 @@ def test_installed_backend_operation_receives_only_explicit_json_arguments(endpo
         assert result["request"]["argv"] == ["mpiexec", "--bind", "-np", "2"]
     asyncio.run(verify())
 
-
-def test_ssh_loopback_streaming_operation_preserves_live_output():
-    """Streaming standalone functions use pipes and a process exit code."""
-    async def verify():
-        process = await LoopbackSshTransport().start_operation(
-            Operation.standalone(portable_stream), "streamed",
-        )
-        out, err = await process.communicate()
-        assert out == b"streamed"
-        assert err == b""
-        assert process.returncode == 0
-        assert await process.wait() == 0
-
-    asyncio.run(verify())
 
 @pytest.mark.parametrize("transport_type", [LocalTarget, LoopbackSshTransport])
 def test_class_backend_operation_runs_locally_and_over_ssh(transport_type, tmp_path, monkeypatch):

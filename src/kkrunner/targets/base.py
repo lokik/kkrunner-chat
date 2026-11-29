@@ -81,10 +81,6 @@ class Target:
         """Run one context-independent operation and return its JSON result."""
         raise NotImplementedError
 
-    async def start_operation(self, operation: Operation, *args, **kwargs):
-        """Start a streaming operation; stdout/stderr remain live channels."""
-        raise NotImplementedError
-
     async def start(self, argv, *, cwd=None, stdin=None) -> RunningCommand:
         raise NotImplementedError
 

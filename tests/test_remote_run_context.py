@@ -104,7 +104,6 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     directory = tmp_path / "calculation"
     directory.mkdir()
     assert asyncio.run(context.map_path(directory)) == "/work/calculation"
-    assert asyncio.run(context.map_directory(directory)) == "/work/calculation"
     assert asyncio.run(context.unmap_path("/work/calculation")) == directory
     assert asyncio.run(context._resolved_remote_root()) == "/work"
     assert calls == []

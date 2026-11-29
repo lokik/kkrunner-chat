@@ -91,11 +91,6 @@ class SshTarget(Target):
             result = await self.run(command, input=payload)
         return operation_result(result.stdout)
 
-    async def start_operation(self, operation: Operation, *args, **kwargs):
-        payload = operation_payload(args, kwargs)
-        command = operation_command(operation, python=self.python_command, streaming=True)
-        return await self.start((*command, payload), stdin=asyncio.subprocess.PIPE)
-
     host: str
     ssh: str = "ssh"
     options: Tuple[str, ...] = ()
