@@ -434,41 +434,6 @@ class FileManifest:
 
         return self._map_result_files(update)
 
-    def with_file_availability(
-        self,
-        local_path,
-        state,
-        message=None,
-        *,
-        remote_path=None,
-        kind="output",
-        source_pattern=None,
-    ):
-        """Update one file, adding each wildcard match as it is discovered.
-
-        The pattern declaration retains its own independent status. A child's
-        source_pattern identifies the declaration, including after restart.
-        Duplicate stream/output declarations of one path are updated together.
-        """
-        import os
-
-        path = os.fspath(local_path)
-        matches = any(x.local_path == path for x in self.result_files)
-        if matches:
-            return self.with_file_availabilities({path: (state, message)})
-        file = FileEntry(
-            local_path=path,
-            remote_path=remote_path,
-            availability_state=state,
-            availability_message=message,
-            source_pattern=source_pattern,
-        )
-        if kind == "output":
-            return replace(self, outputs=(*self.outputs, file))
-        if kind == "cache":
-            return replace(self, caches=(*self.caches, CacheEntry(file)))
-        raise ValueError(f"Unknown file kind: {kind!r}")
-
     @property
     def input_file(self):
         return None if self.input is None else self.input.local_path

@@ -37,9 +37,9 @@ def _record(tmp_path, *, local=False):
 ])
 def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, state, code, phase):
     manager, record = _record(tmp_path)
-    failed_files = record.files.with_file_availability(
-        str(tmp_path / "run.out"), "failed", "SFTP connection lost",
-    )
+    failed_files = record.files.with_file_availabilities({
+        str(tmp_path / "run.out"): ("failed", "SFTP connection lost"),
+    })
     record = manager.transition(record, files=failed_files)
     saved = manager.complete(
         record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
@@ -101,7 +101,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     initial = manager.transition(
         initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=initial.execution.submitted("existing-backend")
     )
-    failed_files = initial.files.with_file_availability(str(output), "failed", "interrupted transfer")
+    failed_files = initial.files.with_file_availabilities({str(output): ("failed", "interrupted transfer")})
     failed = manager.transition(
         initial,
         state=RunState.FINISHED,
@@ -127,7 +127,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
             manager.collect_files(resumed)
         output.write_bytes(b"complete")
         from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(resumed.files.with_file_availability(str(output), "available")), None
+        return snapshot_result_files(resumed.files.with_file_availabilities({str(output): ("available", None)})), None
 
     monkeypatch.setattr(FileAccess, "collect_ended_files_async", collect)
     complete = manager.collect_files(initial.id)
@@ -174,7 +174,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         output.write_text("already available")
         other.write_text("retrieved")
         from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(retried.files.with_file_availability(str(other), "available")), None
+        return snapshot_result_files(retried.files.with_file_availabilities({str(other): ("available", None)})), None
 
     monkeypatch.setattr(FileAccess, "collect_ended_files_async", collect)
     assert manager.collect_files(record.id).file_state == RunFileState.READY

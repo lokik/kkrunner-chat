@@ -400,7 +400,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         session = run._file_session
         session.close()
         session._files = capture_result_files(
-            session.files.with_file_availability(output, "skipped"), require_outputs=False,
+            session.files.with_file_availabilities({str(output): ("skipped", None)}), require_outputs=False,
         )
         return session.files
 
@@ -476,10 +476,10 @@ def test_wait_resumes_latest_collection_manifest(tmp_path):
     # manifest. The original submitter must not start discovery again.
     with open(original, "w") as stream:
         stream.write("original")
-    manifest = run.record.files.with_file_availability(pattern, "available")
-    manifest = manifest.with_file_availability(
-        original, "available", source_pattern=pattern, kind="output",
-    )
+    manifest = run.record.files.with_file_availabilities({pattern: ("available", None)})
+    manifest = replace(manifest, outputs=(
+        *manifest.outputs, FileEntry(original, availability_state="available", source_pattern=pattern),
+    ))
     saved = second.transition(
         run.record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.COLLECTING, files=manifest,
