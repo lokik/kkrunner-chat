@@ -362,6 +362,13 @@ def test_captured_file_references_preserve_literal_aliases_and_latest_kind(tmp_p
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
+    assert record.files.versions_by_path == {
+        str(alias): record.files.output_versions[0],
+        str(literal): record.files.input_versions[1],
+    }
+    assert tuple(str(version.path) for version in record.files.all_versions) == tuple(
+        sorted((str(alias), str(literal)))
+    )
     assert referenced_paths(record, remote=False) == {
         FileReference(str(alias), directory=True),
         FileReference(str(actual), directory=True),

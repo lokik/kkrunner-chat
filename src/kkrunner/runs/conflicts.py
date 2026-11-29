@@ -129,12 +129,8 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 
 def _version_references(files):
     """Project captured local identities without sorting or expanding patterns."""
-    # The final output version supersedes an earlier input version of the
-    # same path, as in FileManifest.all_versions.
-    versions = {str(version.path): version
-                for version in (*files.input_versions, *files.output_versions)}
     return {FileReference(identity, directory=version.kind == "directory")
-            for version in versions.values()
+            for version in files.versions_by_path.values()
             for identity in local_path_identities(version.path)}
 
 
