@@ -27,11 +27,13 @@ class MemoryRunStore:
     def submission_lock(self):
         return self._lock
 
-    def observation_lock(self, record):
+    def observation_lock(self, run):
+        run_id = run if isinstance(run, str) else run.id
+        validate_run_id(run_id)
         with self._lock:
-            lock = self._observation.get(record.id)
+            lock = self._observation.get(run_id)
             if lock is None:
-                lock = self._observation[record.id] = Lock()
+                lock = self._observation[run_id] = Lock()
             return lock
 
     def get(self, run_id):
