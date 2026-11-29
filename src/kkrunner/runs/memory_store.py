@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from heapq import nlargest, nsmallest
+from operator import attrgetter
 from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
@@ -69,11 +71,17 @@ class MemoryRunStore:
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
         if limit is not None and limit < 0:
             raise ValueError("limit must be non-negative")
+        if limit == 0:
+            return ()
         with self._lock:
             records = self._records.values()
             if active is True or active is False:
                 records = (record for record in records if record.is_active == active)
-            return tuple(sorted(records, key=lambda record: record.created_at, reverse=newest)[:limit])
+            key = attrgetter("created_at")
+            if limit is None:
+                return tuple(sorted(records, key=key, reverse=newest))
+            select = nlargest if newest else nsmallest
+            return tuple(select(limit, records, key=key))
 
     def forget(self, run, *, force=False):
         if type(force) is not bool:
