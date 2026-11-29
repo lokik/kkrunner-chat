@@ -290,3 +290,20 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     assert updated.files == record.files
     assert manager.store.get(record.id) == updated
     assert not local.exists()
+
+
+@pytest.mark.parametrize("reference, message", [
+    (None, "A verifiable direct process identity is unavailable"),
+    ("direct", "A verifiable direct process identity is unavailable"),
+    ("direct:42:1", "A verifiable direct process identity is unavailable"),
+    ("direct:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),
+    ("direct:42:1:invalid", "Invalid direct process identity"),
+    ("direct:0:1:00000000-0000-0000-0000-000000000000", "Invalid direct process identity"),
+    ("ps:0:time:0", "Invalid direct process identity"),
+    ("unknown:42:1:boot", "A verifiable direct process identity is unavailable"),
+])
+def test_direct_status_preserves_unverifiable_identity_diagnostics(reference, message):
+    assert DirectBackend.status(reference) == {
+        "state": "unknown", "return_code": None,
+        "failure_phase": None, "error": message,
+    }
