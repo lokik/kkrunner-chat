@@ -268,14 +268,14 @@ class Run:
                 self._record = self.manager._record_execution(
                     self._record, RunStatus.from_job_status(status, backend_id=self.backend_id),
                 )
-                from dataclasses import replace
                 pending = status.output_pending or (
                     self._record.state.is_terminal and not status.state.is_terminal
                     and status.file_error is None
                     and self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)
                 )
-                status = replace(RunStatus.from_record(self._record),
-                                 output_pending=pending, file_error=status.file_error)
+                status = RunStatus.from_record(
+                    self._record, output_pending=pending, file_error=status.file_error,
+                )
         return status
 
     def _fail_files(self, phase, exc):
