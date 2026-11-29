@@ -193,3 +193,37 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     assert managed.reference_unavailable_reason(BackendCapability.REATTACH, "opaque-id") is None
     assert managed.reference_unavailable_reason(BackendCapability.CANCEL, None)
     assert BackendConfig("unavailable").reference_unavailable_reason(BackendCapability.CANCEL, "id")
+
+
+@pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend])
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path, backend_type, unsupported):
+    from kkrunner.client import execution_client
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner.execution import RunState
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.backends.support.messages import status_reply
+
+    client = ExecutionClient(backend_type)
+    execution = ExecutionMetadata(
+        target=client.target, backend=client.backend_config,
+        directory=WorkingDirectory(tmp_path), backend_id="native-id",
+    )
+    calls = []
+
+    async def cancel(target, operation, identity):
+        assert operation == Operation.for_backend(backend_type, "cancel")
+        calls.append(identity)
+        if unsupported:
+            raise NotImplementedError("native cancellation unavailable")
+        return status_reply(RunState.RUNNING)
+
+    monkeypatch.setattr(LocalTarget, "call", cancel)
+    monkeypatch.setattr(execution_client, "bind_execution",
+                        lambda *args, **kwargs: pytest.fail("No observer is needed"))
+    if unsupported:
+        with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
+            client.cancel(execution)
+    else:
+        assert client.cancel(execution).state is RunState.RUNNING
+    assert calls == ["native-id"]

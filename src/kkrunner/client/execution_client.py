@@ -7,7 +7,7 @@ from subprocess import SubprocessError
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, decode_job_status
-from kkrunner.client.backend_execution import bind_execution
+from kkrunner.client.backend_execution import bind_execution, cancel_native
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
@@ -231,8 +231,7 @@ class ExecutionClient:
         self._validate_execution(execution)
         if execution.backend_id is None:
             raise ValueError("Run has no native execution identity")
-        binding = bind_execution(self.backend, self.target, backend_id=execution.backend_id)
-        return await binding.cancel()
+        return await cancel_native(self.backend, self.target, execution.backend_id)
 
     def recover_submission(self, execution, *, submitted_at=None):
         return _run_sync(self.recover_submission_async(execution, submitted_at=submitted_at))
