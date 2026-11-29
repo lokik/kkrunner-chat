@@ -61,7 +61,7 @@ def prepare_mpi(request):
     import shutil
 
     prepared = dict(request)
-    result = {"request": prepared, "launcher": None, "warning": None, "use_stdin": True}
+    result = {"request": prepared, "warning": None, "use_stdin": True}
     mpi = request.get("mpi") or {}
     if request.get("mpi_argv") is None:
         validate_executable(request["argv"][0], directory=request.get("directory"))
@@ -92,7 +92,6 @@ def prepare_mpi(request):
     validate_executable(launcher[0], directory=request.get("directory"))
     validate_executable(request["mpi_argv"][0], directory=request.get("directory"))
     launcher = mpi_launcher_arguments(launcher, mpi.get("process_count"))
-    result["launcher"] = launcher
     prepared["argv"] = [*launcher, *request["mpi_argv"]]
     if not request.get("mpi_uses_stdin", True):
         prepared["stdin"] = None
