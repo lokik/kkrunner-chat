@@ -20,7 +20,7 @@ from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-from kkrunner.runs.processing import ProcessingPending, collection_fields, process_captured_outcome
+from kkrunner.runs.processing import ProcessingPending, collection_fields, collect_result_files, process_captured_outcome
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
@@ -597,19 +597,11 @@ class RunManager:
         # A separate target copy requires explicit retrieval.
         if transfers and not retrieve_ended:
             return current, False
-        from kkrunner.client.file_session import FileSession
-        files, error = await FileSession.finalize_record_async(
+        fields, _ = await collect_result_files(
             current, ExecutionStatus.from_record(current),
             on_resolved=lambda manifest: self._record_files_owned(current, files=manifest),
             sync=self._store_for(current).durable,
         )
-        fields = collection_fields(
-            files, processing_required=current.processing_required,
-            failure_phase=current.failure_phase, collection_error=error,
-            transfers_files=transfers,
-        )
-        if fields["file_state"] == RunFileState.COLLECTING:
-            raise RuntimeError("Successful file collection did not capture its artifacts")
         return self._record_files_owned(current, **fields), True
 
     def complete(self, record, status: ExecutionStatus):

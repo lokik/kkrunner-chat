@@ -33,6 +33,53 @@ def collection_fields(files, *, processing_required, failure_phase, transfers_fi
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
+async def collect_result_files(source, status, *, processing_required=False,
+                               on_resolved=None, sync=True):
+    """Complete collection from a live session or saved record under file ownership.
+
+    Both callers retain responsibility for persistence and resource cleanup.
+    Preserve partial collection progress, including a failed session setup.
+    """
+    from subprocess import SubprocessError
+
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.runs.records import RunRecord
+
+    if not status.state.is_terminal or status.output_pending:
+        raise ValueError("File collection requires confirmed terminal output")
+    files = source.files
+    error = None
+    if isinstance(source, RunRecord):
+        processing_required = source.processing_required
+        transfers = source.execution.target.transfers_files(shared_filesystem=files.shared_filesystem)
+        session = None
+        if files.captured_at is None:
+            try:
+                session = FileSession.from_attachment(source.execution.target, source.execution, files)
+            except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+                error = exc
+                files = files.fail_pending_files(str(exc))
+    else:
+        session = source
+        transfers = not session.files_are_local
+
+    if session is not None:
+        try:
+            await session.finalize_async(status, on_resolved=on_resolved, sync=sync)
+        except Exception as exc:
+            error = exc
+        files = session.files
+
+    fields = collection_fields(
+        files, processing_required=processing_required,
+        failure_phase=status.failure_phase, file_error=status.file_error,
+        collection_error=error, transfers_files=transfers,
+    )
+    if fields["file_state"] == RunFileState.COLLECTING:
+        raise RuntimeError("Successful file collection did not capture its artifacts")
+    return fields, error
+
+
 class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
 
