@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import UUID
 
-import psutil
 
 # One microsecond covers epoch-float cancellation, well below a Linux clock tick.
 _TIME_TOLERANCE = 1e-6
@@ -76,6 +75,8 @@ class ProcessIdentity:
         """Read a live process identity, or return None when it cannot be verified."""
         if type(pid) is not int or pid <= 0:
             return None
+        import psutil
+
         linux = psutil.LINUX
         boot_id = _read_boot_id() if linux else None
         if linux and boot_id is None:

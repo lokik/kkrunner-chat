@@ -246,3 +246,25 @@ psutil.PROCFS_PATH = sys.argv[1]
 assert ProcessIdentity.from_dict(json.loads(sys.argv[2])).is_running()
 """
     subprocess.run([sys.executable, "-c", code, str(tmp_path), json.dumps(identity.to_dict())], check=True, timeout=10)
+
+
+def test_saved_process_identity_does_not_load_process_inspection():
+    code = """
+import os
+import sys
+from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.support.process_identity import ProcessIdentity
+
+identity = ProcessIdentity(42, 123.0, "epoch")
+handle = {"kind": "kkrunner", "receipt_id": "a" * 32,
+          "socket_path": "/tmp/socket", "identity": identity.to_dict()}
+assert decode_handle(encode_handle(handle)) == handle
+scheduler = {"kind": "psij", "executor_name": "slurm", "native_id": "42"}
+assert decode_handle(encode_handle(scheduler)) == scheduler
+assert ProcessIdentity.read(0) is None
+assert "psutil" not in sys.modules
+
+assert ProcessIdentity.read(os.getpid()) is not None
+assert "psutil" in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
