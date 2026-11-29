@@ -11,7 +11,7 @@ from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files, observe_file_subscription
 
-from .process import observe_linux_process, observe_process, parse_cancel_identity, wait_detached_process
+from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
@@ -27,18 +27,11 @@ class DirectBackend(Backend):
 
     _supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
-    @staticmethod
-    @portable
-    @depends_on(observe_process)
-    def status(remote_id: str):
-        """Observe termination of the whole job, without asserting success."""
-        state, error = observe_process(remote_id)
-        return {"state": state, "return_code": None,
-                "failure_phase": None, "error": error}
+    status = staticmethod(direct_status)
 
     @staticmethod
     @portable
-    @depends_on(observe_process, controlled_named_files)
+    @depends_on(direct_status, controlled_named_files)
     async def follow(
         remote_id, stdout, stderr, *,
         stdout_offset=0, stderr_offset=0, poll_interval=0.2,
@@ -59,10 +52,9 @@ class DirectBackend(Backend):
             if offset is not None and (type(offset) is not int or offset < 0):
                 raise ValueError(f"Invalid {kind} output offset")
         def terminal():
-            state, message = observe_process(remote_id)
-            if state != "running":
-                return {"state": state, "return_code": None,
-                        "failure_phase": None, "error": message}
+            facts = direct_status(remote_id)
+            if facts["state"] != "running":
+                return facts
 
         return await controlled_named_files(
             paths, sinks, offsets, terminal, poll_interval, output=output, control=control,
