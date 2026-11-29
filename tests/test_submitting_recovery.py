@@ -131,3 +131,24 @@ def test_recovery_waits_for_owner_not_elapsed_time(tmp_path):
     assert recovered.execution.backend_id == "late-job"
     assert recovered.state == RunState.QUEUED
     assert len(client.recovery_calls) == 2
+
+
+def test_recovered_identity_survives_failed_status_query(tmp_path, monkeypatch):
+    client = _RecoveringExecutor("late-job")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    reserved = manager.reserve(_record(manager, client, tmp_path))
+
+    async def fail_status(*executions):
+        saved = manager.store.get(reserved.id)
+        assert saved.execution.backend_id == "late-job"
+        raise ConnectionError("status unavailable")
+
+    monkeypatch.setattr(client, "status_async", fail_status)
+    with pytest.raises(ConnectionError, match="status unavailable"):
+        manager.refresh((reserved,))
+    saved = manager.store.get(reserved.id)
+    assert saved.execution.backend_id == "late-job"
+    owner = manager.store.observation_lock(saved)
+    assert owner.acquire(blocking=False)
+    owner.release()
