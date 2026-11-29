@@ -73,10 +73,17 @@ def test_processor_failure_does_not_change_successful_execution(tmp_path, tracke
         assert record.failure_phase is None
         assert record.file_state is RunFileState.FAILED
         assert record.file_failure_phase is FailurePhase.POSTPROCESSING
+        failed = record
         assert manager.retry_postprocessing(record, lambda outcome: outcome.return_code) == 0
         record = manager.store.get(run.id)
         assert record.state is RunState.FINISHED
         assert record.file_state is RunFileState.POSTPROCESSED
+        # A previously opened Run and an old record must see the retry.
+        assert manager.refresh((failed,)) == (record,)
+        assert run.refresh() is RunState.FINISHED
+        assert run.file_state is RunFileState.POSTPROCESSED
+        assert run.file_failure_phase is None
+        assert run.file_message is None
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Independent native cancellation needs Linux identity")

@@ -1113,10 +1113,13 @@ class RunManager:
         if records is None:
             records = tuple(self.store.runs(active=True, **options))
         else:
+            # A completed file snapshot may have been reopened by an explicit
+            # retry. Resolve it before deciding that no refresh is needed.
             records = tuple(
                 resolve_record(record, self.store)
-                if record.execution.backend_id is None and record.state not in (RunState.NEW,)
-                and record.is_active
+                if ((record.state.is_terminal and not record.is_active)
+                    or (record.execution.backend_id is None and record.state != RunState.NEW
+                        and record.is_active))
                 else record
                 for record in records
             )
