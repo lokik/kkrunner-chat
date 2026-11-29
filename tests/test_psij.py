@@ -692,3 +692,31 @@ def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypa
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("executor_name, url", [("pbs", None), ("slurm", "remote")])
+def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url):
+    from kkrunner.backends.implementations.psij import support
+    from threading import get_ident
+
+    async def observe():
+        native = NativeJob()
+        native.update("COMPLETED", 7, "native failure")
+        monkeypatch.setattr(support, "_attach_job", lambda identity: native)
+        owner = get_ident()
+        original = support.job_status
+
+        def status(identity, *, native=None):
+            assert get_ident() == owner
+            return original(identity, native=native)
+
+        monkeypatch.setattr(support, "job_status", status)
+        return await PsijBackend.follow(
+            handle(executor_name=executor_name, url=url), io.BytesIO(), io.BytesIO(),
+            output=False,
+        )
+
+    assert asyncio.run(observe()) == {
+        "state": "failed", "return_code": 7,
+        "failure_phase": "execution", "error": "native failure",
+    }
