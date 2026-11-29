@@ -35,7 +35,7 @@ class _SpyTransport(_OperationLoopbackTransport):
 
     async def put_file(self, source, destination):
         self.uploads.append((Path(source), Path(destination)))
-        await super().put_file(source, destination)
+        return await super().put_file(source, destination)
 
     async def get_file(self, source, destination):
         self.downloads.append((Path(source), Path(destination)))
@@ -830,8 +830,9 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             return await super().query_files(sources, root=root, digest=digest)
 
         async def put_file(self, source, destination):
-            await super().put_file(source, destination)
+            digest = await super().put_file(source, destination)
             self.uploads.append(Path(destination).name)
+            return digest
 
     target = Target()
     client = _executor(target)
@@ -856,15 +857,13 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert len(local_hashes) == len(set(local_hashes))
         assert set(target.uploads) == expected_uploads
         hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
-        assert len(hashed) == (2 if policy == FileSyncPolicy.CHANGED else 1)
-        if policy == FileSyncPolicy.CHANGED:
-            assert set(map(Path, hashed[0][0])) == {remote / name for name in names}
-            assert hashed[0][1] == ()
-        sources, uploads = hashed[-1]
-        assert set(map(Path, sources)) == {remote / name for name in names}
-        assert set(uploads) == expected_uploads
         if policy == FileSyncPolicy.ALWAYS:
-            assert len(target.queries) == 1
+            assert not target.queries
+        else:
+            assert len(hashed) == 1
+            sources, uploads = hashed[0]
+            assert set(map(Path, sources)) == {remote / name for name in names}
+            assert uploads == ()
         for name in names:
             version = session.files.input_version(local / name)
             expected = "new " if name in expected_uploads else "old "
@@ -962,7 +961,7 @@ def test_remote_staging_synchronizes_input_parent_once_before_upload(tmp_path, m
     class Observed(_OperationLoopbackTransport):
         async def put_file(self, source, destination, **kwargs):
             events.append(("upload", Path(source)))
-            await super().put_file(source, destination, **kwargs)
+            return await super().put_file(source, destination, **kwargs)
 
     client, spec, workdir, remote_root = _text_run(
         tmp_path, Observed(), declared_input_files=("extra.dat",),
@@ -1014,10 +1013,10 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
     paths = {str(path): (str(tmp_path / ("local-" + path.name)), kind)
              for path, kind in ((first, "directory"), (regular, "file"),
                                 (missing, "directory"), (second, "directory"))}
-    manifest = FileManifest(inputs=tuple(FileEntry(local_path=local, kind=kind)
-                                         for local, kind in paths.values()))
+    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True, False)
+            for remote, (local, kind) in paths.items()}
     versions = asyncio.run(session._input_versions(
-        manifest, {remote: local for remote, (local, _) in paths.items()},
+        plan, dict.fromkeys(paths),
     ))
     assert calls == [(str(first), str(missing), str(second))]
     assert [(v.path.name, v.kind, v.digest) for v in versions] == [
@@ -1231,11 +1230,45 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
     try:
         request = asyncio.run(session.prepare_submission_async(sync=False))
         expected = (str(remote / "before.dat"), str(remote / "after.dat"))
-        assert queries == [expected, expected]
+        assert queries == [expected]
         assert request["protected_files"] == [
             str(remote / name) for name in ("before.dat", "tree", "after.dat")
         ]
         assert all((remote / name).read_text() == "new"
                    for name in ("before.dat", "after.dat", "tree/child"))
+    finally:
+        session.close()
+
+
+def test_input_receipt_is_invalidated_only_by_overlapping_directory_publication(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files.versions import file_digest
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "tree").mkdir(parents=True)
+    (remote / "tree").mkdir(parents=True)
+    (local / "tree" / "child.dat").write_text("new child")
+    (local / "outside.dat").write_text("new outside")
+    queries = []
+
+    class Target(_SpyTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            sources = tuple(sources)
+            if digest:
+                queries.append(sources)
+            return await super().query_files(sources, root=root, digest=digest)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=("tree/child.dat", "outside.dat", FileSpec("tree", kind="directory")),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert queries == [(str(remote / "tree" / "child.dat"),)]
+        assert session.files.input_version(local / "tree" / "child.dat").digest == file_digest(
+            remote / "tree" / "child.dat"
+        )
+        assert session.files.input_version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
     finally:
         session.close()
