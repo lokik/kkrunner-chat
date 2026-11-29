@@ -397,14 +397,14 @@ class RunManager:
     @contextmanager
     def _observation_scope(self, record, status):
         """Claim files only for observations that can change file progress."""
-        if status.output_pending or (not status.state.is_terminal and status.file_error is None):
+        if not status.publication_observed:
             yield False
             return
         with self._try_file_ownership(record) as (_, owned):
             yield owned
 
     def _apply_file_observation(self, current, status):
-        if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
+        if (not status.publication_observed
                 or not current.is_active or not current.state.is_terminal
                 or current.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
             return current

@@ -777,7 +777,7 @@ class Run:
         def persist(source):
             try:
                 status = source.result()
-                if status is not None and (status.state.is_terminal or status.file_error is not None) and self._started:
+                if status is not None and status.publication_observed and self._started:
                     with self._lock:
                         record = self._record
                         if record.store is not None:
