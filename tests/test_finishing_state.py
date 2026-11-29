@@ -117,7 +117,8 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
         raise ValueError("original execution failure")
 
     async def fail_run(*, on_submitted=None):
-        run._job._state = RunState.RUNNING
+        from kkrunner.backends.contracts import JobStatus
+        run._job._apply_status(JobStatus(RunState.RUNNING))
         await on_submitted()
         run._job._observation_lost("original execution failure")
         await fail_wait()

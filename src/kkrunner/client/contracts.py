@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Optional, Protocol
+from typing import TYPE_CHECKING, Optional, Protocol
 
 if TYPE_CHECKING:
     from kkrunner.backends.contracts import JobRef, JobStatus
@@ -14,7 +15,8 @@ if TYPE_CHECKING:
 
 
 # Re-export the transport contract for established client imports.
-from kkrunner.targets.contracts import Operation, RunningCommand
+from kkrunner.targets.contracts import Operation as Operation
+from kkrunner.targets.contracts import RunningCommand as RunningCommand
 
 @dataclass(frozen=True)
 class JobAttachment:
@@ -125,7 +127,7 @@ class JobProtocol(Protocol):
 
     def refresh_status(self) -> JobStatus: ...
 
-    def submit(self) -> None: ...
+    def submit(self) -> JobStatus: ...
 
     async def submit_async(self, *, on_submitted=None) -> JobStatus: ...
 
@@ -137,4 +139,4 @@ class JobProtocol(Protocol):
 
     async def wait_async(self) -> JobStatus: ...
 
-    def cancel(self) -> None: ...
+    def cancel(self) -> Future[Optional[JobStatus]]: ...
