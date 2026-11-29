@@ -847,3 +847,50 @@ def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, gre
                 ), 2)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("named", [False, True])
+def test_failed_follower_write_does_not_interrupt_other_followers(detached, named):
+    async def check():
+        streams = SupervisorStreams("saved-stdout" if named else None, None, detached=detached)
+
+        class Broken(_FakeFollowerWriter):
+            def write(self, data):
+                raise BrokenPipeError("observer disconnected")
+
+        broken = Broken()
+        healthy = _FakeFollowerWriter()
+        failed = _Follower(broken, {"out": 0, "err": 0})
+        good = _Follower(healthy, {"out": 0, "err": 0})
+        streams._followers = dict.fromkeys((failed, good))
+        if not detached:
+            streams._session_follower = good
+        await streams.publish("out", b"chunk")
+        assert broken.transport.aborted
+        assert failed.offsets["out"] == 0
+        assert healthy.frames == [frame("out", 0, b"chunk")]
+        assert good.offsets["out"] == len(b"chunk")
+        assert not streams.disconnected.is_set()
+
+    asyncio.run(check())
+
+
+def test_full_named_follower_does_not_encode_unused_live_frame(monkeypatch):
+    from kkrunner.backends.implementations.supervised import streams as module
+
+    async def check():
+        streams = SupervisorStreams("saved-stdout", None)
+        writer = _FakeFollowerWriter(buffered=_HIGH)
+        follower = _Follower(writer, {"out": 0, "err": 0})
+        streams._followers.add(follower)
+
+        def unexpected(*args):
+            pytest.fail("No observer can accept a live frame")
+
+        monkeypatch.setattr(module, "frame", unexpected)
+        await streams.publish("out", b"chunk")
+        assert follower.offsets["out"] == 0
+        assert follower.wake.is_set()
+
+    asyncio.run(check())
