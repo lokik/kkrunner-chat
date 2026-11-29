@@ -307,3 +307,19 @@ def test_move_checks_only_new_parent_chain(tmp_path, monkeypatch):
     # Detaching a child does not require checking any other project.
     detached = repository.save(moved.modify(parent_id=None), expected_generation=moved.generation)
     assert detached.parent_id is None
+
+
+def test_project_mutation_reports_hierarchy_lock_failure_without_writing(tmp_path, monkeypatch):
+    from kkrunner.support.file_locks import FileLock
+
+    repository = ProjectRepository(tmp_path / "projects")
+    project = repository.create("Original")
+
+    def denied(self, *, blocking=True):
+        raise PermissionError("lock denied")
+
+    monkeypatch.setattr(FileLock, "acquire", denied)
+    with pytest.raises(ProjectRepositoryError, match="Cannot lock project repository") as exc:
+        repository.save(project.modify(name="Changed"), expected_generation=project.generation)
+    assert isinstance(exc.value.__cause__, PermissionError)
+    assert repository.project(project.id) == project

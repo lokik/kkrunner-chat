@@ -406,7 +406,8 @@ class ProjectRepository:
         return self.directory / f"{project_id}.json"
 
     @contextmanager
-    def _file_lock(self, path: Path) -> Iterator[None]:
+    def _hierarchy_lock(self) -> Iterator[None]:
+        path = self.directory / _HIERARCHY_LOCK
         lock = FileLock(path)
         try:
             lock.acquire()
@@ -416,6 +417,3 @@ class ProjectRepository:
             yield
         finally:
             lock.release()
-
-    def _hierarchy_lock(self):
-        return self._file_lock(self.directory / _HIERARCHY_LOCK)
