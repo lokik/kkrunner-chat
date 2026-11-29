@@ -6,7 +6,7 @@ from threading import Event, Thread
 import pytest
 
 from kkrunner import ExecutionSpec, RunState
-from kkrunner.backends.contracts import JobFailurePhase, JobRef, JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import JobFailurePhase, JobStatus, SubmissionNotStarted
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.runs.base import ExecutionResources
@@ -25,7 +25,7 @@ class _ControlledExecution:
     """Minimal backend binding with a controlled asynchronous submit boundary."""
 
     def __init__(self, *, fail_submit=False, already_running=False):
-        self.ref = JobRef("process", "job-1") if already_running else None
+        self.backend_id = "job-1" if already_running else None
         self.native_status = JobStatus(RunState.RUNNING if already_running else RunState.NEW)
         self.output_error = None
         self.fail_submit = fail_submit
@@ -50,7 +50,7 @@ class _ControlledExecution:
             raise OSError("submit reply lost")
         if self.fail_submit:
             raise SubmissionNotStarted("submission rejected")
-        self.ref = JobRef("process", "job-1")
+        self.backend_id = "job-1"
         return JobStatus(RunState.QUEUED)
 
     async def observe(self, on_output, *, output_requested=None):

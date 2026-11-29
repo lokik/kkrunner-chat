@@ -6,7 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING, Optional, Protocol
 
 if TYPE_CHECKING:
-    from kkrunner.backends.contracts import JobRef, JobStatus
+    from kkrunner.backends.contracts import JobStatus
 
 
 class OutputSubscription:
@@ -38,7 +38,7 @@ class BackendExecution(Protocol):
     observation is unavailable. Job owns and merges observed state.
     """
 
-    ref: Optional[JobRef]
+    backend_id: Optional[str]
     output_error: Optional[BaseException]
 
     def configure_detached(self, detached: bool) -> None: ...

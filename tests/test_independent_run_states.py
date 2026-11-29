@@ -570,7 +570,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
 @pytest.mark.parametrize("tracked", [False, True])
 def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, monkeypatch, tracked):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.backends.contracts import JobRef, JobStatus
+    from kkrunner.backends.contracts import JobStatus
 
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(SupervisedBackend).create_run(
@@ -580,7 +580,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
 
     async def accept(request, on_output, *, output_requested=None):
         assert run.state == RunState.SUBMITTING
-        binding.ref = JobRef("kkrunner", "accepted-job")
+        binding.backend_id = "accepted-job"
         return JobStatus(RunState.QUEUED)
 
     monkeypatch.setattr(binding, "submit", accept)

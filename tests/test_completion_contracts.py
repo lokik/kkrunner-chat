@@ -196,8 +196,8 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
 
 def _accept_job(job, *, identity="native-1", state=RunState.FINISHED):
     """Simulate backend acceptance without replacing the client Job itself."""
-    from kkrunner.backends.contracts import JobRef, JobStatus
-    job.execution.ref = JobRef("process", identity)
+    from kkrunner.backends.contracts import JobStatus
+    job.execution.backend_id = identity
     job._apply_status(JobStatus(
         state, return_code=0 if state == RunState.FINISHED else None,
     ))

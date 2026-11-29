@@ -4,7 +4,7 @@ import pytest
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobRef, RecoveryResult
+from kkrunner.backends.contracts import RecoveryResult
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import DuplicateSubmissionError, RunStatus
@@ -58,7 +58,7 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "recovered, expected_state, expected_backend",
     [
-        (RecoveryResult.found(JobRef("kkrunner", "existing-job")), RunState.QUEUED, "existing-job"),
+        (RecoveryResult.found("existing-job"), RunState.QUEUED, "existing-job"),
         (RecoveryResult.unsupported(), RunState.UNKNOWN, None),
         (RecoveryResult.indeterminate(), RunState.SUBMITTING, None),
     ],
@@ -95,7 +95,7 @@ def test_recovery_waits_for_owner_not_elapsed_time(tmp_path):
         assert client.recovery_calls == []
 
     assert peer.recover_submitting(reserved) == reserved
-    client.recovered = RecoveryResult.found(JobRef("kkrunner", "late-job"))
+    client.recovered = RecoveryResult.found("late-job")
     recovered = peer.recover_submitting(reserved)
     assert recovered.execution.backend_id == "late-job"
     assert recovered.state == RunState.QUEUED

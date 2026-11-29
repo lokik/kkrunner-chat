@@ -12,7 +12,7 @@ import warnings
 from functools import partial
 
 from kkrunner.backends.contracts import (
-    BackendCapability, JobFailurePhase, JobRef, JobStatus, ObservationUnavailable,
+    BackendCapability, JobFailurePhase, JobStatus, ObservationUnavailable,
     SubmissionNotStarted, UnsupportedCapability, decode_job_status,
 )
 from kkrunner.targets.contracts import Operation
@@ -20,13 +20,13 @@ from kkrunner.execution import MpiNotFoundWarning, RunState
 
 
 class _Execution:
-    def __init__(self, backend, transport, *, ref=None, submission_key=None):
+    def __init__(self, backend, transport, *, backend_id=None, submission_key=None):
         self.backend = backend
         self.target = transport
-        self.ref = ref
+        self.backend_id = backend_id
         self._submission_key = submission_key
         # An observer of an existing job does not own its lifetime.
-        self._detached = ref is not None or backend.default_detached
+        self._detached = backend_id is not None or backend.default_detached
         self.output_error = None
         self._follow_options = {}
         self._call = None
@@ -46,7 +46,7 @@ class _Execution:
     def _decode_reply(self, facts):
         token = facts.get("remote_id")
         if token:
-            self.ref = JobRef(self.backend.name, str(token))
+            self.backend_id = str(token)
         return decode_job_status(facts)
 
     def configure_detached(self, detached):
@@ -86,7 +86,7 @@ class _Execution:
     async def observe(self, on_output, *, output_requested=None):
         if self._call is None:
             facts = await self.target.follow(
-                self._operation("follow"), self.ref.token, self._output_receiver(on_output),
+                self._operation("follow"), self.backend_id, self._output_receiver(on_output),
                 **self._follow_options, subscription=output_requested,
             )
         elif output_requested is None:
@@ -122,14 +122,14 @@ class _Execution:
 
     async def status(self):
         """Query native facts only when independently observable."""
-        if self.ref is None or BackendCapability.STATUS not in self.backend.supports:
+        if self.backend_id is None or BackendCapability.STATUS not in self.backend.supports:
             return None
-        return decode_job_status(await self.target.call(self._operation("status"), self.ref.token))
+        return decode_job_status(await self.target.call(self._operation("status"), self.backend_id))
 
     async def _cancel_native(self):
-        if self.ref is None or BackendCapability.CANCEL not in self.backend.supports:
+        if self.backend_id is None or BackendCapability.CANCEL not in self.backend.supports:
             raise UnsupportedCapability("No independent cancellation is available for this execution")
-        return decode_job_status(await self.target.call(self._operation("cancel"), self.ref.token))
+        return decode_job_status(await self.target.call(self._operation("cancel"), self.backend_id))
 
     async def close(self):
         call, self._call = self._call, None
@@ -173,7 +173,7 @@ class DirectExecution(_Execution):
                 raise SubmissionNotStarted(str(exc), status=status) from exc
             raise
         status = self._decode_reply(facts)
-        if self.ref is None:
+        if self.backend_id is None:
             if status.state == RunState.FAILED:
                 raise SubmissionNotStarted(status.message or "Backend rejected execution", status=status)
             raise ObservationUnavailable("Execution call ended without acceptance confirmation")
@@ -218,7 +218,7 @@ class ManagedExecution(_Execution):
         else:
             facts = await self.target.call(self._operation("submit"), request)
         status = self._decode_reply(facts)
-        if self.ref is None:
+        if self.backend_id is None:
             if status.state == RunState.FAILED and status.failure_phase == JobFailurePhase.SUBMISSION:
                 raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
             raise ObservationUnavailable("Backend accepted no execution identity")
@@ -228,13 +228,13 @@ class ManagedExecution(_Execution):
         return await self._cancel_native()
 
 
-def bind_execution(backend, transport, *, local_io=None, ref=None, submission_key=None):
+def bind_execution(backend, transport, *, local_io=None, backend_id=None, submission_key=None):
     """Choose backend semantics once, outside the generic client Job."""
     if backend.execution_mode == "direct":
-        if ref is not None:
+        if backend_id is not None:
             # A direct attachment observes saved files; it never submits a job.
-            return ManagedExecution(backend, transport, ref=ref)
+            return ManagedExecution(backend, transport, backend_id=backend_id)
         return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
     if backend.execution_mode == "managed":
-        return ManagedExecution(backend, transport, ref=ref, submission_key=submission_key)
+        return ManagedExecution(backend, transport, backend_id=backend_id, submission_key=submission_key)
     raise ValueError(f"Unknown backend execution mode: {backend.execution_mode!r}")

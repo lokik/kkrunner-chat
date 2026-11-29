@@ -13,7 +13,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobRef, JobStatus
+from kkrunner.backends.contracts import JobStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.runs.manager import RunManager
@@ -51,7 +51,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     part_job, part_files = client.create_run_parts(spec)
     job = part_job
     assert type(job) is Job
-    job.execution.ref = JobRef("kkrunner", record.execution.backend_id)
+    job.execution.backend_id = record.execution.backend_id
     job._apply_status(JobStatus(RunState.RUNNING))
     complete = Event()
 

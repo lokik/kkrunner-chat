@@ -237,7 +237,7 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     observations = []
 
     async def observe(self, *args, **kwargs):
-        observations.append(self.ref)
+        observations.append(self.backend_id)
         return await original(self, *args, **kwargs)
 
     monkeypatch.setattr(ManagedExecution, "observe", observe)

@@ -98,8 +98,7 @@ def test_local_status_projection_and_identity_recovery_are_independent(
         "test-run", submission,
     )
     assert recovered.disposition is RecoveryDisposition.FOUND
-    assert recovered.ref.backend == "kkrunner"
-    assert recovered.ref.token == backend_id
+    assert recovered.backend_id == backend_id
     assert queried.backend_id == backend_id
     assert queried.message == "backend message"
     assert queried.failure_phase == phase

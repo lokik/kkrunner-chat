@@ -13,7 +13,7 @@ from kkrunner import RunFileState
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import RecoveryDisposition, SubmissionNotStarted
+from kkrunner.backends.contracts import JobStatus, RecoveryDisposition, SubmissionNotStarted
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.availability import local_manifest
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
@@ -96,7 +96,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
         recovered = executor.recover_submission(
             RUN_ID, _record(tmp_path / "other", None).execution,
         )
-        assert recovered.ref.token == handle
+        assert recovered.backend_id == handle
         assert recovered.directory == str(tmp_path)
     executor.acknowledge_submission(RUN_ID, _record(tmp_path, handle).execution)
     assert recover_submission(RUN_ID) is None
@@ -273,15 +273,13 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
     """Build a managed client Job with real backend identity and cached facts."""
-    from kkrunner.backends.contracts import JobRef
     from kkrunner.client.backend_execution import bind_execution
 
     binding = bind_execution(
         SupervisedBackend(), LocalTarget(),
-        ref=JobRef("kkrunner", "opaque-target-id"),
-        status={"state": state, "return_code": return_code},
+        backend_id="opaque-target-id",
     )
-    return Job(binding)
+    return Job(binding, initial_status=JobStatus(state, return_code=return_code))
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):

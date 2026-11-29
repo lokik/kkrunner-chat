@@ -112,7 +112,7 @@ def test_client_reports_missing_program_before_opening_execution_stream(monkeypa
     with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
         asyncio.run(execution.submit(request, lambda *_args: None))
     assert str(missing) in str(error.value)
-    assert execution.ref is None
+    assert execution.backend_id is None
 
 
 @pytest.mark.parametrize("use_mpi", [False, True])

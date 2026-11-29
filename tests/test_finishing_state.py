@@ -316,7 +316,7 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
 
 
 def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import JobRef, JobStatus
+    from kkrunner.backends.contracts import JobStatus
     from kkrunner.client import ExecutionClient
     from kkrunner.backends import DirectBackend
 
@@ -324,7 +324,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path), tracked=False,
     )
     job = run._job
-    job.execution.ref = JobRef("direct", "native")
+    job.execution.backend_id = "native"
     job._apply_status(JobStatus(RunState.UNKNOWN, message="old connection error"))
 
     async def unknown():

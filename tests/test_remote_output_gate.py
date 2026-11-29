@@ -7,7 +7,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobRef
+from kkrunner.backends.contracts import JobStatus
 from kkrunner.client import ExecutionClient, StagingSpec
 from kkrunner.client.backend_execution import ManagedExecution
 from kkrunner.client.file_context import FileContext
@@ -83,10 +83,9 @@ def _run(tmp_path, state=RunState.FINISHED):
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
     execution = ManagedExecution(
-        client.backend, transport, ref=JobRef("kkrunner", "opaque-handle"),
-        status={"state": "running", "remote_id": "opaque-handle"},
+        client.backend, transport, backend_id="opaque-handle",
     )
-    job = Job(execution)
+    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
     return Run(job, session, client=client), transport, destination
 
 
@@ -250,10 +249,9 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     files = FileManifest(stdout=FileEntry(str(destination))).initialize_availability()
     session = FileSession(FileContext(client.target, spec.staging), spec, files=files)
     execution = ManagedExecution(
-        client.backend, client.target, ref=JobRef("kkrunner", "opaque-handle"),
-        status={"state": "running", "remote_id": "opaque-handle"},
+        client.backend, client.target, backend_id="opaque-handle",
     )
-    job = Job(execution)
+    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())
