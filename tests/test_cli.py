@@ -242,3 +242,46 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason)
     facts = asyncio.run(status_record(record))
     assert facts["state"] == "queued"
     assert facts["file_state"] == "waiting"
+
+
+@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale"])
+def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
+    import asyncio
+    from kkrunner import RunState, RunFileState
+    from kkrunner.runs.observation import follow_record
+
+    out, err, other = (tmp_path / name for name in ("out", "err", "result"))
+    out.write_bytes(b"stdout")
+    err.write_bytes(b"stderr")
+    other.write_bytes(b"not a stream")
+    def version(path, current=True):
+        return SimpleNamespace(path=path, is_current=lambda: current)
+
+    versions = [version(other, False), version(out)]
+    if streams != "uncaptured":
+        versions.append(version(err, streams != "stale"))
+    record = SimpleNamespace(
+        state=RunState.FINISHED, is_active=False,
+        files=SimpleNamespace(
+            captured_at="captured", output_versions=tuple(versions),
+            stdout=None if streams == "none" else SimpleNamespace(local_path=out),
+            stderr=None if streams == "none" else SimpleNamespace(local_path=out if streams == "shared" else err),
+        ),
+        file_state=RunFileState.DONE, return_code=0,
+        message=None, failure_phase=None, file_failure_phase=None, file_message=None,
+    )
+    seen = []
+    def replay():
+        return asyncio.run(follow_record(record, lambda data, kind: seen.append((data, kind)), from_start=True))
+    if streams == "stale":
+        with pytest.raises(ValueError, match="Captured output has changed"):
+            replay()
+        assert seen == []
+    else:
+        assert replay()["state"] == "finished"
+        assert seen == {
+            "none": [],
+            "shared": [(b"stdout", "out")],
+            "separate": [(b"stdout", "out"), (b"stderr", "err")],
+            "uncaptured": [(b"stdout", "out")],
+        }[streams]
