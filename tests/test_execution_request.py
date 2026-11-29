@@ -355,3 +355,23 @@ def test_file_context_uses_saved_mapping_directly(tmp_path):
     assert not context.transfers_files
     assert context.input_files is FileSyncPolicy.NEVER
     assert context.output_files is FileSyncPolicy.NEVER
+
+
+@pytest.mark.parametrize("build", [local_execution_request, mapped_request])
+def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, build):
+    spec = ExecutionSpec(
+        ("program", "arg"), directory=tmp_path,
+        mpi_argv=("parallel-program", "arg"), mpi=("mpiexec", "-n", "4"),
+    )
+    request = build(spec)
+    assert request["argv"] == ["program", "arg"]
+    assert request["mpi_argv"] == ["parallel-program", "arg"]
+    assert request["mpi"]["launcher"] == ["mpiexec", "-n", "4"]
+    assert json.loads(json.dumps(request)) == request
+    assert spec.mpi.launcher == ("mpiexec", "-n", "4")
+
+
+def test_local_request_rejects_nonserializable_command_before_submission(tmp_path):
+    spec = ExecutionSpec((b"program",), directory=tmp_path)
+    with pytest.raises(TypeError):
+        local_execution_request(spec)
