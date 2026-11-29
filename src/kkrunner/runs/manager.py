@@ -411,14 +411,6 @@ class RunManager:
         finally:
             lock.release()
 
-    def begin_submission(self, record):
-        """Publish the submission boundary with exclusive file ownership."""
-        owner = self._claim_client_files(record)
-        try:
-            return self._begin_submission_owned(record)
-        finally:
-            owner.release()
-
     def _begin_submission_owned(self, record):
         """Publish the irreversible submission phase immediately before backend submit."""
         if record.file_state != RunFileState.PREPROCESSING:
