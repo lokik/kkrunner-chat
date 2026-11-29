@@ -90,19 +90,15 @@ def submission_marker(run_id):
     return "kkrunner:" + hashlib.blake2s(run_id.encode("utf8"), digest_size=16).hexdigest()
 
 
-def _slurm_current_matches(run_id, cluster=None):
-    marker = submission_marker(run_id)
-    output = _scheduler_output(scheduler_command(
-        "squeue", cluster, "--local", "--noheader", "--me", "--states=all", "--format=%i|%j",
-    ))
-    matches = []
+def _matching_ids(output, marker):
+    matches = set()
     for line in output.splitlines():
         fields = line.split("|")
         if len(fields) == 2:
             native_id, name = (field.strip() for field in fields)
             if name == marker and re.fullmatch(r"[1-9][0-9]*", native_id):
-                matches.append(native_id)
-    return tuple(matches)
+                matches.add(native_id)
+    return matches
 
 
 def _slurm_time(value):
@@ -110,28 +106,6 @@ def _slurm_time(value):
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone()
     return parsed.strftime("%Y-%m-%dT%H:%M:%S")
-
-
-def _slurm_accounting_matches(run_id, submitted_at, cluster=None):
-    marker = submission_marker(run_id)
-    output = _scheduler_output(
-        scheduler_command(
-            "sacct", cluster,
-            "--local", "-X", "--duplicates",
-            "-n",
-            "-P",
-            f"--starttime={_slurm_time(submitted_at)}",
-            "--format=JobIDRaw,JobName%64",
-        )
-    )
-    matches = []
-    for line in output.splitlines():
-        fields = line.split("|")
-        if len(fields) == 2:
-            native_id, name = (field.strip() for field in fields)
-            if name == marker and re.fullmatch(r"[1-9][0-9]*", native_id):
-                matches.append(native_id)
-    return tuple(matches)
 
 
 def _facts(state, code=None, message=None):
@@ -220,9 +194,15 @@ def statuses(identities, cluster=None):
 
 def recover(run_id, *, submitted_at=None, cluster=None):
     """Recover only the native ID; paths were persisted before submission."""
-    matches = set(_slurm_current_matches(run_id, cluster))
+    marker = submission_marker(run_id)
+    matches = _matching_ids(_scheduler_output(scheduler_command(
+        "squeue", cluster, "--local", "--noheader", "--me", "--states=all", "--format=%i|%j",
+    )), marker)
     if not matches and submitted_at is not None:
-        matches = set(_slurm_accounting_matches(run_id, submitted_at, cluster))
+        matches = _matching_ids(_scheduler_output(scheduler_command(
+            "sacct", cluster, "--local", "-X", "--duplicates", "-n", "-P",
+            f"--starttime={_slurm_time(submitted_at)}", "--format=JobIDRaw,JobName%64",
+        )), marker)
     if len(matches) > 1:
         raise RuntimeError(f"Multiple Slurm jobs carry KKRunner run id {run_id!r}")
     # Missing rows are not proof that no submission occurred.
