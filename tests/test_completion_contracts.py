@@ -576,7 +576,8 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("captured", [("stdout",), ("stderr",), ("stdout", "stderr"), ()])
-def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured):
+@pytest.mark.parametrize("layout", ["separate", "merged", "none"])
+def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, captured, layout):
     from kkrunner.files.versions import FileVersion
     from kkrunner.runs.processing import captured_outcome
 
@@ -584,12 +585,14 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     for path in (stdout, stderr, other):
         path.write_text(path.name)
     files = FileManifest(
-        stdout=FileEntry(stdout), stderr=FileEntry(stderr),
+        stdout=None if layout == "none" else FileEntry(stdout),
+        stderr=None if layout == "none" else FileEntry(stdout if layout == "merged" else stderr),
         outputs=(FileEntry(other),),
         output_versions=tuple(FileVersion.capture(tmp_path / name) for name in (*captured, other.name)),
         captured_at="2026-11-29T21:00:00+00:00",
     )
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert outcome.output_file == (str(stdout) if "stdout" in captured else None)
-    assert outcome.error_file == (str(stderr) if "stderr" in captured else None)
+    assert outcome.output_file == (str(stdout) if layout != "none" and "stdout" in captured else None)
+    error_path = stdout if layout == "merged" else stderr
+    assert outcome.error_file == (str(error_path) if layout != "none" and error_path.name in captured else None)
     assert outcome.return_code == 0
