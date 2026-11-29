@@ -251,11 +251,16 @@ async def call_pooled(transport, operation, *args, **kwargs):
 
 
 def _expire_idle():
-    """Sleep until the earliest idle deadline or a change to the registry."""
+    """Retire idle pools, exiting when there is no remaining pool."""
+    global _EXPIRY_THREAD
     while True:
         expired = []
         empty = []
         with _CHANGED:
+            if not _POOLS:
+                # The next caller starts a new worker under this same lock.
+                _EXPIRY_THREAD = None
+                return
             now = time.monotonic()
             deadline = None
             for target, pool in tuple(_POOLS.items()):

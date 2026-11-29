@@ -447,3 +447,39 @@ def test_worker_reports_failed_installation_before_invocation():
     reply = json.loads(line)
     assert reply["loaded"] is False
     assert reply["error"]["type"] == "ValueError"
+
+
+def test_expiry_worker_exists_only_while_pools_need_it(loopback):
+    from dataclasses import replace
+
+    # This is a process-wide registry; isolate the lifecycle from any idle
+    # targets left by earlier tests.
+    sessions._close_all()
+    target = replace(loopback, pool_idle_seconds=1)
+
+    def expiry_worker():
+        with sessions._CHANGED:
+            return sessions._EXPIRY_THREAD
+
+    async def run():
+        await _until(lambda: expiry_worker() is None)
+        first_pid = await target.call(Operation.standalone(_remote_pid))
+        first = expiry_worker()
+        assert first is not None
+        await _until(lambda: expiry_worker() is None)
+        await asyncio.to_thread(first.join, 2)
+        assert not first.is_alive()
+        assert _registered(target) is None
+
+        assert await target.call(Operation.standalone(_remote_pid)) != first_pid
+        second = expiry_worker()
+        assert second is not None and second is not first
+        target.close()
+        await _until(lambda: expiry_worker() is None)
+        await asyncio.to_thread(second.join, 2)
+        assert not second.is_alive()
+
+    try:
+        asyncio.run(run())
+    finally:
+        target.close()
