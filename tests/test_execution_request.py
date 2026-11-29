@@ -117,6 +117,19 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert local_execution_request(spec)["output_directories"] == [str(tmp_path / "tree")]
 
 
+def test_task_file_identity_includes_metadata_not_just_path():
+    import os
+    from kkrunner import TaskFile
+
+    plain = TaskFile("data")
+    optional = TaskFile("data", optional=True)
+    typed = TaskFile("data", type="result")
+    assert plain == TaskFile("data")
+    assert len({plain, TaskFile("data"), optional, typed, "data"}) == 4
+    assert plain != "data"
+    assert os.fspath(plain) == os.fspath(optional) == os.fspath(typed) == "data"
+
+
 @pytest.mark.parametrize("command", ["program with spaces", Path("program with spaces")])
 def test_single_argument_and_file_declarations(command):
     from kkrunner import TaskFile
