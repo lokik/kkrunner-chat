@@ -12,16 +12,6 @@ import os
 from dataclasses import asdict
 
 
-def command_request(spec, transform=list):
-    """Project client command intent to target-only JSON execution fields."""
-    return {
-        "argv": transform(spec.argv),
-        "mpi_argv": None if spec.mpi_argv is None else transform(spec.mpi_argv),
-        "mpi_uses_stdin": spec.mpi_uses_stdin,
-        "mpi": asdict(spec.mpi),
-    }
-
-
 def local_request(spec, directory, files, *, allow_live_streams=False):
     """Build the local request using the already resolved file manifest."""
     for value, entry, live in (
@@ -46,7 +36,10 @@ def target_request(spec, directory, files, *, path, staged_paths=None, transform
     # also protect pre-existing target-side files that were not uploaded.
     patterns = (*files.inputs, *caches) if staged_paths is None else caches
     request = {
-        **command_request(spec, transform),
+        "argv": transform(spec.argv),
+        "mpi_argv": None if spec.mpi_argv is None else transform(spec.mpi_argv),
+        "mpi_uses_stdin": spec.mpi_uses_stdin,
+        "mpi": asdict(spec.mpi),
         "directory": directory,
         "input_file": None if files.input is None else path(files.input),
         "stdin": None if files.stdin is None else path(files.stdin),

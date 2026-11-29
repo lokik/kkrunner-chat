@@ -6,7 +6,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
-from kkrunner.client.execution_request import command_request
+from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import ArtifactAvailabilityState, FileEntry, FileManifest
@@ -233,7 +233,7 @@ def test_remote_session_requires_named_primary_streams(tmp_path, value):
 
 
 
-def test_common_command_request_preserves_mpi_and_launch_contract(tmp_path):
+def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
     from kkrunner import ExecutionSpec
 
     spec = ExecutionSpec(
@@ -245,11 +245,15 @@ def test_common_command_request_preserves_mpi_and_launch_contract(tmp_path):
         directory=str(tmp_path),
         mpi=MpiSpec(required=True, autodetect=True, process_count=2),
     )
-    request = command_request(spec)
+    request = local_execution_request(spec)
     assert request["argv"] == ["serial", "input.inp"]
     assert request["mpi_argv"] == ["parallel", "input.inp"]
     assert request["mpi_uses_stdin"] is False
-    transformed = command_request(spec, lambda command: [arg.upper() for arg in command])
+    transformed = target_request(
+        spec, str(tmp_path), FileManifest.from_spec(spec),
+        path=lambda entry: entry.local_path,
+        transform=lambda command: [arg.upper() for arg in command],
+    )
     assert transformed["argv"] == ["SERIAL", "INPUT.INP"]
     assert transformed["mpi_argv"] == ["PARALLEL", "INPUT.INP"]
     assert transformed["mpi"] == request["mpi"]
@@ -260,4 +264,4 @@ def test_common_command_request_preserves_mpi_and_launch_contract(tmp_path):
 def test_execution_spec_requires_command_but_allows_empty_argv(tmp_path):
     with pytest.raises(ValueError, match="requires a command"):
         ExecutionSpec(argv=None, directory=tmp_path)
-    assert command_request(ExecutionSpec(argv=(), directory=tmp_path))["argv"] == []
+    assert local_execution_request(ExecutionSpec(argv=(), directory=tmp_path))["argv"] == []
