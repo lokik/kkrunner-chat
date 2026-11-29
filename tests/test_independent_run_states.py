@@ -581,8 +581,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     async def accept(request, on_output, *, output_requested=None):
         assert run.state == RunState.SUBMITTING
         binding.ref = JobRef("kkrunner", "accepted-job")
-        binding.snapshot = JobStatus(RunState.QUEUED)
-        return binding.snapshot
+        return JobStatus(RunState.QUEUED)
 
     monkeypatch.setattr(binding, "submit", accept)
     if tracked:

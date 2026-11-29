@@ -26,7 +26,7 @@ class _ControlledExecution:
 
     def __init__(self, *, fail_submit=False, already_running=False):
         self.ref = JobRef("process", "job-1") if already_running else None
-        self.snapshot = JobStatus(RunState.RUNNING if already_running else RunState.NEW)
+        self.native_status = JobStatus(RunState.RUNNING if already_running else RunState.NEW)
         self.output_error = None
         self.fail_submit = fail_submit
         self.entered = Event()
@@ -47,11 +47,8 @@ class _ControlledExecution:
         if not await asyncio.to_thread(self.release.wait, 5):
             raise TimeoutError("test did not release submit")
         if self.fail_submit == "unknown":
-            self.snapshot = JobStatus(RunState.UNKNOWN, message="submit reply lost")
             raise OSError("submit reply lost")
         if self.fail_submit:
-            self.snapshot = JobStatus(RunState.FAILED, failure_phase=JobFailurePhase.SUBMISSION,
-                                      message="submission rejected")
             raise SubmissionNotStarted("submission rejected")
         self.ref = JobRef("process", "job-1")
         return JobStatus(RunState.QUEUED)
@@ -63,7 +60,7 @@ class _ControlledExecution:
         return JobStatus(RunState.CANCELLED)
 
     async def status(self):
-        return self.snapshot
+        return self.native_status
 
     async def cancel(self):
         self.cancel_calls += 1
@@ -78,7 +75,7 @@ class _ControlledExecution:
 
 def _controlled_job(*, fail_submit=False, already_running=False):
     execution = _ControlledExecution(fail_submit=fail_submit, already_running=already_running)
-    job = Job(execution)
+    job = Job(execution, initial_status=execution.native_status)
     if not already_running:
         job.configure_submission(
             {"argv": ["program"]}, stream_offsets={}, stream_paths={},
@@ -236,8 +233,8 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
 
 def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
     execution = _ControlledExecution()
-    execution.snapshot = JobStatus(RunState.UNKNOWN)
-    job = Job(execution)
+    execution.native_status = JobStatus(RunState.UNKNOWN)
+    job = Job(execution, initial_status=execution.native_status)
     with pytest.raises(RuntimeError, match="No execution reference"):
         job.cancel().result(timeout=5)
     assert execution.cancel_calls == 0

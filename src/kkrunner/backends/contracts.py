@@ -44,6 +44,10 @@ class SubmissionNotStarted(RuntimeError):
 
     submission_started = False
 
+    def __init__(self, *args, status=None):
+        super().__init__(*args)
+        self.status = status
+
 
 class JobFailurePhase(str, Enum):
     SUBMISSION = "submission"
