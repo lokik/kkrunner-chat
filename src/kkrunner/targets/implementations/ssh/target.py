@@ -347,7 +347,7 @@ class SshTarget(Target):
 
     async def _transfer_files(self, files, source_directory, destination_directory, *, upload):
         local = Path(source_directory if upload else destination_directory).expanduser().resolve()
-        remote = posixpath.normpath(os.fspath(destination_directory if upload else source_directory))
+        remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
         source_root, destination_root = (local, remote) if upload else (remote, local)
         source_path, destination_path = (Path, PurePosixPath) if upload else (PurePosixPath, Path)
         pairs = relative_file_pairs(
@@ -367,8 +367,8 @@ class SshTarget(Target):
             manifest.seek(0)
             with _transport_errors("file transfer"):
                 await self._transfer_tar(producer, consumer, producer_input=manifest)
-        return tuple((os.fspath(source_path(source_root).joinpath(*PurePosixPath(source).parts)),
-                      os.fspath(destination_path(destination_root).joinpath(*PurePosixPath(target).parts)))
+        return tuple((os.fspath(source_root.joinpath(*PurePosixPath(source).parts)),
+                      os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)))
                      for source, target in pairs)
 
     async def put_files(self, files, source_directory, destination_directory):

@@ -15,10 +15,13 @@ def relative_file_pairs(files, source_directory, destination_directory, *,
     A single name denotes the same relative path on both sides. A pair
     explicitly specifies a rename. Absolute paths must be within their root.
     """
+    source_directory = source_path(source_directory)
+    destination_directory = destination_path(destination_directory)
+
     def relative(value, directory, path_type):
         path = path_type(os.fsdecode(value))
         if path.is_absolute():
-            path = path.relative_to(path_type(directory))
+            path = path.relative_to(directory)
         if not path.parts or path.anchor or ".." in path.parts:
             raise ValueError(f"File is outside transfer directory: {value}")
         return path.as_posix()
