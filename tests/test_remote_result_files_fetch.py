@@ -2036,3 +2036,32 @@ def test_historical_aliases_share_one_remote_pattern_observation(tmp_path, monke
             entry, = groups[path]
             assert entry.local_path == str(local / member.name)
             assert entry.remote_path == str(member)
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monkeypatch, exists):
+    from pathlib import Path
+    from kkrunner.runs.files import _missing_result_files
+
+    path = tmp_path / "result.dat"
+    path.write_text("before")
+    before = FileVersion.capture(path)
+    path.write_text("after")
+    after = FileVersion.capture(path)
+    if not exists:
+        path.unlink()
+    files = FileManifest(
+        input_versions=(before,), output_versions=(after,),
+        captured_at="2026-10-13T08:00:00+00:00",
+    )
+    original_stat = Path.stat
+    calls = []
+
+    def stat(self, *args, **kwargs):
+        if self == path:
+            calls.append(self)
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert _missing_result_files(files) == (() if exists else (str(path),))
+    assert calls == [path]
