@@ -31,7 +31,10 @@ def _download_discovered(access, run, paths):
         for entries in groups.values():
             assert isinstance(entries, tuple)
             for entry in entries:
-                await access.download_result_file(entry)
+                try:
+                    await access.download_result_file(entry)
+                except FileExistsError:
+                    pass
 
     asyncio.run(download())
 
@@ -533,7 +536,8 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
     )
     access = FileAccess(client.target)
     entry, = access.resolve_result_groups(record, (destination,))[destination]
-    assert not asyncio.run(access.download_result_file(entry))
+    with pytest.raises(FileExistsError):
+        asyncio.run(access.download_result_file(entry))
     if existing == "dangling_link":
         assert destination.is_symlink()
         assert not (local / "missing").exists()
@@ -676,7 +680,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
     with pytest.raises(ValueError, match="not the historical content"):
         asyncio.run(access.download_result_file(entry, verify=verify))
     assert not destination.exists()
-    assert asyncio.run(access.download_result_file(entry))
+    asyncio.run(access.download_result_file(entry))
     assert destination.read_text() == "result"
 
 
@@ -975,7 +979,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     restored = manager.retrieve_result_files(record)
     assert output.read_text() == "another producer"
     assert restored.files.stdout.availability_state == "failed"
-    assert "already exists" in restored.files.stdout.availability_message
+    assert "exist" in restored.files.stdout.availability_message.lower()
     assert restored.files.output_versions == (version,)
 
 
