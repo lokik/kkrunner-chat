@@ -237,7 +237,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
                 expected = state
                 assert run.refresh() == expected
                 assert run.record.state == expected
-                assert run.state == expected
+                assert run.state == job.state == expected
                 assert run.record.is_active
                 assert run.record.file_state == RunFileState.WAITING
         finally:
@@ -296,6 +296,52 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
         finally:
             job.finish(RunState.UNKNOWN, "old observer disconnected")
         future.result(timeout=5)
-    assert run.state == RunState.QUEUED
-    assert run.failure_message == "requeued"
+    assert run.state == job.state == RunState.QUEUED
+    assert run.failure_message == job.status().message == "requeued"
     assert manager.store.get(run.id).state == RunState.QUEUED
+
+
+def test_refresh_does_not_replace_a_new_live_exit(tmp_path, monkeypatch):
+    run, job, manager, _ = _run(tmp_path)
+
+    def refresh(records):
+        job.finish(RunState.FINISHED)
+        return records
+
+    monkeypatch.setattr(manager, "refresh", refresh)
+    assert run.refresh() == RunState.FINISHED
+    assert run.return_code == 0
+    assert run.record.state == RunState.RUNNING
+    assert run.wait().return_code == 0
+    assert manager.store.get(run.id).state == RunState.FINISHED
+
+
+def test_refresh_does_not_discard_live_exit_code(tmp_path, monkeypatch):
+    run, job, manager, _ = _run(tmp_path)
+
+    def refresh(records):
+        saved = save_snapshot(records[0], state=RunState.FINISHED, return_code=None)
+        job.finish(RunState.FINISHED)
+        return (saved,)
+
+    monkeypatch.setattr(manager, "refresh", refresh)
+    assert run.refresh() == RunState.FINISHED
+    assert run.record.return_code is None
+    assert run.return_code == 0
+    assert run.wait().return_code == 0
+    assert manager.store.get(run.id).return_code == 0
+
+
+def test_refresh_retains_confirmed_cancellation_and_live_exit_code(tmp_path, monkeypatch):
+    run, job, manager, _ = _run(tmp_path)
+
+    def refresh(records):
+        saved = save_snapshot(records[0], state=RunState.CANCELLED, return_code=None)
+        job.finish(RunState.FINISHED)
+        return (saved,)
+
+    monkeypatch.setattr(manager, "refresh", refresh)
+    assert run.refresh() == RunState.CANCELLED
+    assert run.return_code == 0
+    assert run.wait().state == RunState.CANCELLED
+    assert manager.store.get(run.id).return_code == 0

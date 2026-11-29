@@ -169,6 +169,41 @@ class Job:
                     status = replace(status, output_pending=current.output_pending, file_error=current.file_error)
             self._status = status
 
+    def _reconcile_persisted_status(self, status, *, before, publication_unconfirmed):
+        """Adopt committed native facts without losing live publication information.
+
+        A nonterminal snapshot must not overwrite an observation that arrived
+        while the store or scheduler was being queried.
+        """
+        with self._lock:
+            current = self._status
+            if status.state.is_terminal:
+                pending = current.output_pending or (
+                    publication_unconfirmed and not current.state.is_terminal
+                    and current.file_error is None
+                )
+                status = replace(status, output_pending=pending, file_error=current.file_error)
+                # History may contain only a liveness-based exit while the
+                # live observer has already acquired stronger native evidence.
+                # Preserve that evidence for the next publication transaction.
+                if current.state.is_terminal:
+                    state, code = merge_terminal_outcome(
+                        status.state, status.return_code, current.state, current.return_code,
+                    )
+                    if (state, code) != (status.state, status.return_code):
+                        # A persisted cancellation can acquire the live exit
+                        # code without acquiring the live exit classification.
+                        native = current if state != status.state or state == current.state else status
+                        self._status = replace(native, state=state, return_code=code,
+                                               output_pending=pending, file_error=current.file_error)
+                        return status
+                self._status = status
+            elif (status.state != RunState.NEW and current is before
+                  and not current.state.is_terminal):
+                status = replace(status, file_error=current.file_error)
+                self._status = status
+            return status
+
     def _observation_lost(self, message):
         with self._lock:
             if not self.state.is_terminal:

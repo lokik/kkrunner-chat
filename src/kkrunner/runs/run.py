@@ -77,6 +77,8 @@ class Run:
         self._lock = Lock()
         self._completion_lock = Lock()
         self._observation_lock = observation_lock
+        if record is not None and record.state.is_terminal:
+            self._adopt_record(record)
 
     @classmethod
     def create(
@@ -203,41 +205,22 @@ class Run:
     def exception(self):
         return self._exception or self._job.exception
 
-    def _native_source(self):
-        """Choose one source for all execution facts, without I/O.
-
-        The live Job may observe an exit before the Run can publish it.
-        A settled tracked handle instead follows the record, including
-        explicit refresh by this client. Preparation failures belong to the
-        file lifecycle, not to the native execution state.
-        """
-        record = self._record
-        if record is not None and (
-            record.state.is_terminal
-            or (self._settled and record.file_state != RunFileState.NEW)
-        ):
-            return record
-        status = self._job.status()
-        if record is not None and record.state != RunState.NEW and not status.state.is_terminal:
-            return record
-        return status
-
     @property
     def failure_phase(self):
-        return self._native_source().failure_phase
+        return self._job.status().failure_phase
 
     @property
     def failure_message(self):
-        return self._native_source().message
+        return self._job.status().message
 
     @property
     def return_code(self):
-        return self._native_source().return_code
+        return self._job.status().return_code
 
     @property
     def state(self):
         """Native execution facts; file preparation and parsing never change them."""
-        return self._native_source().state
+        return self._job.status().state
 
     @property
     def file_state(self):
@@ -257,22 +240,25 @@ class Run:
             with self._completion_lock:
                 self._record = self.manager._record_files_owned(self._record, file_state=state, files=files)
 
-    def _publish_execution(self, *, accepted=False):
-        """Publish observed native facts, preferring confirmed stored cancellation."""
+    def _adopt_record(self, record, *, before=None):
+        """Update history and reconcile its native facts at this explicit boundary."""
+        self._record = record
+        return self._job._reconcile_persisted_status(
+            ExecutionStatus.from_record(record),
+            before=self._job.status() if before is None else before,
+            publication_unconfirmed=record.file_state in (RunFileState.NEW, RunFileState.WAITING),
+        )
+
+    def _publish_execution(self, *, accepted=False, observation_record=None):
+        """Publish observed native facts against the snapshot that was observed."""
         status = self._job.status()
         if self.manager is not None:
             with self._completion_lock:
-                self._record = self.manager._record_execution(
-                    self._record, status, backend_id=self.backend_id if accepted else None,
+                record = self.manager._record_execution(
+                    self._record if observation_record is None else observation_record,
+                    status, backend_id=self.backend_id if accepted else None,
                 )
-                pending = status.output_pending or (
-                    self._record.state.is_terminal and not status.state.is_terminal
-                    and status.file_error is None
-                    and self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)
-                )
-                status = ExecutionStatus.from_record(
-                    self._record, output_pending=pending, file_error=status.file_error,
-                )
+                status = self._adopt_record(record, before=status)
         return status
 
     def _fail_files(self, phase, exc):
@@ -314,12 +300,17 @@ class Run:
                     if on_submitted is None:
                         await self._job.wait_async()
                     else:
-                        await self._job.run_async(on_submitted=on_submitted)
+                        async def submitted():
+                            nonlocal record
+                            await on_submitted()
+                            record = self._record
+
+                        await self._job.run_async(on_submitted=submitted)
                 except BaseException as exc:
                     if on_submitted is not None and not self._started:
                         raise
                     self._exception = exc
-                status = self._publish_execution()
+                status = self._publish_execution(observation_record=record)
             self.result = ExecutionOutcome.from_files(self._file_session.files, status)
             if not status.state.is_terminal:
                 if self._exception is not None:
@@ -583,9 +574,9 @@ class Run:
                     if reserved and not self._started:
                         backend_id = self.backend_id
                         state = RunState.SUBMITTING if backend_id is None else RunState.UNKNOWN
-                        self._record = manager._record_execution(
+                        self._adopt_record(manager._record_execution(
                             self._record, ExecutionStatus(state, message=str(exc)), backend_id=backend_id,
-                        )
+                        ))
 
             finally:
                 self._release_observation()
@@ -636,10 +627,10 @@ class Run:
         except BaseException as exc:
             cleanup_error = exc
             file_state, file_failure_phase, file_message = RunFileState.FAILED, FailurePhase.FILES, str(exc)
-        self._record = manager._finish_files_owned(
+        self._adopt_record(manager._finish_files_owned(
             record, status=status, files=files, file_state=file_state,
             file_failure_phase=file_failure_phase, file_message=file_message,
-        )
+        ))
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
             cleanup_error = OSError(self._record.file_message or "Run file processing failed")
         return cleanup_error
@@ -652,7 +643,8 @@ class Run:
             # with the latest store record in its own atomic update.
             record = self._record
             if not record.is_active or not self._file_state.is_terminal:
-                latest = self._record = resolve_record(record, self.manager.store)
+                latest = resolve_record(record, self.manager.store)
+                self._adopt_record(latest)
                 return latest if latest.file_state == RunFileState.READY else None
             try:
                 cleanup_error = self._persist_completion(
@@ -661,7 +653,7 @@ class Run:
                     file_message=self._file_message,
                 )
             except BaseException:
-                self._record = resolve_record(record, self.manager.store)
+                self._adopt_record(resolve_record(record, self.manager.store))
                 raise
             if cleanup_error is not None and self._exception is None:
                 self._exception = cleanup_error
@@ -698,8 +690,14 @@ class Run:
             # consume this handle's resources. Only the owner may proceed.
             try:
                 if self.manager is not None:
-                    self._record = resolve_record(self._record, self.manager.store)
-                    self._file_state = self._record.file_state
+                    latest = resolve_record(self._record, self.manager.store)
+                    # A saved terminal result takes precedence over a stale live
+                    # observer. Do not replace fresh nonterminal attachment facts.
+                    if latest.state.is_terminal:
+                        self._adopt_record(latest)
+                    else:
+                        self._record = latest
+                    self._file_state = latest.file_state
                     if self._record.is_active and (
                         self._record.files != self._file_session.files
                         or self._record.execution.directory != self._file_session.working_directory
@@ -761,7 +759,8 @@ class Run:
         """Explicitly refresh native execution and tracked file progress."""
         with self._completion_lock:
             if self.manager is not None:
-                self._record = self.manager.refresh((self._record,))[0]
+                before = self._job.status()
+                self._adopt_record(self.manager.refresh((self._record,))[0], before=before)
                 return self.state
             if self.backend_id is not None:
                 self._job.refresh_status()
@@ -816,9 +815,9 @@ class Run:
                 status = source.result()
                 if status is not None and (status.state.is_terminal or status.file_error is not None) and self._started:
                     with self._completion_lock:
-                        self._record = self.manager.update(
+                        self._adopt_record(self.manager.update(
                             self._record, status,
-                        )
+                        ))
                 published.set_result(status)
             except BaseException as exc:
                 published.set_exception(exc)
