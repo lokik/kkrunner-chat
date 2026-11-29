@@ -17,9 +17,10 @@ from kkrunner.backends.contracts import JobRef, JobStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.runs.manager import RunManager
+from kkrunner.files import FileManifest
 
 
-def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
+def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, output_file=None):
     """Use a real client Job and FileSession, controlling only backend observation."""
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
     client = client or ExecutionClient(SupervisedBackend)
@@ -37,10 +38,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
         client.acknowledge_submission_async = acknowledge_submission
     use_test_client(manager, client)
 
-    spec = ExecutionSpec(("true",), directory=str(tmp_path))
+    spec = ExecutionSpec(("true",), directory=str(tmp_path), output_file=output_file)
     if record is None:
         record = manager.store.save(manager.new_record(
             directory=tmp_path, target=client.target, backend=client.backend_config,
+            files=FileManifest.from_spec(spec),
         ))
         record = manager.transition(
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
@@ -57,11 +59,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
         assert await asyncio.to_thread(complete.wait, 5), "fake backend never completed"
         return job.status()
 
-    def finish(state, message=None):
+    def finish(state, message=None, *, file_error=None):
         job._apply_status(JobStatus(
             state,
             return_code=0 if state == RunState.FINISHED else None,
-            message=message,
+            message=message, file_error=file_error,
         ))
         complete.set()
 
@@ -96,6 +98,22 @@ def test_finalization_is_once_even_when_wait_is_repeated(tmp_path):
     assert manager.store.get(run.id) == saved
     assert completed == [result]
     assert client._test_acknowledgements == [run.backend_id]
+
+
+def test_publication_failure_is_persisted_without_changing_native_exit(tmp_path):
+    from kkrunner.runs import FailurePhase
+
+    run, job, manager, _ = _run(tmp_path, output_file=tmp_path / "stdout")
+    job.finish(RunState.FINISHED, file_error="publisher lost")
+    with pytest.raises(OSError, match="publisher lost"):
+        run.wait()
+
+    saved = manager.store.get(run.id)
+    assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
+    assert saved.file_state == RunFileState.FAILED
+    assert saved.file_failure_phase == FailurePhase.OUTPUT
+    assert saved.files.stdout.availability_state == "failed"
+    assert saved.files.stdout.availability_message == "publisher lost"
 
 
 def test_unknown_observation_does_not_finalize_execution(tmp_path):
