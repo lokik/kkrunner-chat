@@ -202,8 +202,8 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
         "state": state.value, "return_code": code,
         "failure_phase": None if phase is None else phase.value,
     }))
-    monkeypatch.setattr(SupervisedBackend, "acknowledge", staticmethod(lambda token: {"acknowledged": True}))
-    monkeypatch.setattr(SupervisedBackend, "acknowledge_submission", staticmethod(lambda token: {"acknowledged": True}))
+    monkeypatch.setattr(SupervisedBackend, "acknowledge", staticmethod(lambda token: True))
+    monkeypatch.setattr(SupervisedBackend, "acknowledge_submission", staticmethod(lambda token: True))
     (saved,) = manager.refresh((record,))
     assert saved.state is state
     assert saved.failure_phase is phase

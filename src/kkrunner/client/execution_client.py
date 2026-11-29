@@ -175,7 +175,7 @@ class ExecutionClient:
         self._validate_execution(execution)
         if execution.submission_key is None:
             return False
-        return (await self._invoke("acknowledge_submission", execution.submission_key))["acknowledged"]
+        return await self._invoke("acknowledge_submission", execution.submission_key)
 
     def acknowledge(self, execution):
         return _run_sync(self.acknowledge_async(execution))
@@ -190,7 +190,7 @@ class ExecutionClient:
     async def _acknowledge_outcome(self, backend_id):
         if backend_id is None:
             return False
-        return (await self._invoke("acknowledge", backend_id))["acknowledged"]
+        return await self._invoke("acknowledge", backend_id)
 
     def status(self, *executions):
         return _run_sync(self.status_async(*executions))

@@ -161,8 +161,8 @@ def test_mailbox_receipt_survives_until_client_ack(tmp_path, monkeypatch):
     _write_outcome(outcome, RunState.FINISHED, 0)
     assert process_operations.SupervisedBackend.status(remote_id)["state"] == RunState.FINISHED.value
     assert process_operations.SupervisedBackend.status(remote_id)["state"] == RunState.FINISHED.value
-    assert process_operations.SupervisedBackend.acknowledge(remote_id) == {"acknowledged": True}
-    assert process_operations.SupervisedBackend.acknowledge(remote_id) == {"acknowledged": False}
+    assert process_operations.SupervisedBackend.acknowledge(remote_id) is True
+    assert process_operations.SupervisedBackend.acknowledge(remote_id) is False
     assert not outcome.exists()
 
 
@@ -358,9 +358,9 @@ def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypa
     remote_mailbox.publish_submission(run_id, reply)
     recovered = process_operations.SupervisedBackend.recover(run_id, {"executor": "kkrunner", "directory": str(tmp_path)})
     assert recovered["remote_id"] == handle
-    assert process_operations.SupervisedBackend.acknowledge_submission(run_id) == {"acknowledged": True}
+    assert process_operations.SupervisedBackend.acknowledge_submission(run_id) is True
     assert process_operations.SupervisedBackend.recover(run_id, {"executor": "kkrunner"}) is None
-    assert process_operations.SupervisedBackend.acknowledge_submission(run_id) == {"acknowledged": False}
+    assert process_operations.SupervisedBackend.acknowledge_submission(run_id) is False
 
 
 def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch):

@@ -453,7 +453,7 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
                 "old-submission", "old-native",
             ):
                 operations.append(name)
-                return {"acknowledged": True}
+                return True
             return await original(name, *args, **kwargs)
 
         def forbid_sync(*args, **kwargs):
