@@ -27,12 +27,12 @@ def frame(kind, offset, data):
     return _HEADER.pack(_CODES[kind], offset, len(data)) + data
 
 
-class SupervisorClosedBeforeFollow(asyncio.IncompleteReadError):
-    """The supervisor closed before sending any protocol bytes."""
-
-
 class SupervisorConnectionError(ConnectionError):
     """Socket I/O failed, independently of the client's output consumer."""
+
+
+class SupervisorClosedBeforeFollow(SupervisorConnectionError):
+    """The supervisor closed before sending any protocol bytes."""
 
 
 async def receive(reader):
@@ -42,7 +42,9 @@ async def receive(reader):
             magic = await reader.readexactly(len(MAGIC))
         except asyncio.IncompleteReadError as exc:
             if not exc.partial:
-                raise SupervisorClosedBeforeFollow(exc.partial, exc.expected) from exc
+                raise SupervisorClosedBeforeFollow(str(exc)) from exc
+            if not MAGIC.startswith(exc.partial):
+                raise ValueError("Unknown supervisor stream protocol") from exc
             raise
         if magic != MAGIC:
             raise ValueError("Unknown supervisor stream protocol")
@@ -57,7 +59,7 @@ async def receive(reader):
             if code not in _BACK:
                 raise ValueError("Invalid supervisor channel")
             yield _BACK[code], offset, payload
-    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
+    except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
 
 
@@ -420,7 +422,7 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
             while True:
                 try:
                     kind, offset, data = await frames.__anext__()
-                except (asyncio.IncompleteReadError, SupervisorConnectionError):
+                except SupervisorConnectionError:
                     if not control_eof:
                         raise
                     # We deliberately closed this observation. It establishes
