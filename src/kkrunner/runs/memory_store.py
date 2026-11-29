@@ -75,13 +75,6 @@ class MemoryRunStore:
                 records = (record for record in records if record.is_active == active)
             return tuple(sorted(records, key=lambda record: record.created_at, reverse=newest)[:limit])
 
-    def discard(self, record):
-        """Remove an exact scoped reservation once its owner leaves the scope."""
-        with self._lock:
-            if self.get(record.id) != record:
-                raise ValueError("Cannot discard a changed scoped reservation")
-            del self._records[record.id]
-
     def forget(self, run, *, force=False):
         if type(force) is not bool:
             raise TypeError("force must be a bool")
