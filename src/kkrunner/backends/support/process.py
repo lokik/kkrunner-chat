@@ -41,8 +41,20 @@ def validate_executable(executable, *, directory=None):
 
 
 @portable
-@depends_on(validate_executable)
-def prepare_mpi(request, *, resolve_only=False):
+def mpi_launcher_arguments(launcher, process_count):
+    """Materialize an explicit launcher without consulting the host."""
+    import os
+
+    arguments = list(launcher)
+    if process_count is not None:
+        option = "-n" if os.path.basename(os.fspath(arguments[0])) == "srun" else "-np"
+        arguments.extend((option, str(process_count)))
+    return arguments
+
+
+@portable
+@depends_on(validate_executable, mpi_launcher_arguments)
+def prepare_mpi(request):
     """Resolve MPI and check the selected process command on its host."""
     import errno
     import os
@@ -52,8 +64,7 @@ def prepare_mpi(request, *, resolve_only=False):
     result = {"request": prepared, "launcher": None, "warning": None, "use_stdin": True}
     mpi = request.get("mpi") or {}
     if request.get("mpi_argv") is None:
-        if not resolve_only:
-            validate_executable(request["argv"][0], directory=request.get("directory"))
+        validate_executable(request["argv"][0], directory=request.get("directory"))
         return result
     launcher = tuple(mpi.get("launcher") or ())
     requested = mpi.get("required") or mpi.get("autodetect") or launcher
@@ -70,22 +81,18 @@ def prepare_mpi(request, *, resolve_only=False):
                         launcher = (candidate,)
                         break
     if not launcher:
-        if not resolve_only:
-            if mpi.get("required"):
-                raise FileNotFoundError(errno.ENOENT, "MPI was requested but no MPI launcher was found")
-            if mpi.get("autodetect") and mpi.get("warning", True):
-                result["warning"] = "MPI autodetection did not find an MPI launcher; the calculation will run without MPI."
-            validate_executable(request["argv"][0], directory=request.get("directory"))
+        if mpi.get("required"):
+            raise FileNotFoundError(errno.ENOENT, "MPI was requested but no MPI launcher was found")
+        if mpi.get("autodetect") and mpi.get("warning", True):
+            result["warning"] = "MPI autodetection did not find an MPI launcher; the calculation will run without MPI."
+        validate_executable(request["argv"][0], directory=request.get("directory"))
         return result
-    if not resolve_only:
-        # MPI can hide an exec failure behind launcher-specific diagnostics.
-        # Validate the selected payload before handing it to the launcher.
-        validate_executable(launcher[0], directory=request.get("directory"))
-        validate_executable(request["mpi_argv"][0], directory=request.get("directory"))
-    if mpi.get("process_count") is not None:
-        option = "-n" if os.path.basename(os.fspath(launcher[0])) == "srun" else "-np"
-        launcher = (*launcher, option, str(mpi["process_count"]))
-    result["launcher"] = list(launcher)
+    # MPI can hide an exec failure behind launcher-specific diagnostics.
+    # Validate the selected payload before handing it to the launcher.
+    validate_executable(launcher[0], directory=request.get("directory"))
+    validate_executable(request["mpi_argv"][0], directory=request.get("directory"))
+    launcher = mpi_launcher_arguments(launcher, mpi.get("process_count"))
+    result["launcher"] = launcher
     prepared["argv"] = [*launcher, *request["mpi_argv"]]
     if not request.get("mpi_uses_stdin", True):
         prepared["stdin"] = None

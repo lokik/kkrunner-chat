@@ -72,12 +72,6 @@ def test_existing_nonexecutable_file_is_reported_as_permission_error(tmp_path):
     assert error.value.filename == str(target)
 
 
-def test_command_resolution_alone_does_not_validate_future_payload(tmp_path):
-    request = mpi_request(tmp_path, tmp_path / "compute-node-only")
-    prepared = prepare_mpi(request, resolve_only=True)
-    assert prepared["request"]["argv"] == [sys.executable, str(tmp_path / "compute-node-only")]
-
-
 def test_missing_mpi_program_survives_source_delivery_without_installed_kkrunner(tmp_path):
     missing = tmp_path / "remote-embscfMPI"
     command = operation_command(Operation.for_backend(DirectBackend, "prepare_mpi"),
