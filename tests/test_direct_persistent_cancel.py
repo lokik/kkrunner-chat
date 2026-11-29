@@ -10,7 +10,6 @@ import pytest
 from kkrunner.backends.implementations.direct.backend import DirectBackend
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, LocalTarget
-from kkrunner.client.contracts import JobAttachment
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client.contracts import Operation

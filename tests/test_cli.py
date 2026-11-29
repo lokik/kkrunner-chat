@@ -163,6 +163,38 @@ def test_client_status_from_persisted_record(monkeypatch, capsys):
     }
 
 
+def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, capsys, tmp_path):
+    from kkrunner import RunFileState, RunState
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.client import LocalTarget
+    from kkrunner.runs import ExecutionMetadata, WorkingDirectory
+    from kkrunner_cli import client
+
+    execution = ExecutionMetadata(
+        LocalTarget(), WorkingDirectory(str(tmp_path)), "native-job",
+        backend=BackendConfig("kkrunner"),
+    )
+    record = SimpleNamespace(
+        id="run-abc", state=RunState.QUEUED, file_state=RunFileState.WAITING,
+        return_code=None, message=None, failure_phase=None,
+        file_failure_phase=None, file_message=None, execution=execution,
+    )
+    monkeypatch.setattr(client, "_record", lambda args: record)
+
+    def status(identity):
+        assert identity == "native-job"
+        return {"state": "running", "return_code": None}
+
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(status))
+    client.main(["--store", "/runs", "status", "run-abc"])
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "running", "file_state": "waiting", "return_code": None,
+        "error": None, "failure_phase": None, "file_failure_phase": None,
+        "file_error": None,
+    }
+
+
 def test_client_direct_handle_is_not_a_run_id(monkeypatch, capsys):
     from kkrunner_cli import client
     monkeypatch.setattr(client, "_direct", lambda args, *, action: {

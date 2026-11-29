@@ -1242,7 +1242,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         finalized, error = FileAccess(client.target).collect_ended_files(record, status)
         assert error is None
     else:
-        session = FileSession.from_attachment(target, record)
+        session = FileSession.from_attachment(target, record.execution, record.files)
         finalized = session.finalize(status)
 
     assert finalized == files

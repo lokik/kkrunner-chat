@@ -78,10 +78,10 @@ class _RecoveringExecutor(ExecutionClient):
     async def acknowledge_submission_async(self, record):
         pass
 
-    async def status_async(self, *attachments):
+    async def status_async(self, *executions):
         return tuple(
-            RunStatus(RunState.QUEUED, backend_id=item.execution.backend_id)
-            for item in attachments
+            RunStatus(RunState.QUEUED, backend_id=item.backend_id)
+            for item in executions
         )
 
     async def recover_submission_async(self, run_id, submission, *, submitted_at=None):

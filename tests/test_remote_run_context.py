@@ -4,7 +4,6 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.client import StagingSpec, ExecutionClient, SshTarget
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 
@@ -83,7 +82,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
     async def status(*args, **kwargs):
         return {"state": "running"}
 
-    runner = FileSession.from_attachment(endpoint.target, JobAttachment(run.execution, run.files))
+    runner = FileSession.from_attachment(endpoint.target, run.execution, run.files)
     try:
         assert runner.files == files
         assert runner.files.caches[0].before == (2, 3)
@@ -168,7 +167,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         processing_required=True,
     )
 
-    session = FileSession.from_attachment(endpoint.target, JobAttachment(run.execution, run.files))
+    session = FileSession.from_attachment(endpoint.target, run.execution, run.files)
     try:
         assert not stdout.exists()
         assert not stderr.exists()

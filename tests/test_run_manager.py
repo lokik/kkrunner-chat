@@ -4,7 +4,6 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase, RunStatus
-from kkrunner.client.contracts import JobAttachment
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobStatus
@@ -100,7 +99,7 @@ class _Executor(ExecutionClient):
 
     async def status_async(self, *runs):
         self.status_calls.append(runs)
-        return tuple((RunStatus(RunState.RUNNING, backend_id=run.execution.backend_id) for run in runs))
+        return tuple((RunStatus(RunState.RUNNING, backend_id=run.backend_id) for run in runs))
 
 
 def _spec(tmp_path, *, dataset="case"):
@@ -189,7 +188,7 @@ def test_refresh_batches_status_queries(tmp_path):
     refreshed = manager.refresh((*records, records[0]))
     assert [record.state for record in refreshed] == [RunState.RUNNING] * 3
     assert refreshed[0] == refreshed[2]
-    assert executor.status_calls == [tuple(JobAttachment(record.execution, record.files) for record in records)]
+    assert executor.status_calls == [tuple(record.execution for record in records)]
 
 
 def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
@@ -278,7 +277,7 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
 
     refreshed, = manager.refresh((stale,))
     assert refreshed.state == RunState.RUNNING
-    assert executor.status_calls == [(JobAttachment(queued.execution, queued.files),)]
+    assert executor.status_calls == [(queued.execution,)]
 
 
 def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
@@ -293,7 +292,7 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
                                  execution=stale.execution.submitted("native"))
     refreshed, = manager.refresh((stale,))
     assert refreshed.state == RunState.RUNNING
-    assert executor.status_calls == [(JobAttachment(current.execution, current.files),)]
+    assert executor.status_calls == [(current.execution,)]
 
 
 def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
@@ -324,4 +323,4 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     monkeypatch.setattr(manager.store, "get", read)
     monkeypatch.setattr(executor, "status_async", query)
     assert manager.refresh((stale,)) == (current,)
-    assert executor.status_calls == [(JobAttachment(stale.execution, stale.files),)]
+    assert executor.status_calls == [(stale.execution,)]

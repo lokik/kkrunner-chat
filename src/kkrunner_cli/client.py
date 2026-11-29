@@ -130,11 +130,10 @@ def _persisted(args):
         return _record_facts(RunManager(record.store).cancel(record))
     execution = record.execution
     if args.action == "status":
-        from kkrunner.client import ExecutionClient, JobAttachment
+        from kkrunner.client import ExecutionClient
 
         client = ExecutionClient.from_config(execution.target, execution.backend)
-        attachment = JobAttachment(execution, record.files)
-        return {**_record_facts(record), **_facts(client.status(attachment)[0])}
+        return {**_record_facts(record), **_facts(client.status(execution)[0])}
 
     if not execution.available:
         raise ValueError("Unsupported backend or transport; only local history is available")

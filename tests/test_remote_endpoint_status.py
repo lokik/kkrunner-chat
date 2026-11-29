@@ -5,7 +5,6 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.backends.contracts import RecoveryDisposition
-from kkrunner.client.contracts import JobAttachment
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files import FileManifest
@@ -26,10 +25,6 @@ def _run(native_id, *, backend="psij"):
     )
 
 
-def _attachment(record):
-    return JobAttachment(record.execution, record.files)
-
-
 def test_remote_endpoint_status_queries_opaque_handles_individually():
     executor = ExecutionClient("psij", target=SshTarget("cluster"))
     calls = []
@@ -47,7 +42,7 @@ def test_remote_endpoint_status_queries_opaque_handles_individually():
         return replies[args[0]]
 
     executor._invoke = request
-    statuses = executor.status(*(_attachment(_run(ref)) for ref in ("job-1", "job-2")))
+    statuses = executor.status(*(_run(ref).execution for ref in ("job-1", "job-2")))
     assert calls == [("status", ("job-1",), {}), ("status", ("job-2",), {})]
     assert [status.backend_id for status in statuses] == ["job-1", "job-2"]
     assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
@@ -64,7 +59,7 @@ def test_remote_terminal_status_does_not_claim_client_completion():
         return {"state": "finished", "return_code": 0}
 
     executor._invoke = request
-    (status,) = executor.status(_attachment(_run("opaque-process", backend="kkrunner")))
+    (status,) = executor.status(_run("opaque-process", backend="kkrunner").execution)
     assert status.state == RunState.FINISHED
     assert calls == [("status", ("opaque-process",), {})]
 
@@ -72,7 +67,7 @@ def test_remote_terminal_status_does_not_claim_client_completion():
 def test_remote_endpoint_status_rejects_reference_for_other_backend():
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     with pytest.raises(ValueError, match="different transport or backend"):
-        executor.status(_attachment(_run("job", backend="psij")))
+        executor.status(_run("job", backend="psij").execution)
 
 
 def test_recovery_proves_identity_without_claiming_execution_status():
@@ -146,7 +141,7 @@ def test_status_reports_backend_facts_without_claiming_client_transfer(facts, ex
         return dict(facts)
 
     executor._invoke = request
-    (status,) = executor.status(_attachment(_run("opaque-job", backend="kkrunner")))
+    (status,) = executor.status(_run("opaque-job", backend="kkrunner").execution)
     assert status.state == expected_state
     assert status.backend_id == "opaque-job"
     assert status.return_code == facts.get("return_code")

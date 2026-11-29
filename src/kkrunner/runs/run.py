@@ -770,7 +770,7 @@ class Run:
 
                         self._file_session.close()
                         self._file_session = FileSession.from_attachment(
-                            self.client.target, self._record,
+                            self.client.target, self._record.execution, self._record.files,
                         )
                 if (self._record is None or not self._record.state.is_terminal
                         or self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)):

@@ -55,7 +55,7 @@ class FileAccess:
         session = None
         try:
             session = FileSession.from_attachment(
-                self.target, run,
+                self.target, run.execution, run.files,
             )
             return await session.finalize_async(status, on_resolved=on_resolved), None
         except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
