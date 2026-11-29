@@ -10,9 +10,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import asdict
-from typing import Callable
-
-from kkrunner.files.manifest import FileManifest
 
 
 def command_request(spec, transform=list):
@@ -26,48 +23,19 @@ def command_request(spec, transform=list):
     }
 
 
-def execution_request(spec, *, directory=None, map_path: Callable | None = None,
-                      manifest=None, allow_live_streams=False):
-    """Materialize a JSON-safe target request without mutating *spec*.
-
-    For remote execution, *map_path* must resolve each local pathname to the
-    staged target path. Without a mapping the request is local-only.
-    The existing manifest, when supplied, owns all file declaration semantics.
-    Only a local in-process invocation may use unnamed live streams.
-    """
+def local_request(spec, directory, files, *, allow_live_streams=False):
+    """Build a local target request from the resolved manifest and directory."""
     spec.require_complete()
-    target_dir = os.fspath(spec.directory if directory is None else directory)
-    if not target_dir:
-        raise ValueError("Execution directory must not be empty")
-    files = FileManifest.from_spec(spec) if manifest is None else manifest
-    local_directory = os.path.abspath(spec.directory)
-    local = map_path is None and (directory is None or target_dir in (spec.directory, local_directory))
-    if not local and map_path is None and files.entries:
-        raise ValueError("A target path mapping is required for remote file declarations")
-    if local:
-        target_dir = local_directory
-
     for value, entry, live in (
         (spec.input_file, files.input, False),
         (spec.stdin, files.stdin, allow_live_streams),
         (spec.output_file, files.stdout, allow_live_streams),
         (spec.error_file, files.stderr, allow_live_streams),
     ):
-        if value is not None and (entry is None or entry.local_path is None):
-            if not (live and local):
-                raise ValueError("A named file or path is required")
+        if value is not None and (entry is None or entry.local_path is None) and not live:
+            raise ValueError("A named file or path is required")
 
-    def path(entry):
-        if entry is None:
-            return None
-        name = os.fsdecode(entry.local_path)
-        if map_path is not None:
-            name = map_path(name)
-        if not isinstance(name, (str, os.PathLike)):
-            raise TypeError("File mapping must return a target pathname")
-        return os.fspath(name)
-
-    return target_request(spec, target_dir, files, path=path)
+    return target_request(spec, directory, files, path=lambda entry: os.fsdecode(entry.local_path))
 
 
 def target_request(spec, directory, files, *, path, staged_paths=None, transform=list):
