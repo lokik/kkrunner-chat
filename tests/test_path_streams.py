@@ -44,6 +44,28 @@ def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detac
         assert previous.read() == b"old\n"
 
 
+@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("borrowed_role", ["out", "err"])
+def test_local_direct_merged_path_and_borrowed_handle(tmp_path, detached, borrowed_role):
+    import os
+
+    path = tmp_path / "out"
+    alias = tmp_path / "alias"
+    with path.open("wb") as handle:
+        os.link(path, alias)
+        spec = ExecutionSpec(
+            [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
+            directory=tmp_path,
+            output_file=handle if borrowed_role == "out" else "out",
+            error_file=handle if borrowed_role == "err" else "out",
+        )
+        run = ExecutionClient(DirectBackend).create_run(spec, detached=detached)
+        assert run.run().return_code == 0
+        assert handle.closed
+        assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
+        assert os.path.samefile(path, alias)
+
+
 def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
