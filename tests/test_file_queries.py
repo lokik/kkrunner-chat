@@ -48,7 +48,8 @@ def test_directory_digest_rejects_non_directory_roots(tmp_path):
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO])
-def test_directory_digest_propagates_nested_read_failure(tmp_path, monkeypatch, error_number):
+@pytest.mark.parametrize("at_root", [True, False])
+def test_directory_digest_propagates_read_failure(tmp_path, monkeypatch, error_number, at_root):
     nested = tmp_path / "nested"
     nested.mkdir()
     (nested / "data").write_bytes(b"content")
@@ -59,7 +60,17 @@ def test_directory_digest_propagates_nested_read_failure(tmp_path, monkeypatch, 
             raise OSError(error_number, "cannot read nested directory", str(nested))
         return scandir(path)
 
-    monkeypatch.setattr(os, "scandir", failing_scandir)
+    if at_root:
+        lstat = os.lstat
+
+        def failing_lstat(path, *args, **kwargs):
+            if os.fspath(path) == str(tmp_path):
+                raise OSError(error_number, "cannot inspect directory", str(tmp_path))
+            return lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "lstat", failing_lstat)
+    else:
+        monkeypatch.setattr(os, "scandir", failing_scandir)
     with pytest.raises(OSError) as error:
         queries.directory_digest(tmp_path)
     assert error.value.errno == error_number
