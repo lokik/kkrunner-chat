@@ -285,3 +285,25 @@ def test_forest_listing_serializes_with_hierarchy_changes(tmp_path):
             # holding the same hierarchy lock as delete().
             writer._json_path(child.id).unlink()
         assert future.result(timeout=3) == (parent,)
+
+
+def test_move_checks_only_new_parent_chain(tmp_path, monkeypatch):
+    repository = ProjectRepository(tmp_path / "projects")
+    root = repository.create("Root")
+    parent = repository.create("Parent", parent_id=root.id)
+    child = repository.create("Child")
+    grandchild = repository.create("Grandchild", parent_id=child.id)
+
+    def unexpected():
+        pytest.fail("A move only needs to read its proposed ancestors")
+
+    monkeypatch.setattr(repository, "_read_projects", unexpected)
+    moved = repository.save(child.modify(parent_id=parent.id), expected_generation=child.generation)
+    assert moved.parent_id == parent.id
+    with pytest.raises(ProjectRepositoryError, match="cycle"):
+        repository.save(root.modify(parent_id=grandchild.id), expected_generation=root.generation)
+    with pytest.raises(ProjectRepositoryError, match="missing parent"):
+        repository.save(moved.modify(parent_id=CHILD), expected_generation=moved.generation)
+    # Detaching a child does not require checking any other project.
+    detached = repository.save(moved.modify(parent_id=None), expected_generation=moved.generation)
+    assert detached.parent_id is None
