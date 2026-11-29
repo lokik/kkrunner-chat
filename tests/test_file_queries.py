@@ -32,6 +32,21 @@ def test_directory_digest_covers_dotfiles_and_empty_directories(tmp_path):
     assert queries.directory_digest(second) is None
 
 
+def test_directory_digest_rejects_non_directory_roots(tmp_path):
+    directory = tmp_path / "tree"
+    directory.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(directory, target_is_directory=True)
+    file = tmp_path / "file"
+    file.touch()
+    missing = tmp_path / "missing"
+    broken = tmp_path / "broken"
+    broken.symlink_to(missing)
+    assert queries.directory_digest(directory) is not None
+    for root in (alias, file, missing, broken):
+        assert queries.directory_digest(root) is None
+
+
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO])
 def test_directory_digest_propagates_nested_read_failure(tmp_path, monkeypatch, error_number):
     nested = tmp_path / "nested"
