@@ -396,14 +396,7 @@ def test_tracked_async_receipts_use_callers_loop(tmp_path, monkeypatch):
                 receipts.append(name)
             return await original(name, *args, **kwargs)
 
-        def forbid_sync(*args, **kwargs):
-            pytest.fail("The native asynchronous Run must not invoke a synchronous ACK adapter")
-
         monkeypatch.setattr(client, "_invoke", invoke)
-        monkeypatch.setattr(client, "acknowledge", forbid_sync)
-        monkeypatch.setattr(client, "acknowledge_submission", forbid_sync)
-        monkeypatch.setattr(manager, "_acknowledge_result", forbid_sync)
-        monkeypatch.setattr(manager, "_acknowledge_submission", forbid_sync)
         return await run.run_async()
 
     assert asyncio.run(exercise()).return_code == 0

@@ -160,9 +160,6 @@ class ExecutionClient:
                 or execution.backend != self.backend):
             raise ValueError("Run belongs to a different transport or backend")
 
-    def acknowledge_submission(self, execution):
-        return _run_sync(self.acknowledge_submission_async(execution))
-
     async def acknowledge_submission_async(self, execution):
         """Release the receipt identified by the original execution metadata."""
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
@@ -171,9 +168,6 @@ class ExecutionClient:
         if execution.submission_key is None:
             return False
         return await self._invoke("acknowledge_submission", execution.submission_key)
-
-    def acknowledge(self, execution):
-        return _run_sync(self.acknowledge_async(execution))
 
     async def acknowledge_async(self, execution):
         """Release a delivered receipt for an accepted native execution."""
