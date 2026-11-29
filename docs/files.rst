@@ -43,12 +43,14 @@ for a file elsewhere.
        cache_files=("cache.bin",),
    )
    manifest = FileManifest.from_spec(spec)
+   print(Path(manifest.input.local_path).name)
    print(len(manifest.inputs), len(manifest.outputs), len(manifest.caches))
    print(manifest.outputs[0].optional)
 
 .. testoutput::
 
-   1 1 1
+   input.txt
+   0 1 1
    True
 
 .. testcleanup::

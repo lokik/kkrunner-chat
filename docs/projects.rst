@@ -19,10 +19,9 @@ records have separate stores.
 
    workspace = tempfile.TemporaryDirectory()
    directory = Path(workspace.name)
-   projects = ProjectRepository(directory / "projects")
+   projects = ProjectRepository(directory / "projects", run_store=RunStore(directory / "runs"))
    project = projects.create("Example", directory=directory)
    manager = ProjectRunManager(
-       store=RunStore(directory / "runs"),
        project_repository=projects,
        project=project,
    )

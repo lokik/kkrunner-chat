@@ -128,13 +128,14 @@ class _FinishedJob:
         self.failure_phase = None
         self.failure_message = None
         self.exception = None
-        self.backend_id = "opaque-job"
+        self.backend_id = None
 
     def configure_submission(self, request, **observation):
         self.events.append("configure")
 
     def submit(self):
         self.events.append("submit")
+        self.backend_id = "opaque-job"
         self.state = RunState.FINISHED
 
     def wait(self):
@@ -154,9 +155,9 @@ class _Files:
         self.events = events
         self.error = error
         self.spec = ExecutionSpec(["true"], directory=tmp_path)
-        self.result = ExecutionOutcome(output_file=str(tmp_path / "stdout"), return_code=0)
-        self.files = None
-        self.is_local = False  # A failed remote transfer is a DOWNLOAD failure.
+        from kkrunner.files import FileEntry, FileManifest
+        self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"))).initialize_availability()
+        self.files_are_local = False  # A failed remote transfer is a DOWNLOAD failure.
 
     def prepare_submission(self):
         self.events.append("stage")
@@ -169,17 +170,15 @@ class _Files:
         return {"stream_offsets": {},
                 "stream_paths": (None, None)}
 
-    def finalize(self, status):
+    def finalize(self, status, *, on_resolved=None):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         try:
             if self.error is not None:
+                self.files = self.files.fail_pending_artifacts(str(self.error))
                 raise self.error
         finally:
             self.close()
-
-    def mark_transfer_failed(self, message):
-        self.events.append("mark-failed")
 
     def close(self):
         self.events.append("close")
@@ -217,7 +216,8 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path):
     assert job.state == RunState.FINISHED
     assert run.state == RunState.FAILED
     assert run.failure_phase == FailurePhase.DOWNLOAD
-    assert "mark-failed" in events
+    assert run.files.stdout.availability_state == "failed"
+    assert run.files.stdout.availability_message == "download unavailable"
     assert events[-1] == "close"
 
 def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
