@@ -67,13 +67,10 @@ def prepare_mpi(request):
 
     prepared = dict(request)
     result = {"request": prepared, "warning": None, "use_stdin": True}
-    mpi = request.get("mpi") or {}
-    if request.get("mpi_argv") is None:
-        validate_executable(request["argv"][0], directory=request.get("directory"))
-        return result
+    # Without a parallel command, MPI settings do not participate in launch.
+    mpi = (request.get("mpi") or {}) if request.get("mpi_argv") is not None else {}
     launcher = tuple(mpi.get("launcher") or ())
-    requested = mpi.get("required") or mpi.get("autodetect") or launcher
-    if requested and not launcher:
+    if not launcher and (mpi.get("required") or mpi.get("autodetect")):
         affinity = getattr(os, "sched_getaffinity", None)
         serial = (mpi.get("autodetect") and not mpi.get("required")
                   and affinity is not None and len(affinity(0)) == 1)
