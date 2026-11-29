@@ -114,8 +114,6 @@ def send_archive(directory, compression="", tree=False):
     from pathlib import Path
 
     def tree_entries(root):
-        if not root.is_dir():
-            raise ValueError(f"Invalid source directory: {root}")
         for name, kind, _ in directory_entries(root):
             if kind is None:
                 raise ValueError(f"Invalid directory member: {root / name}")
@@ -129,7 +127,10 @@ def send_archive(directory, compression="", tree=False):
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT, dereference=True) as archive:
         if tree:
-            archive.addfile(archive.gettarinfo(root, arcname="."))
+            info = archive.gettarinfo(root, arcname=".")
+            if info is None or not info.isdir():
+                raise ValueError(f"Invalid source directory: {root}")
+            archive.addfile(info)
         for value in files:
             source, destination = (value, value) if isinstance(value, str) else value
             path = transfer_path(root, source, source=True)
