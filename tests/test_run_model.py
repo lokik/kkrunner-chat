@@ -357,23 +357,39 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
     assert FileManifest(**asdict(manifest)) == manifest
 
 
-@pytest.mark.parametrize("colliding_role", ["stdout", "output", "cache"])
-def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role):
-    from kkrunner import ExecutionSpec
+@pytest.mark.parametrize("colliding_role", ["stdout", "stderr", "output", "cache"])
+@pytest.mark.parametrize("taskfile", [False, True])
+def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role, taskfile):
+    from kkrunner import ExecutionSpec, TaskFile
 
     spec = ExecutionSpec(
         argv=("unused",),
         directory=str(tmp_path),
         input_file=None,
         input_files=(),
-        stdin="shared.dat",
+        stdin=TaskFile("shared.dat", write=True) if taskfile else "shared.dat",
         output_file="shared.dat" if colliding_role == "stdout" else "other.out",
-        error_file=None,
+        error_file="shared.dat" if colliding_role == "stderr" else None,
         output_files=("shared.dat",) if colliding_role == "output" else (),
         cache_files=("shared.dat",) if colliding_role == "cache" else (),
     )
     with pytest.raises(ValueError, match="Duplicate file declaration"):
         FileManifest.from_spec(spec)
+
+
+def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(tmp_path):
+    from kkrunner import ExecutionSpec, TaskFile
+
+    spec = ExecutionSpec(
+        ("unused",), directory=tmp_path,
+        stdin=TaskFile("input.dat", write=True),
+        output_file="out", error_file="err",
+        output_files=("out", "err", "result"),
+    )
+    manifest = FileManifest.from_spec(spec)
+    assert manifest.stdin.local_path == str(tmp_path / "input.dat")
+    assert manifest.stdin.write
+    assert tuple(entry.local_path for entry in manifest.outputs) == (str(tmp_path / "result"),)
 
 
 @pytest.mark.parametrize("primary_is_taskfile", [True, False])
