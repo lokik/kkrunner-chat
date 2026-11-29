@@ -307,3 +307,60 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
     assert client.recover_submission(missing) is None
     assert not client.acknowledge_submission(missing)
     assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]
+
+
+def test_live_completion_acknowledges_with_existing_client(tmp_path, monkeypatch):
+    import sys
+    from kkrunner.runs.base import ExecutionSpec
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = ExecutionClient(SupervisedBackend)
+    run = client.create_run(ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+                            tracked=manager)
+    monkeypatch.setattr(manager, "client_for",
+                        lambda _: pytest.fail("Live completion already owns its client"))
+    acknowledged = []
+    original = client.acknowledge_async
+
+    async def acknowledge(execution):
+        assert manager.store.get(run.id).file_state == RunFileState.DONE
+        acknowledged.append(execution.backend_id)
+        return await original(execution)
+
+    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    assert run.run().return_code == 0
+    assert acknowledged == [run.backend_id]
+
+
+def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = ExecutionClient(SupervisedBackend)
+    record = manager.reserve(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend_config,
+        submission_key="a" * 32,
+    ))
+    clients, acknowledgements = [], []
+
+    def client_for(record):
+        clients.append(record.id)
+        return client
+
+    async def invoke(operation, identity, *args, **kwargs):
+        if operation == "recover":
+            return {"remote_id": "recovered-job", "directory": str(tmp_path)}
+        if operation == "status":
+            return {"state": "finished", "return_code": 0}
+        assert operation in ("acknowledge_submission", "acknowledge")
+        acknowledgements.append((operation, identity))
+        return True
+
+    monkeypatch.setattr(manager, "client_for", client_for)
+    monkeypatch.setattr(client, "_invoke", invoke)
+    recovered, = manager.refresh((record,))
+    assert recovered.state == RunState.FINISHED
+    assert recovered.file_state == RunFileState.DONE
+    assert clients == [record.id]
+    assert acknowledgements == [
+        ("acknowledge_submission", record.execution.submission_key),
+        ("acknowledge", "recovered-job"),
+    ]
