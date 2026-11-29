@@ -107,6 +107,27 @@ def test_terminal_frame_accepts_every_run_state(state):
     asyncio.run(check())
 
 
+def test_frame_header_distinguishes_clean_eof_from_truncation():
+    from kkrunner.remote.stream import _HEADER
+
+    async def check():
+        complete = STREAM_MAGIC + _PROTOCOL.encode("out", b"data")
+        assert [frame async for frame in read_stream_frames(_reader_with(complete))] == [
+            ("out", b"data"),
+        ]
+        header = _HEADER.pack(b"O", 4)
+        for size in range(1, len(header)):
+            with pytest.raises(StreamProtocolError, match="middle of a frame"):
+                await _consume_frames(complete + header[:size])
+        with pytest.raises(StreamProtocolError, match="middle of a frame"):
+            await _consume_frames(complete + header + b"ab")
+
+    async def _consume_frames(data):
+        return [frame async for frame in read_stream_frames(_reader_with(data))]
+
+    asyncio.run(check())
+
+
 def test_follow_rejects_clean_exit_without_terminal_receipt():
     async def check():
         process = _FinishedCommand(STREAM_MAGIC + _PROTOCOL.encode("out", b"partial"))
