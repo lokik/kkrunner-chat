@@ -132,13 +132,19 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
     assert processed == [RunState.CANCELLED]
     assert second.store.runs(active=True) == ()
 
-def test_native_exit_waits_for_backend_output_publication(tmp_path):
+def test_native_exit_waits_for_backend_output_publication(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    with monkeypatch.context() as patch:
+        def unexpected_lock(*args):
+            pytest.fail("Native-only observations must not acquire file ownership")
+
+        patch.setattr(manager.store, "observation_lock", unexpected_lock)
+        record = manager.update(record, ExecutionStatus(RunState.RUNNING))
+        record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert record.state is RunState.FINISHED
     assert record.file_state is RunFileState.WAITING
     assert record.is_active
