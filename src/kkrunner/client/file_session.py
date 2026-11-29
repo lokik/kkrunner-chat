@@ -104,9 +104,11 @@ class FileSession:
             remote_value = None
         elif remote_values is not None:
             remote_value = remote_values.get(target)
-        elif compare:
+        elif compare and local_value is not None:
             remote_value = await self.context.target.file_digest(target)
         else:
+            # Without a local source only existence matters. Capture the
+            # authoritative target digest after staging, not twice.
             remote_value = await self.context.target.file_signature(target)
 
         if local_value is None and remote_value is None:

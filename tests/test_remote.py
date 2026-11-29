@@ -222,7 +222,16 @@ def test_remote_executor_stages_declared_input_files(tmp_path):
 
 
 def test_remote_executor_uses_remote_only_input(tmp_path):
-    transport = _SpyTransport()
+    observations = []
+
+    class Target(_SpyTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            sources = tuple(sources)
+            if str(remote_file) in sources:
+                observations.append(digest)
+            return await super().query_files(sources, root=root, digest=digest)
+
+    transport = Target()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     remote_only = workdir / "remote-only.dat"
@@ -239,6 +248,8 @@ def test_remote_executor_uses_remote_only_input(tmp_path):
     assert result.output == b"remote\n"
     assert not remote_only.exists()
     assert all((dst != remote_file for _, dst in transport.uploads))
+    # One metadata observation for staging, one digest for provenance.
+    assert observations == [False, True]
 
 
 @pytest.mark.parametrize(
