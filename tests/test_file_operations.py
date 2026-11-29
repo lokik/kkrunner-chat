@@ -214,3 +214,22 @@ def test_symlinked_paths_keep_original_name(tmp_path):
         pytest.skip("Symlinks not supported")
     assert ops.capture_version(alias / "value").path == alias / "value"
     assert ops.fingerprint(alias / "value") == ops.fingerprint(root / "value")
+
+
+def test_failed_directory_refresh_discards_positive_observations(tmp_path):
+    ops = FileOperations()
+    directory = tmp_path / "results"
+    directory.mkdir()
+    assert ops.listdir(directory) == ()
+    assert ops.exists(directory)
+    directory.rmdir()
+
+    with pytest.raises(FileNotFoundError):
+        ops.listdir(directory, refresh=True)
+    assert not ops.exists(directory)
+    with pytest.raises(FileNotFoundError):
+        ops.listdir(directory)
+    directory.mkdir()
+    (directory / "new.dat").write_text("new")
+    assert ops.listdir(directory) == ("new.dat",)
+    assert ops.exists(directory)
