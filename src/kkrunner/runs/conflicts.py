@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.execution import RunFileState
@@ -181,7 +182,7 @@ class FileConflict:
     second_access: str
 
 
-def _conflicting_accesses(left, right):
+def _conflicting_accesses(left, right, left_accesses):
     """Yield conflicting accesses lazily; both decisions and reports use this rule."""
     def matches(first, second, namespace):
         reads1, writes1 = first
@@ -197,24 +198,46 @@ def _conflicting_accesses(left, right):
                         yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
     yield from matches(
-        _reservation_accesses(left, remote=False),
+        left_accesses(False),
         _reservation_accesses(right, remote=False),
         "local",
     )
     if _compare_target_filesystems(left, right):
         yield from matches(
-            _reservation_accesses(left), _reservation_accesses(right), "target",
+            left_accesses(left.execution.directory.remote is not None),
+            _reservation_accesses(right), "target",
         )
+
+
+def conflicting_runs(left, candidates, *, all_details=False):
+    """Compare one reservation with many, resolving its namespace once per scan.
+
+    Return each conflicting record and either the first collision or all
+    sorted collision details. The projection is local to this invocation.
+    """
+    @lru_cache(maxsize=2)
+    def left_accesses(remote):
+        return _reservation_accesses(left, remote=remote)
+
+    for right in candidates:
+        matches = _conflicting_accesses(left, right, left_accesses)
+        if all_details:
+            details = tuple(sorted(set(matches), key=lambda item: (
+                item.namespace, item.first_access != "write", item.second_access != "write",
+                item.first_path, item.second_path,
+            )))
+        else:
+            first = next(matches, None)
+            details = () if first is None else (first,)
+        if details:
+            yield right, details
 
 
 def conflicting_files(left: RunRecord, right: RunRecord) -> tuple[FileConflict, ...]:
     """Describe collisions, including conservative wildcard overlaps."""
-    return tuple(sorted(set(_conflicting_accesses(left, right)), key=lambda item: (
-        item.namespace, item.first_access != "write", item.second_access != "write",
-        item.first_path, item.second_path,
-    )))
+    return next((details for _, details in conflicting_runs(left, (right,), all_details=True)), ())
 
 
 def submission_conflicts(left: RunRecord, right: RunRecord) -> bool:
     """Conservatively exclude overlapping declared read/write operations."""
-    return next(_conflicting_accesses(left, right), None) is not None
+    return next(conflicting_runs(left, (right,)), None) is not None
