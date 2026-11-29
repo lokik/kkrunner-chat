@@ -16,7 +16,7 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
-from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
+from kkrunner.runs.conflicts import conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
@@ -432,8 +432,9 @@ class RunManager:
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            return tuple(other for other in self._conflict_candidates(record, stores)
-                         if submission_conflicts(record, other))
+            return tuple(other for other, _ in conflicting_runs(
+                record, self._conflict_candidates(record, stores),
+            ))
 
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""
@@ -468,11 +469,9 @@ class RunManager:
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            conflicts = tuple(
-                (other, details)
-                for other in self._conflict_candidates(record, stores)
-                if (details := conflicting_files(record, other))
-            )
+            conflicts = tuple(conflicting_runs(
+                record, self._conflict_candidates(record, stores), all_details=True,
+            ))
             if conflicts:
                 raise DuplicateSubmissionError(record, conflicts)
             return activate()

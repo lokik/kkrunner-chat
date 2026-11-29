@@ -238,3 +238,40 @@ def test_conflict_inspection_returns_each_run_once_even_with_multiple_collisions
     assert manager.conflicts(candidate) == (first, second)
     # Inspection excludes the queried record itself.
     assert manager.conflicts(first) == ()
+
+
+def test_conflict_scan_reuses_candidate_projection_but_refreshes_between_scans(tmp_path, monkeypatch):
+    from kkrunner.runs import conflicts
+    from kkrunner.runs import DuplicateSubmissionError
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def record(path):
+        return manager.new_record(directory=tmp_path, files=FileManifest(
+            stdout=FileEntry(str(path)),
+        ))
+
+    first_path, second_path = tmp_path / "first", tmp_path / "second"
+    first = manager.reserve(record(first_path))
+    second = manager.reserve(record(second_path))
+    alias = tmp_path / "alias"
+    alias.symlink_to(first_path)
+    candidate = record(alias)
+    original = conflicts._reservation_accesses
+    projected = []
+
+    def observe(record, *, remote=None):
+        if record.id == candidate.id:
+            projected.append(remote)
+        return original(record, remote=remote)
+
+    monkeypatch.setattr(conflicts, "_reservation_accesses", observe)
+    assert manager.conflicts(candidate) == (first,)
+    assert projected == [False]
+
+    alias.unlink()
+    alias.symlink_to(second_path)
+    with pytest.raises(DuplicateSubmissionError) as error:
+        manager.reserve(candidate)
+    assert error.value.conflicts == (second,)
+    assert projected == [False, False]
