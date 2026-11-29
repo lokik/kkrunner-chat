@@ -18,7 +18,7 @@ from kkrunner.files.manifest import (
 )
 from kkrunner.files.paths import file_path, path_matches, rooted_literal_pattern
 from kkrunner.files.queries import directory_digest, local_file_signature
-from kkrunner.files.streams import OutputStreams
+from kkrunner.files.streams import close_output_files
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
@@ -738,9 +738,12 @@ class FileSession:
             raise SubmissionNotStarted("An observation-only file session cannot submit")
         # Run has acquired its reservation before entering this method.
         # Borrowed output handles become owned together, before any flush
-        # or other file use. Path targets are opened only when needed.
+        # or other file use. Named paths are opened by the backend.
         if self._streams is None:
-            self._streams = OutputStreams(self.spec.output_file, self.spec.error_file)
+            self._streams = tuple(
+                None if isinstance(value, (str, bytes, os.PathLike)) else value
+                for value in (self.spec.output_file, self.spec.error_file)
+            )
         request, manifest = await self._prepare_async(sync=sync)
         self._remote_directory = request["directory"]
         self._files = manifest
@@ -757,10 +760,8 @@ class FileSession:
                     os.fstat(value.fileno())
                 except (AttributeError, OSError, ValueError, TypeError) as exc:
                     raise ValueError("Detached output requires a named file with a file descriptor") from exc
-        self._streams.open(self.spec.directory)
-        files = {kind: stream for kind, stream in (
-            ("out", self._streams.output_file), ("err", self._streams.error_file),
-        ) if stream is not None}
+        files = {kind: stream for kind, stream in zip(("out", "err"), self._streams)
+                 if stream is not None}
         stdin = self.spec.stdin
         if isinstance(stdin, (str, os.PathLike)):
             stdin = None  # The target operation opens its declared pathname.
@@ -840,5 +841,5 @@ class FileSession:
         """Release owned streams once, even if cleanup itself raises."""
         streams, self._streams = self._streams, None
         if streams is not None:
-            streams.close()
+            close_output_files(*streams)
 

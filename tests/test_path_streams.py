@@ -28,6 +28,22 @@ def test_raw_local_paths_and_stdin_are_materialized_at_submission(tmp_path):
     assert (tmp_path / "stderr.txt").read_text() == "err\n"
 
 
+@pytest.mark.parametrize("detached", [False, True])
+def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detached):
+    path = tmp_path / "nested" / "out"
+    path.parent.mkdir()
+    path.write_bytes(b"old\n")
+    spec = ExecutionSpec(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
+        directory=tmp_path, output_file=path, error_file="nested/out",
+    )
+    with path.open("rb") as previous:
+        run = ExecutionClient(DirectBackend).create_run(spec, detached=detached)
+        assert run.run().return_code == 0
+        assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
+        assert previous.read() == b"old\n"
+
+
 def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
