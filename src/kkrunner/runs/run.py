@@ -21,7 +21,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
     process_captured_outcome,
 )
-from kkrunner.runs.records import RunRecord, _changed_record, _native_changes, record_file_progress
+from kkrunner.runs.records import RunRecord, _changed_record, _native_changes
 from kkrunner.runs.stores import resolve_record
 
 
@@ -247,10 +247,7 @@ class Run:
 
     def _set_file_state(self, state, *, files=None):
         with self._completion_lock:
-            record = self._record
-            self._record = record.update(lambda latest: record_file_progress(
-                record, latest, file_state=state, files=files,
-            ))
+            self._record = self._record.update_files(file_state=state, files=files)
 
     def _record_native(self, status, *, backend_id=None):
         record = self._record
@@ -335,8 +332,7 @@ class Run:
 
                 def persist_plan(files):
                     with self._completion_lock:
-                        record = self._record
-                        self._record = record.update(lambda latest: record_file_progress(record, latest, files=files))
+                        self._record = self._record.update_files(files=files)
 
                 fields, error = await collect_result_files(
                     self._file_session, status,
@@ -630,10 +626,10 @@ class Run:
         except BaseException as exc:
             cleanup_error = exc
             file_state, file_failure_phase, file_message = RunFileState.FAILED, FailurePhase.FILES, str(exc)
-        self._record = record.update(lambda latest: record_file_progress(
-            record, latest, status=status, files=files, file_state=file_state,
+        self._record = record.update_files(
+            status=status, files=files, file_state=file_state,
             file_failure_phase=file_failure_phase, file_message=file_message,
-        ))
+        )
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
             cleanup_error = OSError(self._record.file_message or "Run file processing failed")
         return cleanup_error
@@ -775,11 +771,10 @@ class Run:
         if cancelled_before_submit:
             self._close_files_after_failed_submission()
             self._release_resources(suppress_errors=True)
-            record = self._record
-            self._record = record.update(lambda latest: record_file_progress(
-                record, latest, status=self._job.status(), file_state=RunFileState.DONE,
+            self._record = self._record.update_files(
+                status=self._job.status(), file_state=RunFileState.DONE,
                 files=self._file_session.files.skip_pending_files(),
-            ))
+            )
             return result
         # Publish confirmed cancellation before the cancellation future resolves.
         published = Future()
