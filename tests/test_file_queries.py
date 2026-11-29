@@ -601,3 +601,30 @@ def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
         [str(first), str(second)] if rooted else [str(first), str(second), str(first)]
     )
     assert all(item["status"] == "ok" for item in items)
+
+
+def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
+    from kkrunner.targets.contracts import Operation
+
+    root = tmp_path.resolve() / "tree"
+    root.mkdir()
+    (root / "nested").mkdir()
+    (root / "plain").write_text("data")
+    (root / "alias").symlink_to(root / "plain")
+    (root / "broken").symlink_to(root / "missing")
+    expected = {"nested": "directory", "plain": "file",
+                "alias": "symlink", "broken": "symlink"}
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(root / "fifo")
+        expected["fifo"] = "other"
+    assert {name: kind for name, kind, _ in queries.directory_entries(root)} == expected
+    assert queries.directory_digest(root) is None
+    kwargs = {"kinds": {str(root): "directory"}}
+    native = queries.remote_file_cleanup([str(root)], **kwargs)
+    observed = asyncio.run(_LoopbackSshTransport().call(
+        Operation.standalone(queries.remote_file_cleanup), [str(root)], **kwargs,
+    ))
+    assert observed == native
+    assert observed[0]["status"] == "ok"
+    assert {os.path.basename(item["path"]): item["kind"]
+            for item in observed[0]["contents"]} == expected

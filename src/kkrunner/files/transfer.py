@@ -115,7 +115,7 @@ def send_archive(directory, compression="", tree=False):
 
     def tree_entries(root):
         for name, kind, _ in directory_entries(root):
-            if kind is None:
+            if kind not in ("file", "directory"):
                 raise ValueError(f"Invalid directory member: {root / name}")
             yield Path(name).as_posix()
 
