@@ -106,8 +106,8 @@ def verify_processing_files(record):
     from kkrunner.files.versions import FileState
 
     manifest = record.files
-    if manifest.failed_files:
-        raise OSError(manifest.availability_message or "Output artifacts unavailable")
+    if failed := manifest.failed_files:
+        raise OSError(failed[0].availability_message or "Output artifacts unavailable")
     if any(v.state() is not FileState.CURRENT for v in manifest.output_versions):
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
