@@ -600,15 +600,17 @@ class FileSession:
         # Resolve all local source patterns before the first upload. The
         # staging routines below consume only these exact source/target pairs.
         input_patterns = {}
-        for entry in (*manifest.inputs, *(cache.file for cache in manifest.caches)):
-            if not manifest.is_pattern(entry):
-                continue
-            if entry.local_path not in input_patterns:
-                input_patterns[entry.local_path] = self.context.expand_input(
-                    entry, manifest.mapping.remote_root,
-                )
-            if entry in manifest.inputs and not entry.optional and not input_patterns[entry.local_path]:
-                raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+        for entries, required in ((manifest.inputs, True),
+                                  ((cache.file for cache in manifest.caches), False)):
+            for entry in entries:
+                if not manifest.is_pattern(entry):
+                    continue
+                if entry.local_path not in input_patterns:
+                    input_patterns[entry.local_path] = self.context.expand_input(
+                        entry, manifest.mapping.remote_root,
+                    )
+                if required and not entry.optional and not input_patterns[entry.local_path]:
+                    raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
 
         if sync:
             local_inputs = dict.fromkeys(
