@@ -314,13 +314,17 @@ class FileManifest:
         return False
 
     @property
+    def collected_output_entries(self):
+        """Named streams and collected outputs, including remote-only entries."""
+        return (*tuple(entry for entry in (self.stdout, self.stderr) if entry is not None),
+                *(entry for entry in self.outputs if entry.collect))
+
+    @property
     def result_files(self):
         """Output streams, declared outputs and caches (one status per local file)."""
         unique = {}
-        for entry in chain((self.stdout, self.stderr),
-                           (x for x in self.outputs if x.collect),
-                           (x.file for x in self.caches)):
-            if entry is not None and entry.local_path is not None:
+        for entry in chain(self.collected_output_entries, (x.file for x in self.caches)):
+            if entry.local_path is not None:
                 unique[entry.local_path] = entry
         return tuple(unique.values())
 
@@ -478,8 +482,8 @@ class FileManifest:
     def output_files(self):
         return tuple(dict.fromkeys(
             entry.local_path
-            for entry in chain((self.stdout, self.stderr), (e for e in self.outputs if e.collect))
-            if entry is not None and entry.local_path is not None
+            for entry in self.collected_output_entries
+            if entry.local_path is not None
         ))
 
     @property

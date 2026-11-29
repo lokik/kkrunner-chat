@@ -795,3 +795,21 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
     assert entry == FileEntry(path, availability_state="pending", write=True)
     assert not files.is_pattern(entry)
     assert not files.outputs
+
+
+def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path):
+    from kkrunner.files.snapshots import matching_file
+
+    stream = FileEntry(tmp_path / "out")
+    duplicate = FileEntry(tmp_path / "out", remote_path="/remote/out")
+    remote = FileEntry(remote_path="/remote/only")
+    skipped = FileEntry(tmp_path / "ignored", collect=False)
+    cache = FileEntry(tmp_path / "cache")
+    files = FileManifest(stdout=stream, stderr=stream, outputs=(duplicate, remote, skipped),
+                         caches=(CacheEntry(cache),))
+    assert files.collected_output_entries == (stream, stream, duplicate, remote)
+    assert files.output_files == (stream.local_path,)
+    assert files.result_files == (duplicate, cache)
+    assert matching_file(files, stream.local_path) is stream
+    assert matching_file(files, skipped.local_path) is None
+    assert skipped in files.entries

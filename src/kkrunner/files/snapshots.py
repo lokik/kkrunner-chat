@@ -15,12 +15,11 @@ def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
     candidates = chain(
-        (manifest.stdout, manifest.stderr),
-        (entry for entry in manifest.outputs if entry.collect),
+        manifest.collected_output_entries,
         (cache.file for cache in manifest.caches),
     )
     for entry in candidates:
-        if entry is not None and entry.local_path is not None and os.path.abspath(entry.local_path) == path:
+        if entry.local_path is not None and os.path.abspath(entry.local_path) == path:
             return entry
 
     def matches(entry):
