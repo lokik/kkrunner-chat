@@ -131,6 +131,15 @@ def observe_process(remote_id):
 
 
 @portable
+@depends_on(observe_process)
+def direct_status(remote_id: str):
+    """Observe termination of the whole job, without asserting success."""
+    state, error = observe_process(remote_id)
+    return {"state": state, "return_code": None,
+            "failure_phase": None, "error": error}
+
+
+@portable
 async def wait_detached_process(process):
     """Wait for an owned Popen child without an asyncio subprocess transport.
 
