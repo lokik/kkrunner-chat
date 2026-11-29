@@ -111,8 +111,8 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     )
     attempted = []
 
-    async def capture(local, remote, required, **kwargs):
-        attempted.append((local, remote, required))
+    async def capture(entry, required):
+        attempted.append((entry.local_path, entry.remote_path, required))
 
     session._sync_output_entry = capture
     asyncio.run(session._sync_output_files(required=True))

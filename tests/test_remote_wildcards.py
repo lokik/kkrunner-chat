@@ -485,3 +485,46 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
     assert stream.availability_state == "available", run.files
     assert run.files.captured_at is not None, run.files
     assert tuple(version.path for version in run.files.output_versions) == (source,), run.files
+
+
+
+@pytest.mark.parametrize("kind", ["output", "cache"])
+@pytest.mark.parametrize("policy", ["always", "changed", "missing", "never"])
+def test_explicit_and_frozen_pattern_member_share_transfer_policy(tmp_path, kind, policy):
+    from kkrunner import ExecutionSpec, RunState
+    from kkrunner.client import StagingSpec
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+    from kkrunner.runs.base import RunStatus
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    for name in ("exact.dat", "pattern-one.dat"):
+        (local / name).write_text("stale")
+        (remote / name).write_text("fresh")
+    entries = (
+        FileEntry(local / "exact.dat", remote / "exact.dat"),
+        FileEntry(local / "pattern-*.dat", remote / "pattern-*.dat"),
+        FileEntry(local / "pattern-one.dat", remote / "pattern-one.dat",
+                  source_pattern=str(local / "pattern-*.dat")),
+    )
+    manifest = FileManifest(
+        outputs=entries if kind == "output" else (),
+        caches=tuple(CacheEntry(entry) for entry in entries) if kind == "cache" else (),
+        mapping=FileMapping(local, remote, output_sync=policy),
+        remote_patterns_resolved=True,
+    ).initialize_availability()
+    staging = StagingSpec.from_mapping(manifest.mapping)
+    session = FileSession(FileContext(_OperationLoopbackTransport(), staging),
+                          ExecutionSpec(argv=None, directory=local, staging=staging),
+                          files=manifest, remote_directory=str(remote))
+    files = session.finalize(RunStatus(RunState.FINISHED, return_code=0))
+    expected = "fresh" if policy in ("always", "changed") else "stale"
+    assert (local / "exact.dat").read_text() == (local / "pattern-one.dat").read_text() == expected
+    states = {entry.local_path: entry.availability_state for entry in files.artifacts}
+    state = "available" if expected == "fresh" else "skipped"
+    assert states[str(local / "exact.dat")] == states[str(local / "pattern-one.dat")] == state
+    assert states[str(local / "pattern-*.dat")] == state
