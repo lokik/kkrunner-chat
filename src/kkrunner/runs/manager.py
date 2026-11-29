@@ -790,19 +790,45 @@ class RunManager:
         finally:
             lock.release()
 
-    async def _acknowledge_result_async(self, record):
-        """Best-effort ACK after durable completion; failed ACKs remain retryable."""
-        if (record.execution.backend_id is None
-                or BackendCapability.ACKNOWLEDGE not in record.execution.backend.supports
-                or not receipt_ready_to_acknowledge(record)):
+    async def _acknowledge_receipts_async(self, record, *, submission=False, result=False, client=None):
+        """Best-effort receipt cleanup using one client for the requested ACKs."""
+        execution = record.execution
+        if (execution.backend_id is None
+                or BackendCapability.ACKNOWLEDGE not in execution.backend.supports):
             return False
-        # The backend ACK is idempotent. Do not serialize unrelated remote
-        # operations or retain a second, process-local history of completions.
+        submission = submission and execution.submission_key is not None
+        result = result and receipt_ready_to_acknowledge(record)
+        if not (submission or result):
+            return False
         try:
-            client = self.client_for(record)
-            return await client.acknowledge_async(record.execution)
-        except (OSError, SubprocessError, RuntimeError, ValueError):
+            if client is None:
+                client = self.client_for(record)
+        except (OSError, SubprocessError, RuntimeError):
             return False
+        except ValueError:
+            if submission:
+                raise
+            return False
+
+        # ACKs are independent and idempotent. A failed submission ACK must
+        # not prevent cleanup of an eligible outcome receipt.
+        if submission:
+            try:
+                await client.acknowledge_submission_async(execution)
+            except (OSError, SubprocessError, RuntimeError):
+                pass
+        if result:
+            try:
+                return await client.acknowledge_async(execution)
+            except (OSError, SubprocessError, RuntimeError, ValueError):
+                pass
+        return False
+
+    async def _acknowledge_result_async(self, record):
+        return await self._acknowledge_receipts_async(record, result=True)
+
+    async def _acknowledge_submission_async(self, record, *, client=None):
+        await self._acknowledge_receipts_async(record, submission=True, client=client)
 
     def reconcile_acknowledgements(self, *, on_error=None):
         """Explicitly retry receipt ACKs; return IDs whose outcome receipts were removed."""
@@ -812,26 +838,11 @@ class RunManager:
         options = {} if on_error is None else {"on_error": on_error}
         acknowledged = []
         for record in self.store.runs(**options):
-            if not record.execution.available:
-                continue
-            await self._acknowledge_submission_async(record)
-            if await self._acknowledge_result_async(record):
+            if record.execution.available and await self._acknowledge_receipts_async(
+                record, submission=True, result=True,
+            ):
                 acknowledged.append(record.id)
         return tuple(acknowledged)
-
-    async def _acknowledge_submission_async(self, record, *, client=None):
-        """Discard the submission receipt only after RunStore is durable."""
-        key = record.execution.submission_key
-        if (key is None or record.execution.backend_id is None
-                or BackendCapability.ACKNOWLEDGE not in record.execution.backend.supports):
-            return
-        try:
-            if client is None:
-                client = self.client_for(record)
-            await client.acknowledge_submission_async(record.execution)
-        except (OSError, SubprocessError, RuntimeError):
-            # Explicit receipt reconciliation can retry this cleanup.
-            pass
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
         return run_coro_sync(self.refresh_async(
