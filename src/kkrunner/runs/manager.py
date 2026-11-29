@@ -640,22 +640,12 @@ class RunManager:
             owner.release()
 
     def _record_execution(self, record, status, *, observed_from=None):
-        execution = status.execution
-        if record.execution.backend_id is not None:
-            # Identity and working directory already belong to the record.
-            # An observation cannot change the execution configuration.
-            if (status.backend_id not in (None, record.execution.backend_id)
-                    or (execution is not None
-                        and execution.backend_id not in (None, record.execution.backend_id))):
+        execution = None
+        if status.backend_id is not None:
+            if record.execution.backend_id is None:
+                execution = record.execution.submitted(status.backend_id)
+            elif status.backend_id != record.execution.backend_id:
                 raise ValueError("Backend status returned another identity")
-            execution = None
-        elif execution is None and status.backend_id is not None:
-            execution = record.execution.submitted(status.backend_id)
-        elif execution is not None and record.execution.submission_key is not None:
-            if execution.submission_key is None:
-                execution = replace(execution, submission_key=record.execution.submission_key)
-            elif execution.submission_key != record.execution.submission_key:
-                raise ValueError("Backend status returned another submission key")
         return self._commit(
             record, state=status.state, execution=execution,
             return_code=status.return_code, message=status.message,
