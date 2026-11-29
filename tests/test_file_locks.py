@@ -14,6 +14,11 @@ def test_nonblocking_file_lock_ownership_and_context_release(tmp_path):
     # A second owner must not acquire the locked file.
     with first:
         assert not contender.acquire(blocking=False)
+        # Releasing an unsuccessful contender must not affect the owner.
+        contender.release()
+        assert not contender.acquire(blocking=False)
+        with pytest.raises(RuntimeError, match="already acquired"):
+            first.acquire(blocking=False)
 
     # Context exit releases the lock; the contender can then acquire it.
     assert contender.acquire(blocking=False)
