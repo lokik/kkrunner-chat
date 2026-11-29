@@ -189,8 +189,8 @@ def test_submit_returns_native_identity_without_creating_client_monitor(monkeypa
     assert native.attributes.custom_attributes == {"slurm.comment": slurm.submission_marker(key)}
     assert decode_handle(facts["remote_id"])["native_id"] == "123"
     assert facts["state"] == "queued"
-    assert facts["directory"] == str(tmp_path)
-    assert facts["output_file"] == str(tmp_path / "run.out")
+    assert native.directory == str(tmp_path)
+    assert native.stdout_path == str(tmp_path / "run.out")
     assert (tmp_path / "run.out").read_bytes() == b""
 
 
