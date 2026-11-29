@@ -12,15 +12,8 @@ from enum import Enum
 from types import MappingProxyType
 import json
 from typing import (
-    TYPE_CHECKING, Awaitable, BinaryIO, Callable, ClassVar, Mapping, Optional, Protocol, Tuple, Union,
+    Awaitable, ClassVar, Mapping, Optional, Protocol, Tuple,
 )
-
-if TYPE_CHECKING:
-    from typing_extensions import Unpack
-    from kkrunner.backends.support.messages import (
-        ExecutionRequest, FollowOptions, ObservationReply, RecoveryReply, RecoveryRequest,
-        StatusReply, SubmissionReply, PreparedExecution, ExecutionReply,
-    )
 
 from kkrunner.execution import RunState
 
@@ -181,66 +174,6 @@ class ControlReader(Protocol):
     async def readline(self) -> bytes: ...
 
 
-class DirectOperations(Protocol):
-    """Static namespace interface for one session-bound execution."""
-
-    @staticmethod
-    def prepare_mpi(request: ExecutionRequest, *, resolve_only: bool = False) -> PreparedExecution: ...
-
-    @staticmethod
-    def prepare_target_outputs(request: ExecutionRequest) -> None: ...
-
-    @staticmethod
-    def status(job_ref: str) -> StatusReply: ...
-
-    @staticmethod
-    async def follow(
-        job_ref: str, stdout: Union[ByteSink, AsyncByteSink], stderr: Union[ByteSink, AsyncByteSink], **options: Unpack[FollowOptions],
-    ) -> ObservationReply: ...
-
-    @staticmethod
-    async def stream(
-        request: ExecutionRequest, *,
-        stdout: Union[ByteSink, AsyncByteSink],
-        stderr: Union[ByteSink, AsyncByteSink],
-        control: ControlReader,
-        files: Optional[Mapping[str, BinaryIO]] = None,
-        started: Optional[Callable[[ExecutionReply], Union[None, Awaitable[None]]]] = None,
-        stdin: Optional[BinaryIO] = None,
-        output: bool = True,
-    ) -> ExecutionReply: ...
-
-
-class ManagedOperations(Protocol):
-    """Static namespace interface for durable execution and observation.
-
-    submit returns an opaque identity. status/cancel/follow return native
-    facts. Cancelling follow closes only its observer, while cancel requests
-    calculation termination. recover never starts a second calculation.
-    SUBMIT_AND_FOLLOW additionally declares a streaming submission operation
-    with the same acceptance and output hooks as a direct execution call,
-    but cancellation remains a separate native operation.
-    """
-
-    @staticmethod
-    def submit(request: ExecutionRequest) -> SubmissionReply: ...
-
-    @staticmethod
-    def status(job_ref: str) -> StatusReply: ...
-
-    @staticmethod
-    def cancel(job_ref: str) -> StatusReply: ...
-
-    @staticmethod
-    def recover(
-        submission_key: str, request: RecoveryRequest, *, submitted_at: Optional[str] = None,
-    ) -> RecoveryReply: ...
-
-    @staticmethod
-    async def follow(
-        job_ref: str, stdout: Union[ByteSink, AsyncByteSink], stderr: Union[ByteSink, AsyncByteSink], **options: Unpack[FollowOptions],
-    ) -> ObservationReply: ...
-
 class Backend:
     """Configured native backend with a class-level static-operation interface.
 
@@ -303,7 +236,7 @@ class Backend:
 
 
 __all__ = [
-    "Backend", "BackendCapability", "DirectOperations", "ManagedOperations", "ByteSink", "AsyncByteSink", "ControlReader", "JobFailurePhase", "JobRef", "JobStatus",
+    "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader", "JobFailurePhase", "JobRef", "JobStatus",
     "ObservationUnavailable", "RecoveryDisposition", "RecoveryResult",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
 ]

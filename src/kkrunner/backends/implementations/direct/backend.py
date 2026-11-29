@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kkrunner.backends.contracts import Backend, BackendCapability, DirectOperations
+from kkrunner.backends.contracts import Backend, BackendCapability
 from kkrunner.backends.support.process import prepare_mpi
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from kkrunner.backends.support.messages import ExecutionRequest, ExecutionReply
 
 
-class DirectBackend(Backend, DirectOperations):
+class DirectBackend(Backend):
     """Session-owned execution without a supervisor or durable outcome receipt."""
 
     name = "direct"

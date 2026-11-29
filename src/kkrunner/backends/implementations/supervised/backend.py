@@ -18,7 +18,6 @@ from uuid import uuid4
 from kkrunner.backends.contracts import (
     Backend,
     BackendCapability,
-    ManagedOperations,
     SubmissionNotStarted,
 )
 from kkrunner.backends.implementations.supervised import mailbox
@@ -45,7 +44,7 @@ from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 
 
-class SupervisedBackend(Backend, ManagedOperations):
+class SupervisedBackend(Backend):
     """Native target operations, independent of endpoints and transport."""
 
     name = "kkrunner"

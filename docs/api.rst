@@ -84,8 +84,6 @@ Backends and their execution contracts
 
    Backend
    BackendCapability
-   DirectOperations
-   ManagedOperations
    JobRef
    JobStatus
    JobFailurePhase

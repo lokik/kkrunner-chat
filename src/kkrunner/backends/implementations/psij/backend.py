@@ -8,7 +8,6 @@ from kkrunner.backends.contracts import (
     Backend,
     BackendCapability,
     JobFailurePhase,
-    ManagedOperations,
     SubmissionNotStarted,
 )
 from kkrunner.backends.support.messages import (
@@ -44,7 +43,7 @@ def _job_handle(options, native_id):
     })
 
 
-class PsijBackend(Backend, ManagedOperations):
+class PsijBackend(Backend):
     """Native target operations, independent of endpoints and transport."""
 
     name = "psij"
