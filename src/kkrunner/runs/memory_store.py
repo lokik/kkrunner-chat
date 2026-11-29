@@ -6,7 +6,7 @@ from threading import Lock, RLock
 from weakref import WeakValueDictionary
 
 from kkrunner.runs.records import (
-    ActiveRunDeletionError, RunRecord, validate_update, validate_run_id,
+    RunRecord, validate_forget, validate_record_identity, validate_update, validate_run_id,
 )
 
 
@@ -53,8 +53,7 @@ class MemoryRunStore:
     def update(self, record: RunRecord, updater):
         with self._lock:
             latest = self.get(record.id)
-            if latest.created_at != record.created_at:
-                raise ValueError("Run id already belongs to a different persistent identity")
+            validate_record_identity(latest, record)
             updated = updater(latest)
             validate_update(latest, updated)
             if updated is latest:
@@ -85,9 +84,6 @@ class MemoryRunStore:
         run_id = run if isinstance(run, str) else run.id
         with self._lock:
             record = self.get(run_id)
-            if not isinstance(run, str) and record.created_at != run.created_at:
-                raise ValueError("Run id already belongs to a different persistent identity")
-            if record.is_active and not force:
-                raise ActiveRunDeletionError(f"Run {run_id!r} is {record.state.value}; its process may still be active")
+            validate_forget(record, run, force=force)
             del self._records[run_id]
             return record

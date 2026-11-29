@@ -148,8 +148,12 @@ def test_store_contract(store, tmp_path):
     assert store.runs(limit=0) == ()
     with pytest.raises(ValueError):
         store.runs(limit=-1)
-    with pytest.raises(ActiveRunDeletionError):
-        store.forget(first)
+    for reference in (first.id, first):
+        with pytest.raises(ActiveRunDeletionError, match="Use force=True"):
+            store.forget(reference)
+        with pytest.raises(TypeError, match="force must be a bool"):
+            store.forget(reference, force=1)
+    assert store.get(first.id) == first
     lock = store.observation_lock(first)
     assert lock.acquire(blocking=False)
     try:
@@ -438,6 +442,12 @@ def test_reused_id_rejects_stale_record(store, tmp_path):
         manager.complete(old, state=RunState.FAILED)
     with pytest.raises(ValueError, match="different persistent identity"):
         manager.forget(old, force=True)
+    with pytest.raises(ValueError, match="different persistent identity"):
+        store.forget(old, force=True)
+    from kkrunner.runs.stores import resolve_record
+    with pytest.raises(ValueError, match="different persistent identity"):
+        resolve_record(old, store)
+    assert resolve_record(new.id, store) == new
     assert store.get(new.id) == new
 
 
