@@ -420,3 +420,31 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
 
     assert manager.retry_postprocessing(failed, process) == "answer"
     assert manager.store.get(failed.id).file_state == RunFileState.POSTPROCESSED
+
+
+def test_owned_processing_uses_collected_manifest_and_preserves_project_reassignment(tmp_path, monkeypatch):
+    import asyncio
+    from kkrunner.files import FileEntry, FileManifest
+
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    output = tmp_path / "out"
+    output.write_text("result")
+    record = store.save(manager.new_record(
+        directory=tmp_path, processing_required=True,
+        files=FileManifest(stdout=FileEntry(str(output))),
+    ))
+    with store.observation_lock(record):
+        ready = save_snapshot(
+            record, state=RunState.FINISHED, return_code=0,
+            file_state=RunFileState.READY, files=capture_result_files(record.files),
+        )
+        # Project assignment can change independently of file ownership.
+        store.reassign_project(ready.id, "new-project", expected_project_id=None)
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "get", lambda *args: pytest.fail("Redundant history lookup"))
+            claimed = asyncio.run(manager._begin_processing_async(ready))
+        assert claimed.file_state == RunFileState.POSTPROCESSING
+        assert claimed.files == ready.files
+        assert claimed.project_id == "new-project"
+        assert store.get(ready.id) == claimed

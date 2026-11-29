@@ -678,9 +678,9 @@ class RunManager:
         return current
 
     async def _begin_processing_async(self, record, *, retry=False):
-        """Enter processing under the caller's existing observation lock."""
+        """Enter processing using the file owner's already resolved record."""
         store = self._store_for(record)
-        latest = resolve_record(record, store)
+        latest = record
         if not latest.processing_required or not latest.state.is_terminal:
             raise ValueError("Processing requires an ended calculation and a declared processor")
         if retry:
@@ -735,7 +735,8 @@ class RunManager:
         if not lock.acquire(blocking=False):
             raise ProcessingPending("Another client owns postprocessing")
         try:
-            claimed = run_coro_sync(self._begin_processing_async(run, retry=True))
+            record = resolve_record(run, self._store_for(run))
+            claimed = run_coro_sync(self._begin_processing_async(record, retry=True))
             try:
                 result = process_captured_outcome(claimed, process_result)
             except ProcessingPending:
