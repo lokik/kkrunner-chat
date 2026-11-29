@@ -605,9 +605,12 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
 
     monkeypatch.setattr(binding, "submit", accept)
     if tracked:
-        async def acknowledge(*args, **kwargs):
-            pass
-        monkeypatch.setattr(manager, "_acknowledge_submission_async", acknowledge)
+        async def acknowledge(execution):
+            assert execution.backend_id == "accepted-job"
+            assert execution.submission_key is not None
+            return True
+
+        monkeypatch.setattr(run.client, "acknowledge_submission_async", acknowledge)
 
     original_close = run._file_session.close
     failed = False
