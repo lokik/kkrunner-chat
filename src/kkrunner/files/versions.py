@@ -78,7 +78,11 @@ class FileVersion:
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
-        resolved = Path(path).expanduser().absolute()
+        return cls._capture(Path(path).expanduser().absolute(), kind=kind,
+                            digest=digest, require_digest=require_digest)
+
+    @classmethod
+    def _capture(cls, resolved, *, kind, digest=True, require_digest=False, previous=None):
         try:
             fingerprint = file_fingerprint(resolved)
         except OSError:
@@ -90,6 +94,8 @@ class FileVersion:
             if require_digest:
                 raise FileVersionCaptureError(f"Expected {kind} at {resolved}")
             return cls(path=resolved, fingerprint=fingerprint, kind=kind)
+        if previous is not None and kind == "file" and fingerprint == previous.fingerprint:
+            return previous
         if not digest:
             return cls(path=resolved, fingerprint=fingerprint, kind=kind)
 
@@ -146,17 +152,7 @@ class FileVersion:
 
     def current(self) -> "FileVersion":
         """Return the current disk version, reusing an unchanged file fingerprint."""
-        if self.kind == "file" and self.fingerprint is not None:
-            try:
-                observed = file_fingerprint(self.path)
-            except OSError:
-                pass
-            else:
-                if observed == self.fingerprint and _matches_kind(observed, self.kind):
-                    return self
-        # A fresh capture already verifies stable contents. Do not first
-        # hash them in state() and then read them a second time on mismatch.
-        return type(self).capture(self.path, kind=self.kind)
+        return type(self)._capture(self.path, kind=self.kind, previous=self)
 
     def is_current(self) -> bool:
         return self.state() is FileState.CURRENT
