@@ -19,7 +19,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, activate_processing, begin_processing, check_processing,
     collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
 )
-from kkrunner.runs.records import RunRecord, _now, _changed_record, _native_changes, record_file_progress
+from kkrunner.runs.records import RunRecord, _now, _changed_record, _native_changes
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
 
@@ -132,12 +132,6 @@ class RunManager:
         require_persistable_target(record.execution.target)
         return record
 
-    def _record_files_owned(self, record, **changes):
-        """Save file progress under the caller's observation lock."""
-        return self._store_for(record).update(
-            record, lambda latest: record_file_progress(record, latest, **changes),
-        )
-
     @staticmethod
     def _needs_submission_recovery(record):
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
@@ -209,8 +203,8 @@ class RunManager:
             latest = resolve_record(record, store)
             if latest.file_state != RunFileState.PREPROCESSING:
                 return latest
-            return self._record_files_owned(
-                latest, files=latest.files.skip_pending_files(),
+            return latest.update_files(
+                files=latest.files.skip_pending_files(),
                 file_state=RunFileState.FAILED,
                 file_failure_phase=FailurePhase.PREPROCESSING,
                 file_message="Client preprocessing was interrupted before submission",
@@ -436,7 +430,7 @@ class RunManager:
         # unchanged collection facts need no additional store transaction.
         if all(getattr(current, key) == value for key, value in fields.items()):
             return current
-        return self._record_files_owned(current, **fields)
+        return current.update_files(**fields)
 
     def update(self, record, status: ExecutionStatus):
         """Apply supplied facts; never query the backend or collect files."""
@@ -476,10 +470,10 @@ class RunManager:
             return current, False
         fields, _ = await collect_result_files(
             current, ExecutionStatus.from_record(current),
-            on_resolved=lambda manifest: self._record_files_owned(current, files=manifest),
+            on_resolved=lambda manifest: current.update_files(files=manifest),
             sync=self._store_for(current).durable,
         )
-        return self._record_files_owned(current, **fields), True
+        return current.update_files(**fields), True
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
@@ -584,14 +578,14 @@ class RunManager:
             except ProcessingPending:
                 raise
             except BaseException as exc:
-                self._record_files_owned(
-                    claimed, file_state=RunFileState.FAILED, file_message=str(exc),
+                claimed.update_files(
+                    file_state=RunFileState.FAILED, file_message=str(exc),
                     file_failure_phase=FailurePhase.POSTPROCESSING,
                 )
                 raise
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
-            self._record_files_owned(claimed, file_state=RunFileState.POSTPROCESSED)
+            claimed.update_files(file_state=RunFileState.POSTPROCESSED)
             return result
         finally:
             lock.release()
@@ -753,9 +747,9 @@ class RunManager:
             record = resolve_record(run, store)
             if not record.is_active:
                 return record
-            return self._record_files_owned(record, file_state=RunFileState.FAILED,
-                                            file_failure_phase=record.file_failure_phase,
-                                            file_message=message)
+            return record.update_files(file_state=RunFileState.FAILED,
+                                       file_failure_phase=record.file_failure_phase,
+                                       file_message=message)
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""

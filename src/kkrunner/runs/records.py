@@ -180,6 +180,22 @@ class RunRecord:
         validate_update(self, updated)
         return updated
 
+    def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
+                     file_message=None, status=None):
+        """Publish file progress while the caller owns the file lifecycle."""
+        def update(latest):
+            changes = {} if status is None else _native_changes(self, latest, status)
+            if files is not None:
+                changes["files"] = latest.files.merge_result(files)
+            if file_state is not None:
+                changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
+                               file_message=file_message)
+                if latest.is_active and file_state.is_terminal:
+                    changes["finished_at"] = _now()
+            return _changed_record(latest, **changes)
+
+        return self.update(update)
+
     def begin_submission(self):
         """Publish the irreversible submission boundary, locally or in history."""
         def begin(latest):
@@ -273,20 +289,6 @@ def _native_changes(record, latest, status, *, backend_id=None):
         if native == RunState.CANCELLED:
             changes["failure_phase"] = None
     return changes
-
-
-def record_file_progress(record, latest, *, files=None, file_state=None,
-                         file_failure_phase=None, file_message=None, status=None):
-    """Update file facts without replacing independent native observations."""
-    changes = {} if status is None else _native_changes(record, latest, status)
-    if files is not None:
-        changes["files"] = latest.files.merge_result(files)
-    if file_state is not None:
-        changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
-                       file_message=file_message)
-        if latest.is_active and file_state.is_terminal:
-            changes["finished_at"] = _now()
-    return _changed_record(latest, **changes)
 
 
 def validate_record_identity(current, reference):

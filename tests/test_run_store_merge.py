@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from ._helpers import save_snapshot
 
@@ -522,3 +524,33 @@ def test_manual_release_preserves_native_update_during_file_transaction(tmp_path
     assert released.file_message == "manual release"
     assert released.finished_at is not None
     assert store.get(running.id) == released
+
+
+def test_file_progress_uses_record_owner_not_manager_default(tmp_path):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.execution import FailurePhase
+
+    first = MemoryRunStore()
+    second = MemoryRunStore()
+    record = first.save(RunRecord.new(directory=tmp_path))
+    other = second.save(record)
+    with first.observation_lock(record):
+        latest = first.update(record, lambda current: replace(current, state=RunState.FINISHED,
+                                                               return_code=7))
+        completed = record.update_files(file_state=RunFileState.DONE)
+    assert completed.state == latest.state
+    assert completed.return_code == 7
+    assert completed.finished_at is not None
+    assert first.get(record.id) == completed
+    assert second.get(record.id) == other
+
+    local = RunRecord.new(directory=tmp_path)
+    completed = local.update_files(file_state=RunFileState.FAILED,
+                                   file_failure_phase=FailurePhase.PREPROCESSING,
+                                   file_message="invalid input")
+    assert completed.store is None
+    assert completed.state == RunState.NEW
+    assert completed.file_failure_phase == FailurePhase.PREPROCESSING
+    assert completed.file_message == "invalid input"
+    assert completed.finished_at is not None
