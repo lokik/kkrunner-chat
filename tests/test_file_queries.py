@@ -414,3 +414,23 @@ def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
             await target.expand_files("alias", root)
 
     asyncio.run(check())
+
+
+def test_local_signature_observes_regular_files_and_propagates_io_errors(tmp_path, monkeypatch):
+    file = tmp_path / "file"
+    file.write_bytes(b"data")
+    info = file.stat()
+    assert queries.local_file_signature(file) == (info.st_size, info.st_mtime_ns)
+    assert queries.local_file_signature(tmp_path) is None
+    assert queries.local_file_signature(tmp_path / "missing") is None
+    original = os.stat
+
+    def stat_with_error(path, *args, **kwargs):
+        if os.fspath(path) == str(file):
+            raise PermissionError(errno.EACCES, "cannot inspect file", str(file))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_with_error)
+    with pytest.raises(PermissionError) as error:
+        queries.local_file_signature(file)
+    assert error.value.errno == errno.EACCES

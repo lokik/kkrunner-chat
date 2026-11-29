@@ -2,6 +2,7 @@
 
 import errno
 import os
+import stat
 from pathlib import Path
 
 
@@ -169,8 +170,11 @@ def expand_local_files(sources, root):
 
 def local_file_signature(path):
     """Return (size, mtime_ns) for a local regular file, or None."""
-    item = checked_files(query_files([path]))[0]
-    return None if item["status"] == "missing" or item["type"] != "file" else (item["size"], item["mtime_ns"])
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (info.st_size, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
 
 
 @portable
