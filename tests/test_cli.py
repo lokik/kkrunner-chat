@@ -163,3 +163,44 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert store.get(run.id) == before
     assert before.file_state == RunFileState.WAITING
     assert run.wait().return_code == 0
+
+    finished = store.get(run.id)
+    assert finished.file_state.is_terminal
+    assert main(["--store", str(store.directory), "follow", run.id, "--from-start"])["state"] == "finished"
+    assert capsys.readouterr().out == "saved output\n"
+    assert store.get(run.id) == finished
+
+    (tmp_path / "stdout").write_text("another calculation\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["--store", str(store.directory), "follow", run.id, "--from-start"])
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Captured output has changed" in captured.err
+    assert store.get(run.id) == finished
+
+
+def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from kkrunner import RunState
+    from kkrunner.runs.observation import follow_record
+
+    stream = tmp_path / "stdout"
+    stream.write_bytes(b"finished output")
+    version = SimpleNamespace(path=stream, is_current=lambda: True)
+    record = SimpleNamespace(
+        state=RunState.FINISHED, is_active=True,
+        files=SimpleNamespace(
+            captured_at="captured", output_versions=(version,),
+            stdout=SimpleNamespace(local_path=stream), stderr=None,
+        ),
+        file_state=SimpleNamespace(value="ready"), return_code=0,
+        message=None, failure_phase=None, file_failure_phase=None, file_message=None,
+    )
+    seen = []
+    facts = asyncio.run(follow_record(record, lambda data, kind: seen.append((data, kind)),
+                                      from_start=True))
+    assert seen == [(b"finished output", "out")]
+    assert facts["state"] == "finished"
+    assert facts["file_state"] == "ready"

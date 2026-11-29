@@ -32,6 +32,8 @@ a stream file location. For direct process or scheduler handles, following
 saved streams may require ``--stdout-path`` and ``--stderr-path``. Run-ID operations use recorded
 endpoint and stream paths instead.
 Following a saved run leaves its file collection and history to the run owner.
+Replaying finished output uses only captured local stream versions that remain
+current; replaced output is not presented as the historical calculation.
 
 Help and parser construction remain lightweight. Applications may provide
 their own CLI over KKRunner's backend and persistence APIs.
