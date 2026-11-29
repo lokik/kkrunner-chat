@@ -225,9 +225,8 @@ class ProjectRepository:
         if not isinstance(project, Project):
             raise TypeError("project must be a Project")
 
-        canonical = _project_id(project.id)
         with self._hierarchy_lock():
-            current = self._read_path(self._json_path(canonical))
+            current = self._read_path(self._json_path(project.id))
             self._check_generation(
                 current,
                 expected_generation=expected_generation,
@@ -235,7 +234,7 @@ class ProjectRepository:
             )
             if project.parent_id != current.parent_id:
                 # A move can only introduce a cycle through the new parent chain.
-                seen = {canonical}
+                seen = {project.id}
                 child = project
                 while child.parent_id is not None:
                     parent_id = child.parent_id
