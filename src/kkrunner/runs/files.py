@@ -31,10 +31,6 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD or run.files.remote_patterns_resolved is False
 
 
-def _unique(values):
-    return tuple(dict.fromkeys(value for value in values if value is not None))
-
-
 def _missing_result_files(result_files, *, include_outputs=True):
     # Submission captures inputs independently of terminal output capture.
     # Never expand a historical input glob again once its versions are known.
@@ -76,7 +72,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
                          else (entry.local_path,))
         )
     )
-    return _unique(missing)
+    return tuple(dict.fromkeys(missing))
 
 
 def input_file_is_current(record):
@@ -91,14 +87,13 @@ def output_file_is_current(record):
     return file_is_current(files, files.output_file, files.output_versions)
 
 
-def _update_artifact_availabilities(store, record, changes):
-    if not changes:
+def _update_artifact_availabilities(record, updates):
+    if not updates:
         return record
 
     def update(latest):
         if latest.is_active and latest.files.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        updates = {os.fspath(path): (state.value, message) for path, state, message in changes}
         known = {entry.local_path for entry in latest.files.artifacts}
         files = latest.files.with_artifact_availabilities(updates)
         # Captured versions can identify a file without an existing artifact entry.
@@ -109,7 +104,7 @@ def _update_artifact_availabilities(store, record, changes):
             return latest
         return replace(latest, updated_at=datetime.now(timezone.utc).isoformat(), files=files)
 
-    return store.update(record, update)
+    return record.store.update(record, update)
 
 
 def snapshot_file(record, file, *, destination=None):
@@ -208,10 +203,10 @@ async def retrieve_result_files(record, *, reserve):
                             if entry.local_path in failures), None)
             if message is not None:
                 errors[path] = message
-        changes = tuple(
-            (path, ArtifactAvailabilityState.FAILED if path in errors
-             else ArtifactAvailabilityState.AVAILABLE, errors.get(path))
+        updates = {
+            os.fspath(path): (ArtifactAvailabilityState.FAILED.value if path in errors
+                             else ArtifactAvailabilityState.AVAILABLE.value, errors.get(path))
             for path in dict.fromkeys((*errors, *planned))
             if path in artifact_paths
-        )
-        return _update_artifact_availabilities(record.store, record, changes)
+        }
+        return _update_artifact_availabilities(record, updates)
