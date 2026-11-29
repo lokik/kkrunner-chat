@@ -4,6 +4,8 @@ import sys
 
 import pytest
 
+from ._helpers import save_snapshot
+
 import kkrunner
 from kkrunner import (
     DirectBackend, ExecutionClient, ExecutionSpec, LocalTarget, MemoryRunStore,
@@ -429,7 +431,7 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
         files=FileManifest.from_spec(spec), submission_key="old-submission",
     ))
     if not stale_submission:
-        old = manager.transition(
+        old = save_snapshot(
             old, state=kkrunner.RunState.RUNNING,
             execution=old.execution.submitted("old-native"),
         )

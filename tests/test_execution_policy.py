@@ -3,6 +3,8 @@ import sys
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
@@ -183,7 +185,7 @@ def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
         processing_required=True,
     )
     record = manager.store.save(record)
-    record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE)
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE)
     record = manager.update_artifact_availability(
         record, str(tmp_path / "out"), FileAvailabilityState.FAILED, "ssh disconnected"
     )

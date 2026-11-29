@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.execution import ExecutionStatus
 import kkrunner.files.availability as run_files_module
 import kkrunner.runs.records as records_module
@@ -111,11 +113,11 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     assert calls[0][1]["mode"] == 384
 
     # Status polling that changes nothing must not rewrite durable history.
-    assert manager.transition(record, state=RunState.NEW) == record
+    assert manager.update(record, ExecutionStatus(RunState.NEW)) == record
     assert len(calls) == 1
-    running = manager.transition(record, state=RunState.RUNNING)
+    running = manager.update(record, ExecutionStatus(RunState.RUNNING))
     assert len(calls) == 2
-    assert manager.transition(running, state=RunState.RUNNING) == running
+    assert manager.update(running, ExecutionStatus(RunState.RUNNING)) == running
     assert len(calls) == 2
     assert store.get(record.id) == running
 
@@ -156,7 +158,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
         processing_required=True,
     )
     store.save(record)
-    record = manager.transition(record, state=RunState.RUNNING)
+    record = save_snapshot(record, state=RunState.RUNNING)
     events = []
     monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: events.append(("sync", Path(path).name)))
     real_update = store.update

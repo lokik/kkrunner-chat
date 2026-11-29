@@ -1,5 +1,7 @@
 """Target/backend persistence and reconstruction without application adapters."""
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
@@ -58,7 +60,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
         metadata={"example": {"task": "DOS"}}, processing_required=True,
     )
     store.save(record)
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job-42"),
     )

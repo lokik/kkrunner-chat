@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, TaskFile
 from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
@@ -124,7 +126,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         directory=tmp_path, remote_directory="/work", target=client.target,
         backend=client.backend_config, files=files,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("shared-job"),
     )
@@ -154,7 +156,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         directory=tmp_path, remote_directory="/work", target=client.target,
         backend=client.backend_config, files=files,
     ))
-    missing = manager.transition(
+    missing = save_snapshot(
         missing, state=RunState.RUNNING,
         execution=missing.execution.submitted("shared-job"),
     )
@@ -181,7 +183,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
         files=files,
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     saved = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FINISHED

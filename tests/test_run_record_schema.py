@@ -3,6 +3,8 @@ from dataclasses import replace
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.runs import CorruptRunRecord, ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner.targets import LocalTarget
 from kkrunner.files import FileManifest
@@ -84,10 +86,10 @@ def test_persisted_execution_identity_cannot_be_replaced(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, metadata={"test": {"task": "DOS"}}, processing_required=True))
-    first = manager.transition(record, state=RunState.RUNNING, execution=record.execution.submitted("job-42"))
+    first = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("job-42"))
     assert manager.store.get(record.id).execution.backend_id == "job-42"
     with pytest.raises(ValueError, match="Backend identity"):
-        manager.transition(first, execution=replace(first.execution, backend_id="job-43"))
+        manager.store.update(first, lambda latest: replace(latest, execution=replace(first.execution, backend_id="job-43")))
     assert manager.store.get(record.id).execution.backend_id == "job-42"
 
 

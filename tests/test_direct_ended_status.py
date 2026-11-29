@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, RunState, RunStore
@@ -105,7 +107,7 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
         directory=tmp_path, backend=BackendConfig("direct"),
         files=manifest, processing_required=True,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted(_linux_ref(process.pid)),
     )
@@ -134,7 +136,7 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
 def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    record = manager.transition(record, state=RunState.RUNNING)
+    record = save_snapshot(record, state=RunState.RUNNING)
     unknown = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert unknown.state == RunState.FINISHED
     confirmed = manager.complete(
@@ -147,7 +149,7 @@ def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
 def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
-    record = manager.transition(record, state=RunState.RUNNING)
+    record = save_snapshot(record, state=RunState.RUNNING)
     from kkrunner.execution import ExecutionStatus
     pending = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert pending.state == RunState.FINISHED
@@ -164,7 +166,7 @@ def test_liveness_observation_preserves_known_exit_outcome(tmp_path, code, expec
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
-    record = manager.transition(record, state=expected, file_state=RunFileState.COLLECTING, return_code=code)
+    record = save_snapshot(record, state=expected, file_state=RunFileState.COLLECTING, return_code=code)
     observed = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert observed.return_code == code
     assert observed.state == expected
@@ -195,7 +197,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
         directory=local, remote_directory=str(remote), target=endpoint.target,
         backend=endpoint.backend_config, files=manifest, processing_required=True,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted(_linux_ref(process.pid)),
     )
@@ -220,7 +222,7 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
     record = manager.store.save(manager.new_record(
         directory=tmp_path, backend=BackendConfig(backend),
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("direct:123:4:fake-boot"),
     )
@@ -240,7 +242,7 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     manifest = FileManifest(stdout=FileEntry(local_path=str(tmp_path / "output.txt")))
     original = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig("direct"), files=manifest))
-    original = manager.transition(
+    original = save_snapshot(
         original, state=RunState.RUNNING,
         execution=original.execution.submitted(_linux_ref(process.pid)),
     )
@@ -272,7 +274,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
         target=SshTarget("example"), backend=BackendConfig("direct"),
         files=manifest,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("direct:123:4:fake-boot"),
     )

@@ -4,6 +4,8 @@ from subprocess import CalledProcessError
 from threading import Event
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase
@@ -191,7 +193,7 @@ def test_refresh_batches_status_queries(tmp_path, monkeypatch):
             metadata={"test": {"task": "DOS"}},
             processing_required=True,
         ))
-        record = manager.transition(record, state=RunState.QUEUED, execution=record.execution.submitted(str(index)))
+        record = save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted(str(index)))
         records.append(record)
     # Duplicate input occurrences retain their positions in the result, but
     # must not trigger repeated queries or completion of the same execution.
@@ -230,7 +232,7 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
         record = manager.store.save(manager.new_record(
             directory=tmp_path / identity, target=client.target, backend=client.backend_config,
         ))
-        records.append(manager.transition(
+        records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
 
@@ -257,12 +259,12 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
-    record = manager.transition(record, state=RunState.QUEUED,
+    record = save_snapshot(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("native"))
 
     async def invoke(operation, identity):
         assert operation == "status"
-        manager.transition(record, state=RunState.RUNNING)
+        manager.update(record, ExecutionStatus(RunState.RUNNING))
         raise OSError("connection lost")
 
     monkeypatch.setattr(client, "_invoke", invoke)
@@ -280,13 +282,9 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
     )
     stale = manager.reserve(record, preprocessing=True)
-    submitting = manager.transition(
-        stale, state=RunState.SUBMITTING, file_state=RunFileState.WAITING,
-    )
-    queued = manager.transition(
-        submitting, state=RunState.QUEUED,
-        execution=submitting.execution.submitted("native"),
-    )
+    with manager.store.observation_lock(stale):
+        submitting = manager._begin_submission_owned(stale)
+    queued = manager._record_execution(submitting, ExecutionStatus(RunState.QUEUED), backend_id="native")
 
     refreshed, = manager.refresh((stale,))
     assert refreshed.state == RunState.RUNNING
@@ -300,8 +298,8 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
     ))
-    stale = manager.transition(record, state=RunState.SUBMITTING)
-    current = manager.transition(stale, state=RunState.QUEUED,
+    stale = save_snapshot(record, state=RunState.SUBMITTING)
+    current = save_snapshot(stale, state=RunState.QUEUED,
                                  execution=stale.execution.submitted("native"))
     refreshed, = manager.refresh((stale,))
     assert refreshed.state == RunState.RUNNING
@@ -316,9 +314,9 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
         processing_required=True,
     ))
-    stale = manager.transition(record, state=RunState.RUNNING,
+    stale = save_snapshot(record, state=RunState.RUNNING,
                                execution=record.execution.submitted("native"))
-    current = manager.transition(
+    current = save_snapshot(
         stale,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,

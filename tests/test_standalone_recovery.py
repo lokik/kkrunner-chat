@@ -2,6 +2,8 @@
 
 from ._helpers import use_test_client
 
+from ._helpers import save_snapshot
+
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, StagingSpec
@@ -33,7 +35,7 @@ def pending(manager, directory):
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
         metadata={"example": {"label": "answer", "tags": ["one"]}},
     ))
-    return manager.transition(
+    return save_snapshot(
         record,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,
@@ -252,7 +254,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
         directory=tmp_path, backend=client.backend_config,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     pending = manager.update(record, status)

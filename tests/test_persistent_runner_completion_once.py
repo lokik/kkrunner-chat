@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
@@ -44,7 +46,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
             directory=tmp_path, target=client.target, backend=client.backend_config,
             files=FileManifest.from_spec(spec),
         ))
-        record = manager.transition(
+        record = save_snapshot(
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )

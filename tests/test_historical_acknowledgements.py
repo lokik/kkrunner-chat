@@ -1,5 +1,7 @@
 from ._helpers import use_test_client
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunFileState
 """Refreshing live runs must not contact backends for historical receipts."""
 
@@ -27,11 +29,11 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="a" * 32,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("historical-job"),
     )
-    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DONE)
 
     # Reopening history must not trigger any acknowledgement.
@@ -87,7 +89,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="a" * 32,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("active-job"),
     )
@@ -121,7 +123,7 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
         directory=tmp_path, target=SshTarget("unreachable"),
         backend=config,
     ))
-    record = manager.transition(record, state=RunState.SUBMITTING)
+    record = save_snapshot(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(manager, "client_for",
                         lambda _: pytest.fail("Unsupported recovery needs no execution client"))
     recovered = manager.recover_submitting(record)
@@ -138,7 +140,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
-    record = manager.transition(record, state=RunState.SUBMITTING)
+    record = save_snapshot(record, state=RunState.SUBMITTING)
 
     async def invoke(operation, identity, *args, **kwargs):
         assert operation == "acknowledge"
@@ -151,7 +153,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     assert unknown.is_active
     assert unknown.execution.backend_id is None
     assert unknown.message == "No saved submission key"
-    ended = manager.transition(unknown, state=RunState.FINISHED, return_code=0,
+    ended = save_snapshot(unknown, state=RunState.FINISHED, return_code=0,
                                execution=unknown.execution.submitted("known-native-job"),
                                file_state=RunFileState.DONE)
     assert manager.reconcile_acknowledgements() == (ended.id,)
@@ -167,7 +169,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="a" * 32,
     ))
-    record = manager.transition(record, state=RunState.SUBMITTING)
+    record = save_snapshot(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(client, "recover_submission_async", AsyncMock(return_value=dict(remote_id="recovered-job", directory=str(tmp_path),
                                 output_file=None, error_file=None)))
     acknowledged = []
@@ -200,7 +202,7 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
             directory=tmp_path, remote_directory="/work",
             target=client.target, backend=client.backend_config,
         ))
-        return client, manager.transition(
+        return client, save_snapshot(
             record, state=RunState.RUNNING,
             execution=record.execution.submitted(host + "-job"),
         )

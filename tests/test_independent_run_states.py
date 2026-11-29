@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files.availability import capture_result_files
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState, RunStore
@@ -135,7 +137,7 @@ def test_native_exit_waits_for_backend_output_publication(tmp_path):
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert record.state is RunState.FINISHED
     assert record.file_state is RunFileState.WAITING
@@ -150,7 +152,7 @@ def test_output_publication_failure_does_not_change_native_exit(tmp_path):
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, file_error="disk full"))
     assert record.state is RunState.FINISHED
     assert record.return_code == 0
@@ -187,7 +189,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    record = manager.transition(record, state=RunState.FINISHED,
+    record = save_snapshot(record, state=RunState.FINISHED,
                                 return_code=0, file_state=RunFileState.WAITING)
     record = manager.update(record, ExecutionStatus(
         RunState(facts["state"]), return_code=facts.get("return_code"), file_error=facts["file_error"],
@@ -201,16 +203,16 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
 def test_confirmed_failed_exit_is_not_overwritten_by_late_cancellation(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    record = manager.transition(record, state=RunState.FAILED, return_code=7)
-    assert manager.transition(record, state=RunState.CANCELLED) == record
+    record = save_snapshot(record, state=RunState.FAILED, return_code=7)
+    assert manager._record_execution(record, ExecutionStatus(RunState.CANCELLED)) == record
 
 
 def test_cannot_finalize_files_of_running_execution(tmp_path):
     manager = RunManager(MemoryRunStore())
-    record = manager.transition(manager.store.save(manager.new_record(directory=tmp_path)),
+    record = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path)),
                                 state=RunState.RUNNING, file_state=RunFileState.WAITING)
     with pytest.raises(ValueError, match="confirmed native termination"):
-        manager.transition(record, file_state=RunFileState.POSTPROCESSED)
+        manager._commit(record, file_state=RunFileState.POSTPROCESSED)
 
 
 def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
@@ -220,7 +222,7 @@ def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
         tracked=manager, detached=True,
     )
     run.submit()
-    manager.transition(
+    save_snapshot(
         run.record,
         state=RunState.FINISHED,
         return_code=0,
@@ -266,7 +268,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "out")))))
-    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if observe == "update":
         pending = manager.update(record, status)
@@ -286,7 +288,7 @@ def test_late_publication_error_cannot_undo_confirmed_collection(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
-    record = manager.transition(manager.store.save(manager.new_record(directory=tmp_path)),
+    record = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path)),
                                 state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     status = ExecutionStatus(RunState.UNKNOWN, file_error="receipt missing")
@@ -318,7 +320,7 @@ def test_processing_does_not_read_skipped_artifacts_from_old_run(tmp_path):
             stdout=FileEntry(local_path=str(output), availability_state="skipped"),
             stderr=FileEntry(local_path=str(error), availability_state="skipped"),
         )))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.CANCELLED,
         file_state=RunFileState.READY,
@@ -342,7 +344,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
         files=FileManifest(stdout=FileEntry(local_path=str(output)))))
-    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     assert not record.execution.available
     assert record.execution.backend_id is None
@@ -363,7 +365,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     stale = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
         files=FileManifest(stdout=FileEntry(local_path=str(output)))))
-    record = manager.transition(stale, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
     with manager.store.observation_lock(record):
@@ -448,7 +450,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path,
         files=FileManifest(stdout=FileEntry(output))))
-    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     monkeypatch.setattr(availability, "capture_result_files",
                         lambda *a, **k: pytest.fail("collection must not import"))
@@ -480,7 +482,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path):
     manifest = replace(manifest, outputs=(
         *manifest.outputs, FileEntry(original, availability_state="available", source_pattern=pattern),
     ))
-    saved = second.transition(
+    saved = save_snapshot(
         run.record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.COLLECTING, files=manifest,
     )
@@ -515,7 +517,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
             mapping=FileMapping(tmp_path, "/work") if remote else None,
         ),
     ))
-    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                 execution=record.execution.submitted("native-job"))
 
     async def cancel(execution):
@@ -549,7 +551,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
             stdout=FileEntry(output, availability_state="pending"),
         ),
     ))
-    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     # This delayed report contradicts the already confirmed native outcome.
     # It cannot establish that the collection should skip the output.
@@ -642,7 +644,7 @@ def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeyp
         directory=tmp_path, processing_required=processing_required,
         backend=BackendConfig("not-installed"), files=manifest,
     ))
-    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     assert not record.execution.available
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))

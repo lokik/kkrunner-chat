@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner import RunFileState
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends import BackendConfig
@@ -21,7 +23,7 @@ def stored(manager, directory, *, state=RunState.UNKNOWN, backend="kkrunner"):
         directory=directory, backend=BackendConfig(backend),
         target=LocalTarget(), metadata={"test": {"task": "SCF"}},
     ))
-    return manager.transition(
+    return save_snapshot(
         record, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING,
         execution=record.execution.submitted("opaque-42"),
     )
@@ -166,7 +168,7 @@ def test_stale_monitor_cannot_restore_forgotten_record(tmp_path):
     with pytest.raises(FileNotFoundError):
         manager.complete(record, ExecutionStatus(RunState.FINISHED))
     with pytest.raises(FileNotFoundError):
-        manager.transition(record, state=RunState.FINISHED)
+        manager.update(record, ExecutionStatus(RunState.FINISHED))
     assert separate_store.runs() == ()
     assert not (separate_store.directory / ".forgotten").exists()
 

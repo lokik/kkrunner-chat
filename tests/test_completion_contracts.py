@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ._helpers import save_snapshot
+
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.files import FileEntry, FileManifest
@@ -48,7 +50,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record, state=RunState.RUNNING, execution=record.execution.submitted("receipt"),
     )
     status = ExecutionStatus(terminal_state, return_code=0)
@@ -88,7 +90,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("receipt"))
     record = manager.complete(
         record, ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -108,7 +110,7 @@ def test_changed_artifact_prevents_processing_success(tmp_path, change):
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(path)))
     ))
-    record = manager.transition(
+    record = save_snapshot(
         record,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,
@@ -144,7 +146,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
         remote_directory="/remote",
         files=FileManifest(stdout=FileEntry(str(path), "/remote/out", "failed", "download interrupted")),
     ))
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -174,8 +176,8 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
-    record = manager.transition(record, state=RunState.RUNNING)
-    completed = manager.transition(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
+    record = save_snapshot(record, state=RunState.RUNNING)
+    completed = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     assert completed.state == RunState.FINISHED
 
     called = []
@@ -353,7 +355,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
     manifest = FileManifest(stdout=FileEntry(str(path)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest,
                                 processing_required=operation == "processing"))
-    failed = manager.transition(
+    failed = save_snapshot(
         record,
         state=RunState.FINISHED,
         return_code=0,
@@ -371,7 +373,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
             else:
                 manager.collect_files(failed)
         assert disk.get(failed.id) == failed
-    other.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
+    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     if operation == "processing":
         assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     else:
@@ -453,7 +455,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend_config, files=manifest,
     ))
-    historical = manager.transition(
+    historical = save_snapshot(
         historical,
         state=RunState.FAILED,
         execution=historical.execution.submitted("historical"),
@@ -482,7 +484,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
 
     monkeypatch.setattr(manager, "client_for", unexpected)
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig(backend)))
-    record = manager.transition(record, state=RunState.RUNNING,
+    record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     record = manager.complete(
         record, ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -499,7 +501,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
         directory=tmp_path, target=client.target, backend=client.backend_config,
         submission_key="b" * 32,
     ))
-    record = manager.transition(record, state=RunState.QUEUED,
+    record = save_snapshot(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("receipt"))
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (ExecutionStatus(RunState.RUNNING),)))
     attempts = []
@@ -531,7 +533,7 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     stale = manager.store.save(manager.new_record(directory=tmp_path, target=client.target, backend=client.backend_config))
-    stale = manager.transition(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+    stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                execution=stale.execution.submitted("receipt"))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(status,)))
@@ -557,7 +559,7 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
     record = manager.store.save(manager.new_record(
         directory=tmp_path, files=FileManifest(stdout=FileEntry(output)),
     ))
-    record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
 
     def unexpected(*args, **kwargs):
         pytest.fail("No backend status request is needed for supplied terminal facts")

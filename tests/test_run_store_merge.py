@@ -1,4 +1,6 @@
 import pytest
+from ._helpers import save_snapshot
+
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner.targets import LocalTarget
@@ -12,12 +14,12 @@ def _record(manager, tmp_path):
     ))
 
 
-def test_stale_transition_cannot_regress_newer_lifecycle_state(tmp_path):
+def test_stale_observation_cannot_regress_newer_lifecycle_state(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
-    submitting = manager.transition(original, state=RunState.SUBMITTING)
-    running = manager.transition(submitting, state=RunState.RUNNING, execution=submitting.execution.submitted("123"))
-    merged = manager.transition(submitting, state=RunState.QUEUED)
+    submitting = save_snapshot(original, state=RunState.SUBMITTING)
+    running = manager._record_execution(submitting, ExecutionStatus(RunState.RUNNING), backend_id="123")
+    merged = manager.update(submitting, ExecutionStatus(RunState.QUEUED))
     assert merged.state == RunState.RUNNING
     assert merged.execution.backend_id == "123"
     assert manager.store.get(original.id) == merged
@@ -27,9 +29,9 @@ def test_stale_transition_cannot_regress_newer_lifecycle_state(tmp_path):
 def test_none_does_not_erase_known_completion_metadata(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
-    stale = manager.transition(original, state=RunState.RUNNING)
-    finished = manager.transition(stale, state=RunState.FINISHED, return_code=0, message="complete")
-    merged = manager.transition(stale, state=RunState.RUNNING, return_code=None, message=None)
+    stale = save_snapshot(original, state=RunState.RUNNING)
+    finished = manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0, message="complete"))
+    merged = manager.update(stale, ExecutionStatus(RunState.RUNNING))
     assert merged.state == RunState.FINISHED
     assert merged.return_code == 0
     assert merged.message == "complete"
@@ -40,9 +42,9 @@ def test_none_does_not_erase_known_completion_metadata(tmp_path):
 def test_late_conflicting_final_state_does_not_replace_known_final_outcome(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
-    running = manager.transition(original, state=RunState.RUNNING)
-    manager.transition(running, state=RunState.FINISHED, return_code=0)
-    merged = manager.transition(running, state=RunState.FAILED, return_code=1)
+    running = save_snapshot(original, state=RunState.RUNNING)
+    manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0))
+    merged = manager.update(running, ExecutionStatus(RunState.FAILED, return_code=1))
     assert merged.state == RunState.FINISHED
     assert merged.return_code == 0
 
@@ -54,14 +56,14 @@ def test_late_conflicting_final_state_does_not_replace_known_final_outcome(tmp_p
 ])
 def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expected):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
-    ended = manager.transition(running, state=initial)
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
+    ended = manager.update(running, ExecutionStatus(initial))
     assert ended.return_code is None
 
-    refined = manager.transition(running, state=observed, return_code=1)
+    refined = manager.update(running, ExecutionStatus(observed, return_code=1))
     assert (refined.state, refined.return_code) == (expected, 1)
     assert manager.store.get(running.id) == refined
-    assert manager.transition(running, state=RunState.FINISHED, return_code=0) == refined
+    assert manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0)) == refined
 
 
 def test_manifest_merge_preserves_captured_and_resolved_evidence(tmp_path):
@@ -99,12 +101,12 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))
-    running = manager.transition(original, state=RunState.RUNNING)
+    running = save_snapshot(original, state=RunState.RUNNING)
     completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.files.captured_at is not None
     assert len(completed.files.output_versions) == 1
     old_manifest = running.files
-    late = manager.transition(running, state=RunState.RUNNING, files=old_manifest)
+    late = manager._commit(running, state=RunState.RUNNING, files=old_manifest)
     assert late.files == completed.files
     assert late.files.output_versions == completed.files.output_versions
     assert manager.store.get(running.id).files == completed.files
@@ -112,15 +114,15 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
 
 def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
-    finished = manager.transition(running, state=RunState.FINISHED)
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
+    finished = manager._record_execution(running, ExecutionStatus(RunState.FINISHED))
     assert finished.return_code is None
 
-    progress = manager.transition(running, file_state=RunFileState.COLLECTING)
+    progress = manager._commit(running, file_state=RunFileState.COLLECTING)
     assert progress.state == finished.state
     assert progress.return_code is None
 
-    completed = manager.transition(running, state=RunState.FAILED, return_code=7)
+    completed = manager._record_execution(running, ExecutionStatus(RunState.FAILED, return_code=7))
     assert completed.state == RunState.FAILED
     assert completed.return_code == 7
 
@@ -130,17 +132,16 @@ def test_record_normalizes_native_and_file_failure_phases(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
-    waiting = manager.transition(original, state=RunState.RUNNING,
+    waiting = save_snapshot(original, state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
-    failed = manager.transition(waiting, state=RunState.FAILED,
-                                failure_phase="execution")
+    failed = manager._record_execution(waiting, ExecutionStatus(RunState.FAILED, failure_phase="execution"))
     assert failed.failure_phase is FailurePhase.EXECUTION
     with pytest.raises(ValueError):
-        manager.transition(failed, file_state=RunFileState.FAILED,
-                           file_failure_phase="not-a-phase")
+        manager._commit(failed, file_state=RunFileState.FAILED,
+                        file_failure_phase="not-a-phase")
     assert manager.store.get(failed.id) == failed
 
-    files_failed = manager.transition(failed, file_state=RunFileState.FAILED,
+    files_failed = manager._commit(failed, file_state=RunFileState.FAILED,
                                       file_failure_phase="download")
     assert files_failed.file_failure_phase is FailurePhase.DOWNLOAD
     assert files_failed.failure_phase is FailurePhase.EXECUTION
@@ -149,18 +150,15 @@ def test_record_normalizes_native_and_file_failure_phases(tmp_path):
 def test_file_failure_preserves_recorded_execution_facts(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
-    waiting = manager.transition(
+    waiting = save_snapshot(
         original, state=RunState.RUNNING, file_state=RunFileState.WAITING,
         execution=original.execution.submitted("native"),
     )
-    collecting = manager.transition(
+    collecting = save_snapshot(
         waiting, state=RunState.FINISHED, return_code=0,
         message="complete", file_state=RunFileState.COLLECTING,
     )
-    failed = manager.transition(
-        collecting, file_state=RunFileState.FAILED,
-        file_message="download failed",
-    )
+    failed = manager.mark_failed(collecting, message="download failed")
     assert failed.file_state == RunFileState.FAILED
     assert ExecutionStatus.from_record(failed) == ExecutionStatus.from_record(collecting)
     assert ExecutionStatus.from_record(failed) == ExecutionStatus(
@@ -179,11 +177,11 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
 
 def test_stale_file_phase_cannot_finish_a_newer_phase(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    waiting = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
+    waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
-    collecting = manager.transition(waiting, state=RunState.FINISHED, return_code=0,
+    collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
-    stale = manager.transition(waiting, file_state=RunFileState.FAILED,
+    stale = manager._commit(waiting, file_state=RunFileState.FAILED,
                                file_message="old observer lost output")
     assert stale == collecting
     assert manager.store.get(waiting.id) == collecting
@@ -192,13 +190,13 @@ def test_stale_file_phase_cannot_finish_a_newer_phase(tmp_path):
 def test_file_state_cannot_skip_processing_or_capture(tmp_path):
     import pytest
     manager = RunManager(RunStore(tmp_path / "runs"))
-    collecting = manager.transition(_record(manager, tmp_path), state=RunState.FINISHED,
+    collecting = save_snapshot(_record(manager, tmp_path), state=RunState.FINISHED,
                                     return_code=0, file_state=RunFileState.COLLECTING)
     for phase in (RunFileState.READY, RunFileState.POSTPROCESSING):
         with pytest.raises(ValueError, match="complete capture"):
-            manager.transition(collecting, file_state=phase)
+            manager._commit(collecting, file_state=phase)
     with pytest.raises(ValueError, match="active postprocessing"):
-        manager.transition(collecting, file_state=RunFileState.POSTPROCESSED)
+        manager._commit(collecting, file_state=RunFileState.POSTPROCESSED)
     assert manager.store.get(collecting.id) == collecting
 
 
@@ -211,9 +209,9 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, target=SshTarget("cluster"),
                                 remote_directory="~/work"))
-    stale = manager.transition(record, state=RunState.SUBMITTING,
+    stale = save_snapshot(record, state=RunState.SUBMITTING,
                                execution=record.execution.submitted("native"))
-    recovered = manager.transition(stale, state=RunState.RUNNING,
+    recovered = save_snapshot(stale, state=RunState.RUNNING,
         execution=replace(stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work")))
     result = manager.update(stale, ExecutionStatus(RunState.RUNNING))
     assert result.execution == recovered.execution
@@ -227,7 +225,7 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote/work",
     ))
-    submitting = manager.transition(record, state=RunState.SUBMITTING)
+    submitting = save_snapshot(record, state=RunState.SUBMITTING)
     status = ExecutionStatus(RunState.RUNNING)
     running = manager._record_execution(submitting, status, backend_id="native")
     assert running.execution == submitting.execution.submitted("native")
@@ -245,7 +243,7 @@ def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = str(tmp_path / "out")
-    stale = manager.transition(manager.store.save(manager.new_record(directory=tmp_path,
+    stale = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path,
         files=FileManifest(stdout=FileEntry(output)))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
     current = manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -256,9 +254,9 @@ def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, mo
     from kkrunner import ProcessingPending
     import pytest
     manager = RunManager(RunStore(tmp_path / "runs"))
-    waiting = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
+    waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
-    collecting = manager.transition(waiting, state=RunState.FINISHED, return_code=0,
+    collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
     monkeypatch.setattr(manager, "_record_observation_owned", lambda *a, **k: pytest.fail("stale capture"))
     with pytest.raises(ProcessingPending, match="File progress changed"):
@@ -272,7 +270,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=(FileEntry(str(tmp_path / "missing")),),
     )))
-    collecting = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
     saved = manager.complete(collecting, ExecutionStatus(RunState.FAILED, return_code=7))
     assert saved.state == RunState.FINISHED
@@ -284,7 +282,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
 def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path, monkeypatch):
     import pytest
     manager = RunManager(RunStore(tmp_path / "runs"))
-    waiting = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
+    waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(waiting, message="manual release")
     from kkrunner.client.file_access import FileAccess
@@ -308,9 +306,9 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
         record = owner.reserve(owner.new_record(directory=tmp_path))
         with store.observation_lock(record):
             with pytest.raises(RuntimeError, match="live client"):
-                peer.transition(record, file_state=RunFileState.FAILED)
+                peer.mark_failed(record)
             with pytest.raises(RuntimeError, match="live client"):
-                peer.transition(record, files=record.files)
+                peer.forget(record, force=True)
             ended = peer.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
             assert ended.state == RunState.FINISHED
             assert ended.file_state == RunFileState.WAITING
@@ -323,7 +321,7 @@ def test_historical_retrieval_cannot_change_active_collection(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path))))
-    record = manager.transition(record, state=RunState.FINISHED, return_code=0,
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
     with pytest.raises(RuntimeError, match="not finished"):
         manager.retrieve_result_files(record)
@@ -333,7 +331,7 @@ def test_historical_retrieval_cannot_change_active_collection(tmp_path):
 def test_released_reservation_does_not_allow_historical_retrieval_of_running_job(tmp_path):
     import pytest
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
+    record = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                 file_state=RunFileState.WAITING)
     released = manager.mark_failed(record, message="manual release")
     assert released.state == RunState.RUNNING
@@ -346,7 +344,7 @@ def test_scheduler_can_requeue_running_job(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
     queued = manager.update(running, ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
     assert manager.update(running, ExecutionStatus(RunState.RUNNING)) == queued
@@ -358,7 +356,7 @@ def test_stale_same_state_reply_does_not_replace_native_diagnostic(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
     lost = manager.update(running, ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
     current = manager.update(lost, ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
     assert manager.update(lost, ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
@@ -368,7 +366,7 @@ def test_file_only_change_does_not_invalidate_native_observation(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(running, message="manual release")
     queued = manager.update(running, ExecutionStatus(RunState.QUEUED))
@@ -382,7 +380,7 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    failed = manager.transition(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
+    failed = save_snapshot(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
                                 file_state=RunFileState.COLLECTING, message="known failure")
     saved = manager.complete(failed, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FAILED
@@ -396,7 +394,7 @@ def test_disconnected_client_cannot_replace_another_clients_newer_status(tmp_pat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     peer = RunManager(RunStore(manager.store.directory))
-    running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
     queued = peer.update(running, ExecutionStatus(RunState.QUEUED))
     # A scheduler may requeue a job. An older client losing its connection
     # has no evidence that the peer's observation was incorrect.
@@ -506,10 +504,10 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path, pha
         directory=tmp_path, files=FileManifest(stdout=FileEntry(output)),
         processing_required=False,
     ))
-    collecting = manager.transition(original, state=RunState.FINISHED, return_code=0,
+    collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
     captured = capture_result_files(collecting.files)
     assert captured.captured_at is not None
     with pytest.raises(ValueError, match="declared processor"):
-        manager.transition(collecting, files=captured, file_state=phase)
+        manager._commit(collecting, files=captured, file_state=phase)
     assert manager.store.get(collecting.id) == collecting

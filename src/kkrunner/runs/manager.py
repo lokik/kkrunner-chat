@@ -168,27 +168,6 @@ class RunManager:
             store=self.store,
         )
 
-    def transition(
-        self, record, *, file_state=None, files=_UNCHANGED,
-        file_failure_phase=_UNCHANGED, file_message=_UNCHANGED, **native,
-    ):
-        """Apply explicit record changes; file mutations require exclusive ownership.
-
-        Native observations are independent of file ownership. Internal lifecycle
-        operations already holding the file lock use _commit() directly.
-        """
-        if (file_state is None and files is _UNCHANGED
-                and file_failure_phase is _UNCHANGED and file_message is _UNCHANGED):
-            return self._commit(record, **native)
-        owner = self._claim_client_files(record)
-        try:
-            return self._commit(
-                record, file_state=file_state, files=files,
-                file_failure_phase=file_failure_phase, file_message=file_message, **native,
-            )
-        finally:
-            owner.release()
-
     def _commit(
         self, record, *, state=None, file_state=None, execution=_UNCHANGED,
         return_code=_UNCHANGED, message=_UNCHANGED, failure_phase=_UNCHANGED,
@@ -247,7 +226,7 @@ class RunManager:
                     latest.file_state not in (RunFileState.NEW, RunFileState.PREPROCESSING)
                     or client == RunFileState.NEW
                 ):
-                    raise ValueError("Cannot reopen file preparation through transition")
+                    raise ValueError("Cannot reopen file preparation")
                 if client == RunFileState.COLLECTING and latest.file_state in (
                     RunFileState.READY, RunFileState.POSTPROCESSING,
                 ):
