@@ -480,3 +480,31 @@ def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(m
         "failure_phase": "execution", "error": "native failure",
     }
 
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp_path, controlled):
+    from kkrunner.backends.implementations.psij import support
+
+    native = NativeJob()
+    native.update("COMPLETED", 7, "native failure")
+    monkeypatch.setattr(support, "_attach_job", lambda identity: native)
+    path = tmp_path / "stdout"
+    path.write_bytes(b"output")
+
+    class Sink(io.BytesIO):
+        def write(self, data):
+            raise OSError("receiver unavailable")
+
+    async def observe():
+        return await asyncio.wait_for(PsijBackend.follow(
+            handle(executor_name="pbs"), Sink(), io.BytesIO(), stdout_path=str(path),
+            control=asyncio.StreamReader() if controlled else None,
+        ), 3)
+
+    expected = {"state": "failed", "return_code": 7,
+                "failure_phase": "execution", "error": "native failure",
+                "output_error": "receiver unavailable"}
+    if controlled:
+        expected["output_drained"] = False
+    assert asyncio.run(observe()) == expected

@@ -9,7 +9,7 @@ from kkrunner.backends.support.messages import (
     status_reply,
 )
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-from kkrunner.support.growing_file_tail import follow_growing_files, observe_file_subscription
+from kkrunner.support.growing_file_tail import follow_growing_files, controlled_named_files
 
 _STATE_MAP = {
     "NEW": RunState.NEW,
@@ -96,15 +96,10 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
     try:
         job.set_job_status_callback(status_changed)
         status_changed(job, job.status)
-        facts, drained, error = await observe_file_subscription(
-            wait_terminal(), paths, streams, offsets, control, output=output,
-            poll_interval=max(poll_interval, 1.0), reader=follow_growing_files,
+        return await controlled_named_files(
+            paths, streams, offsets, wait_terminal(), max(poll_interval, 1.0),
+            output=output, control=control, reader=follow_growing_files,
         )
-        if control is not None:
-            facts = dict(facts, output_drained=drained)
-        if error is not None:
-            facts = dict(facts, output_error=error)
-        return facts
     finally:
         finished.cancel()
         # PSI/J versions that wrap None as a callback require a callable.
