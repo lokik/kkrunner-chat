@@ -26,11 +26,15 @@ def matching_file(manifest, path):
         if os.path.abspath(entry.local_path) == path:
             return entry
 
+    excluded = None
     for entry in entries():
         if not manifest.is_pattern(entry) or not path_matches(path, os.path.abspath(entry.local_path)):
             continue
-        if entry in manifest.outputs and manifest.output_excluded(path):
-            continue
+        if entry in manifest.outputs:
+            if excluded is None:
+                excluded = manifest.output_excluded(path)
+            if excluded:
+                continue
         return entry
     return None
 

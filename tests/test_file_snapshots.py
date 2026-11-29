@@ -380,7 +380,8 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
 
     manifest = FileManifest(
         inputs=(FileEntry(tmp_path / "input.dat"),),
-        outputs=(FileEntry(tmp_path / "unrelated*.txt"), FileEntry(tmp_path / "*.dat")),
+        outputs=(FileEntry(tmp_path / "unrelated*.txt"), FileEntry(tmp_path / "*.dat"),
+                 FileEntry(tmp_path / "*.*")),
         caches=(CacheEntry(FileEntry(tmp_path / "cache*.dat")),),
     )
     assert matching_file(manifest, tmp_path / "input.dat") is None
