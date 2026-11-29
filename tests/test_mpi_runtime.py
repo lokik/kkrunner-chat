@@ -13,6 +13,12 @@ from kkrunner.backends.support import process as mpi_runtime
 from tests._helpers import local_execution_request
 
 
+def resolve_launcher(mpi):
+    """Probe the real target-side MPI operation without launching a command."""
+    reply = mpi_runtime.prepare_mpi({"argv": [], "mpi_argv": [], "mpi": asdict(mpi)}, resolve_only=True)
+    return None if reply["launcher"] is None else tuple(reply["launcher"])
+
+
 @pytest.mark.parametrize(
     "slurm, available, expected, probed",
     [
@@ -33,7 +39,7 @@ def test_mpi_launcher_selection_and_probe_order(monkeypatch, slurm, available, e
         return f"/usr/bin/{name}" if name == available else None
 
     monkeypatch.setattr(shutil, "which", which)
-    assert mpi_runtime.resolve_mpi_options({"required": True, "autodetect": True}) == expected
+    assert resolve_launcher(MpiSpec(required=True, autodetect=True)) == expected
     assert seen == list(probed)
 
 
@@ -68,7 +74,7 @@ def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
 def test_auto_disables_mpi_when_only_one_cpu_is_available(monkeypatch):
     monkeypatch.setattr(mpi_runtime.os, "sched_getaffinity", lambda _pid: {3})
     monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("single CPU must not probe MPI"))
-    assert mpi_runtime.resolve_mpi_command(MpiSpec.from_value("auto")) is None
+    assert resolve_launcher(MpiSpec.from_value("auto")) is None
 
 
 @pytest.mark.parametrize("affinity", [None, {2, 7}])
@@ -78,13 +84,13 @@ def test_auto_probes_host_when_multiple_cpus_are_available(monkeypatch, affinity
     else:
         monkeypatch.setattr(mpi_runtime.os, "sched_getaffinity", lambda _pid: affinity)
     monkeypatch.setattr(shutil, "which", lambda n: "/bin/mpirun" if n == "mpirun" else None)
-    assert mpi_runtime.resolve_mpi_command(MpiSpec.from_value("auto")) == ("mpirun",)
+    assert resolve_launcher(MpiSpec.from_value("auto")) == ("mpirun",)
 
 
 def test_explicit_mpi_command_does_not_probe_host(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("explicit launcher must not probe host"))
     mpi = MpiSpec.from_value(("custom-mpi", "--bind"))
-    assert mpi_runtime.resolve_mpi_command(mpi) == ("custom-mpi", "--bind")
+    assert resolve_launcher(mpi) == ("custom-mpi", "--bind")
 
 
 @pytest.mark.parametrize("launcher,option", [("mpirun", "-np"), ("srun", "-n")])
@@ -94,12 +100,7 @@ def test_process_count_is_materialized_on_execution_host(monkeypatch, launcher, 
         monkeypatch.setenv("SLURM_NODELIST", "node1")
     else:
         monkeypatch.delenv("SLURM_NODELIST", raising=False)
-    assert mpi_runtime.resolve_mpi_command(MpiSpec.from_value(4)) == (launcher, option, "4")
-
-
-def test_resolver_requires_validated_mpi_spec():
-    with pytest.raises(TypeError, match="MpiSpec"):
-        mpi_runtime.resolve_mpi_command("auto")
+    assert resolve_launcher(MpiSpec.from_value(4)) == (launcher, option, "4")
 
 
 def test_target_prepares_serial_or_parallel_command_without_changing_source(monkeypatch, tmp_path):
