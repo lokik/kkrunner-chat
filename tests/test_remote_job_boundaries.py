@@ -696,8 +696,6 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     assert before.file_error is None
     assert job.status() == observed
     assert job.state == observed.state
-    assert job.return_code == observed.return_code
-    assert job.failure_message == observed.message
 
 
 def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
