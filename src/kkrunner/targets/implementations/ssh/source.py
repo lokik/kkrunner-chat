@@ -13,34 +13,6 @@ from functools import lru_cache
 from hashlib import sha256
 
 
-def _dependency_order(function):
-    """Return each declared portable dependency once, before its users."""
-    visited = set()
-    visiting = set()
-    order = []
-
-    def visit(fn):
-        if not getattr(fn, "__kkrunner_portable__", False):
-            raise TypeError("Remote operation must be marked with @portable")
-        if fn in visiting:
-            raise TypeError("Cyclic remote source dependencies")
-        if fn in visited:
-            return
-        visiting.add(fn)
-        bindings = set()
-        for dependency in fn.__source_dependencies__:
-            if dependency.__name__ in bindings:
-                raise TypeError(f"Duplicate remote dependency name: {dependency.__name__}")
-            bindings.add(dependency.__name__)
-            visit(dependency)
-        visiting.remove(fn)
-        visited.add(fn)
-        order.append(fn)
-
-    visit(function)
-    return order
-
-
 def _function_node(fn, *, name):
     """Extract source, erasing client-side decorators and annotations."""
     source = textwrap.dedent(getattr(fn, "__source__", None) or inspect.getsource(fn))
@@ -70,9 +42,24 @@ def portable_bundle(function):
         identity = f"{fn.__module__}.{fn.__qualname__}"
         return "_kkrunner_" + sha256(identity.encode("utf8")).hexdigest()[:24]
 
-    definitions = []
+    compiled = {}
+    visiting = set()
     emitted = set()
-    for fn in _dependency_order(function):
+
+    def visit(fn):
+        if fn in compiled:
+            return compiled[fn][0]
+        if not getattr(fn, "__kkrunner_portable__", False):
+            raise TypeError("Remote operation must be marked with @portable")
+        if fn in visiting:
+            raise TypeError("Cyclic remote source dependencies")
+        visiting.add(fn)
+        bindings = {}
+        for dependency in fn.__source_dependencies__:
+            if dependency.__name__ in bindings:
+                raise TypeError(f"Duplicate remote dependency name: {dependency.__name__}")
+            bindings[dependency.__name__] = visit(dependency)
+
         name = symbol(fn)
         if name in emitted:
             raise TypeError(f"Conflicting remote dependency identity: {fn.__module__}.{fn.__qualname__}")
@@ -80,10 +67,10 @@ def portable_bundle(function):
         node = _function_node(fn, name=name)
         aliases = [
             ast.Assign(
-                targets=[ast.Name(id=dep.__name__, ctx=ast.Store())],
-                value=ast.Name(id=symbol(dep), ctx=ast.Load()),
+                targets=[ast.Name(id=binding, ctx=ast.Store())],
+                value=ast.Name(id=target, ctx=ast.Load()),
             )
-            for dep in fn.__source_dependencies__
+            for binding, target in bindings.items()
         ]
         # Preserve the function docstring at the beginning of its body.
         index = int(bool(node.body and isinstance(node.body[0], ast.Expr)
@@ -91,5 +78,9 @@ def portable_bundle(function):
                          and isinstance(node.body[0].value.value, str)))
         node.body[index:index] = aliases
         ast.fix_missing_locations(node)
-        definitions.append((name, ast.unparse(node) + "\n"))
-    return symbol(function), tuple(definitions)
+        compiled[fn] = name, ast.unparse(node) + "\n"
+        visiting.remove(fn)
+        return name
+
+    entrypoint = visit(function)
+    return entrypoint, tuple(compiled.values())

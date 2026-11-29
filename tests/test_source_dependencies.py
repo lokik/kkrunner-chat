@@ -70,6 +70,13 @@ def test_source_extraction_does_not_validate_undeclared_globals():
     assert [name for name, _ in definitions] == [symbol]
 
 
+def test_duplicate_binding_names_are_rejected(monkeypatch):
+    monkeypatch.setattr(twice_increment, "__source_dependencies__", (increment, increment))
+    portable_bundle.cache_clear()
+    with pytest.raises(TypeError, match="Duplicate remote dependency name: increment"):
+        portable_bundle(twice_increment)
+
+
 def test_dependency_cycles_are_rejected(monkeypatch):
     monkeypatch.setattr(increment, "__source_dependencies__", (twice_increment,))
     portable_bundle.cache_clear()
