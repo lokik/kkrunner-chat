@@ -162,28 +162,27 @@ async def retrieve_result_files(record, *, reserve):
         # A context-level failure affects every requested declaration.
         groups = dict.fromkeys(missing, exc)
     for path in missing:
-        try:
-            entries = groups.get(path, ())
-            if isinstance(entries, (OSError, SubprocessError)):
-                raise entries
-            if not entries:
-                raise FileNotFoundError(f"Historical artifact was not retrieved: {path}")
-            for entry in entries:
-                previous = by_destination.setdefault(entry.local_path, entry)
-                if previous.remote_path != entry.remote_path:
-                    raise ValueError(f"Different historical sources map to {entry.local_path}")
-                # An exact declaration may retain an alias, whereas a
-                # wildcard resolves to a canonical transfer destination.
-                # Every route to that destination must enforce its digest.
-                for version in (versions.get(path), versions.get(entry.local_path)):
-                    if version is None or version.digest is None:
-                        continue
-                    prior = expected.setdefault(entry.local_path, version.digest)
-                    if prior != version.digest:
-                        raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
-            planned[path] = entries
-        except (OSError, SubprocessError) as exc:
-            errors[path] = str(exc)
+        entries = groups.get(path, ())
+        if isinstance(entries, (OSError, SubprocessError)):
+            errors[path] = str(entries)
+            continue
+        if not entries:
+            errors[path] = f"Historical artifact was not retrieved: {path}"
+            continue
+        for entry in entries:
+            previous = by_destination.setdefault(entry.local_path, entry)
+            if previous.remote_path != entry.remote_path:
+                raise ValueError(f"Different historical sources map to {entry.local_path}")
+            # An exact declaration may retain an alias, whereas a
+            # wildcard resolves to a canonical transfer destination.
+            # Every route to that destination must enforce its digest.
+            for version in (versions.get(path), versions.get(entry.local_path)):
+                if version is None or version.digest is None:
+                    continue
+                prior = expected.setdefault(entry.local_path, version.digest)
+                if prior != version.digest:
+                    raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
+        planned[path] = entries
 
     from contextlib import nullcontext
     scope = reserve(record, tuple(by_destination.values())) if by_destination else nullcontext()
