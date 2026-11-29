@@ -19,7 +19,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, activate_processing, begin_processing, check_processing,
     collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
 )
-from kkrunner.runs.records import RunRecord, _now, _changed_record, _native_changes
+from kkrunner.runs.records import RunRecord, _now, _changed_record
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
 
@@ -146,13 +146,11 @@ class RunManager:
             if not record.execution.available or not self._needs_submission_recovery(record):
                 return record
             if BackendCapability.RECOVER not in record.execution.backend.supports:
-                return self._record_execution(
-                    record, ExecutionStatus(RunState.UNKNOWN, message="The selected backend has no submission recovery"),
+                return record.update_native(ExecutionStatus(RunState.UNKNOWN, message="The selected backend has no submission recovery"),
                 )
             key = record.execution.submission_key
             if key is None:
-                return self._record_execution(
-                    record, ExecutionStatus(RunState.UNKNOWN, message="No saved submission key"),
+                return record.update_native(ExecutionStatus(RunState.UNKNOWN, message="No saved submission key"),
                 )
             client = self.client_for(record)
             try:
@@ -161,8 +159,7 @@ class RunManager:
                     submitted_at=record.updated_at,
                 )
             except UnsupportedCapability as exc:
-                return self._record_execution(
-                    record, ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client"),
+                return record.update_native(ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client"),
                 )
             if recovery is None:
                 return record
@@ -409,11 +406,6 @@ class RunManager:
         finally:
             owner.release()
 
-    def _record_execution(self, record, status, *, backend_id=None):
-        return self._store_for(record).update(record, lambda latest: _changed_record(
-            latest, **_native_changes(record, latest, status, backend_id=backend_id),
-        ))
-
     def _apply_file_observation(self, current, status):
         if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
                 or not current.is_active or not current.state.is_terminal
@@ -435,17 +427,26 @@ class RunManager:
             return current
         return current.update_files(**fields)
 
+    def _history_reference(self, record):
+        """Bind an unowned snapshot without replacing its observation facts."""
+        if record.store is not None:
+            return record
+        if self.store is None:
+            raise RuntimeError("No run store is configured")
+        return replace(record, store=self.store)
+
     def update(self, record, status: ExecutionStatus):
         """Apply supplied facts; never query the backend or collect files."""
+        record = self._history_reference(record)
         with self._observation_scope(record, status) as owned:
-            current = self._record_execution(record, status)
+            current = record.update_native(status)
             return self._apply_file_observation(current, status) if owned else current
 
     async def _observe_async(self, record, status, *, client, retrieve_ended=False):
         """Own file collection only until its changes have been committed."""
         with self._observation_scope(record, status) as owned:
             if not owned:
-                return self._record_execution(record, status)
+                return record.update_native(status)
             current, acknowledge = await self._record_observation_owned(
                 record, status, retrieve_ended=retrieve_ended,
             )
@@ -455,7 +456,7 @@ class RunManager:
 
     async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
         """Apply supplied facts and collect files, returning whether receipt cleanup is due."""
-        current = self._record_execution(record, status)
+        current = record.update_native(status)
         return await self._collect_observed_files_owned(current, status, retrieve_ended=retrieve_ended)
 
     async def _collect_observed_files_owned(self, record, status, *, retrieve_ended=False):
@@ -653,10 +654,10 @@ class RunManager:
                 if ((record.state.is_terminal and not record.is_active)
                     or (record.execution.backend_id is None and record.state != RunState.NEW
                         and record.is_active))
-                else record
+                else self._history_reference(record)
                 for record in records
             )
-        keys = tuple(self._record_key(record) for record in records)
+        keys = tuple(record.key for record in records)
         current = dict(zip(keys, records))
         groups = {}
         for key, record in tuple(current.items()):
@@ -707,8 +708,7 @@ class RunManager:
             client = self.client_for(current[group[0]])
             if BackendCapability.STATUS not in client.backend.supports:
                 for key in group:
-                    current[key] = self._record_execution(
-                        current[key], ExecutionStatus(
+                    current[key] = current[key].update_native(ExecutionStatus(
                             RunState.UNKNOWN, message="This execution backend has no independent status query",
                         ),
                     )

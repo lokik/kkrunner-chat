@@ -20,7 +20,7 @@ def test_stale_observation_cannot_regress_newer_lifecycle_state(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
     submitting = save_snapshot(original, state=RunState.SUBMITTING)
-    running = manager._record_execution(submitting, ExecutionStatus(RunState.RUNNING), backend_id="123")
+    running = submitting.update_native(ExecutionStatus(RunState.RUNNING), backend_id="123")
     merged = manager.update(submitting, ExecutionStatus(RunState.QUEUED))
     assert merged.state == RunState.RUNNING
     assert merged.execution.backend_id == "123"
@@ -115,7 +115,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
 def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    finished = manager._record_execution(running, ExecutionStatus(RunState.FINISHED))
+    finished = running.update_native(ExecutionStatus(RunState.FINISHED))
     assert finished.return_code is None
 
     progress = manager.update(running, ExecutionStatus(RunState.FINISHED))
@@ -123,7 +123,7 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     assert progress.state == finished.state
     assert progress.return_code is None
 
-    completed = manager._record_execution(running, ExecutionStatus(RunState.FAILED, return_code=7))
+    completed = running.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
     assert completed.state == RunState.FAILED
     assert completed.return_code == 7
 
@@ -135,7 +135,7 @@ def test_record_normalizes_native_and_file_failure_phases(tmp_path):
     original = _record(manager, tmp_path)
     waiting = save_snapshot(original, state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
-    failed = manager._record_execution(waiting, ExecutionStatus(RunState.FAILED, failure_phase="execution"))
+    failed = waiting.update_native(ExecutionStatus(RunState.FAILED, failure_phase="execution"))
     assert failed.failure_phase is FailurePhase.EXECUTION
     with pytest.raises(ValueError):
         save_snapshot(failed, file_state=RunFileState.FAILED,
@@ -192,7 +192,7 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path, repeat
         execution=replace(stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work")))
     status = ExecutionStatus(RunState.RUNNING)
     if repeat_identity:
-        result = manager._record_execution(stale, status, backend_id="native")
+        result = stale.update_native(status, backend_id="native")
     else:
         result = manager.update(stale, status)
     assert result.execution == recovered.execution
@@ -208,7 +208,7 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     ))
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
     status = ExecutionStatus(RunState.RUNNING)
-    running = manager._record_execution(submitting, status, backend_id="native")
+    running = submitting.update_native(status, backend_id="native")
     assert running.execution == submitting.execution.submitted("native")
     assert running.execution.submitted("native") is running.execution
     for invalid in ("different", "", None):
@@ -219,9 +219,9 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     assert numeric.submitted(42) is numeric
     assert manager.update(running, status) == running
     with pytest.raises(ValueError, match="assigned backend identity"):
-        manager._record_execution(running, status, backend_id="different")
+        running.update_native(status, backend_id="different")
     with pytest.raises(ValueError, match="Backend identity cannot change"):
-        manager._record_execution(submitting, status, backend_id="different")
+        submitting.update_native(status, backend_id="different")
     assert manager.store.get(running.id) == running
 
 
@@ -507,7 +507,7 @@ def test_manual_release_preserves_native_update_during_file_transaction(tmp_path
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.reserve(manager.new_record(directory=tmp_path))
-    running = manager._record_execution(record, ExecutionStatus(RunState.RUNNING), backend_id="native")
+    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     original = store.update
 
     def concurrent(reference, updater):

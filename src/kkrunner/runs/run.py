@@ -244,9 +244,7 @@ class Run:
             if (record.state == RunState.SUBMITTING and record.execution.backend_id is None
                     and backend_id is None and status.state == RunState.UNKNOWN):
                 status = replace(status, state=RunState.SUBMITTING)
-            self._record = record.update(lambda latest: _changed_record(
-                latest, **_native_changes(observed, latest, status, backend_id=backend_id),
-            ))
+            self._record = record.update_native(status, before=observed, backend_id=backend_id)
             return self._record
 
     def _failed_files(self, phase, exc):
