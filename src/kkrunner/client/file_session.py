@@ -500,47 +500,33 @@ class FileSession:
 
     async def _sync_cache_entry(self, local, remote, before, *, kind="file"):
         """Synchronize one concrete cache using its pre-run signature."""
+        policy = self.context.output_files
+        available = False
         try:
-            if self.context.output_files == FileSyncPolicy.NEVER:
+            if policy == FileSyncPolicy.NEVER:
                 available = await self._sync_one_output(local, remote, False, kind=kind)
-                self._set_file_availability(local, "available" if available else "skipped")
-                return
-            if kind == "directory":
+            elif kind == "directory":
                 entry = (await self.context.target.query_files([remote]))[0]
-                if entry["status"] == "missing":
-                    state = "skipped"
-                elif entry["status"] == "ok" and entry["type"] == "directory":
-                    if self.context.output_files == FileSyncPolicy.MISSING and os.path.isdir(local):
-                        state = "skipped"
-                    else:
+                if entry["status"] != "missing":
+                    if entry["status"] != "ok" or entry["type"] != "directory":
+                        raise ValueError(f"Declared directory cache is not a directory: {remote}")
+                    if not (policy == FileSyncPolicy.MISSING and os.path.isdir(local)):
                         digest = await self.context.target.call(
                             Operation.standalone(directory_digest), remote,
                         )
                         if digest is None:
                             raise ValueError(f"Cannot identify cache directory contents: {remote}")
-                        if ("directory", digest) == before:
-                            state = "skipped"
-                        else:
+                        if ("directory", digest) != before:
                             available = await self._sync_directory_output(local, remote, remote_digest=digest)
-                            state = "available" if available else "skipped"
-                else:
-                    raise ValueError(f"Declared directory cache is not a directory: {remote}")
-                self._set_file_availability(local, state)
-                return
-            if (self.context.output_files == FileSyncPolicy.MISSING
-                    and local_file_signature(local) is not None):
-                state = "skipped"
-            else:
+            elif not (policy == FileSyncPolicy.MISSING and local_file_signature(local) is not None):
                 after = await self.context.target.file_signature(remote)
                 if after is not None and after != before:
                     await self.context.target.get_file(remote, local)
-                    state = "available"
-                else:
-                    state = "skipped"
+                    available = True
         except Exception as exc:
             self._set_file_availability(local, "failed", str(exc))
             raise
-        self._set_file_availability(local, state)
+        self._set_file_availability(local, "available" if available else "skipped")
 
     async def _sync_cache_files(self):
         exact = set()
