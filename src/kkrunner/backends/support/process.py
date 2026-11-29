@@ -9,7 +9,7 @@ def validate_executable(executable, *, directory=None):
     """Check a command on its execution host, with subprocess cwd/PATH rules."""
     import errno
     import os
-    import shutil
+    import stat
 
     directory = os.path.abspath(directory or os.curdir)
     executable = os.fspath(executable)
@@ -17,18 +17,27 @@ def validate_executable(executable, *, directory=None):
         candidates = [os.path.join(directory, executable)]
     else:
         search = [os.path.join(directory, entry) for entry in os.get_exec_path()]
-        if shutil.which(executable, path=os.pathsep.join(search)) is not None:
-            return
-        candidates = [os.path.join(entry, executable) for entry in search]
-    for path in candidates:
-        if os.path.exists(path):
-            if os.path.isfile(path) and os.access(path, os.X_OK):
+        if os.name == "nt":
+            # Preserve Windows executable-extension lookup.
+            import shutil
+            if shutil.which(executable, path=os.pathsep.join(search)) is not None:
                 return
-            raise PermissionError(
-                errno.EACCES,
-                f"Executable is not runnable on execution host (working directory: {directory})",
-                executable,
-            )
+        candidates = [os.path.join(entry, executable) for entry in search]
+    found = False
+    for path in dict.fromkeys(candidates):
+        try:
+            mode = os.stat(path).st_mode
+        except (OSError, ValueError):
+            continue
+        found = True
+        if stat.S_ISREG(mode) and os.access(path, os.X_OK):
+            return
+    if found:
+        raise PermissionError(
+            errno.EACCES,
+            f"Executable is not runnable on execution host (working directory: {directory})",
+            executable,
+        )
     raise FileNotFoundError(
         errno.ENOENT,
         f"Executable not found on execution host (working directory: {directory})",
