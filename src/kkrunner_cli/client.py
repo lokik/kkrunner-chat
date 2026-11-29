@@ -13,7 +13,6 @@ def parser(root):
     root.add_argument("--store", help="local RunStore directory for run IDs")
     root.add_argument("--host", help="SSH execution host (required for remote-id over SSH)")
     root.add_argument("--ssh-option", action="append", default=[], help="SSH option, repeatable")
-    root.add_argument("--agent", default="kkrunner-agent", help="target-side agent executable")
     actions = root.add_subparsers(dest="action", required=True)
     for name in ("status", "follow", "cancel"):
         action = actions.add_parser(name)
@@ -60,45 +59,23 @@ def _emit_output(data, kind):
 
 
 def _direct(args, *, action):
-    from kkrunner.remote.service import status_remote, cancel_remote, follow_remote
-    if not args.host:
-        if action == "status":
-            return status_remote(args.remote_id)
-        if action == "cancel":
-            return cancel_remote(args.remote_id)
-        offset = 0 if args.from_start else None
-        return follow_remote(args.remote_id, sys.stdout.buffer, sys.stderr.buffer,
-                             stdout_offset=offset, stderr_offset=offset,
-                             stdout_path=args.stdout_path, stderr_path=args.stderr_path)
-    from kkrunner.targets import SshTarget
-    from kkrunner.remote.protocol import json_request
-    transport = SshTarget(args.host, options=args.ssh_option)
-    if action != "follow":
-        from kkrunner.support.async_utils import run_coro_sync
-        return run_coro_sync(json_request(transport, (args.agent,), action, args.remote_id))
-    return _follow_remote(transport, (args.agent,), args.remote_id,
-                          args.from_start, args.stdout_path, args.stderr_path)
-
-
-def _follow_remote(transport, command, remote_id, from_start, stdout_path, stderr_path):
-    from kkrunner.remote.protocol import control_command
-    from kkrunner.targets.implementations.ssh.follow import follow_framed_command
+    from kkrunner.backends import backend_class
+    from kkrunner.remote.handles import decode_handle
     from kkrunner.support.async_utils import run_coro_sync
+    from kkrunner.targets import LocalTarget, SshTarget
+    from kkrunner.targets.contracts import Operation
 
-    async def observe():
-        options = []
-        if stdout_path:
-            options.extend(("--stdout-path", stdout_path))
-        if stderr_path:
-            options.extend(("--stderr-path", stderr_path))
-        if from_start:
-            options.extend(("--stdout-offset", "0", "--stderr-offset", "0"))
-        else:
-            options.extend(("--live-stdout", "--live-stderr"))
-        proc = await transport.start(control_command(command, "follow", remote_id, *options, "--framed"))
-        return await follow_framed_command(proc, _emit_output)
-
-    return run_coro_sync(observe())
+    backend = backend_class(decode_handle(args.remote_id)["kind"])
+    target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
+    operation = Operation.for_backend(backend, action)
+    if action != "follow":
+        return run_coro_sync(target.call(operation, args.remote_id))
+    offset = 0 if args.from_start else None
+    return run_coro_sync(target.follow(
+        operation, args.remote_id, _emit_output,
+        stdout_offset=offset, stderr_offset=offset,
+        stdout_path=args.stdout_path, stderr_path=args.stderr_path,
+    ))
 
 
 def _persisted(args):

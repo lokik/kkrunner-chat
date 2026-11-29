@@ -21,8 +21,9 @@ Client commands
 To work with a backend handle directly (without the metadata, download state,
 and postprocessing ownership of a saved run), use ``--remote-id`` with
 ``job.backend_id``.
-These commands run locally if ``--host`` is omitted, or send control requests
-over SSH when a host is supplied:
+These commands use the same backend operations as the Python API, locally if
+``--host`` is omitted or through the SSH target when a host is supplied.
+They do not invoke the separate agent command:
 
 .. code-block:: console
 

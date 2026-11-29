@@ -223,53 +223,51 @@ assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sy
     subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
 
-def test_client_ssh_status_uses_public_transport(monkeypatch):
+@pytest.mark.parametrize("host", [None, "example"])
+@pytest.mark.parametrize("action", ["status", "cancel", "follow"])
+@pytest.mark.parametrize("from_start", [False, True])
+def test_client_handle_uses_standard_target_operations(monkeypatch, host, action, from_start):
     from kkrunner_cli import client
+    from kkrunner.backends import PsijBackend
+    from kkrunner.remote.handles import encode_handle
     import kkrunner.targets as targets
-    import kkrunner.remote.protocol as protocol
 
     seen = []
+    handle = encode_handle({"kind": "psij", "executor_name": "slurm", "native_id": "42"})
 
-    class FakeSshTransport:
-        def __init__(self, host, *, options):
-            seen.append(("transport", host, options))
+    class FakeTarget:
+        def __init__(self, *args, **kwargs):
+            seen.append(("target", args, kwargs))
 
-    async def request(transport, command, action, remote_id, *, payload=None):
-        seen.append(("call", command, action, remote_id))
-        return {"state": "running"}
+        async def call(self, operation, identity):
+            assert operation.backend is PsijBackend
+            seen.append((operation.method, identity))
+            return {"state": "running"}
 
-    monkeypatch.setattr(targets, "SshTarget", FakeSshTransport)
-    monkeypatch.setattr(protocol, "json_request", request)
-    args = SimpleNamespace(host="example", ssh_option=["-p", "2222"],
-                           agent="kkrunner-agent", remote_id="opaque")
-    assert client._direct(args, action="status") == {"state": "running"}
-    assert seen == [
-        ("transport", "example", ["-p", "2222"]),
-        ("call", ("kkrunner-agent",), "status", "opaque"),
-    ]
+        async def follow(self, operation, identity, callback, **options):
+            assert operation.backend is PsijBackend
+            assert operation.method == "follow"
+            assert callback is client._emit_output
+            seen.append(("follow", identity, options))
+            return {"state": "finished"}
 
-
-def test_client_ssh_follow_imports_transport_framing(monkeypatch):
-    from kkrunner_cli import client
-    from kkrunner.targets.implementations.ssh import follow
-
-    seen = []
-    process = object()
-
-    class FakeTransport:
-        async def start(self, command):
-            seen.append(("start", command))
-            return process
-
-    async def fake_follow(actual, callback):
-        assert actual is process
-        seen.append(("follow", actual))
-        return "completed"
-
-    monkeypatch.setattr(follow, "follow_framed_command", fake_follow)
-    assert client._follow_remote(FakeTransport(), ("kkrunner-agent",), "remote-ref",
-                                 False, None, None) == "completed"
-    assert [event[0] for event in seen] == ["start", "follow"]
+    monkeypatch.setattr(targets, "SshTarget", FakeTarget)
+    monkeypatch.setattr(targets, "LocalTarget", FakeTarget)
+    args = SimpleNamespace(host=host, ssh_option=["-p", "2222"], remote_id=handle,
+                           from_start=from_start, stdout_path="/work/out", stderr_path=None)
+    result = client._direct(args, action=action)
+    expected_target = ("target", (host,), {"options": ["-p", "2222"]}) if host else ("target", (), {})
+    assert seen[0] == expected_target
+    if action == "follow":
+        offset = 0 if from_start else None
+        assert seen[1] == ("follow", handle, {
+            "stdout_offset": offset, "stderr_offset": offset,
+            "stdout_path": "/work/out", "stderr_path": None,
+        })
+        assert result == {"state": "finished"}
+    else:
+        assert seen[1] == (action, handle)
+        assert result == {"state": "running"}
 
 
 def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch, capsys):
