@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from kkrunner.execution import ExecutionStatus, RunState
+
 from kkrunner.backends.contracts import (
     Backend,
     BackendCapability,
@@ -27,6 +29,8 @@ from .support import (
     _create_executor,
     _follow_scheduler,
     job_status,
+    needs_slurm_confirmation,
+    observed_psij_status,
     psij_status,
     is_local_slurm,
 )
@@ -87,7 +91,13 @@ class PsijBackend(Backend):
         if native_id is None:
             raise RuntimeError("PSI/J submission did not return a native job id")
         remote_id = _job_handle(options, native_id)
-        facts = psij_status(job.status)
+        facts = observed_psij_status(psij_status(job.status))
+        if needs_slurm_confirmation(options, facts):
+            # Acceptance must not persist an unverified exit. FOLLOW or an
+            # explicit status request can resolve it without duplicate queries.
+            facts = ExecutionStatus(
+                RunState.UNKNOWN, message="PSI/J completion requires Slurm confirmation",
+            )
         return {
             "remote_id": remote_id,
             **status_reply(

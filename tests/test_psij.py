@@ -536,9 +536,9 @@ def test_slurm_follow_uses_scheduler_facts_when_native_exit_code_is_missing(monk
     assert out.getvalue() == b"hello\n"
 
 
-def test_slurm_follow_prefers_authoritative_failure_to_native_success(monkeypatch, tmp_path):
+def test_slurm_follow_resolves_ambiguous_completion_as_scheduler_failure(monkeypatch):
     native = NativeJob()
-    native.update("COMPLETED", 0)
+    native.update("COMPLETED")
     monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job", lambda identity: native)
     monkeypatch.setattr(
         slurm, "status",
@@ -550,26 +550,89 @@ def test_slurm_follow_prefers_authoritative_failure_to_native_success(monkeypatc
     assert facts["failure_phase"] == "execution"
 
 
-def test_slurm_follow_waits_for_authoritative_terminal_state(monkeypatch):
-    """PSI/J completion may precede the scheduler's terminal record."""
+@pytest.mark.parametrize("native_state, code, message, expected", [
+    ("COMPLETED", 0, None, RunState.FINISHED),
+    ("COMPLETED", 7, None, RunState.FAILED),
+    ("FAILED", 7, "native failure", RunState.FAILED),
+    ("FAILED", None, "Failed to poll for job status: unavailable", RunState.UNKNOWN),
+    ("FAILED", 7, "Failed to update job status: unavailable", RunState.UNKNOWN),
+    ("FAILED", None, "Error updating job statuses unavailable", RunState.UNKNOWN),
+])
+def test_slurm_follow_does_not_query_known_psij_outcome_or_poll_failure(
+        monkeypatch, native_state, code, message, expected):
+    native = NativeJob()
+    native.update(native_state, code, message)
+    monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job",
+                        lambda identity: native)
+    monkeypatch.setattr(slurm, "status", lambda _: pytest.fail("redundant scheduler query"))
+    facts = asyncio.run(PsijBackend.follow(handle(), io.BytesIO(), io.BytesIO(), output=False))
+    assert facts["state"] == expected.value
+    assert facts["return_code"] == (None if expected == RunState.UNKNOWN else code)
+    assert facts["failure_phase"] == ("execution" if expected == RunState.FAILED else None)
+    assert facts["error"] == message
+
+
+@pytest.mark.parametrize("state", [RunState.RUNNING, RunState.UNKNOWN])
+def test_unconfirmed_slurm_completion_does_not_repeat_status_through_job(monkeypatch, state):
+    from kkrunner.client.backend_execution import ManagedExecution
+    from kkrunner.client.job import Job
+    from kkrunner.targets import LocalTarget
+
     native = NativeJob()
     native.update("COMPLETED")
-    monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job", lambda identity: native)
-    states = iter((ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.FINISHED, return_code=0)))
+    monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job",
+                        lambda identity: native)
     queries = []
 
     def scheduler_status(native_id):
         queries.append(native_id)
-        return next(states)
+        return ExecutionStatus(state)
 
     monkeypatch.setattr(slurm, "status", scheduler_status)
-    facts = asyncio.run(PsijBackend.follow(
-        handle(), io.BytesIO(), io.BytesIO(), poll_interval=0.01,
-    ))
-    assert facts == {
-        "state": "finished", "return_code": 0, "failure_phase": None, "error": None,
-    }
-    assert queries == ["123", "123"]
+    job = Job(ManagedExecution(PsijBackend(), LocalTarget(), backend_id=handle()),
+              initial_status=ExecutionStatus(RunState.RUNNING))
+    facts = asyncio.run(asyncio.wait_for(job.wait_async(), 2))
+    assert queries == ["123"]
+    assert facts.state == RunState.UNKNOWN
+    assert facts.return_code is None
+    assert facts.failure_phase is None
+    assert "not confirmed by Slurm" in facts.message
+    assert job.output_error is None
+
+
+@pytest.mark.parametrize("native_state, code, message", [
+    ("COMPLETED", None, None),
+    ("FAILED", None, "Failed to poll for job status: unavailable"),
+])
+def test_slurm_submission_does_not_publish_unverified_exit(monkeypatch, tmp_path, native_state, code, message):
+    class TerminalExecutor(NativeExecutor):
+        def submit(self, job):
+            super().submit(job)
+            job.update(native_state, code, message)
+
+    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, TerminalExecutor()))
+    monkeypatch.setattr(slurm, "status", lambda _: pytest.fail("submission must not query scheduler twice"))
+    facts = PsijBackend.submit(request_at(tmp_path))
+    assert decode_handle(facts["remote_id"])["native_id"] == "123"
+    assert facts["state"] == "unknown"
+    assert facts["return_code"] is None
+    assert facts["failure_phase"] is None
+
+
+@pytest.mark.parametrize("exit_code, state, code", [
+    (None, RunState.FINISHED, None),
+    ("0:0", RunState.FINISHED, 0),
+    ("7:0", RunState.FAILED, 7),
+    ("0:9", RunState.FAILED, -9),
+    ("invalid", RunState.FINISHED, None),
+])
+def test_slurm_completion_reports_only_known_exit_code(monkeypatch, exit_code, state, code):
+    monkeypatch.setattr(slurm, "_slurm_details", lambda _: {
+        "JobState": "COMPLETED", "ExitCode": exit_code,
+    })
+    facts = slurm.status("123")
+    assert facts.state is state
+    assert facts.return_code == code
 
 
 def test_slurm_status_uses_same_authority_as_follow(monkeypatch):

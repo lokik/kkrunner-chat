@@ -46,8 +46,32 @@ def psij_status(status, *, attached=False):
     )
 
 
+def observed_psij_status(facts):
+    """Distinguish known PSI/J polling failures from execution failures.
+
+    PSI/J 0.9.x exposes these internal failures through JobStatus.message,
+    not a separate state or exception. Do not treat them as native exits,
+    even if reading the auxiliary exit-code file happened to succeed.
+    """
+    if facts.state == RunState.FAILED and (facts.message or "").startswith((
+        "Failed to poll for job status:", "Failed to update job status:",
+        "Error updating job statuses ",
+    )):
+        return ExecutionStatus(RunState.UNKNOWN, message=facts.message)
+    return facts
+
+
 def is_local_slurm(options):
     return options.get("executor_name", "slurm").lower() == "slurm" and options.get("url") is None
+
+
+def needs_slurm_confirmation(options, facts):
+    """A missing or inconsistent native exit code cannot establish an outcome."""
+    return (
+        is_local_slurm(options) and facts.state.is_terminal
+        and (facts.return_code is None or facts.state == RunState.CANCELLED
+             or (facts.state == RunState.FAILED and facts.return_code == 0))
+    )
 
 
 def _load_psij():
@@ -74,15 +98,14 @@ def _attach_job(handle):
 def job_status(handle, *, native=None):
     """Resolve the authoritative status for both STATUS and FOLLOW.
 
-    For local Slurm use scheduler facts. PSI/J attachment callbacks only
-    signal that terminal status may now be available; for other executors
-    PSI/J itself provides the status.
+    For local Slurm an explicit status request uses scheduler facts.
+    Other executors provide their status through PSI/J.
     """
     if is_local_slurm(handle):
         return slurm.status(str(handle["native_id"]))
     if native is None:
         native = _attach_job(handle).status
-    return psij_status(native, attached=True)
+    return observed_psij_status(psij_status(native, attached=True))
 
 
 async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, output=True, control=None):
@@ -107,15 +130,16 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
             pass  # Observation has already closed its event loop.
 
     async def wait_terminal():
-        facts = await finished
-        if is_local_slurm(handle):
-            # The callback only wakes us; Slurm supplies the authoritative
-            # terminal status, possibly after its accounting record catches up.
-            while True:
-                facts = await asyncio.to_thread(job_status, handle)
-                if facts.state.is_terminal:
-                    break
-                await asyncio.sleep(max(poll_interval, 1.0))
+        facts = observed_psij_status(await finished)
+        if needs_slurm_confirmation(handle, facts):
+            facts = await asyncio.to_thread(job_status, handle)
+            if not facts.state.is_terminal:
+                # A normal nonterminal reply is not a transport failure.
+                # Job must not immediately repeat the same status query.
+                facts = ExecutionStatus(
+                    RunState.UNKNOWN,
+                    message=facts.message or "PSI/J completion was not confirmed by Slurm",
+                )
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,

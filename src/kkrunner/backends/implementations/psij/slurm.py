@@ -49,11 +49,13 @@ def _slurm_state(value):
 def _slurm_exit_code(value):
     if not value:
         return None
-    code = value.split(":", 1)[0]
+    code, _, signal = value.partition(":")
     try:
-        return int(code)
+        exit_code = int(code)
+        signum = int(signal) if signal else 0
     except ValueError:
         return None
+    return -signum if signum else exit_code
 
 
 def _slurm_details(native_id):
@@ -162,9 +164,7 @@ def status(native_id: str) -> ExecutionStatus:
 
     if not state.is_terminal:
         return_code = None
-    elif state == RunState.FINISHED and return_code is None:
-        return_code = 0
-    elif state == RunState.FINISHED and return_code != 0:
+    elif state == RunState.FINISHED and return_code not in (None, 0):
         state = RunState.FAILED
     return ExecutionStatus(
         state=state,
