@@ -341,6 +341,24 @@ class FileManifest:
         failures = self.failed_artifacts
         return None if not failures else failures[0].availability_message
 
+    def merge_result(self, requested):
+        """Accept newer file facts without discarding captured evidence."""
+        if requested is None:
+            return self
+        if isinstance(requested, dict):
+            requested = FileManifest(**requested)
+        if self.captured_at is not None:
+            # Immutable historical evidence: an old runner must not replace
+            # the captured digests with its uncaptured in-memory manifest.
+            return self
+        if self.remote_patterns_resolved is not None and requested.remote_patterns_resolved is None:
+            # Backend observations may carry the pre-discovery manifest.
+            # They cannot discard an already decided result file set.
+            return self
+        if self.input_versions:
+            return replace(requested, input_versions=self.input_versions)
+        return requested
+
     def with_remote_stream_paths(self, *, stdout=None, stderr=None):
         """Update recovered stream locations without changing artifact identity.
 

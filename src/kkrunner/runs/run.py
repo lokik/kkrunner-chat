@@ -639,7 +639,7 @@ class Run:
         """Release resources and record file completion before ending reservation."""
         manager = self.manager
         try:
-            files = manager._merged_result_files(record, files)
+            files = record.files.merge_result(files)
             # Classify the actual manifest before choosing resource cleanup.
             # FileSession has already recorded output publication failures.
             if files.failed_artifacts and file_failure_phase is None:
