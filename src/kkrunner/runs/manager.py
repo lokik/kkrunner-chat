@@ -376,18 +376,22 @@ class RunManager:
             attempted_refresh.update(conflict.key for conflict in refreshable)
             await self.refresh_async(refreshable)
 
-    @contextmanager
-    def _try_file_ownership(self, record):
-        """Attempt file ownership without waiting or replacing the snapshot."""
+    def _acquire_file_ownership(self, record):
+        """Select the store and return its acquired lock, or None on contention."""
         store = self._store_for(record)
         if store is None:
             raise RuntimeError("No run store is configured")
         owner = store.observation_lock(record)
-        owned = owner.acquire(blocking=False)
+        return store, owner if owner.acquire(blocking=False) else None
+
+    @contextmanager
+    def _try_file_ownership(self, record):
+        """Attempt file ownership without waiting or replacing the snapshot."""
+        store, owner = self._acquire_file_ownership(record)
         try:
-            yield store, owned
+            yield store, owner is not None
         finally:
-            if owned:
+            if owner is not None:
                 owner.release()
 
     @contextmanager
@@ -708,11 +712,8 @@ class RunManager:
 
     def _claim_client_files(self, record, *, busy_error=None):
         """Select the history store and acquire its file ownership lock."""
-        store = self._store_for(record)
-        if store is None:
-            raise RuntimeError("No run store is configured")
-        owner = store.observation_lock(record)
-        if not owner.acquire(blocking=False):
+        store, owner = self._acquire_file_ownership(record)
+        if owner is None:
             if busy_error is not None:
                 raise busy_error
             raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
