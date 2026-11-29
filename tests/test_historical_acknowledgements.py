@@ -82,7 +82,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     )
     acknowledged = []
     queries = []
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: acknowledged.append(key)))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda execution: acknowledged.append(execution.submission_key)))
 
     async def status(*runs):
         queries.extend(run.backend_id for run in runs)
@@ -161,10 +161,10 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     ))
     acknowledged = []
 
-    async def acknowledge(key, execution):
+    async def acknowledge(execution):
         assert execution.backend_id == "recovered-job"
         assert manager.store.get(record.id).execution == execution
-        acknowledged.append(key)
+        acknowledged.append(execution.submission_key)
 
     async def status(*runs):
         raise OSError("disconnected before status")
@@ -237,9 +237,9 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
 
     monkeypatch.setattr(client, "_invoke", invoke)
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.recover_submission("submission", record.execution)
+        client.recover_submission(record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.acknowledge_submission("submission", record.execution)
+        client.acknowledge_submission(record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
         client.acknowledge(record.execution)
 
@@ -266,6 +266,31 @@ def test_recovery_resolves_target_directory_without_file_staging(tmp_path, monke
 
     monkeypatch.setattr(SshTarget, "home_directory", home)
     monkeypatch.setattr(client, "_invoke", invoke)
-    result = client.recover_submission("submission", record.execution)
+    result = client.recover_submission(record.execution)
     assert result.backend_id == "native-job"
     assert result.directory == "/remote/home/work"
+
+
+def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monkeypatch):
+    client = ExecutionClient(SupervisedBackend)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    execution = manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend_config,
+        submission_key="saved-key",
+    ).execution
+    calls = []
+
+    async def invoke(operation, key, *args, **kwargs):
+        calls.append((operation, key))
+        if operation == "recover":
+            return {"remote_id": "recovered-job"}
+        return {"acknowledged": True}
+
+    monkeypatch.setattr(client, "_invoke", invoke)
+    assert client.recover_submission(execution).ref.token == "recovered-job"
+    assert client.acknowledge_submission(execution.submitted("recovered-job"))
+    from dataclasses import replace
+    missing = replace(execution, submission_key=None)
+    assert client.recover_submission(missing) == RecoveryResult.indeterminate("No saved submission key")
+    assert not client.acknowledge_submission(missing)
+    assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]

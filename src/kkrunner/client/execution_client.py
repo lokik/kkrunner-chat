@@ -169,15 +169,17 @@ class ExecutionClient:
         if execution.target != self.target or execution.backend != self.backend_config:
             raise ValueError("Run belongs to a different transport or backend")
 
-    def acknowledge_submission(self, submission_key, execution):
-        return _run_sync(self.acknowledge_submission_async(submission_key, execution))
+    def acknowledge_submission(self, execution):
+        return _run_sync(self.acknowledge_submission_async(execution))
 
-    async def acknowledge_submission_async(self, submission_key, execution):
-        """Release the receipt for the supplied native submission key."""
+    async def acknowledge_submission_async(self, execution):
+        """Release the receipt identified by the original execution metadata."""
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
         self._validate_execution(execution)
-        return (await self._invoke("acknowledge_submission", submission_key))["acknowledged"]
+        if execution.submission_key is None:
+            return False
+        return (await self._invoke("acknowledge_submission", execution.submission_key))["acknowledged"]
 
     def acknowledge(self, execution):
         return _run_sync(self.acknowledge_async(execution))
@@ -245,20 +247,22 @@ class ExecutionClient:
             decode_job_status(reply), backend_id=native_id,
         )
 
-    def recover_submission(self, submission_key, execution, *, submitted_at=None):
-        return _run_sync(self.recover_submission_async(submission_key, execution, submitted_at=submitted_at))
+    def recover_submission(self, execution, *, submitted_at=None):
+        return _run_sync(self.recover_submission_async(execution, submitted_at=submitted_at))
 
-    async def recover_submission_async(self, submission_key, execution, *, submitted_at=None):
+    async def recover_submission_async(self, execution, *, submitted_at=None):
         """Recover a native job reference using its original execution metadata."""
         from kkrunner.backends.contracts import RecoveryResult
 
         if BackendCapability.RECOVER not in self.backend.supports:
             return RecoveryResult.unsupported("The selected backend has no submission recovery")
         self._validate_execution(execution)
+        if execution.submission_key is None:
+            return RecoveryResult.indeterminate("No saved submission key")
         directory = await self.target.resolve_path(execution.directory.target)
         try:
             state = await self._invoke(
-                "recover", submission_key,
+                "recover", execution.submission_key,
                 {"backend": self.backend.name, "backend_options": dict(self.backend.options), "directory": directory},
                 submitted_at=submitted_at,
             )

@@ -379,7 +379,6 @@ class RunManager:
         client = self.client_for(record)
         from kkrunner.runs.model import WorkingDirectory
         recovery = await client.recover_submission_async(
-            key,
             record.execution,
             submitted_at=record.updated_at,
         )
@@ -882,7 +881,7 @@ class RunManager:
         try:
             if client is None:
                 client = self.client_for(record)
-            await client.acknowledge_submission_async(key, record.execution)
+            await client.acknowledge_submission_async(record.execution)
         except (OSError, SubprocessError, RuntimeError):
             # Explicit receipt reconciliation can retry this cleanup.
             pass
