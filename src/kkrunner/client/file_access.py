@@ -116,13 +116,18 @@ class FileAccess:
             except (OSError, SubprocessError):
                 pass
             else:
-                by_path = {item["path"]: item for item in observed}
-                observations = {source: (by_path[path],) if path in by_path else ()
+                regular = {item["path"] for item in observed
+                           if item["status"] == "ok" and item["type"] == "file"}
+                observations = {source: (path,) if path in regular else ()
                                 for source, path in exact.items()}
         for value, (local, source, wildcard, exclude_outputs) in plans.items():
             if source not in observations:
                 try:
-                    observations[source] = await self.target.query_files(source, root=remote_root)
+                    observed = await self.target.query_files(source, root=remote_root)
+                    observations[source] = tuple(sorted(
+                        item["path"] for item in observed
+                        if item["status"] == "ok" and item["type"] == "file"
+                    ))
                 except (OSError, SubprocessError) as exc:
                     observations[source] = exc
             observed = observations[source]
@@ -131,8 +136,7 @@ class FileAccess:
                 continue
             pairs = {}
             try:
-                for matched in sorted(item["path"] for item in observed
-                                      if item["status"] == "ok" and item["type"] == "file"):
+                for matched in observed:
                     destination = os.fspath(context._unmap_path(matched, remote_root)) if wildcard else local
                     if exclude_outputs and run.files.output_excluded(matched, remote=True):
                         continue
