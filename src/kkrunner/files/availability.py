@@ -59,6 +59,8 @@ def prepare_target_outputs(request):
             protected_directories.add(real)
 
     def is_protected(path):
+        if not protected:
+            return False
         real = os.path.realpath(path)
         # Also protect the directory entry itself if it is a symlink.
         entry = directory_entry(path)
@@ -67,6 +69,8 @@ def prepare_target_outputs(request):
         if any(contains(root, name)
                for root in protected_directories for name in (real, entry)):
             return True
+        if not protected_inodes:
+            return False
         try:
             info = os.stat(path)
         except FileNotFoundError:
