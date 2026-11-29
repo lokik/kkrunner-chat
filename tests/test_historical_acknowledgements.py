@@ -369,3 +369,27 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
         ("acknowledge_submission", record.execution.submission_key),
         ("acknowledge", "recovered-job"),
     ]
+
+
+@pytest.mark.parametrize("ack_error", [False, True])
+def test_one_shot_completion_uses_common_receipt_operation(tmp_path, monkeypatch, ack_error):
+    import sys
+
+    client = ExecutionClient(SupervisedBackend)
+    acknowledged = []
+    original = client.acknowledge_async
+
+    async def acknowledge(execution):
+        assert execution.backend_id is not None
+        assert execution.target == client.target
+        assert execution.backend == client.backend
+        acknowledged.append(execution.backend_id)
+        result = await original(execution)
+        if ack_error:
+            raise OSError("receipt acknowledgement failed")
+        return result
+
+    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    result = client.run((sys.executable, "-c", "pass"), directory=tmp_path)
+    assert result.return_code == 0
+    assert len(acknowledged) == 1
