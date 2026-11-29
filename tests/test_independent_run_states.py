@@ -249,7 +249,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("observe", ["update", "refresh"])
-def test_failed_supplied_manifest_is_not_ready(tmp_path, observe):
+def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     from kkrunner.files import FileManifest, FileEntry
     from kkrunner.runs import RunStatus
 
@@ -257,10 +257,12 @@ def test_failed_supplied_manifest_is_not_ready(tmp_path, observe):
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "out")))))
     record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    failed = record.files.with_file_availability(str(tmp_path / "out"), "failed", "missing output")
-    status = RunStatus(RunState.FINISHED, return_code=0, files=failed)
+    status = RunStatus(RunState.FINISHED, return_code=0)
     if observe == "update":
-        saved = manager.update(record, status)
+        pending = manager.update(record, status)
+        assert pending.file_state == RunFileState.COLLECTING
+        assert pending.files == record.files
+        saved = manager.collect_files(pending)
     else:
         from kkrunner.support.async_utils import run_coro_sync
         saved = run_coro_sync(manager._observe_async(record, status))

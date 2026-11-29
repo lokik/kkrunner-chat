@@ -125,7 +125,7 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
     assert result.execution == recovered.execution
 
 
-def test_stale_status_manifest_cannot_fail_confirmed_collection(tmp_path):
+def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import RunStatus
 
@@ -135,8 +135,7 @@ def test_stale_status_manifest_cannot_fail_confirmed_collection(tmp_path):
         files=FileManifest(stdout=FileEntry(output)))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
     current = manager.update(stale, RunStatus(RunState.FINISHED, return_code=0))
-    late = stale.files.with_file_availability(output, "failed", "old reply")
-    assert manager.update(stale, RunStatus(RunState.FINISHED, return_code=0, files=late)) == current
+    assert manager.update(stale, RunStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
 
 
 def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, monkeypatch):
