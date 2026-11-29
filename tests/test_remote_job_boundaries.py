@@ -80,6 +80,33 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     assert execution.submit_calls == 1
 
 
+def test_inflight_submission_reports_one_client_status(tmp_path):
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class SlowSubmission(_BackendExecution):
+            async def submit(self, *args, **kwargs):
+                entered.set()
+                await release.wait()
+                return await super().submit(*args, **kwargs)
+
+        job = Job(SlowSubmission())
+        _configure(job, tmp_path)
+        task = asyncio.create_task(job.submit_async())
+        await entered.wait()
+        try:
+            assert job.state == job.status().state == RunState.SUBMITTING
+            assert job.status().return_code is None
+            assert job.backend_id is None
+        finally:
+            release.set()
+            await task
+        assert job.state == job.status().state == RunState.QUEUED
+        assert job.backend_id == "opaque-job"
+
+    asyncio.run(exercise())
+
+
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
     job = Job(execution, initial_status=execution.native_status)
