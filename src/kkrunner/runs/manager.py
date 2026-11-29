@@ -18,7 +18,6 @@ from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
 from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
-from kkrunner.files.availability import capture_result_files
 from kkrunner.runs.files import RunFiles, receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -734,72 +733,22 @@ class RunManager:
         return dict(files=result_files, file_state=file_state,
                     file_failure_phase=file_failure_phase, file_message=file_message)
 
-    def _import_completion_fields(
-        self, record, *, state, return_code=None, failure_phase=None,
-        artifacts_available=False, files=None, file_state=None,
-        file_failure_phase=None, file_message=None, **native,
-    ):
-        """Explicitly capture existing local results supplied to complete()."""
-        requested = RunState(state)
-        effective = self._merged_state(record, requested, return_code=return_code)
-        phase = _failure_phase(failure_phase)
-        code = return_code
-        if record.state.is_terminal:
-            _, code = merge_terminal_outcome(record.state, record.return_code, requested, return_code)
-            if effective == record.state and (requested != effective or record.failure_phase is not None):
-                phase = record.failure_phase
-        files = self._merged_result_files(record, files)
-        if file_failure_phase == FailurePhase.OUTPUT or phase in NO_EXECUTION_FAILURES or effective == RunState.NEW:
-            artifacts_available = False
-        if file_state is None:
-            file_state = (RunFileState.READY if record.processing_required and artifacts_available
-                          else RunFileState.DONE)
-        if artifacts_available and not files.failed_artifacts and files.captured_at is None:
-            try:
-                files = capture_result_files(
-                    files, require_outputs=effective == RunState.FINISHED and code == 0,
-                )
-            except OSError as exc:
-                files = files.fail_pending_artifacts(str(exc))
-                file_state, file_failure_phase, file_message = (
-                    RunFileState.FAILED, FailurePhase.ARTIFACTS, str(exc),
-                )
-        if phase in NO_EXECUTION_FAILURES or effective == RunState.NEW:
-            files = files.skip_pending_artifacts()
-        fields = self.completion_fields(
-            record, files=files, file_state=file_state,
-            file_failure_phase=file_failure_phase, file_message=file_message,
-        )
-        return dict(state=requested, return_code=return_code, failure_phase=failure_phase,
-                    **native, **fields)
+    def complete(self, record, status: RunStatus):
+        """Finalize supplied terminal execution facts without querying the backend."""
+        return run_coro_sync(self.complete_async(record, status))
 
-    def complete(self, record, *, expected_record=None, **kwargs):
-        return run_coro_sync(self.complete_async(record, expected_record=expected_record, **kwargs))
-
-    async def complete_async(self, record, *, expected_record=None, **kwargs):
-        """Complete an existing record, optionally capturing local artifacts."""
-        owner = self._claim_client_files(record)
-        try:
-            current = resolve_record(record, self.store)
-            if current.file_state.is_terminal:
-                # The file transaction is over, but a delayed native exit
-                # may still refine the independent calculation outcome.
-                return self._commit(
-                    current, expected_record=expected_record,
-                    state=kwargs["state"], execution=kwargs.get("execution", _UNCHANGED),
-                    return_code=kwargs.get("return_code", _UNCHANGED),
-                    message=kwargs.get("message", _UNCHANGED),
-                    failure_phase=kwargs.get("failure_phase", _UNCHANGED),
-                )
-            if current.file_state != record.file_state or current.files != record.files:
+    async def complete_async(self, record, status: RunStatus):
+        """Collect confirmed output; postprocessing remains a separate operation."""
+        if not status.state.is_terminal:
+            raise ValueError("Completion requires a confirmed terminal execution state")
+        with self._history_edit(record) as (_, current):
+            if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
-            updated = self._commit(
-                current, expected_record=expected_record,
-                **self._import_completion_fields(current, **kwargs),
+            updated, acknowledge = await self._record_observation_owned(
+                current, status, retrieve_ended=True,
             )
-        finally:
-            owner.release()
-        await self._acknowledge_result_async(updated)
+        if acknowledge:
+            await self._acknowledge_result_async(updated)
         return updated
 
     async def _reopen_download_owned_async(self, current):

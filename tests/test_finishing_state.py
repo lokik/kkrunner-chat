@@ -7,6 +7,7 @@ from threading import Event
 
 import pytest
 
+from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
@@ -210,9 +211,13 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
 def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe):
     executor = _Executor(RunState.FAILED)
     manager, stale = _record(tmp_path, executor)
-    current = manager.complete(stale, state=RunState.FINISHED,
-                               file_state=RunFileState.POSTPROCESSING, return_code=0,
-                               artifacts_available=True)
+    current = manager.transition(
+        stale,
+        state=RunState.FINISHED,
+        file_state=RunFileState.POSTPROCESSING,
+        return_code=0,
+        files=capture_result_files(stale.files),
+    )
     if observe == "update":
         result = manager.update(stale, RunStatus(RunState.FAILED, return_code=1))
     else:

@@ -1,3 +1,4 @@
+from kkrunner.runs import RunStatus
 import kkrunner.files.availability as files_module
 from kkrunner import RunFileState
 from kkrunner.files import ArtifactAvailabilityState, FileEntry, FileManifest
@@ -23,12 +24,14 @@ def test_result_snapshot_sync_failure_is_artifact_failure(tmp_path, monkeypatch)
         raise OSError("cannot synchronize result snapshot")
 
     monkeypatch.setattr(files_module, "sync_file", fail_sync)
-    failed = manager.complete(record, state=RunState.FINISHED, return_code=0, artifacts_available=True)
+    failed = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     assert failed.state == RunState.FINISHED
     assert failed.file_state == RunFileState.FAILED
     assert failed.file_failure_phase == FailurePhase.ARTIFACTS
     assert failed.return_code == 0
     assert failed.finished_at is not None
     assert failed.files.captured_at is None
-    assert failed.files.availability_state == ArtifactAvailabilityState.FAILED
+    # The bytes exist, but the durable snapshot failed. Availability and
+    # completion are independent; do not erase already published bytes.
+    assert failed.files.availability_state == ArtifactAvailabilityState.AVAILABLE
     assert "cannot synchronize result snapshot" in failed.file_message

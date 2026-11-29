@@ -5,6 +5,7 @@ from threading import Barrier
 
 import pytest
 
+from kkrunner.runs import RunStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
 from kkrunner.files import FileEntry, FileManifest
@@ -222,9 +223,14 @@ def test_foreign_postprocessing_retry_keeps_owner(tmp_path):
     out.write_text("result")
     record = b.store.save(b.new_record(directory=tmp_path, run_id="same", processing_required=True,
                           files=FileManifest(stdout=FileEntry(str(out)))))
-    record = b.complete(record, state=RunState.FINISHED, return_code=0,
-                        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
-                        files=capture_result_files(record.files))
+    record = b.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.POSTPROCESSING,
+        files=capture_result_files(record.files),
+    )
     assert a.retry_postprocessing(record, lambda outcome: "parsed") == "parsed"
     assert memory.get(record.id).state == RunState.FINISHED
     assert disk.get(record.id).state == RunState.NEW
@@ -401,10 +407,11 @@ def test_execution_identity_is_enforced_by_store(store, tmp_path, field, message
 def test_unchanged_artifact_availability_keeps_history_timestamp(store, tmp_path):
     manager = RunManager(store)
     output = str(tmp_path / "output")
-    record = manager.complete(manager.store.save(manager.new_record(
+    record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(stdout=FileEntry(output, availability_state="pending")),
-    )), state=RunState.FAILED)
+    ))
+    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     failed = manager.update_artifact_availability(record, output, "failed", "missing")
     assert failed.files.stdout.availability_state == "failed"
     assert manager.update_artifact_availability(failed, output, "failed", "missing") == failed
@@ -423,7 +430,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         manager.transition(record, state=RunState.RUNNING)
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, state=RunState.FAILED)
+        manager.complete(record, RunStatus(RunState.FAILED))
     assert store.runs() == ()
     saved = store.save(record)
     assert store.update(saved, lambda current: current) == saved
@@ -431,7 +438,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         store.update(record, lambda current: current)
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, state=RunState.FAILED)
+        manager.complete(record, RunStatus(RunState.FAILED))
     assert store.runs() == ()
 
 
@@ -444,7 +451,7 @@ def test_reused_id_rejects_stale_record(store, tmp_path):
     with pytest.raises(ValueError, match="different persistent identity"):
         store.update(old, lambda current: pytest.fail("Stale record reached updater"))
     with pytest.raises(ValueError, match="different persistent identity"):
-        manager.complete(old, state=RunState.FAILED)
+        manager.complete(old, RunStatus(RunState.FAILED))
     with pytest.raises(ValueError, match="different persistent identity"):
         manager.forget(old, force=True)
     with pytest.raises(ValueError, match="different persistent identity"):

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import RunStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
@@ -131,12 +132,15 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
         directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(str(output))),
     ))
-    failed = manager.complete(
-        record, state=RunState.FINISHED, return_code=0,
+    failed = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
-        file_message="original parser error", artifacts_available=True,
+        file_message="original parser error",
         execution=record.execution.submitted("native"),
+        files=capture_result_files(record.files),
     )
     with pytest.raises(TypeError, match="callable result processor"):
         manager.retry_postprocessing(failed, processor)
@@ -161,13 +165,13 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     record = manager.transition(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
-    failed = manager.complete(
+    failed = manager.transition(
         record,
         state=RunState.FINISHED,
         return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
-        artifacts_available=True,
+        files=capture_result_files(record.files),
     )
 
     def concurrent_change(outcome):
@@ -176,8 +180,9 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
             manager.update(current, RunStatus(RunState.FAILED, return_code=7))
         else:
             with pytest.raises(RuntimeError, match="live client"):
-                manager.complete(
-                    current, state=RunState.FINISHED,
+                manager.transition(
+                    current,
+                    state=RunState.FINISHED,
                     file_state=RunFileState.POSTPROCESSED if during_retry == "finished" else RunFileState.FAILED,
                     return_code=0,
                 )
@@ -206,19 +211,21 @@ def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
     record = manager.transition(
         record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
     )
-    failed = manager.complete(
+    failed = manager.transition(
         record,
         state=RunState.FINISHED,
         return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
-        artifacts_available=True,
+        files=capture_result_files(record.files),
     )
 
     def interrupted(outcome):
         with pytest.raises(RuntimeError, match="live client"):
-            manager.complete(
-                manager.store.get(failed.id), state=RunState.FINISHED, return_code=0,
+            manager.transition(
+                manager.store.get(failed.id),
+                state=RunState.FINISHED,
+                return_code=0,
                 file_state=RunFileState.POSTPROCESSED,
             )
         raise ValueError("parser error")
@@ -258,13 +265,13 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
         source.unlink()
     else:
         source.write_bytes(b"changed input")
-    failed = manager.complete(
+    failed = manager.transition(
         prepared,
         state=RunState.FINISHED,
         return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
-        artifacts_available=True,
+        files=capture_result_files(prepared.files),
     )
     assert failed.files.output_versions
     assert failed.files.input_versions == record.files.input_versions
@@ -298,11 +305,14 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     output.write_text("saved result")
     manifest = FileManifest(stdout=FileEntry(str(output)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest, processing_required=True))
-    failed = manager.complete(
-        record, state=RunState.FINISHED, return_code=0,
+    failed = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
         file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING, artifacts_available=True,
+        file_failure_phase=FailurePhase.POSTPROCESSING,
         execution=record.execution.submitted("original"),
+        files=capture_result_files(record.files),
     )
 
     validating, release = Event(), Event()
@@ -343,9 +353,11 @@ def test_retry_cannot_commit_success_after_last_moment_artifact_failure(tmp_path
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("answer")
-    record = manager.complete(manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output))))),
-        state=RunState.FINISHED, return_code=0, artifacts_available=True)
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, processing_required=True,
+        files=FileManifest(stdout=FileEntry(str(output))),
+    ))
+    record = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
     transition = manager._commit
 
     def change_before_commit(record, **kwargs):
@@ -394,9 +406,13 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         directory=original_root, remote_directory="/work", target=target,
         processing_required=True, files=manifest,
     ))
-    failed = manager.complete(
-        record, state=RunState.FINISHED, return_code=0, artifacts_available=True,
-        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
+    failed = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.POSTPROCESSING,
+        files=capture_result_files(record.files),
     )
     assert failed.files.output_versions[0].path == output
 

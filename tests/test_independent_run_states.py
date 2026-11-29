@@ -9,6 +9,8 @@ import sys
 
 import pytest
 
+from kkrunner.runs import RunStatus
+from kkrunner.files.availability import capture_result_files
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState, RunStore
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
@@ -218,9 +220,14 @@ def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
         tracked=manager, detached=True,
     )
     run.submit()
-    manager.complete(run.record, state=RunState.FINISHED, return_code=0,
-                     file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
-                     file_message="test transfer failure")
+    manager.transition(
+        run.record,
+        state=RunState.FINISHED,
+        return_code=0,
+        file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.DOWNLOAD,
+        file_message="test transfer failure",
+    )
     with pytest.raises(RuntimeError, match="test transfer failure"):
         run.wait()
 
@@ -311,7 +318,12 @@ def test_processing_does_not_read_skipped_artifacts_from_old_run(tmp_path):
             stdout=FileEntry(local_path=str(output), availability_state="skipped"),
             stderr=FileEntry(local_path=str(error), availability_state="skipped"),
         )))
-    record = manager.complete(record, state=RunState.CANCELLED, artifacts_available=True)
+    record = manager.transition(
+        record,
+        state=RunState.CANCELLED,
+        file_state=RunFileState.READY,
+        files=capture_result_files(record.files),
+    )
     assert record.file_state == RunFileState.READY
     assert record.files.captured_at is not None
     assert not record.files.output_versions
@@ -407,13 +419,10 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
 @pytest.mark.parametrize("tracked", [False, True])
 def test_normal_completion_does_not_import_local_files(tmp_path, monkeypatch, tracked):
     from kkrunner.files import availability
-    from kkrunner.runs import manager as manager_module
-
     def unexpected(*args, **kwargs):
         pytest.fail("Normal file collection must not use the historical import path")
 
     monkeypatch.setattr(availability, "capture_result_files", unexpected)
-    monkeypatch.setattr(manager_module, "capture_result_files", unexpected)
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
@@ -432,7 +441,7 @@ def test_normal_completion_does_not_import_local_files(tmp_path, monkeypatch, tr
 
 def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import manager as manager_module
+    from kkrunner.files import availability
 
     output = tmp_path / "out"
     output.write_text("finished")
@@ -441,7 +450,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
         files=FileManifest(stdout=FileEntry(output))))
     record = manager.transition(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
-    monkeypatch.setattr(manager_module, "capture_result_files",
+    monkeypatch.setattr(availability, "capture_result_files",
                         lambda *a, **k: pytest.fail("collection must not import"))
     completed = manager.collect_files(record)
     assert completed.file_state == RunFileState.DONE
@@ -544,10 +553,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
                                 file_state=RunFileState.COLLECTING)
     # This delayed report contradicts the already confirmed native outcome.
     # It cannot establish that the collection should skip the output.
-    current = manager.complete(
-        record, state=RunState.FAILED, failure_phase=FailurePhase.LAUNCH,
-        file_state=RunFileState.COLLECTING, artifacts_available=False,
-    )
+    current = manager.update(record, RunStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
     assert current.state == RunState.FINISHED
     assert current.return_code == 0
     assert current.failure_phase is None

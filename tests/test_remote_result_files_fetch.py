@@ -285,9 +285,13 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             output_versions=(version,), captured_at="2026-10-13T08:00:00+00:00",
         ),
     ))
-    record = manager.complete(record, state=RunState.FINISHED, return_code=0,
-                              execution=record.execution.submitted("historical"),
-                              artifacts_available=False)
+    record = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     downloading, release = Event(), Event()
 
     async def download(self, source_path, destination, **kwargs):
@@ -398,9 +402,12 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.complete(record, state=RunState.FAILED,
-                              execution=record.execution.submitted("historical"),
-                              artifacts_available=False)
+    record = manager.transition(
+        record,
+        state=RunState.FAILED,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
 
     original = LoopbackFileTransfer.get_file
 
@@ -438,8 +445,12 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
         files=FileManifest(stdout=FileEntry(str(path), str(remote / path.name)),
                            mapping=FileMapping(str(work), str(remote))),
     ))
-    record = manager.complete(record, state=RunState.FAILED,
-                              execution=record.execution.submitted("historical"))
+    record = manager.transition(
+        record,
+        state=RunState.FAILED,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     reader = manager.new_record(directory=work, files=FileManifest(
         inputs=(FileEntry(str(work), kind="directory"),),
     ))
@@ -450,7 +461,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
             manager.retrieve_result_files(record)
         assert not tuple(work.iterdir())
         assert manager.store.get(record.id) == record
-    manager.complete(active, state=RunState.FAILED)
+    manager.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     # Even abandoned preprocessing is not implicitly recovered by a download.
     abandoned = manager.reserve(manager.new_record(directory=work, files=reader.files), preprocessing=True)
     with pytest.raises(DuplicateSubmissionError):
@@ -497,8 +508,12 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.complete(record, state=RunState.FAILED,
-                              execution=record.execution.submitted("historical"))
+    record = manager.transition(
+        record,
+        state=RunState.FAILED,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     path = local / "actual" / "result.dat"
     proposed = manager.new_record(directory=local, files=FileManifest(
         stdout=FileEntry(str(path)),
@@ -508,7 +523,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
         with pytest.raises(DuplicateSubmissionError):
             manager.retrieve_result_files(record)
         assert not path.exists()
-    manager.complete(active, state=RunState.FAILED)
+    manager.transition(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     manager.retrieve_result_files(record)
     assert path.read_text() == "historical"
     assert not (local / "changed" / "result.dat").exists()
@@ -581,9 +596,12 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.complete(record, state=RunState.FAILED,
-                              execution=record.execution.submitted("historical"),
-                              artifacts_available=False)
+    record = manager.transition(
+        record,
+        state=RunState.FAILED,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     expanded = []
     original = LocalTarget.expand_files
 
@@ -633,8 +651,13 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.complete(record, state=RunState.FINISHED, return_code=0,
-                              execution=record.execution.submitted("historical"))
+    record = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
 
     original_digest = versions.file_digest
 
@@ -714,8 +737,12 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
             ),
         ),
     ))
-    run = manager.complete(run, state=RunState.FAILED,
-                           execution=run.execution.submitted("historical"))
+    run = manager.transition(
+        run,
+        state=RunState.FAILED,
+        execution=run.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     manager.retrieve_result_files(run)
     assert (local / "result.dat").read_text() == "result.dat"
     if existing:
@@ -752,8 +779,13 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.complete(record, state=RunState.FINISHED, return_code=0,
-                              execution=record.execution.submitted("historical"))
+    record = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     restored = manager.retrieve_result_files(record)
     assert source.exists() == remote_exists
     if remote_exists:
@@ -783,8 +815,13 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
-    record = manager.complete(record, state=RunState.FINISHED, return_code=0,
-                              execution=record.execution.submitted("historical"))
+    record = manager.transition(
+        record,
+        state=RunState.FINISHED,
+        return_code=0,
+        execution=record.execution.submitted("historical"),
+        file_state=RunFileState.DONE,
+    )
     update = manager.store.update
 
     def fail_history_write(candidate, updater):
@@ -987,7 +1024,8 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
 
 @pytest.mark.parametrize("state", [RunState.CANCELLED, RunState.FINISHED])
 @pytest.mark.parametrize("subprocess_error", [False, True])
-def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, subprocess_error):
+@pytest.mark.parametrize("operation", ["refresh", "complete"])
+def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, subprocess_error, operation):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager, RunStatus
 
@@ -1023,10 +1061,15 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (
-        RunStatus(state, backend_id="native-job"),
-    )))
-    updated = manager.refresh((record,), retrieve_ended=True)[0]
+    status = RunStatus(state, backend_id="native-job")
+    observe = AsyncMock(return_value=(status,))
+    monkeypatch.setattr(client, "status_async", observe)
+    if operation == "complete":
+        updated = manager.complete(record, status)
+        observe.assert_not_awaited()
+    else:
+        updated = manager.refresh((record,), retrieve_ended=True)[0]
+        observe.assert_awaited_once()
     saved = manager.store.get(record.id)
     assert saved == updated
     assert saved.state == state
