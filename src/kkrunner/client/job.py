@@ -24,7 +24,6 @@ class Job:
 
     def __init__(self, execution: BackendExecution, *, initial_status=None, output_listener=None):
         self.execution = execution
-        # None denotes an in-flight client submission, not a backend observation.
         self._status = (initial_status if initial_status is not None else
                         ExecutionStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
         self._lock = RLock()
@@ -56,8 +55,7 @@ class Job:
     @property
     def state(self):
         """Last observed state; inspecting a Job never performs I/O."""
-        status = self._status
-        return RunState.SUBMITTING if status is None else status.state
+        return self._status.state
 
     @property
     def return_code(self):
@@ -76,9 +74,8 @@ class Job:
         return self._exception
 
     def status(self):
-        # Expose an immutable snapshot. SUBMITTING is a client boundary;
-        # until the backend replies, its execution outcome is unknown.
-        return self._status or ExecutionStatus(RunState.UNKNOWN)
+        """Return the immutable client execution status without I/O."""
+        return self._status
 
     def refresh_status(self):
         before = self.status()
@@ -95,7 +92,7 @@ class Job:
     def _apply_status(self, status):
         with self._lock:
             current = self._status
-            if current is not None and current.state.is_terminal:
+            if current.state.is_terminal:
                 # A publication reply can settle output without relabeling
                 # a confirmed execution outcome.
                 if current.output_pending and (
@@ -273,7 +270,7 @@ class Job:
                     raise SubmissionNotStarted("Job was cancelled before submission")
                 if self.state != RunState.NEW or self._request is None or self.backend_id is not None:
                     raise RuntimeError("Job is not prepared for submission")
-                self._status = None
+                self._status = ExecutionStatus(RunState.SUBMITTING)
             self._loop = asyncio.get_running_loop()
         try:
             await self._monitor(on_submitted, submit_only=submit_only)
