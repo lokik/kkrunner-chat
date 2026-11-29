@@ -74,7 +74,8 @@ class FileVersion:
 
         A digest is never associated with metadata observed before or after a
         concurrent rewrite. Strict callers such as persistent-history capture
-        retry once and then fail instead of degrading to metadata-only identity.
+        retry once on unstable observations, but propagate I/O errors instead of
+        degrading to metadata-only identity.
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
@@ -100,15 +101,13 @@ class FileVersion:
             return cls(path=resolved, fingerprint=fingerprint, kind=kind)
 
         digest_file = directory_digest if kind == "directory" else file_digest
-        last_error = None
         for _ in range(_STABLE_CAPTURE_ATTEMPTS if require_digest else 1):
             try:
                 content_digest = digest_file(resolved)
                 after = file_fingerprint(resolved)
-            except OSError as exc:
-                last_error = exc
+            except OSError:
                 if require_digest:
-                    continue
+                    raise
                 return cls(path=resolved, fingerprint=fingerprint, kind=kind)
 
             if after == fingerprint and content_digest is not None:
@@ -123,10 +122,7 @@ class FileVersion:
                 break
 
         if require_digest:
-            message = f"Cannot capture stable contents of {resolved}"
-            if last_error is not None:
-                raise FileVersionCaptureError(message) from last_error
-            raise FileVersionCaptureError(message)
+            raise FileVersionCaptureError(f"Cannot capture stable contents of {resolved}")
         return cls(path=resolved, fingerprint=fingerprint, kind=kind)
 
     @property
