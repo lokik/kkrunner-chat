@@ -49,16 +49,11 @@ class FileOperations:
     def stat(self, path: str | os.PathLike, *, refresh: bool = False) -> os.stat_result:
         """Return os.stat information; refresh writes through to the cache."""
         path = self._path(path)
-        if not refresh and path in self._stats:
-            return self._stats[path]
-        try:
-            result = os.stat(path)
-        except OSError:
-            if refresh:
-                self._stats.pop(path, None)
-            raise
-        self._stats[path] = result
-        return result
+        if refresh:
+            self._stats.pop(path, None)
+        if path not in self._stats:
+            self._stats[path] = os.stat(path)
+        return self._stats[path]
 
     def exists(self, path: str | os.PathLike, *, refresh: bool = False) -> bool:
         """Return False for missing path components, propagate other errors."""
@@ -83,18 +78,12 @@ class FileOperations:
     def listdir(self, directory: str | os.PathLike, *, refresh: bool = False) -> tuple[str, ...]:
         """Sorted entry names including dotfiles."""
         directory = self._path(directory)
-        if not refresh and directory in self._directories:
-            return self._directories[directory]
-        try:
-            names = tuple(sorted(os.listdir(directory)))
-        except OSError:
-            if refresh:
-                self._directories.pop(directory, None)
-            raise
-        self._directories[directory] = names
         if refresh:
+            self._directories.pop(directory, None)
             self._stats.pop(directory, None)
-        return names
+        if directory not in self._directories:
+            self._directories[directory] = tuple(sorted(os.listdir(directory)))
+        return self._directories[directory]
 
     def capture_version(self, path: str | os.PathLike, *, digest: bool = True,
                         require_digest: bool = False, kind: str = "file",
