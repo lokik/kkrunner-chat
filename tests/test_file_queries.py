@@ -124,6 +124,9 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         results = await transport.query_files(paths)
         assert [item["path"] for item in results] == list(map(str, paths))
         assert all(item["status"] == "ok" and item["size"] == 4 for item in results)
+        for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
+            assert await transport.query_files(source) == results[:1]
+        assert await transport.query_files(iter(paths)) == results
         matches = await transport.expand_files(["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
         assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
         assert await transport.expand_files(["missing", "empty*.dat"], tmp_path) == ()
