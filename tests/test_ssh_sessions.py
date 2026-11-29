@@ -396,3 +396,54 @@ def test_close_target_cancels_pending_calls_without_closing_other_target(loopbac
             )
 
     asyncio.run(run())
+
+
+@portable
+def _json_contract_case(case):
+    import errno
+
+    print("diagnostic, not protocol output")
+    if case == "missing":
+        raise FileNotFoundError(errno.ENOENT, "missing")
+    if case == "nonfinite":
+        return float("nan")
+    return {"value": (1, 2)}
+
+
+@pytest.mark.parametrize("pool_size", (0, 2))
+def test_json_operation_contract_is_independent_of_session_reuse(loopback, pool_size):
+    from dataclasses import replace
+
+    target = replace(loopback, pool_size=pool_size)
+    operation = Operation.standalone(_json_contract_case)
+
+    async def run():
+        assert await target.call(operation, "success") == {"value": [1, 2]}
+        with pytest.raises(FileNotFoundError, match="missing"):
+            await target.call(operation, "missing")
+        with pytest.raises(ValueError, match="Out of range float"):
+            await target.call(operation, "nonfinite")
+        assert await target.call(operation, "success") == {"value": [1, 2]}
+
+    try:
+        asyncio.run(run())
+    finally:
+        target.close()
+
+
+def test_worker_reports_failed_installation_before_invocation():
+    import json
+    import subprocess
+    from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
+
+    request = {"definitions": [["invalid", "raise AssertionError()"]],
+               "function": "invalid", "args": [], "kwargs": {}}
+    completed = subprocess.run(
+        (sys.executable, "-I", "-S", "-c", WORKER_SOURCE),
+        input=json.dumps(request) + "\n", text=True, capture_output=True, check=True,
+    )
+    greeting, line = completed.stdout.splitlines()
+    assert greeting == "KKRUNNER_SESSION_1"
+    reply = json.loads(line)
+    assert reply["loaded"] is False
+    assert reply["error"]["type"] == "ValueError"

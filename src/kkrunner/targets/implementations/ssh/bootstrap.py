@@ -4,32 +4,52 @@ The client sends only these function definitions, not this module's imports.
 The remote interpreter requires Python's standard library but not KKRunner.
 """
 
-from kkrunner.support.decorators import portable
+from kkrunner.support.decorators import depends_on, portable
 
 
 @portable
-def _json_call(function):
-    """Target bootstrap for a completed JSON call; stdout is protocol-only."""
+def _json_reply(raw, function=None, *, namespace=None):
+    """Invoke one JSON operation, optionally installing pooled definitions."""
     import asyncio
     import inspect
     import json
     import sys
     from contextlib import redirect_stdout
 
-    payload = json.loads(sys.stdin.buffer.read())
+    reply = {"version": 1}
+    if namespace is not None:
+        reply["loaded"] = False
     try:
+        payload = json.loads(raw)
         with redirect_stdout(sys.stderr):
-            result = function(*payload["args"], **payload["kwargs"])
-            if inspect.isawaitable(result):
-                result = asyncio.run(result)
-        encoded = json.dumps({"version": 1, "result": result}, allow_nan=False)
+            if namespace is not None:
+                for name, source in payload["definitions"]:
+                    if not name.startswith("_kkrunner_"):
+                        raise ValueError("Invalid portable function identity")
+                    exec(source, namespace, namespace)
+                reply["loaded"] = True
+                function = namespace[payload["function"]]
+            reply["result"] = function(*payload["args"], **payload["kwargs"])
+            if inspect.isawaitable(reply["result"]):
+                reply["result"] = asyncio.run(reply["result"])
+            return json.dumps(reply, allow_nan=False, separators=(",", ":"))
     except Exception as exc:
-        encoded = json.dumps({"version": 1, "error": {
+        reply.pop("result", None)
+        reply["error"] = {
             "type": type(exc).__name__, "message": str(exc),
             "submission_started": getattr(exc, "submission_started", None),
             "errno": getattr(exc, "errno", None),
-        }}, allow_nan=False)
-    sys.stdout.write(encoded)
+        }
+        return json.dumps(reply, allow_nan=False, separators=(",", ":"))
+
+
+@portable
+@depends_on(_json_reply)
+def _json_call(function):
+    """Target bootstrap for a completed JSON call; stdout is protocol-only."""
+    import sys
+
+    sys.stdout.write(_json_reply(sys.stdin.buffer.read(), function))
 
 
 @portable
