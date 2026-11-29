@@ -242,17 +242,13 @@ class SshTarget(Target):
             with _transport_errors(f"read {source}"):
                 return (await self.run(("cat", "--", os.fspath(source)))).stdout
         with snapshot_destination(destination) as out:
-            await self._download_to(source, out, operation="snapshot")
+            command = self._command(("cat", "--", os.fspath(source)))
+            process = await asyncio.create_subprocess_exec(
+                *command, stdout=out, stderr=asyncio.subprocess.PIPE,
+            )
+            with _transport_errors(f"snapshot {source}"):
+                await _completed_process(process, command)
         return Path(destination)
-
-    async def _download_to(self, source, output, *, operation):
-        """Stream remote bytes to an open local file without stability checks."""
-        command = self._command(("cat", "--", os.fspath(source)))
-        process = await asyncio.create_subprocess_exec(
-            *command, stdout=output, stderr=asyncio.subprocess.PIPE,
-        )
-        with _transport_errors(f"{operation} {source}"):
-            await _completed_process(process, command)
 
     async def query_files(self, sources, *, root=None, digest=False):
         results = await self.call(
