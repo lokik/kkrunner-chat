@@ -41,7 +41,7 @@ def test_portable_call(endpoint_type):
 async def portable_start(request, stdout, stderr, *, started, control):
     import inspect
 
-    pending = started({"remote_id": request["id"]})
+    pending = started({"remote_id": request["id"], "state": "running"})
     if inspect.isawaitable(pending):
         await pending
     pending = stdout.write(b"output")
@@ -59,7 +59,7 @@ def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type):
             lambda data, kind: received.append((kind, data)),
         )
         try:
-            assert await call.submission() == {"remote_id": "test"}
+            assert await call.submission() == {"remote_id": "test", "state": "running"}
             assert await call.wait() == {"state": "finished", "return_code": 0}
             assert received == [("out", b"output")]
         finally:

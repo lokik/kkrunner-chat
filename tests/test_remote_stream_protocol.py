@@ -11,9 +11,11 @@ from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
 from kkrunner.targets.implementations.ssh.follow import follow_framed_command
 from kkrunner.execution import RunState
 from kkrunner.remote.stream import (
-    STREAM_MAGIC, StreamProtocolError, encode_stream_frame, encode_terminal_frame,
-    read_stream_frames,
+    STREAM_MAGIC, StreamProtocolError, read_stream_frames, stream_protocol,
 )
+
+
+_PROTOCOL = stream_protocol()
 
 
 def _reader_with(data):
@@ -45,9 +47,9 @@ class _FinishedCommand:
 def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():
     async def check():
         process = _FinishedCommand(
-            STREAM_MAGIC + encode_stream_frame("out", b"stdout\n")
-            + encode_stream_frame("err", b"stderr\n")
-            + encode_terminal_frame({"state": "finished", "return_code": 0}),
+            STREAM_MAGIC + _PROTOCOL.encode("out", b"stdout\n")
+            + _PROTOCOL.encode("err", b"stderr\n")
+            + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
             b"Warning: transport diagnostic\n",
         )
         chunks = []
@@ -60,7 +62,7 @@ def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():
 def test_framed_transport_preserves_terminal_receipt_when_helper_exits_nonzero():
     async def check():
         process = _FinishedCommand(
-            STREAM_MAGIC + encode_terminal_frame({"state": "finished", "return_code": 0}),
+            STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
             b"remote helper traceback\n", returncode=2,
         )
         terminal = await follow_framed_command(process, lambda *_: None)
@@ -106,7 +108,7 @@ def test_terminal_frame_accepts_every_run_state(state):
 
 def test_follow_rejects_clean_exit_without_terminal_receipt():
     async def check():
-        process = _FinishedCommand(STREAM_MAGIC + encode_stream_frame("out", b"partial"))
+        process = _FinishedCommand(STREAM_MAGIC + _PROTOCOL.encode("out", b"partial"))
         chunks = []
         with pytest.raises(StreamProtocolError, match="without terminal frame"):
             await follow_framed_command(process, lambda data, kind: chunks.append((kind, data)))
@@ -117,8 +119,8 @@ def test_follow_rejects_clean_exit_without_terminal_receipt():
 def test_follow_rejects_data_after_terminal_receipt():
     async def check():
         process = _FinishedCommand(
-            STREAM_MAGIC + encode_terminal_frame({"state": "finished", "return_code": 0})
-            + encode_stream_frame("out", b"late"),
+            STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0})
+            + _PROTOCOL.encode("out", b"late"),
         )
         with pytest.raises(StreamProtocolError, match="data after terminal frame"):
             await follow_framed_command(process, lambda *_: None)
