@@ -6,17 +6,6 @@ from kkrunner.support.decorators import depends_on, portable
 
 
 @portable
-def _local_temporary_path(destination):
-    from pathlib import Path
-    from uuid import uuid4
-
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    return destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
-
-
-@portable
-@depends_on(_local_temporary_path)
 def _staged_local_file(destination, *, verify=None, overwrite=True):
     """One local staging and publication path for all stable file transfers.
 
@@ -25,9 +14,11 @@ def _staged_local_file(destination, *, verify=None, overwrite=True):
     """
     import os
     from pathlib import Path
+    from uuid import uuid4
 
     destination = Path(destination)
-    temporary = _local_temporary_path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
     try:
         yield temporary
         if verify is not None:
