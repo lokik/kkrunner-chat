@@ -290,11 +290,17 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
         _accept_job(run._job)
         raise ConnectionError("client could not start observer")
 
+    def unexpected_config(_client):
+        pytest.fail("Submission recovery must reuse the reserved execution configuration")
+
     monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
+    monkeypatch.setattr(type(run.client), "backend_config", property(unexpected_config))
     with pytest.raises(ConnectionError, match="could not start observer"):
         run.submit()
     saved = manager.store.get(run.id)
     assert saved.execution.backend_id == "native-1"
+    assert saved.execution.directory.local == str(tmp_path)
+    assert saved.execution.submission_key == run.record.execution.submission_key
     assert saved.state == RunState.UNKNOWN
     assert not saved.state.is_terminal
 
