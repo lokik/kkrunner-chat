@@ -252,8 +252,7 @@ transfer and any required result processing.
 
 `kkrunner.files.FileOperations` provides short-lived synchronous local
 filesystem observations. It offers `stat`, `exists`, `is_file`,
-`fingerprint`, `listdir` (sorted names), `glob`
-(sorted paths), `capture_version`. It delegates content
+`fingerprint`, `listdir` (sorted names), `capture_version`. It delegates content
 identity to `FileVersion` instead of introducing a second hashing or
 provenance format. A caller constructs one per import or work batch and
 discards it afterwards; it is not part of `RunManager` or persistent history.
@@ -264,7 +263,7 @@ underlying filesystem operation directly, or request a fresh observation with
 existing cached observations may be reused. With `True`, the filesystem
 is queried again and the new observation replaces the cached entry.
 A refreshed missing path also evicts stale positive stat/version entries.
-`invalidate()` clears all entries, including wildcard matches.
+`invalidate()` clears all entries.
 Refreshing a stat observation invalidates cached versions of that
 pathname, even if metadata is unchanged: only a fresh digest can confirm
 unchanged contents, especially for directories. A refreshed directory listing
@@ -275,7 +274,7 @@ since version capture must take fresh before/after readings around hashing.
 `FileVersion.state()` is the sole live currentness check. It must not be
 replaced by an observation cached for batch import.
 Each refreshed observation is independent. Callers must refresh dependent
-directory/glob queries separately or invalidate the whole cache when a
+directory queries separately or invalidate the whole cache when a
 filesystem mutation may affect multiple cached entries.
 
 This is a **local filesystem** abstraction, not a transfer session or a
