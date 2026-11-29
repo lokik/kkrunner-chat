@@ -35,6 +35,7 @@ A handle alone cannot identify a ``RunStore``, application result, or
 a stream file location. For direct process or scheduler handles, following
 saved streams may require ``--stdout-path`` and ``--stderr-path``. Run-ID operations use recorded
 endpoint and stream paths instead.
+Following a saved run leaves its file collection and history to the run owner.
 
 Agent protocol
 --------------

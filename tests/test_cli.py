@@ -238,3 +238,27 @@ def test_client_ssh_follow_imports_transport_framing(monkeypatch):
     assert client._follow_remote(FakeTransport(), ("kkrunner-agent",), "remote-ref",
                                  False, None, None) == "completed"
     assert [event[0] for event in seen] == ["start", "follow"]
+
+
+def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from kkrunner import ExecutionSpec, Run, RunFileState, RunManager, RunStore, RunState
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner_cli.client import main
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "mailbox"))
+    store = RunStore(tmp_path / "runs")
+    run = Run.create(
+        ExecutionSpec([sys.executable, "-c", "print('saved output')"],
+                      directory=tmp_path, output_file="stdout"),
+        backend=SupervisedBackend, tracked=RunManager(store),
+    )
+    run.submit()
+    before = store.get(run.id)
+    result = main(["--store", str(store.directory), "follow", run.id, "--from-start"])
+    assert result["state"] == RunState.FINISHED
+    assert capsys.readouterr().out == "saved output\n"
+    assert store.get(run.id) == before
+    assert before.file_state == RunFileState.WAITING
+    assert run.wait().return_code == 0

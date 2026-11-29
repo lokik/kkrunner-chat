@@ -53,6 +53,12 @@ def _record(args):
     return RunStore(args.store).get(args.run_id)
 
 
+def _emit_output(data, kind):
+    stream = sys.stderr.buffer if kind == "err" else sys.stdout.buffer
+    stream.write(data)
+    stream.flush()
+
+
 def _direct(args, *, action):
     from kkrunner.remote.service import status_remote, cancel_remote, follow_remote
     if not args.host:
@@ -90,25 +96,17 @@ def _follow_remote(transport, command, remote_id, from_start, stdout_path, stder
         else:
             options.extend(("--live-stdout", "--live-stderr"))
         proc = await transport.start(control_command(command, "follow", remote_id, *options, "--framed"))
-        def emit(data, kind):
-            output = sys.stderr.buffer if kind == "err" else sys.stdout.buffer
-            output.write(data)
-            output.flush()
-
-        return await follow_framed_command(proc, emit)
+        return await follow_framed_command(proc, _emit_output)
 
     return run_coro_sync(observe())
 
 
 def _persisted(args):
-    from kkrunner.client.contracts import JobAttachment
-    from kkrunner.client import ExecutionClient
-    from kkrunner.runs.manager import RunManager
-    record = _record(args)
     if args.host:
         raise ValueError("--host is only for --remote-id; persisted runs use their recorded transport")
     if args.action == "follow" and (args.stdout_path or args.stderr_path):
         raise ValueError("Explicit stream paths require --remote-id")
+    record = _record(args)
     if record.state.is_terminal and (args.action != "follow" or not record.is_active):
         if args.action == "follow":
             if args.from_start:
@@ -126,26 +124,31 @@ def _persisted(args):
         if args.action == "follow" or args.action == "cancel":
             raise RuntimeError("Run has not been submitted")
         return _record_facts(record)
-    client = ExecutionClient.from_config(record.execution.target, record.execution.backend)
-    attachment = JobAttachment(record.execution, record.files)
-    if args.action == "status":
-        return {**_record_facts(record), **_facts(client.status(attachment)[0])}
-    from kkrunner.support.async_utils import run_coro_sync
     if args.action == "cancel":
-        updated = RunManager(record.store).cancel(record)
-        return _record_facts(updated)
-    offset = 0 if args.from_start else None
-    def output(data, kind):
-        stream = sys.stderr.buffer if kind == "err" else sys.stdout.buffer
-        stream.write(data)
-        stream.flush()
-    remote = not client.target.is_local
-    def path(entry):
-        return None if entry is None else entry.remote_path if remote else entry.local_path
-    return run_coro_sync(client._follow(
-        record.execution.directory.target, record.execution.backend_id,
-        on_output=output, offsets={"out": offset, "err": offset},
-        stdout_path=path(record.files.stdout), stderr_path=path(record.files.stderr),
+        from kkrunner.runs.manager import RunManager
+
+        return _record_facts(RunManager(record.store).cancel(record))
+    execution = record.execution
+    if args.action == "status":
+        from kkrunner.client import ExecutionClient, JobAttachment
+
+        client = ExecutionClient.from_config(execution.target, execution.backend)
+        attachment = JobAttachment(execution, record.files)
+        return {**_record_facts(record), **_facts(client.status(attachment)[0])}
+
+    if not execution.available:
+        raise ValueError("Unsupported backend or transport; only local history is available")
+
+    from kkrunner.backends import backend_class
+    from kkrunner.support.async_utils import run_coro_sync
+    from kkrunner.targets.contracts import Operation
+
+    stdout, stderr = record.files.stream_paths(remote=not execution.target.is_local)
+    return run_coro_sync(execution.target.follow(
+        Operation.for_backend(backend_class(execution.backend.name), "follow"),
+        execution.backend_id, _emit_output, stdout_path=stdout, stderr_path=stderr,
+        stdout_offset=0 if args.from_start and stdout is not None else None,
+        stderr_offset=0 if args.from_start and stderr is not None else None,
     ))
 
 
@@ -153,10 +156,7 @@ def run(args):
     if args.remote_id:
         if args.store:
             raise ValueError("--store cannot be combined with --remote-id")
-        if args.action == "follow":
-            result = _direct(args, action="follow")
-        else:
-            result = _direct(args, action=args.action)
+        result = _direct(args, action=args.action)
     else:
         result = _persisted(args)
     if args.action != "follow":
