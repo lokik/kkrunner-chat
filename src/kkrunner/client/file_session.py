@@ -709,10 +709,9 @@ class FileSession:
     def from_attachment(cls, target, execution, files):
         """Restore file declarations and their mapping without target I/O."""
         from kkrunner.client.file_context import FileContext
-        from kkrunner.client.staging import StagingSpec
         if not target.is_local and execution.directory.remote is None:
             raise ValueError("Remote run lacks working directory")
-        context = FileContext(target, StagingSpec.from_mapping(files.mapping))
+        context = FileContext(target, files.mapping)
         return cls(context, None, files=files, local_directory=execution.directory.local,
                    remote_directory=execution.directory.target)
 

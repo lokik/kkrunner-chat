@@ -13,7 +13,6 @@ from kkrunner.client.contracts import Operation
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
-from kkrunner.client.staging import StagingSpec
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -68,7 +67,7 @@ class FileAccess:
         file, entry, destination = snapshot_request(
             run.files, run.execution.directory.local, file, destination,
         )
-        context = FileContext(self.target, StagingSpec.from_mapping(run.files.mapping))
+        context = FileContext(self.target, run.files.mapping)
         if run.files.mapping is None:
             relative_local_path(file, context.local_root)
         root = await context._resolved_remote_root()
@@ -101,7 +100,7 @@ class FileAccess:
     async def _resolve_result_groups(self, run, files):
         """Read-only discovery of exact pairs or an I/O failure per declaration."""
         groups = {}
-        context = FileContext(self.target, StagingSpec.from_mapping(run.files.mapping))
+        context = FileContext(self.target, run.files.mapping)
         if not context.transfers_files:
             return groups  # No independent target copy exists.
         remote_root = await context._resolved_remote_root()
