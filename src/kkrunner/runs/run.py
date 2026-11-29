@@ -613,17 +613,12 @@ class Run:
                         self._launch_failure = RunStatus(state, message=message, failure_phase=phase)
                         self._release_resources(suppress_errors=True)
                 else:
-                    # Missing acceptance is a recoverable submission, not a
-                    # job with a known identity whose observation was lost.
-                    state = (RunState.SUBMITTING if manager is not None and self.backend_id is None
-                             else RunState.UNKNOWN)
-                    # Cleanup errors after a confirmed native exit must not
-                    # replace the known calculation outcome.
-                    if not reserved:
-                        self._launch_failure = (None if self._job.state.is_terminal
-                                               else RunStatus(state, message=str(exc)))
+                    # Job owns native submission and observation facts. A
+                    # local cleanup failure after acceptance cannot invalidate
+                    # an already observed execution state.
                     self._release_resources(preserve=True, suppress_errors=True)
-                    if manager is not None and reserved:
+                    if reserved and not self._started:
+                        state = RunState.SUBMITTING if self.backend_id is None else RunState.UNKNOWN
                         self._record = manager._commit(
                             self._record, state=state, message=str(exc),
                             execution=self.execution, failure_phase=None,
@@ -804,7 +799,6 @@ class Run:
                 not self.state.is_terminal or self._job.status().output_pending
             ):
                 self._job.refresh_status()
-                self._launch_failure = None
             return self.state
 
     def stop_observation(self):
