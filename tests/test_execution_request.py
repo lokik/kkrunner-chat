@@ -118,7 +118,12 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert all(entry.availability_state is None for entry in manifest.input_entries)
     assert manifest.outputs[1].availability_state is None
     assert all(entry.availability_state == "pending" for entry in manifest.result_files)
-    assert local_execution_request(spec)["output_directories"] == [str(tmp_path / "tree")]
+    local = local_execution_request(spec)
+    assert local["output_files"] == [str(tmp_path / "log"), str(tmp_path / "tree")]
+    assert local["output_directories"] == [str(tmp_path / "tree")]
+    remote = mapped_request(spec)
+    assert remote["output_files"] == ["/remote/job/log", "/remote/job/tree"]
+    assert remote["output_directories"] == ["/remote/job/tree"]
 
 
 def test_task_file_identity_includes_metadata_not_just_path():
