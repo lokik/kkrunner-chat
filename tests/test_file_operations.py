@@ -32,7 +32,6 @@ def test_directory_and_glob_refresh_update_cache(tmp_path):
     first = tmp_path / "a.out"
     first.write_bytes(b"a")
     assert ops.listdir(tmp_path) == (".hidden", "a.out")
-    assert ops.iterdir(tmp_path) == (tmp_path / ".hidden", first)
     assert ops.glob(tmp_path / "*.out") == (first,)
 
     second = tmp_path / "b.out"
@@ -46,7 +45,7 @@ def test_directory_and_glob_refresh_update_cache(tmp_path):
     assert ops.glob(tmp_path / "*.out") == (first, second)
 
 
-def test_recursive_glob_and_iterdir(tmp_path):
+def test_recursive_glob(tmp_path):
     ops = FileOperations()
     nested = tmp_path / "nested"
     deep = nested / "deep"
@@ -55,7 +54,6 @@ def test_recursive_glob_and_iterdir(tmp_path):
     (deep / "two.out").write_bytes(b"y")
 
     assert ops.glob(tmp_path / "**" / "*.out") == (deep / "two.out", nested / "one.out")
-    assert ops.iterdir(nested) == (deep, nested / "one.out")
     assert ops.glob(tmp_path / "**" / "*.out", recursive=False) == (nested / "one.out",)
 
 
@@ -265,6 +263,6 @@ def test_symlinked_paths_keep_original_name(tmp_path):
         alias.symlink_to(root, target_is_directory=True)
     except OSError:
         pytest.skip("Symlinks not supported")
-    assert ops.iterdir(alias) == (alias / "value",)
+    assert ops.glob(alias / "*") == (alias / "value",)
     assert ops.capture_version(alias / "value").path == alias / "value"
     assert ops.fingerprint(alias / "value") == ops.fingerprint(root / "value")

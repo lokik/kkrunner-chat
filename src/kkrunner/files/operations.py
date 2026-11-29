@@ -113,11 +113,6 @@ class FileOperations:
             self._drop_versions(directory)
         return names
 
-    def iterdir(self, directory: str | os.PathLike, *, refresh: bool = False) -> tuple[Path, ...]:
-        """Path counterparts of listdir without another directory read."""
-        directory = self._path(directory)
-        return tuple(directory / name for name in self.listdir(directory, refresh=refresh))
-
     def glob(self, pattern: str | os.PathLike, *, recursive: bool = True,
              refresh: bool = False) -> tuple[Path, ...]:
         """Sorted Python glob results, not root-confined remote discovery."""

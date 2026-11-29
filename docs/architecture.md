@@ -252,7 +252,7 @@ transfer and any required result processing.
 
 `kkrunner.files.FileOperations` provides short-lived synchronous local
 filesystem observations. It offers `stat`, `exists`, `is_file`,
-`fingerprint`, `listdir` (sorted names), `iterdir` (paths), `glob`
+`fingerprint`, `listdir` (sorted names), `glob`
 (sorted paths), `capture_version`. It delegates content
 identity to `FileVersion` instead of introducing a second hashing or
 provenance format. A caller constructs one per import or work batch and
