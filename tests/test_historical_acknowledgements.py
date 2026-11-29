@@ -24,6 +24,7 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     client = ExecutionClient(SupervisedBackend)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
+        submission_key="a" * 32,
     ))
     record = manager.transition(
         record, state=RunState.RUNNING,
@@ -43,6 +44,7 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 
         loops.append(asyncio.get_running_loop())
         if operation == "acknowledge_submission":
+            assert identity == record.execution.submission_key
             return {"acknowledged": False}
         assert operation == "acknowledge"
         assert identity == record.execution.backend_id
@@ -71,6 +73,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     manager.register_client(client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
+        submission_key="a" * 32,
     ))
     record = manager.transition(
         record, state=RunState.RUNNING,
@@ -91,7 +94,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     assert acknowledged == []
 
     assert manager.reconcile_acknowledgements() == ()
-    assert acknowledged == [record.id]
+    assert acknowledged == [record.execution.submission_key]
 
 
 
@@ -116,6 +119,32 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
     assert manager.store.get(record.id) == recovered
 
 
+def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
+    client = ExecutionClient(SupervisedBackend)
+    manager.register_client(client)
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend_config,
+    ))
+    record = manager.transition(record, state=RunState.SUBMITTING)
+
+    async def invoke(operation, identity, *args, **kwargs):
+        assert operation == "acknowledge"
+        assert identity == "known-native-job"
+        return {"acknowledged": True}
+
+    monkeypatch.setattr(client, "_invoke", invoke)
+    unknown = manager.recover_submitting(record)
+    assert unknown.state == RunState.UNKNOWN
+    assert unknown.is_active
+    assert unknown.execution.backend_id is None
+    assert unknown.message == "No saved submission key"
+    ended = manager.transition(unknown, state=RunState.FINISHED, return_code=0,
+                               execution=unknown.execution.submitted("known-native-job"),
+                               file_state=RunFileState.DONE)
+    assert manager.reconcile_acknowledgements() == (ended.id,)
+
+
 def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, monkeypatch):
     manager = RunManager(
         RunStore(tmp_path / "runs"), client_pool=ClientPool(), submitting_grace=0,
@@ -124,6 +153,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     manager.register_client(client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
+        submission_key="a" * 32,
     ))
     record = manager.transition(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(client, "recover_submission_async", AsyncMock(side_effect=lambda *args, **kwargs: RecoveryResult.found(JobRef("kkrunner", "recovered-job")),
@@ -142,7 +172,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     monkeypatch.setattr(client, "status_async", status)
     with pytest.raises(OSError, match="disconnected before status"):
         manager.recover_submitting(record)
-    assert acknowledged == [record.id]
+    assert acknowledged == [record.execution.submission_key]
     assert manager.store.get(record.id).execution.backend_id == "recovered-job"
 
 

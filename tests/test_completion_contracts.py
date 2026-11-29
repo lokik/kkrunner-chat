@@ -468,6 +468,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     manager.register_client(client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
+        submission_key="b" * 32,
     ))
     record = manager.transition(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("receipt"))
@@ -487,7 +488,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     assert attempts == []
     manager.reconcile_acknowledgements()
     manager.reconcile_acknowledgements()
-    assert attempts == [record.id, record.id]
+    assert attempts == [record.execution.submission_key] * 2
 
 
 def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatch):
