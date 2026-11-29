@@ -284,6 +284,37 @@ def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkey
     assert outcome["error"] == "failed to prepare child subprocess"
 
 
+@pytest.mark.parametrize("error_type", [OSError, RuntimeError])
+def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monkeypatch, error_type):
+    reported = []
+    original = remote_process_worker._set_active_state
+
+    def publish_state(active, state, return_code=None, **facts):
+        if facts.get("output_pending"):
+            raise error_type("cannot publish native state")
+        original(active, state, return_code, **facts)
+
+    monkeypatch.setattr(remote_process_worker, "_set_active_state", publish_state)
+    monkeypatch.setattr(
+        remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
+    )
+
+    async def check():
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "raise SystemExit(7)"])
+        with os.fdopen(rd, "rb") as pipe:
+            result = await asyncio.wait_for(remote_process_worker._run(spec), 5)
+            assert pipe.readline()
+        return result
+
+    assert asyncio.run(check()) == 7
+    assert len(reported) == 1
+    assert reported[0]["state"] == "failed"
+    assert reported[0]["return_code"] == 7
+    assert reported[0]["failure_phase"] == "execution"
+    assert reported[0]["error"] == "cannot publish native state"
+
+
 @pytest.mark.parametrize("named_stderr", [False, True])
 def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads(tmp_path, monkeypatch, named_stderr):
     from kkrunner.backends.implementations.supervised.streams import receive
