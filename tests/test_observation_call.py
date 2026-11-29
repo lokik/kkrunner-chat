@@ -40,3 +40,37 @@ def test_observation_releases_call(with_completion, outcome):
         call.close.assert_awaited_once_with()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+@pytest.mark.parametrize("observe_only", [False, True])
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_cancel_control_respects_call_ownership(transport, observe_only, write_fails):
+    from kkrunner.targets.implementations.local.call import LocalCall
+    from kkrunner.targets.implementations.ssh.call import SshCall
+
+    async def exercise():
+        cls = LocalCall if transport == "local" else SshCall
+        call = cls.__new__(cls)
+        _Call.__init__(call, observe_only=observe_only)
+        call._send_control = AsyncMock(side_effect=OSError("closed") if write_fails else None)
+        call.close = AsyncMock()
+
+        if observe_only:
+            with pytest.raises(RuntimeError, match="Observation-only"):
+                await call.cancel()
+            call._send_control.assert_not_awaited()
+        elif write_fails:
+            with pytest.raises(OSError, match="closed"):
+                await call.cancel()
+            call._send_control.assert_awaited_once_with(b"cancel")
+        else:
+            await call.cancel()
+            call._send_control.assert_awaited_once_with(b"cancel")
+
+        if transport == "ssh" and write_fails and not observe_only:
+            call.close.assert_awaited_once_with()
+        else:
+            call.close.assert_not_awaited()
+
+    asyncio.run(exercise())

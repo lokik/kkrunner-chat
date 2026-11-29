@@ -25,7 +25,8 @@ class OutputSink:
 
 
 class _Call:
-    def __init__(self, *, output=True):
+    def __init__(self, *, observe_only=False, output=True):
+        self._observe_only = observe_only
         self._output_enabled = output
         self._accepted = asyncio.get_running_loop().create_future()
         self._task = None
@@ -49,6 +50,11 @@ class _Call:
     async def wait(self):
         return await asyncio.shield(self._task)
 
+
+    async def cancel(self):
+        if self._observe_only:
+            raise RuntimeError("Observation-only calls do not accept cancellation commands")
+        await self._send_control(b"cancel")
 
     async def set_output(self, enabled):
         await self._send_control(b"follow" if enabled else b"unfollow")

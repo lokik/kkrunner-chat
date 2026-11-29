@@ -9,9 +9,8 @@ class SshCall(_Call):
     """Frame delivery and the SSH command's control/cleanup, without exit-code inference."""
 
     def __init__(self, process, on_output, *, observe_only=False, output=True):
-        super().__init__(output=output)
+        super().__init__(observe_only=observe_only, output=output)
         self._process = process
-        self._observe_only = observe_only
         self._start(follow_framed_command(
             process, on_output, on_started=self._started,
         ))
@@ -24,10 +23,8 @@ class SshCall(_Call):
         await writer.drain()
 
     async def cancel(self):
-        if self._observe_only:
-            raise RuntimeError("Observation-only calls do not accept cancellation commands")
         try:
-            await self._send_control(b"cancel")
+            await super().cancel()
         except (OSError, ConnectionError):
             await self.close()
             raise
