@@ -21,7 +21,7 @@ WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream")
 def test_explicit_persistence(tmp_path):
     direct = ExecutionClient(DirectBackend)
     spec = ExecutionSpec((sys.executable, "-c", "print(42)"), directory=str(tmp_path))
-    assert direct.create_run(spec).record is None
+    assert direct.create_run(spec).record.store is None
 
     manager = RunManager(RunStore(tmp_path / "records"))
     tracked = direct.create_run(spec, tracked=manager)
@@ -31,7 +31,7 @@ def test_explicit_persistence(tmp_path):
 
     # A backend's natural recovery capability never forces tracked records.
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)
-    assert untracked_supervised.record is None
+    assert untracked_supervised.record.store is None
     assert untracked_supervised._job.execution._submission_request({})["submission_key"] is None
     assert tracked._job.execution._submission_request({})["submission_key"] == tracked.record.execution.submission_key
 
@@ -184,7 +184,8 @@ def test_single_submission_path_with_and_without_store(tmp_path, tracked, entryp
     if tracked:
         assert manager.store.get(run.id).state == RunState.FINISHED
     else:
-        assert run.id is None
+        assert run.id == run.record.id
+        assert run.record.store is None
 
 
 def test_detached_local_delivers_named_output_on_request(tmp_path):

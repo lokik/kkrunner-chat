@@ -7,7 +7,8 @@ import os
 import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime
+from datetime import datetime, timezone
+from uuid import uuid4
 from heapq import nlargest, nsmallest
 from pathlib import Path
 from threading import RLock
@@ -17,9 +18,9 @@ if TYPE_CHECKING:
     from kkrunner.runs.stores import RunStoreProtocol
 
 from kkrunner.files.manifest import FileManifest
-from kkrunner.execution import FailurePhase, RunFileState, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.metadata import freeze_metadata
-from kkrunner.runs.model import ExecutionMetadata
+from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.support.durability import (
     durable_mkdir, durable_replace, durable_unlink, durable_write_json, durable_write_text,
 )
@@ -51,7 +52,7 @@ def validate_run_id(run_id):
 
 @dataclass(frozen=True)
 class RunRecord:
-    """Single durable identity, file manifest and lifecycle of one calculation."""
+    """Identity, file manifest and lifecycle of one calculation, optionally stored."""
 
     id: str
     state: RunState
@@ -129,9 +130,57 @@ class RunRecord:
             raise ValueError(f"unsupported schema version {self.schema_version}; expected {_RUN_RECORD_SCHEMA_VERSION}")
 
 
+    @classmethod
+    def new(
+        cls,
+        *,
+        directory,
+        target=None,
+        backend=None,
+        remote_directory=None,
+        files=None,
+        run_id=None,
+        project_id=None,
+        metadata=None,
+        processing_required=False,
+        submission_key=None,
+        detached=False,
+    ):
+        from kkrunner.backends.config import BackendConfig
+        from kkrunner.targets import LocalTarget
+
+        now = _now()
+        local = os.path.abspath(os.fspath(directory))
+        return cls(
+            id=run_id or uuid4().hex,
+            state=RunState.NEW,
+            file_state=RunFileState.NEW,
+            created_at=now,
+            updated_at=now,
+            metadata={} if metadata is None else metadata,
+            processing_required=processing_required,
+            execution=ExecutionMetadata(
+                LocalTarget() if target is None else target,
+                WorkingDirectory(local, remote_directory),
+                submission_key=submission_key,
+                backend=backend or BackendConfig(),
+            ),
+            files=files if files is not None else FileManifest(),
+            project_id=project_id,
+            detached=detached,
+        )
+
+    def update(self, updater):
+        """Apply one transition locally or atomically in the owning store."""
+        if self.store is not None:
+            return self.store.update(self, updater)
+        updated = updater(self)
+        validate_update(self, updated)
+        return updated
+
     @property
     def is_active(self):
-        """The record still owns a calculation/file reservation."""
+        """Whether the file lifecycle is unfinished, independently of storage."""
         return not self.file_state.is_terminal
 
     @property
@@ -141,6 +190,8 @@ class RunRecord:
 
     def to_dict(self):
         """Serialize the record without its runtime store reference."""
+        from kkrunner.targets import require_persistable_target
+        require_persistable_target(self.execution.target)
         data = {item.name: getattr(self, item.name) for item in fields(self)
                 if item.name != "store"}
         execution = self.execution
@@ -159,6 +210,71 @@ class RunRecord:
             },
         )
         return data
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _changed_record(record, **changes):
+    if all(getattr(record, key) == value for key, value in changes.items()):
+        return record
+    return replace(record, updated_at=_now(), **changes)
+
+
+def _native_changes(record, latest, status, *, backend_id=None):
+    """Merge a possibly stale observation, independently of file ownership."""
+    changes = {}
+    if backend_id is not None:
+        # Keep the authoritative binding (including its resolved directory)
+        # when this observation merely repeats the accepted identity.
+        if (latest.execution.backend_id == backend_id
+                and record.execution.backend_id in (None, backend_id)):
+            changes["execution"] = latest.execution
+        else:
+            changes["execution"] = record.execution.submitted(backend_id)
+    requested = status.state
+    if not requested.is_terminal and (
+        latest.execution.backend_id != record.execution.backend_id
+        or ExecutionStatus.from_record(latest) != ExecutionStatus.from_record(record)
+        or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
+            and requested in (RunState.NEW, RunState.SUBMITTING))
+    ):
+        return changes
+
+    if latest.state.is_terminal:
+        native, code = merge_terminal_outcome(
+            latest.state, latest.return_code, requested, status.return_code,
+        )
+    else:
+        # A scheduler may legitimately requeue a running calculation.
+        native = requested
+        code = latest.return_code if status.return_code is None else status.return_code
+    changes.update(state=native, return_code=code)
+    if native == requested:
+        refined = (not latest.state.is_terminal or native != latest.state
+                   or (latest.return_code is None and status.return_code is not None))
+        if refined or latest.message is None:
+            changes["message"] = status.message
+        if refined:
+            changes["failure_phase"] = status.failure_phase
+        if native == RunState.CANCELLED:
+            changes["failure_phase"] = None
+    return changes
+
+
+def record_file_progress(record, latest, *, files=None, file_state=None,
+                         file_failure_phase=None, file_message=None, status=None):
+    """Update file facts without replacing independent native observations."""
+    changes = {} if status is None else _native_changes(record, latest, status)
+    if files is not None:
+        changes["files"] = latest.files.merge_result(files)
+    if file_state is not None:
+        changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
+                       file_message=file_message)
+        if latest.is_active and file_state.is_terminal:
+            changes["finished_at"] = _now()
+    return _changed_record(latest, **changes)
 
 
 def validate_record_identity(current, reference):
@@ -359,6 +475,8 @@ class RunStore:
 
     def save(self, record: RunRecord):
         """Create a new record; existing records can change only through update()."""
+        from kkrunner.targets import require_persistable_target
+        require_persistable_target(record.execution.target)
         self._ensure_layout()
         with self._lock, FileLock(self._run_lock_path(record.id)):
             try:

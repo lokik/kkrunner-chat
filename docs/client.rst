@@ -88,7 +88,7 @@ file-access layer, with the client delegating those requests.
 ``Job.refresh_status()`` asks the backend binding for its status, using an
 independent query when supported or the live call's last facts otherwise.
 ``Run.refresh()`` refreshes and returns the current RunState, whether or not
-the Run is tracked. Use ``run.record`` for the optional durable record and
+the Run is tracked. Use ``run.record`` for its record (stored only if tracked) and
 ``run.file_state`` for independent collection and processing progress.
 A terminal native status can arrive while files are still waiting for
 publication. Refreshing an untracked Run updates native facts. The caller
@@ -113,7 +113,7 @@ RunRecord. Native status replies use one decoder and return shared ExecutionStat
 
 Tracking is opt-in for every backend: ``tracked=True`` uses the default
 RunManager, and ``tracked=manager`` selects a specific manager. The default
-``tracked=False`` creates no client run record. Backend identities and
+``tracked=False`` keeps the run record exclusively in the Run, without a store. Backend identities and
 reattachment capabilities are independent of this choice. An optional
 ``preprocess`` callback on ``create_run()`` runs before staging and submission
 whether or not tracking is enabled. Tracked runs reserve the declared

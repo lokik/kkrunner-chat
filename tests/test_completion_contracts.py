@@ -417,12 +417,11 @@ def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_p
         raise OSError("history unavailable")
 
     if failure == "prepare_record":
-        monkeypatch.setattr(manager, "completion_fields", fail)
+        monkeypatch.setattr(FileManifest, "merge_result", fail)
     else:
         monkeypatch.setattr(manager.store, "update", fail)
     with pytest.raises(OSError, match="history unavailable"):
-        run._persist_completion(record, state=RunState.FINISHED, return_code=0,
-                             files=manifest, file_state=RunFileState.DONE)
+        run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
     assert calls == ["detach"]
     assert resources.closed
     assert path.read_text() == "answer"
