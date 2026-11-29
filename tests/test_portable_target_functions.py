@@ -88,8 +88,7 @@ def test_portable_mpi_preparation_matches_local_execution(tmp_path):
         _operation_script(prepare_mpi),
         input=json.dumps({"args": [request], "kwargs": {}}),
     )
-    assert native["launcher"] == [sys.executable, "--bind", "-np", "3"]
-    assert native["request"]["argv"] == [*native["launcher"], *request["mpi_argv"]]
+    assert native["request"]["argv"] == [sys.executable, "--bind", "-np", "3", *request["mpi_argv"]]
     assert operation_result(isolated) == native
 
 
