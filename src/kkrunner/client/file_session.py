@@ -7,6 +7,7 @@ Run owns the session and invokes it before and after a distinct Job.
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import replace
 
 from kkrunner.client.execution_request import local_request, target_request
@@ -22,6 +23,17 @@ from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
+
+
+def _local_directory_exists(path, *, role):
+    """Observe a literal local directory without following its final symlink."""
+    try:
+        mode = os.lstat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"Local directory {role} is not a directory: {path}")
+    return True
 
 
 class FileSession:
@@ -139,9 +151,7 @@ class FileSession:
         if policy == FileSyncPolicy.NEVER:
             used[target] = source
             return
-        if os.path.lexists(source) and (os.path.islink(source) or not os.path.isdir(source)):
-            raise ValueError(f"Directory input is not a regular directory: {source}")
-        local_exists = os.path.isdir(source)
+        local_exists = _local_directory_exists(source, role="input")
         transport = self.context.target
         if policy == FileSyncPolicy.ALWAYS and local_exists:
             # Publication validates the destination; no preliminary query
@@ -501,9 +511,7 @@ class FileSession:
     async def _sync_directory_output(self, local, remote, *, remote_digest=None):
         """Synchronize an existing target directory; reuse an observed digest."""
         policy = self.context.output_files
-        if os.path.lexists(local):
-            if os.path.islink(local) or not os.path.isdir(local):
-                raise ValueError(f"Local directory output is not a directory: {local}")
+        if _local_directory_exists(local, role="output"):
             if policy != FileSyncPolicy.ALWAYS:
                 if remote_digest is None:
                     remote_digest = await self.context.target.call(

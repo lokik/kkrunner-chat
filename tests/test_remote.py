@@ -1075,3 +1075,42 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
     assert all(destination != artifact for _, destination in transport.downloads)
     entry = next(entry for entry in runner.files.outputs if entry.local_path == str(artifact))
     assert entry.availability_state == "skipped"
+
+
+@pytest.mark.parametrize("role", ("input", "output"))
+@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
+def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kind):
+    from kkrunner.files.manifest import FileEntry, FileManifest
+
+    local = tmp_path / "local"
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    (remote / "data").write_text("remote")
+    if kind == "file":
+        local.write_text("local")
+    else:
+        destination = tmp_path / "other"
+        if kind == "symlink":
+            destination.mkdir()
+            (destination / "data").write_text("local")
+        local.symlink_to(destination, target_is_directory=True)
+
+    context = FileContext(LoopbackFileTransfer(), StagingSpec(
+        local_root=tmp_path, remote_root=tmp_path,
+        input_sync="always", output_sync="always",
+    ))
+    session = FileSession(context, None, files=FileManifest(), local_directory=tmp_path)
+    with pytest.raises(ValueError, match=f"Local directory {role}"):
+        if role == "input":
+            asyncio.run(session._stage_directory(
+                FileEntry(local, remote, kind="directory"), {},
+            ))
+        else:
+            asyncio.run(session._sync_directory_output(local, remote))
+    assert (remote / "data").read_text() == "remote"
+    if kind == "file":
+        assert local.read_text() == "local"
+    else:
+        assert local.is_symlink()
+        if kind == "symlink":
+            assert (destination / "data").read_text() == "local"
