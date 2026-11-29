@@ -154,7 +154,6 @@ class DirectExecution(_Execution):
             if prepared["warning"] is not None:
                 warnings.warn(prepared["warning"], MpiNotFoundWarning, stacklevel=2)
             request = prepared["request"]
-            await self.target.call(self._operation("prepare_target_outputs"), request)
             # Attached Direct streams retain their native session semantics.
             # Detached processes write files; tail only on explicit request.
             self._initial_output = (

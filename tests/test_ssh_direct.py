@@ -187,8 +187,6 @@ def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
         "output_files": [str(root / "*.pot")],
         "protected_patterns": [str(root / "restart*.pot")],
     }
-    from kkrunner.files.availability import prepare_target_outputs
-    prepare_target_outputs(request)
     async def run_worker():
         # Keep the control pipe open while the target runs: EOF means SSH
         # disconnection and must cancel a direct process.

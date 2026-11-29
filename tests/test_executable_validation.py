@@ -101,12 +101,16 @@ def test_client_reports_missing_program_before_opening_execution_stream(monkeypa
     execution = DirectExecution(DirectBackend(), LocalTarget())
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)
+    stale = tmp_path / "old.out"
+    stale.write_text("previous result")
+    request["output_files"] = [str(stale)]
     if not use_mpi:
         request.update(argv=[str(missing)], mpi_argv=None)
     with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
         asyncio.run(execution.submit(request, lambda *_args: None))
     assert str(missing) in str(error.value)
     assert execution.backend_id is None
+    assert stale.read_text() == "previous result"
 
 
 @pytest.mark.parametrize("use_mpi", [False, True])
