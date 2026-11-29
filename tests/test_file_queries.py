@@ -76,6 +76,28 @@ def test_directory_digest_propagates_read_failure(tmp_path, monkeypatch, error_n
     assert error.value.errno == error_number
 
 
+def test_directory_digests_observe_each_exact_path_once(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "data").write_bytes(b"first")
+    (second / "data").write_bytes(b"second")
+    missing = tmp_path / "missing"
+    paths = (str(first), str(missing), str(second))
+    expected = {path: queries.directory_digest(path) for path in paths}
+    observed = []
+    digest = queries.directory_digest
+
+    def observe(path):
+        observed.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(queries, "directory_digest", observe)
+    result = queries.directory_digests(iter((*paths, paths[0], paths[1])))
+    assert result == expected
+    assert observed == list(paths)
+
+
 def test_directory_digest_portable_over_ssh(tmp_path):
     from kkrunner.targets.contracts import Operation
 
