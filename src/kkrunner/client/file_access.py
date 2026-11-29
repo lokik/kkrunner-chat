@@ -108,8 +108,10 @@ class FileAccess:
             if entry.local_path is not None
         }
         captured_paths = {os.path.abspath(os.fspath(version.path)) for version in run.files.all_versions}
+        plans = {}
+        exact = {}
         for value in files:
-            pairs = {}
+            groups[value] = ()
             try:
                 local = os.path.abspath(os.fspath(value))
                 entry = declared.get(local)
@@ -122,7 +124,32 @@ class FileAccess:
                 wildcard = not concrete and glob.has_magic(remote)
                 source = rooted_literal_pattern(remote, remote_root) if concrete else remote
                 exclude_outputs = wildcard and entry is not None and entry in run.files.outputs
-                observed = await self.target.query_files(source, root=remote_root)
+                plans[value] = (local, source, wildcard, exclude_outputs)
+                if not wildcard and posixpath.isabs(remote):
+                    exact[source] = posixpath.normpath(remote)
+            except (OSError, SubprocessError) as exc:
+                groups[value] = exc
+
+        # Exact names have an unambiguous owner in the combined reply. A
+        # wildcard can overlap another declaration and is still queried alone.
+        batch = None
+        if len(exact) > 1:
+            try:
+                observed = await self.target.query_files(tuple(exact), root=remote_root)
+            except (OSError, SubprocessError):
+                # Isolate a failing declaration using the original queries.
+                pass
+            else:
+                batch = {item["path"]: item for item in observed}
+
+        for value, (local, source, wildcard, exclude_outputs) in plans.items():
+            pairs = {}
+            try:
+                if batch is not None and not wildcard and source in exact:
+                    item = batch.get(exact[source])
+                    observed = () if item is None else (item,)
+                else:
+                    observed = await self.target.query_files(source, root=remote_root)
                 for matched in sorted(item["path"] for item in observed
                                       if item["status"] == "ok" and item["type"] == "file"):
                     destination = os.fspath(context._unmap_path(matched, remote_root)) if wildcard else local
