@@ -122,8 +122,8 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
             raise TypeError(f"{name} must be bool")
         result[name] = value
 
-    def path(value):
-        if value is None:
+    def path(value, *, required=False):
+        if value is None and not required:
             return None
         if not isinstance(value, str) or not value:
             raise ValueError("Target file paths must be nonempty strings")
@@ -135,9 +135,7 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
         values = request.get(name, ())
         if not isinstance(values, (list, tuple)):
             raise TypeError(f"{name} must be a list of target paths")
-        if any(value is None for value in values):
-            raise ValueError(f"{name} cannot contain null paths")
-        result[name] = list(dict.fromkeys(path(value) for value in values))
+        result[name] = list(dict.fromkeys(path(value, required=True) for value in values))
     return result
 
 

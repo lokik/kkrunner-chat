@@ -430,3 +430,18 @@ def test_local_request_rejects_nonserializable_command_before_submission(tmp_pat
     spec = ExecutionSpec((b"program",), directory=tmp_path)
     with pytest.raises(TypeError):
         local_execution_request(spec)
+
+
+@pytest.mark.parametrize("field", ["protected_files", "protected_patterns", "output_files", "output_directories"])
+def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(tmp_path, field):
+    from kkrunner.backends.support.messages import normalize_request
+
+    request = {"argv": ["true"], "directory": str(tmp_path),
+               "stdin": None, "output_file": None}
+    normalized = normalize_request(dict(request, **{field: ["file", "./file", "other"]}))
+    assert normalized[field] == [str(tmp_path / "file"), str(tmp_path / "other")]
+    assert normalized["stdin"] is None
+    assert normalized["output_file"] is None
+    for invalid in (None, "", 3):
+        with pytest.raises(ValueError, match="nonempty strings"):
+            normalize_request(dict(request, **{field: ["file", invalid]}))
