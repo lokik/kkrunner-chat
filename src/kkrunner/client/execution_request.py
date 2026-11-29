@@ -12,6 +12,8 @@ import json
 import os
 from dataclasses import asdict
 
+from kkrunner.files.paths import file_path
+
 
 def local_request(spec, directory, files, *, allow_live_streams=False):
     """Build the local request using the already resolved file manifest."""
@@ -28,7 +30,7 @@ def local_request(spec, directory, files, *, allow_live_streams=False):
     return target_request(spec, directory, files, path=lambda entry: os.fsdecode(entry.local_path))
 
 
-def target_request(spec, directory, files, *, path, staged_paths=None, transform=list):
+def target_request(spec, directory, files, *, path, staged_paths=None):
     """Project manifest roles to the wire request using the selected target paths."""
     caches = tuple(cache.file for cache in files.caches)
     protected = list(staged_paths) if staged_paths is not None else []
@@ -36,11 +38,18 @@ def target_request(spec, directory, files, *, path, staged_paths=None, transform
     # Staged input patterns already contribute exact members. Cache patterns
     # also protect pre-existing target-side files that were not uploaded.
     patterns = (*files.inputs, *caches) if staged_paths is None else caches
+    staged = {source: target for target, source in (staged_paths or {}).items()}
+
+    def arguments(argv):
+        if not staged:
+            return list(argv)
+        return [staged.get(file_path(arg, spec.directory), arg) for arg in argv]
+
     mpi = asdict(spec.mpi)
     mpi["launcher"] = list(mpi["launcher"])
     request = {
-        "argv": list(transform(spec.argv)),
-        "mpi_argv": None if spec.mpi_argv is None else list(transform(spec.mpi_argv)),
+        "argv": arguments(spec.argv),
+        "mpi_argv": None if spec.mpi_argv is None else arguments(spec.mpi_argv),
         "mpi_uses_stdin": spec.mpi_uses_stdin,
         "mpi": mpi,
         "directory": directory,
