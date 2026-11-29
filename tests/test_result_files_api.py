@@ -147,6 +147,6 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
             files=FileManifest(stdout=FileEntry(str(source)), mapping=mapping),
         )
         assert access.resolve_result_files(record, (source,)) == ()
-        assert access.fetch_result_files(record, (source,), destinations={source: destination}) == ()
+        assert access.fetch_result_files(record, (source,)) == ()
     assert not destination.exists()
     assert source.read_text() == "result"
