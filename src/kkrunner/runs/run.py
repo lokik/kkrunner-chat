@@ -19,7 +19,7 @@ from kkrunner.runs.base import (
     RunStatus,
     SubmissionNotStarted,
 )
-from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
+from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_failure_phase, collection_fields
 from kkrunner.runs.stores import resolve_record, store_for
 
 
@@ -298,9 +298,6 @@ class Run:
         from kkrunner.client.file_access import FileAccess
         return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)
 
-    def _file_failure_phase_for_target(self):
-        return FailurePhase.ARTIFACTS if self._file_session.files_are_local else FailurePhase.DOWNLOAD
-
     async def _finish_async(self, *, on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         try:
@@ -364,7 +361,7 @@ class Run:
             fields = collection_fields(
                 self._file_session.files, processing_required=required,
                 failure_phase=status.failure_phase, file_error=status.file_error,
-                collection_error=error, collection_failure_phase=self._file_failure_phase_for_target(),
+                collection_error=error, transfers_files=not self._file_session.files_are_local,
             )
             state = fields["file_state"]
             if state == RunFileState.FAILED:
@@ -403,7 +400,7 @@ class Run:
                 raise
             self._exception = exc
             if self.state.is_terminal:
-                self._fail_files(self._file_failure_phase_for_target(), exc)
+                self._fail_files(collection_failure_phase(not self._file_session.files_are_local), exc)
         finally:
             if on_submitted is None or self._started:
                 await self._settle_async()
@@ -417,7 +414,7 @@ class Run:
             if self._exception is None:
                 self._exception = exc
             if self.state.is_terminal and self._file_state != RunFileState.FAILED:
-                self._fail_files(self._file_failure_phase_for_target(), exc)
+                self._fail_files(collection_failure_phase(not self._file_session.files_are_local), exc)
         try:
             if self.manager is not None:
                 if self._record.file_state != RunFileState.NEW:
@@ -643,7 +640,9 @@ class Run:
             # FileSession has already recorded output publication failures.
             if files.failed_artifacts and file_failure_phase is None:
                 file_state = RunFileState.FAILED
-                file_failure_phase = manager._collection_failure_phase(record, files)
+                file_failure_phase = collection_failure_phase(
+                    record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
+                )
                 file_message = files.availability_message or file_message
             fields = dict(files=files, file_state=file_state,
                           file_failure_phase=file_failure_phase, file_message=file_message)

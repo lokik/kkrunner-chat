@@ -7,7 +7,11 @@ Processing is coordinated by Run and durably claimed by RunManager.
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 
 
-def collection_fields(files, *, processing_required, failure_phase, collection_failure_phase,
+def collection_failure_phase(transfers_files):
+    return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.ARTIFACTS
+
+
+def collection_fields(files, *, processing_required, failure_phase, transfers_files,
                       file_error=None, collection_error=None):
     """Classify confirmed publication and collection without I/O or persistence."""
     phase = message = None
@@ -16,11 +20,12 @@ def collection_fields(files, *, processing_required, failure_phase, collection_f
         phase, message = FailurePhase.OUTPUT, file_error
         files = files.fail_pending_artifacts(message)
     elif collection_error is not None:
-        phase, message = collection_failure_phase, str(collection_error)
+        phase, message = collection_failure_phase(transfers_files), str(collection_error)
     elif failure_phase in NO_EXECUTION_FAILURES:
         files, state = files.skip_pending_artifacts(), RunFileState.DONE
     elif files.failed_artifacts:
-        phase, message = collection_failure_phase, files.availability_message or "File collection failed"
+        phase = collection_failure_phase(transfers_files)
+        message = files.availability_message or "File collection failed"
     elif files.captured_at is None:
         state = RunFileState.COLLECTING
     else:
