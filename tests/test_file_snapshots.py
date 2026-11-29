@@ -12,6 +12,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
 from kkrunner.runs import RunManager
+from kkrunner.runs.files import snapshot_file
 
 from .test_transport import _LoopbackSshTransport
 
@@ -56,12 +57,12 @@ def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path
     manager, run, local, source_root = running_run(tmp_path, remote)
     source = source_root / "result.dat"
     source.write_bytes(b"partial\x00")
-    assert manager.snapshot_file(run.id, "result.dat") == b"partial\x00"
-    assert manager.snapshot_file(run, run.files.outputs[0]) == b"partial\x00"
+    assert snapshot_file(manager.store.get(run.id), "result.dat") == b"partial\x00"
+    assert snapshot_file(run, run.files.outputs[0]) == b"partial\x00"
     destination = tmp_path / "observed.bin"
-    assert manager.snapshot_file(run, "result.dat", destination=destination) == destination
+    assert snapshot_file(run, "result.dat", destination=destination) == destination
     source.write_bytes(b"partial\x00more")
-    assert manager.snapshot_file(run, "result.dat") == b"partial\x00more"
+    assert snapshot_file(run, "result.dat") == b"partial\x00more"
     assert destination.read_bytes() == b"partial\x00"
     if remote:
         assert not (local / "result.dat").exists()
@@ -72,22 +73,22 @@ def test_snapshot_validates_declarations_and_submission(tmp_path):
     manager, run, local, _ = running_run(tmp_path)
     (local / "input.dat").write_bytes(b"input")
     with pytest.raises(ValueError, match="declared output"):
-        manager.snapshot_file(run, "input.dat")
+        snapshot_file(run, "input.dat")
     with pytest.raises(ValueError, match="declared output"):
-        manager.snapshot_file(run, "unknown.dat")
+        snapshot_file(run, "unknown.dat")
     with pytest.raises(FileNotFoundError):
-        manager.snapshot_file(run, "result.dat")
+        snapshot_file(run, "result.dat")
     with pytest.raises(ValueError, match="concrete file"):
-        manager.snapshot_file(run, "*.dat")
+        snapshot_file(run, "*.dat")
     with pytest.raises(ValueError, match="concrete file"):
-        manager.snapshot_file(run, None)
+        snapshot_file(run, None)
     new = manager.new_record(
         directory=local, target=run.execution.target, backend=run.execution.backend,
         files=run.files, remote_directory=run.execution.directory.remote,
     )
     manager.store.save(new)
     with pytest.raises(RuntimeError, match="not been submitted"):
-        manager.snapshot_file(new.id, "result.dat")
+        snapshot_file(new, "result.dat")
 
 
 def test_snapshot_destination_cannot_overwrite_run_files(tmp_path):
@@ -99,7 +100,7 @@ def test_snapshot_destination_cannot_overwrite_run_files(tmp_path):
     alias.symlink_to(source)
     for forbidden in [source, local / "input.dat", alias]:
         with pytest.raises(ValueError, match="overlaps"):
-            manager.snapshot_file(run, "result.dat", destination=forbidden)
+            snapshot_file(run, "result.dat", destination=forbidden)
     assert source.read_bytes() == b"output"
 
 
@@ -107,15 +108,15 @@ def test_snapshot_cache_and_wildcard_concrete_file(tmp_path):
     manager, run, local, target = running_run(tmp_path, True, "nested/**/*.dat")
     cache = target / "cache.bin"
     cache.write_bytes(b"cache")
-    assert manager.snapshot_file(run, "cache.bin") == b"cache"
+    assert snapshot_file(run, "cache.bin") == b"cache"
     path = target / "nested" / "deep" / "one.dat"
     path.parent.mkdir(parents=True)
     path.write_bytes(b"still writing")
-    assert manager.snapshot_file(run, "nested/deep/one.dat") == b"still writing"
+    assert snapshot_file(run, "nested/deep/one.dat") == b"still writing"
     with pytest.raises(ValueError, match="declared output"):
-        manager.snapshot_file(run, "nested/deep/one.txt")
+        snapshot_file(run, "nested/deep/one.txt")
     with pytest.raises(ValueError, match="overlaps"):
-        manager.snapshot_file(run, "cache.bin", destination=local / "nested" / "other.dat")
+        snapshot_file(run, "cache.bin", destination=local / "nested" / "other.dat")
 
 
 def test_target_does_not_implicitly_buffer_snapshot_in_memory(tmp_path):
@@ -156,7 +157,7 @@ def test_failed_snapshot_does_not_replace_previous_copy(tmp_path):
     target = tmp_path / "target"
     target.write_bytes(b"previous")
     with pytest.raises(FileNotFoundError):
-        manager.snapshot_file(run, "result.dat", destination=target)
+        snapshot_file(run, "result.dat", destination=target)
     assert target.read_bytes() == b"previous"
 
 
@@ -222,7 +223,7 @@ def test_snapshot_rejects_nonregular_source(tmp_path, remote):
     (source_root / "result.dat").mkdir()
     destination = tmp_path / "copy.dat"
     destination.write_bytes(b"previous")
-    for snapshot in (manager.snapshot_file, access.snapshot_file):
+    for snapshot in (snapshot_file, access.snapshot_file):
         with pytest.raises(ValueError, match="not a regular file"):
             snapshot(run, "result.dat", destination=destination)
     assert destination.read_bytes() == b"previous"
@@ -237,12 +238,12 @@ def test_shared_snapshot_respects_mapped_root_for_both_apis(tmp_path):
     source.symlink_to(outside)
     files = replace(run.files, mapping=replace(run.files.mapping, shared_filesystem=True))
     run = manager.store.update(run, lambda latest: replace(latest, files=files))
-    for snapshot in (manager.snapshot_file, access.snapshot_file):
+    for snapshot in (snapshot_file, access.snapshot_file):
         with pytest.raises(ValueError, match="outside mapped root"):
             snapshot(run, "result.dat")
     source.unlink()
     source.write_bytes(b"shared result")
-    for snapshot in (manager.snapshot_file, access.snapshot_file):
+    for snapshot in (snapshot_file, access.snapshot_file):
         assert snapshot(run, "result.dat") == b"shared result"
 
 
@@ -254,9 +255,9 @@ def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
     assert not historical.execution.available
     other = RunManager(RunStore(tmp_path / "other"))
     historical = other.store.save(historical)
-    monkeypatch.setattr(other.client_pool, "for_config",
+    monkeypatch.setattr(ExecutionClient, "from_config",
                         lambda *args: pytest.fail("Snapshots must not reconstruct a backend"))
-    assert other.snapshot_file(historical, "result.dat") == b"partial output"
+    assert snapshot_file(historical, "result.dat") == b"partial output"
     assert FileAccess(historical.execution.target).snapshot_file(historical, "result.dat") == b"partial output"
 
 
@@ -274,7 +275,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
         latest, files=replace(latest.files, outputs=(declaration, member)),
     ))
     access = FileAccess(run.execution.target)
-    for snapshot in (manager.snapshot_file, access.snapshot_file):
+    for snapshot in (snapshot_file, access.snapshot_file):
         assert snapshot(run, name) == b"literal"
         assert snapshot(run, member) == b"literal"
         with pytest.raises(ValueError, match="concrete file"):
@@ -282,7 +283,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
         # A missing literal path must not pass validation by matching a
         # different existing file.
     (source_root / name).unlink()
-    for snapshot in (manager.snapshot_file, access.snapshot_file):
+    for snapshot in (snapshot_file, access.snapshot_file):
         with pytest.raises(FileNotFoundError):
             snapshot(run, name)
     assert (source_root / "result1.dat").read_bytes() == b"other"
@@ -309,9 +310,9 @@ def test_named_stream_snapshot_is_literal(tmp_path, remote):
     ))
     (source_root / name).write_bytes(b"stream")
     (source_root / "stdout1.log").write_bytes(b"unrelated")
-    assert manager.snapshot_file(run, name) == b"stream"
+    assert snapshot_file(run, name) == b"stream"
     with pytest.raises(ValueError, match="not a declared"):
-        manager.snapshot_file(run, "stdout1.log")
+        snapshot_file(run, "stdout1.log")
 
 
 
@@ -326,7 +327,7 @@ def test_remote_snapshot_with_literal_mapped_root(tmp_path):
                               mapping=FileMapping(local.parent, new_root)),
     ))
     (new_source / "stdout[1].log").write_bytes(b"literal")
-    assert manager.snapshot_file(run, "stdout[1].log") == b"literal"
+    assert snapshot_file(run, "stdout[1].log") == b"literal"
 
 
 
@@ -361,4 +362,4 @@ def test_captured_snapshot_without_native_identity(tmp_path):
     )
     reader = RunManager(RunStore(tmp_path / "imported"))
     historical = reader.store.save(historical)
-    assert reader.snapshot_file(historical, "result.dat") == b"captured result"
+    assert snapshot_file(historical, "result.dat") == b"captured result"
