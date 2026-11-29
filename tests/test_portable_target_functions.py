@@ -39,10 +39,21 @@ def test_native_backend_does_not_construct_client_session(tmp_path):
 
 def test_portable_file_query_matches_native_batch(tmp_path):
     target = tmp_path / "data.txt"
-    target.write_text("some data")
-    paths = [str(target), str(tmp_path / "absent")]
+    from hashlib import sha256
+    from kkrunner.files.versions import file_digest
+
+    payload = b"some data" * 150_000
+    target.write_bytes(payload)
+    missing = tmp_path / "absent"
+    paths = [str(target), str(missing)]
+    assert file_digest(target) == sha256(payload).hexdigest()
+    assert file_digest(missing, missing_ok=True) is None
+    with pytest.raises(FileNotFoundError):
+        file_digest(missing)
     kwargs = {"root": str(tmp_path), "digest": True}
     native = query_files(paths, **kwargs)
+    assert native[0]["digest"] == file_digest(target)
+    assert native[1]["status"] == "missing"
     isolated = _isolated(
         _operation_script(query_files),
         input=json.dumps({"args": [paths], "kwargs": kwargs}),

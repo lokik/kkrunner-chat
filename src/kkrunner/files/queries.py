@@ -15,15 +15,31 @@ def _sources(sources):
 
 
 @portable
+def file_digest(path, *, missing_ok=False):
+    """SHA-256 of a file; optionally return None if the file is missing."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise
+    return digest.hexdigest()
+
+
+@portable
+@depends_on(file_digest)
 def query_files(sources, *, root=None, digest=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
-    This function is deliberately standalone: SSH can execute its source on a
-    target with Python stdlib but without kkrunner. No module-level helpers,
-    annotations, decorators or nonliteral default arguments are required.
+    SSH can execute this function and its declared dependencies on a target
+    with Python stdlib but without kkrunner.
     """
     import glob
-    import hashlib
     import os
     import stat
     from pathlib import Path
@@ -69,11 +85,7 @@ def query_files(sources, *, root=None, digest=False):
             kind = "file" if stat.S_ISREG(info.st_mode) else "directory" if stat.S_ISDIR(info.st_mode) else "other"
             item = {"path": path, "status": "ok", "size": info.st_size, "mtime_ns": info.st_mtime_ns, "type": kind}
             if digest and kind == "file":
-                sha = hashlib.sha256()
-                with open(path, "rb") as stream:
-                    for block in iter(lambda: stream.read(1024 * 1024), b""):
-                        sha.update(block)
-                item["digest"] = sha.hexdigest()
+                item["digest"] = file_digest(path)
         except FileNotFoundError:
             item = {"path": path, "status": "missing"}
         except OSError as exc:
