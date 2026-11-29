@@ -1,9 +1,11 @@
 """End-to-end supervisor lifecycle tests, independent of the SSH transport."""
 
 import asyncio
+import json
 import os
 import socket
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -338,7 +340,20 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
     asyncio.run(check())
 
 
-def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatch):
+async def _wait_for_pending_exit(socket_path):
+    """Observe native exit without consuming the attached output connection."""
+    active = Path(socket_path).with_name("active")
+    async def pending():
+        while True:
+            facts = json.loads(active.read_text())
+            if facts.get("output_pending"):
+                return facts
+            await asyncio.sleep(.01)
+    return await asyncio.wait_for(pending(), 5)
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatch, disconnect):
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import receive
 
@@ -376,15 +391,18 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
                 writer.close()
                 await writer.wait_closed()
 
-            async def completed():
-                while mailbox.read_outcome(spec["receipt_id"]) is None:
-                    await asyncio.sleep(.01)
-                return mailbox.read_outcome(spec["receipt_id"])
-
-            # The durable outcome must exist even though no output was read.
-            outcome = await asyncio.wait_for(completed(), 5)
-            assert outcome["state"] == "cancelled"
+            # Cancellation stops the producer even though its attached output
+            # is backpressured. The durable receipt may wait for the consumer.
+            native = await _wait_for_pending_exit(path)
+            assert native["state"] == "cancelled"
+            assert native["return_code"] != 0
+            assert mailbox.read_outcome(spec["receipt_id"]) is None
             assert not task.done()
+            if disconnect:
+                client.close()
+                await asyncio.wait_for(task, 5)
+                assert mailbox.read_outcome(spec["receipt_id"])["state"] == "cancelled"
+                return
 
             reader, writer = await asyncio.open_unix_connection(sock=client)
             try:
@@ -392,6 +410,8 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
                     count = 0
                     async for kind, offset, data in receive(reader):
                         if kind == "terminal":
+                            outcome = mailbox.read_outcome(spec["receipt_id"])
+                            assert outcome["state"] == "cancelled"
                             assert data == dict(outcome, output_drained=True)
                             assert count > 0
                             return
@@ -413,7 +433,7 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
     asyncio.run(check())
 
 
-def test_natural_exit_releases_attached_backpressure(tmp_path, monkeypatch):
+def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, monkeypatch):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import receive
@@ -444,13 +464,11 @@ def test_natural_exit_releases_attached_backpressure(tmp_path, monkeypatch):
                 "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             })
 
-            async def completed():
-                while mailbox.read_outcome(spec["receipt_id"]) is None:
-                    await asyncio.sleep(.01)
-                return mailbox.read_outcome(spec["receipt_id"])
-
-            assert (await asyncio.wait_for(completed(), 5))["state"] == "finished"
-            assert SupervisedBackend.status(remote_id)["state"] == "finished"
+            native = await _wait_for_pending_exit(path)
+            assert native["state"] == "finished"
+            assert native["return_code"] == 0
+            assert SupervisedBackend.status(remote_id) == native
+            assert mailbox.read_outcome(spec["receipt_id"]) is None
             assert not task.done()
             reader, writer = await asyncio.open_unix_connection(sock=client)
             try:
@@ -466,6 +484,7 @@ def test_natural_exit_releases_attached_backpressure(tmp_path, monkeypatch):
 
                 assert await asyncio.wait_for(drain(), 5) == 540 * 1024
                 assert await asyncio.wait_for(task, 5) == 0
+                assert mailbox.read_outcome(spec["receipt_id"])["return_code"] == 0
             finally:
                 writer.close()
                 await writer.wait_closed()
@@ -478,7 +497,7 @@ def test_natural_exit_releases_attached_backpressure(tmp_path, monkeypatch):
     asyncio.run(check())
 
 
-def test_spool_failure_releases_other_backpressured_channel(tmp_path, monkeypatch):
+def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_path, monkeypatch):
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
@@ -507,17 +526,19 @@ def test_spool_failure_releases_other_backpressured_channel(tmp_path, monkeypatc
         task = asyncio.create_task(remote_process_worker._run(spec))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.readline)
+                path = (await asyncio.to_thread(pipe.readline)).decode().strip()
 
-            async def completed():
-                while mailbox.read_outcome(spec["receipt_id"]) is None:
-                    await asyncio.sleep(.01)
-                return mailbox.read_outcome(spec["receipt_id"])
-
-            outcome = await asyncio.wait_for(completed(), 5)
+            native = await _wait_for_pending_exit(path)
+            assert native["state"] == "failed"
+            assert native["return_code"] != 0
+            assert native["failure_phase"] == "execution"
+            assert mailbox.read_outcome(spec["receipt_id"]) is None
+            # Disconnect releases the blocked live-only channel. The file
+            # failure and native exit must survive the loss of observation.
+            client.close()
+            await asyncio.wait_for(task, 5)
+            outcome = mailbox.read_outcome(spec["receipt_id"])
             assert outcome["state"] == "failed"
-            assert outcome["return_code"] != 0
-            assert outcome["failure_phase"] == "execution"
             assert "disk full" in outcome["file_error"]
         finally:
             client.close()

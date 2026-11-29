@@ -154,9 +154,8 @@ async def _run(spec):
             except Exception as exc:
                 if not output_error.done():
                     output_error.set_result(exc)
-                # The worker must be able to stop the group even if a failed
-                # output sink has left its subprocess pipe full.
-                streams.release_backpressure()
+                # Discard this failed channel while the independent native
+                # exit observer stops the process group.
                 while await source.read(65536):
                     pass
 
@@ -165,7 +164,6 @@ async def _run(spec):
             pumps.append(asyncio.create_task(pump(process.stderr, "err")))
         async def finish_output():
             await exited
-            streams.release_backpressure()
             code = process.returncode
             native = (RunState.CANCELLED if state == RunState.CANCELLED else
                       RunState.FINISHED if code == 0 else RunState.FAILED)
@@ -185,9 +183,8 @@ async def _run(spec):
                 [completion, *interrupts], return_when=asyncio.FIRST_COMPLETED,
             )
             if completion not in done:
-                # The same transition covers cancellation, observer loss and
-                # output failure. Release blocked readers before stopping.
-                streams.release_backpressure()
+                # Native termination is independent of draining the pipes.
+                # Attached live-only output can finish draining afterwards.
                 if not exited.done() and not output_error.done():
                     state, phase = RunState.CANCELLED, None
                 await _stop_process_group(process.pid, exited)
@@ -211,7 +208,6 @@ async def _run(spec):
         message = _exception_message(exc)
         state, phase = RunState.FAILED, (FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION)
         if process is not None and process.returncode is None:
-            streams.release_backpressure()
             await _stop_process_group(process.pid, exited)
         return_code = process.returncode if process is not None else 127
     finally:
