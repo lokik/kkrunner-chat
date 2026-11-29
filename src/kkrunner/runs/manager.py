@@ -546,9 +546,9 @@ class RunManager:
 
     @contextmanager
     def _observation_scope(self, record, status):
-        """Publish native facts even when another client owns file finalization."""
-        if not status.state.is_terminal and status.file_error is None:
-            yield None
+        """Claim files only for observations that can change file progress."""
+        if status.output_pending or (not status.state.is_terminal and status.file_error is None):
+            yield self._record_execution(record, status)
             return
         owner = self._store_for(record).observation_lock(record)
         if not owner.acquire(blocking=False):
