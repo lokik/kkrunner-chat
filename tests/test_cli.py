@@ -299,3 +299,46 @@ for handle in ("direct:42:123:00000000-0000-0000-0000-000000000000", "ps:42"):
 assert "kkrunner.remote.handles" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("unreachable", [False, True])
+def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path, unreachable):
+    import asyncio
+    from kkrunner import RunState, RunFileState
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.client import ExecutionClient, LocalTarget
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.runs.observation import status_record
+    from kkrunner.targets.contracts import Operation
+
+    execution = ExecutionMetadata(
+        target=LocalTarget(), backend=BackendConfig("kkrunner"),
+        directory=WorkingDirectory(tmp_path), backend_id="native-id",
+    )
+    record = SimpleNamespace(
+        state=RunState.QUEUED, return_code=None, message=None, failure_phase=None,
+        file_state=RunFileState.WAITING, file_failure_phase=None, file_message=None,
+        execution=execution,
+    )
+    calls = []
+
+    async def call(target, operation, identity):
+        assert operation == Operation.for_backend(SupervisedBackend, "status")
+        calls.append(identity)
+        if unreachable:
+            raise OSError("host unreachable")
+        return {"state": "finished", "return_code": 0}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Native status needs no client or backend instance")
+
+    monkeypatch.setattr(ExecutionClient, "from_config", unexpected)
+    monkeypatch.setattr(SupervisedBackend, "__init__", unexpected)
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = asyncio.run(status_record(record))
+    assert calls == ["native-id"]
+    assert facts["state"] == ("unknown" if unreachable else "finished")
+    assert facts["file_state"] == "waiting"
+    assert facts["return_code"] == (None if unreachable else 0)
+    assert facts["error"] == ("Cannot query execution status: host unreachable" if unreachable else None)
