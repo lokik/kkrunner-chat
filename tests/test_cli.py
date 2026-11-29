@@ -68,8 +68,8 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
 
 def test_client_direct_handle_is_not_a_run_id(monkeypatch, capsys):
     from kkrunner_cli import client
-    monkeypatch.setattr(client, "_direct", lambda args, *, action: {
-        "state": "running", "action": action, "id": args.remote_id,
+    monkeypatch.setattr(client, "_direct", lambda args: {
+        "state": "running", "action": args.action, "id": args.remote_id,
     })
     client.main(["status", "--remote-id", "opaque"])
     assert json.loads(capsys.readouterr().out) == {
@@ -103,7 +103,16 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
     from kkrunner.backends import DirectBackend, PsijBackend
     from kkrunner.remote.handles import encode_handle
     import kkrunner.targets as targets
+    from kkrunner.targets.contracts import Operation
 
+    selected = []
+    original = Operation.for_backend
+
+    def select(backend, method):
+        selected.append((backend, method))
+        return original(backend, method)
+
+    monkeypatch.setattr(Operation, "for_backend", staticmethod(select))
     seen = []
     if kind == "psij":
         handle = encode_handle({"kind": "psij", "executor_name": "slurm", "native_id": "42"})
@@ -132,8 +141,9 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
     monkeypatch.setattr(targets, "SshTarget", FakeTarget)
     monkeypatch.setattr(targets, "LocalTarget", FakeTarget)
     args = SimpleNamespace(host=host, ssh_option=["-p", "2222"], remote_id=handle,
-                           from_start=from_start, stdout_path="/work/out", stderr_path=None)
-    result = client._direct(args, action=action)
+                           action=action, from_start=from_start, stdout_path="/work/out", stderr_path=None)
+    result = client._direct(args)
+    assert selected == [(backend, action)]
     expected_target = ("target", (host,), {"options": ["-p", "2222"]}) if host else ("target", (), {})
     assert seen[0] == expected_target
     if action == "follow":
