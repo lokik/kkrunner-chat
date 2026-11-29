@@ -350,6 +350,7 @@ class Run:
                     await self._file_session.finalize_async(
                         status, on_resolved=persist_plan if self.manager is not None else None,
                         sync=self.manager is not None and store_for(self._record, self.manager.store).durable,
+                        capture_cache_versions=self.manager is not None,
                     )
                 except Exception as exc:
                     error = exc

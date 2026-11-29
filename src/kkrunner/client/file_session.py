@@ -795,8 +795,8 @@ class FileSession:
         # before a retry. Only a synchronization decision can publish it.
         self._files = self._files.skip_pending_files()
 
-    async def finalize_async(self, status, *, on_resolved=None, sync=True):
-        """Finalize owned files on the existing event loop, if any."""
+    async def finalize_async(self, status, *, on_resolved=None, sync=True, capture_cache_versions=True):
+        """Finalize owned files; cache provenance is optional for live-only runs."""
         if not status.state.is_terminal or status.output_pending:
             raise RuntimeError("Cannot finalize files before backend output is ready")
         from kkrunner.execution import NO_EXECUTION_FAILURES
@@ -832,10 +832,10 @@ class FileSession:
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = snapshot_result_files(
-                self._files, sync=sync,
-                cache_versions=None if self.files_are_local else await self._target_cache_versions(),
-            )
+            cache_versions = ()
+            if capture_cache_versions:
+                cache_versions = None if self.files_are_local else await self._target_cache_versions()
+            self._files = snapshot_result_files(self._files, sync=sync, cache_versions=cache_versions)
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_files(str(exc))

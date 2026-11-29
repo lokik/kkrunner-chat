@@ -294,7 +294,8 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         files.close()
 
 
-def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
+@pytest.mark.parametrize("capture_cache_versions", [True, False])
+def test_final_cache_versions_batch_expansion_and_digest(tmp_path, capture_cache_versions):
     from kkrunner import ExecutionSpec, RunState, FileSpec
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.files.versions import file_digest
@@ -328,14 +329,20 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
     try:
         asyncio.run(session.prepare_submission_async())
         calls.clear()
-        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        files = asyncio.run(session.finalize_async(
+            ExecutionStatus(RunState.FINISHED, return_code=0),
+            capture_cache_versions=capture_cache_versions,
+        ))
         versions = {version.path.name: version for version in files.cache_versions}
-        assert set(versions) == {*names, "tree"}
-        for name in names:
-            assert versions[name].path == local / name
-            assert versions[name].digest == file_digest(remote / name)
-        assert versions["tree"].path == local / "tree"
-        assert versions["tree"].digest == queries.directory_digest(remote / "tree")
+        if capture_cache_versions:
+            assert set(versions) == {*names, "tree"}
+            for name in names:
+                assert versions[name].path == local / name
+                assert versions[name].digest == file_digest(remote / name)
+            assert versions["tree"].path == local / "tree"
+            assert versions["tree"].digest == queries.directory_digest(remote / "tree")
+        else:
+            assert not versions
         # Discovery freezes membership before collection. Provenance uses
         # only those exact names, never a new wildcard expansion.
         assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
@@ -346,7 +353,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
             root is None and digest
             and set(sources) == {str(remote / name) for name in (*names, "missing")}
             for sources, root, digest in calls
-        )
+        ) == capture_cache_versions
     finally:
         session.close()
 

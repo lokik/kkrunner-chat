@@ -171,3 +171,38 @@ def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monke
 
     monkeypatch.setattr(FileVersion, "state", observe)
     assert manifest.state is FileState.OVERWRITTEN
+
+
+def test_untracked_run_keeps_cache_without_capturing_its_version(tmp_path, monkeypatch):
+    import sys
+
+    from kkrunner import ExecutionSpec, RunState
+    from kkrunner.backends import DirectBackend
+    from kkrunner.files import FileSpec, FileVersion
+
+    cache = tmp_path / "cache"
+    output = tmp_path / "output"
+    cache.mkdir()
+    (cache / "data").write_text("old")
+    capture = FileVersion.capture
+
+    def capture_non_cache(path, **kwargs):
+        assert str(path) != str(cache), "An untracked run needs no cache provenance"
+        return capture(path, **kwargs)
+
+    monkeypatch.setattr(FileVersion, "capture", staticmethod(capture_non_cache))
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(
+            (sys.executable, "-c", "from pathlib import Path; Path('cache/data').write_text('new'); print('result')"),
+            directory=tmp_path, output_file=output,
+            cache_files=(FileSpec(cache, kind="directory"),),
+        ),
+        tracked=False,
+    )
+    result = run.run()
+    assert result.state == RunState.FINISHED
+    assert (cache / "data").read_text() == "new"
+    assert run.files.caches[0].file.availability_state == "available"
+    assert run.files.cache_versions == ()
+    assert run.files.output_versions[0].is_current()
+    assert result.output_file == str(output)
