@@ -70,12 +70,10 @@ class _RecoveringExecutor(ExecutionClient):
         self.recovered = recovered
         self.recovery_calls = []
 
-    def create_run_parts(self, spec, *, submission_key=None, callback=None):
+    def create_run_parts(self, spec, *, submission_key=None):
         runner = _Runner()
         runner.spec = spec
-        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
-        part_job = runner
-        return part_job, part_files
+        return runner, self.file_session(spec)
 
     async def acknowledge_submission_async(self, record):
         pass

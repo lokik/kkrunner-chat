@@ -284,16 +284,16 @@ class ExecutionClient:
         return FileSession(FileContext(self.target, spec.staging), spec,
                            allow_live_streams=self.backend.execution_mode == "direct")
 
-    def create_run_parts(self, spec, *, submission_key=None, callback=None):
+    def create_run_parts(self, spec, *, submission_key=None):
         spec.require_complete()
         files = self.file_session(spec)
         execution = bind_execution(
             self.backend, self.target, local_io=files.local_call_io,
             submission_key=submission_key,
         )
-        return Job(execution, spec, callback=callback), files
+        return Job(execution, spec), files
 
-    async def open_run_parts_async(self, attachment, *, callback=None, output_listener=None):
+    async def open_run_parts_async(self, attachment, *, output_listener=None):
         """Open an existing execution for observation."""
         if BackendCapability.REATTACH not in self.backend.supports:
             from kkrunner.backends.contracts import UnsupportedCapability
@@ -308,13 +308,11 @@ class ExecutionClient:
             binding = bind_execution(
                 self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id), status=facts,
             )
-            job = Job(binding, files.spec, callback=callback, output_listener=output_listener)
+            job = Job(binding, files.spec, output_listener=output_listener)
             return job, files
         except BaseException:
             files.close()
             raise
 
-    def open_run_parts(self, attachment, *, callback=None, output_listener=None):
-        return _run_sync(self.open_run_parts_async(
-            attachment, callback=callback, output_listener=output_listener,
-        ))
+    def open_run_parts(self, attachment, *, output_listener=None):
+        return _run_sync(self.open_run_parts_async(attachment, output_listener=output_listener))

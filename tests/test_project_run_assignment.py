@@ -60,13 +60,11 @@ class _Executor(ExecutionClient):
     async def acknowledge_submission_async(self, record):
         return False
 
-    def create_run_parts(self, spec, *, submission_key=None, callback=None):
-        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+    def create_run_parts(self, spec, *, submission_key=None):
         self.run_id = submission_key
         self.runner = _Runner()
         self.runner.spec = spec
-        part_job = self.runner
-        return part_job, part_files
+        return self.runner, self.file_session(spec)
 
 
 def _fixture(tmp_path):

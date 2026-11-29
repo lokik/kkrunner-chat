@@ -24,16 +24,14 @@ from kkrunner.support.async_utils import run_coro_sync as _run_sync
 class Job:
     """One client handle for any selected execution backend."""
 
-    def __init__(self, execution: BackendExecution, spec, *, callback=None, output_listener=None):
+    def __init__(self, execution: BackendExecution, spec, *, output_listener=None):
         self.execution = execution
         self.spec = spec
-        self.callback = callback
         # None denotes an in-flight client submission, not a backend observation.
         self._status = execution.snapshot
         self._lock = RLock()
         self._settled = False
         self._exception = None
-        self._callback_exception = None
         self._loop = None
         self._request = None
         self._cancel_future = None
@@ -293,16 +291,7 @@ class Job:
                 except BaseException as exc:
                     self._output_error = self._output_error or exc
                     self._observation_lost(str(exc))
-                try:
-                    if self.callback is not None:
-                        self.callback(self.result)
-                except BaseException as exc:
-                    self._callback_exception = exc
-                finally:
-                    self._settled = True
-            # The active caller owns the decoder and completion callback as
-            # well as the backend connection. Do not admit a second observer
-            # between transport closure and completion.
+                self._settled = True
             with self._lock:
                 self._loop = None
                 future = self._cancel_future if self._cancel_task is None else None
@@ -319,8 +308,6 @@ class Job:
     def _result(self):
         if self._exception is not None:
             raise self._exception
-        if self._callback_exception is not None:
-            raise self._callback_exception
         return self.result
 
     def _ensure_cancel_task(self, *, starting=False):

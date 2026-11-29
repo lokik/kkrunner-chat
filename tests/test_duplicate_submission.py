@@ -14,8 +14,7 @@ from kkrunner.runs.manager import RunManager
 
 
 class _Runner:
-    def __init__(self, callback=None):
-        self.callback = callback
+    def __init__(self):
         self.state = RunState.NEW
         self.backend_id = None
         self._done = Event()
@@ -73,8 +72,6 @@ class _Runner:
         self.result.return_code = 0
         self.state = RunState.FINISHED
         self._done.set()
-        if self.callback:
-            self.callback(self.result)
 
 
 class _Executor(ExecutionClient):
@@ -88,13 +85,11 @@ class _Executor(ExecutionClient):
     async def acknowledge_async(self, record):
         pass
 
-    def create_run_parts(self, spec, *, submission_key=None, callback=None):
-        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
-        runner = _Runner(callback)
+    def create_run_parts(self, spec, *, submission_key=None):
+        runner = _Runner()
         runner.spec = spec
         self.runners.append(runner)
-        part_job = runner
-        return part_job, part_files
+        return runner, self.file_session(spec)
 
 
 def _run(manager, executor, directory, *, task="DOS", dataset="case"):

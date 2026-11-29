@@ -19,8 +19,7 @@ def test_wait_without_native_identity_fails_immediately(tmp_path):
 
 def test_wait_and_run_async_reuse_completed_result(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path)
-    seen = []
-    job, part_files = ExecutionClient().create_run_parts(spec, callback=seen.append)
+    job, part_files = ExecutionClient().create_run_parts(spec)
     try:
         part_files.prepare_submission()
         job.configure_submission(part_files.prepare_job(), **part_files.observation())
@@ -29,6 +28,5 @@ def test_wait_and_run_async_reuse_completed_result(tmp_path):
         assert result.return_code == 0
         assert job.wait() == result
         assert asyncio.run(job.run_async()) == result
-        assert seen == [result]
     finally:
         part_files.close()

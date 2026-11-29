@@ -86,13 +86,11 @@ class _Executor(ExecutionClient):
         self.status_calls = []
         self.on_submit = None
 
-    def create_run_parts(self, spec, *, submission_key=None, callback=None):
+    def create_run_parts(self, spec, *, submission_key=None):
         runner = _RawRunner(on_submit=self.on_submit)
         runner.spec = spec
         self.runners.append(runner)
-        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
-        part_job = runner
-        return part_job, part_files
+        return runner, self.file_session(spec)
 
     async def acknowledge_submission_async(self, record):
         pass

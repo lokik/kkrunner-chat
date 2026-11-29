@@ -73,12 +73,10 @@ class _Executor(ExecutionClient):
     async def acknowledge_async(self, record):
         pass
 
-    def create_run_parts(self, spec, *, submission_key=None, callback=None):
-        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+    def create_run_parts(self, spec, *, submission_key=None):
         self.runner = _RawRunner()
         self.runner.spec = spec
-        part_job = self.runner
-        return part_job, part_files
+        return self.runner, self.file_session(spec)
 
 
 def test_finished_run_is_persisted_before_callback(tmp_path):
