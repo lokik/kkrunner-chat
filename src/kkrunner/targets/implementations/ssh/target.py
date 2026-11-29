@@ -195,18 +195,29 @@ class SshTarget(Target):
         )
 
     async def get_file(self, source, destination, *, verify=None, overwrite=True):
-        source = os.fspath(source)
-        signature = await self.file_signature(source)
-        if signature is None:
-            raise FileNotFoundError(source)
+        """Stable download uses the same archive exchange as a batch.
 
-        with staged_local_file(destination, verify=verify, overwrite=overwrite) as temporary:
-            with temporary.open("wb") as destination_file:
-                await self._download_to(source, destination_file, operation="download")
-            if await self.file_signature(source) != signature:
-                raise RuntimeError(f"Remote file changed while downloading: {source}")
-            stat = temporary.stat()
-            os.utime(temporary, ns=(stat.st_atime_ns, signature[1]))
+        Caller-provided verification or exclusive publication owns the final
+        local rename. Transfer to its private name without rereading the
+        remote source or creating another transport protocol.
+        """
+        source = PurePosixPath(posixpath.normpath(os.fspath(source)))
+        destination = Path(destination)
+        # Exact absolute names have no caller-supplied source root. The
+        # directory of an explicit symlink is not a confinement boundary.
+        root = PurePosixPath(source.anchor) if source.is_absolute() else source.parent
+
+        async def receive(path):
+            await self.get_files(
+                [(source.relative_to(root), path.name)],
+                source_directory=root, destination_directory=path.parent,
+            )
+
+        if verify is None and overwrite:
+            await receive(destination)
+        else:
+            with staged_local_file(destination, verify=verify, overwrite=overwrite) as temporary:
+                await receive(temporary)
 
     async def put_directory(self, source, destination):
         source = Path(source)
