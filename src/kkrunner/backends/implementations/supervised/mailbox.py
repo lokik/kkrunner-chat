@@ -100,6 +100,14 @@ def read_outcome(receipt_id):
         raise ValueError("Invalid terminal receipt") from exc
 
 
-def acknowledge_outcome(receipt_id):
-    """Delete only after the client has durably committed its own run state."""
-    return durable_unlink(_path(receipt_id), missing_ok=True)
+def acknowledge_outcome(receipt_id, *, active_path):
+    """Retire the status files after the client has committed its own state."""
+    path = _path(receipt_id)
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    # Retire the transient state first. Otherwise a racing STATUS could
+    # report it after the terminal receipt has been acknowledged.
+    active_path.unlink(missing_ok=True)
+    return durable_unlink(path, missing_ok=True)
