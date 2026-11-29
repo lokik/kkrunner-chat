@@ -341,3 +341,38 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
     monkeypatch.setattr(run_files_module, "fsync_directory", fail)
     with pytest.raises(OSError, match="directory sync failed"):
         snapshot_file_entries(entries, sync=True)
+
+
+def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypatch):
+    from uuid import UUID
+
+    identity = UUID(int=1)
+    monkeypatch.setattr(durability, "uuid4", lambda: identity)
+    path = tmp_path / "state.json"
+    temporary = path.with_name(f".{path.name}.{identity.hex}.tmp")
+    temporary.write_text("another writer's data")
+    with pytest.raises(FileExistsError):
+        durability.durable_write_text(path, "new")
+    assert temporary.read_text() == "another writer's data"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_durable_write_does_not_clean_consumed_temporary_name_on_barrier_failure(tmp_path, monkeypatch, overwrite):
+    path = tmp_path / "state.json"
+    unlink = Path.unlink
+
+    def remove(self, *args, **kwargs):
+        if self.parent == tmp_path:
+            assert self.exists(), "publication already consumed this name"
+        return unlink(self, *args, **kwargs)
+
+    def fail_directory(_directory):
+        raise OSError("directory barrier failed")
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    monkeypatch.setattr(durability, "fsync_directory", fail_directory)
+    with pytest.raises(OSError, match="directory barrier failed"):
+        durability.durable_write_text(path, "new", overwrite=overwrite)
+    assert path.read_text() == "new"
+    assert list(tmp_path.iterdir()) == [path]
