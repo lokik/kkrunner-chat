@@ -146,7 +146,8 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
 
 
 @pytest.mark.parametrize("wildcard", (False, True))
-def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
+@pytest.mark.parametrize("explicit_remote", (False, True))
+def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote):
     local_root = tmp_path / "local"
     remote_root = tmp_path / "remote"
     outside = tmp_path / "outside"
@@ -172,7 +173,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
             executor.target, WorkingDirectory(str(local_root), str(remote_root)), "backend-id"
         ),
         files=FileManifest(
-            outputs=(FileEntry(str(local_path), str(remote_path)),),
+            outputs=(FileEntry(str(local_path), str(remote_path) if explicit_remote else None),),
             mapping=FileMapping(str(local_root), str(remote_root)),
         ),
         metadata={"example": {"task": "DOS".upper()}},

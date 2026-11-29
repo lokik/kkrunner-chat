@@ -110,18 +110,19 @@ class FileAccess:
             pairs = {}
             try:
                 local = os.path.abspath(os.fspath(value))
-                relative_local_path(local, context.local_root)
                 entry = declared.get(local)
                 remote = entry.remote_path if entry is not None else None
                 if remote is None:
                     remote = context._map_path(local, remote_root)
+                else:
+                    relative_local_path(local, context.local_root)
                 concrete = local in captured_paths or (entry is not None and not run.files.is_pattern(entry))
                 wildcard = not concrete and glob.has_magic(remote)
                 source = rooted_literal_pattern(remote, remote_root) if concrete else remote
+                exclude_outputs = wildcard and entry is not None and entry in run.files.outputs
                 for matched in await self.target.expand_files(source, remote_root):
                     destination = os.fspath(context._unmap_path(matched, remote_root)) if wildcard else local
-                    if (entry is not None and entry in run.files.outputs and wildcard
-                            and run.files.output_excluded(matched, remote=True)):
+                    if exclude_outputs and run.files.output_excluded(matched, remote=True):
                         continue
                     # Retain exact historical file identities. A wildcard is
                     # expanded in the persisted mapped namespace, not today's alias.
