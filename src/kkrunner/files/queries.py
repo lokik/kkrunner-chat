@@ -8,7 +8,10 @@ from pathlib import Path
 from kkrunner.support.decorators import depends_on, portable
 
 
+@portable
 def _sources(sources):
+    import os
+
     if isinstance(sources, (str, bytes, os.PathLike)):
         return (sources,)
     return tuple(sources)
@@ -32,7 +35,7 @@ def file_digest(path, *, missing_ok=False):
 
 
 @portable
-@depends_on(file_digest)
+@depends_on(_sources, file_digest)
 def query_files(sources, *, root=None, digest=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
@@ -44,10 +47,7 @@ def query_files(sources, *, root=None, digest=False):
     import stat
     from pathlib import Path
 
-    if isinstance(sources, (str, bytes, os.PathLike)):
-        sources = (sources,)
-    else:
-        sources = tuple(sources)
+    sources = _sources(sources)
 
     if root is None:
         paths = [os.fsdecode(path) for path in sources]
