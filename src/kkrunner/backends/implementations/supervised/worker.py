@@ -226,13 +226,7 @@ async def _run(spec):
         outcome = status_reply(state, return_code, failure_phase=phase,
                                error=message, file_error=file_error)
         try:
-            publish_outcome(
-                spec["receipt_id"],
-                state,
-                return_code,
-                phase,
-                error=message, file_error=file_error,
-            )
+            publish_outcome(spec["receipt_id"], outcome)
         except OSError as exc:
             # No durable terminal receipt exists. The client must preserve its
             # active run and retry recovery, never commit FINISHED from a socket.

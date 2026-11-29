@@ -4,6 +4,7 @@ import pytest
 
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 
 
@@ -15,7 +16,7 @@ def isolated_mailbox(tmp_path, monkeypatch):
 def test_terminal_outcome_survives_reads_until_ack(tmp_path):
     key = uuid4().hex
     assert remote_mailbox.read_outcome(key) is None
-    assert remote_mailbox.publish_outcome(key, RunState.FAILED, 7, FailurePhase.EXECUTION)
+    assert remote_mailbox.publish_outcome(key, status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION))
     expected = {"state": "failed", "return_code": 7, "failure_phase": "execution", "error": None}
     assert remote_mailbox.read_outcome(key) == expected
     assert remote_mailbox.read_outcome(key) == expected
@@ -26,8 +27,8 @@ def test_terminal_outcome_survives_reads_until_ack(tmp_path):
 
 def test_first_writer_wins_even_when_cancel_races_with_completion():
     key = uuid4().hex
-    assert remote_mailbox.publish_outcome(key, RunState.FINISHED, 0)
-    assert not remote_mailbox.publish_outcome(key, RunState.CANCELLED, None)
+    assert remote_mailbox.publish_outcome(key, status_reply(RunState.FINISHED, 0))
+    assert not remote_mailbox.publish_outcome(key, status_reply(RunState.CANCELLED))
     assert remote_mailbox.read_outcome(key)["state"] == "finished"
 
 
@@ -35,7 +36,7 @@ def test_rejects_invalid_id_and_nonterminal_state(tmp_path):
     with pytest.raises(ValueError, match="receipt ID"):
         remote_mailbox.read_outcome("../outside")
     with pytest.raises(ValueError, match="terminal"):
-        remote_mailbox.publish_outcome(uuid4().hex, RunState.RUNNING, None)
+        remote_mailbox.publish_outcome(uuid4().hex, status_reply(RunState.RUNNING))
     assert list(tmp_path.rglob("*.json")) == []
 
 
@@ -67,7 +68,7 @@ def test_acknowledgement_retires_transient_state_only_if_receipt_exists(tmp_path
     })
     assert not SupervisedBackend.acknowledge(handle)
     assert active.read_text() == "pending"
-    assert remote_mailbox.publish_outcome(key, RunState.FINISHED, 0)
+    assert remote_mailbox.publish_outcome(key, status_reply(RunState.FINISHED, 0))
     # The client is acknowledging a result it has already committed.
     # Acknowledgement must not depend on reading that result again.
     monkeypatch.setattr(remote_mailbox, "read_outcome",
