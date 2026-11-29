@@ -719,6 +719,7 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
 ])
 def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected, upload):
     from kkrunner import FileSpec
+    from kkrunner.files.queries import directory_digest
 
     class DirectorySpy(_SpyTransport):
         def __init__(self):
@@ -751,7 +752,14 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
     )
     if policy == "never":
         _expose_shared_input(remote_root, "input.txt", b"hello")
-    assert _processed_run(executor, spec).run().return_code == 0
+    runner = _processed_run(executor, spec)
+    assert runner.run().return_code == 0
+    version = runner.files.input_version(local)
+    assert version.kind == "directory"
+    assert version.digest == directory_digest(remote)
+    primary = runner.files.input_version(local.parent / "input.txt")
+    assert primary.kind == "file"
+    assert primary.digest is not None
     assert transport.directory_uploads == ([(local, remote)] if upload else [])
     assert (remote / "value").read_text() == expected
     if upload:
