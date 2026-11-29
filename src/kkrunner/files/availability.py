@@ -161,9 +161,10 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
             concrete for concrete in matches
             if kind != "output" or not files.output_excluded(concrete)
         )
-        if matches and not collected:
-            # All matching files were explicitly excluded.
-            files = files.with_file_availabilities({path: ("skipped", None)})
+        if not collected:
+            # Excluded matches are not missing required outputs.
+            result = ("skipped", None) if matches else availability(kind, entry, "skipped")
+            files = files.with_file_availabilities({path: result})
             continue
         # Preserve existing declarations and their availability (including
         # failed stdout). Publish all new members in one manifest update.

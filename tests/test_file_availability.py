@@ -623,3 +623,25 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     assert not manifest.output_excluded(candidate)
     assert found.outputs[0].availability_state == "available"
     assert found.outputs[1].local_path == str(candidate)
+
+@pytest.mark.parametrize("required, excluded, expected", [
+    (True, False, "failed"),
+    (False, False, "skipped"),
+    (True, True, "skipped"),
+])
+def test_local_pattern_without_collectable_members(tmp_path, required, excluded, expected):
+    pattern = str(tmp_path / "result-*.dat")
+    path = tmp_path / "result-input.dat"
+    if excluded:
+        path.write_bytes(b"input")
+    manifest = FileManifest(
+        inputs=(FileEntry(str(path)),) if excluded else (),
+        outputs=(FileEntry(pattern, optional=not required, availability_state="pending"),),
+    )
+    found = discover_local_files(manifest)
+    assert len(found.outputs) == 1
+    assert found.outputs[0].availability_state == expected
+    assert (found.outputs[0].availability_message is not None) == (expected == "failed")
+    if excluded:
+        assert path.read_bytes() == b"input"
+
