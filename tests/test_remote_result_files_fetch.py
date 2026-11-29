@@ -1997,3 +1997,42 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
         assert path.read_text() == "original"
     else:
         assert not path.exists()
+
+
+@pytest.mark.parametrize("query_error", [False, True])
+def test_historical_aliases_share_one_remote_pattern_observation(tmp_path, monkeypatch, query_error):
+    from kkrunner.runs.manager import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    member = remote / "part-one.dat"
+    member.write_text("result")
+    pattern = str(remote / "part-*.dat")
+    aliases = tuple(str(local / name) for name in ("first-*.dat", "second-*.dat"))
+    target = SshTarget("loopback")
+    record = RunManager().new_record(
+        directory=local, remote_directory=remote, target=target,
+        files=FileManifest(
+            outputs=tuple(FileEntry(path, pattern) for path in aliases),
+            mapping=FileMapping(local, remote),
+        ),
+    )
+    calls = []
+
+    async def query(self, sources, *, root=None, digest=False):
+        calls.append(sources)
+        if query_error:
+            raise PermissionError("cannot inspect pattern")
+        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
+
+    monkeypatch.setattr(SshTarget, "query_files", query)
+    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, aliases))
+    assert calls == [pattern]
+    if query_error:
+        assert all(isinstance(groups[path], PermissionError) for path in aliases)
+    else:
+        for path in aliases:
+            entry, = groups[path]
+            assert entry.local_path == str(local / member.name)
+            assert entry.remote_path == str(member)

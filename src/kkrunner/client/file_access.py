@@ -108,7 +108,7 @@ class FileAccess:
                 groups[value] = exc
 
         # Resolve each exact source once. If a batch fails, isolate its
-        # distinct sources; wildcards still need independent discovery.
+        # distinct sources. Resolve remaining sources lazily and only once.
         observations = {}
         if len(exact) > 1:
             try:
@@ -119,23 +119,18 @@ class FileAccess:
                 by_path = {item["path"]: item for item in observed}
                 observations = {source: (by_path[path],) if path in by_path else ()
                                 for source, path in exact.items()}
-        for source in exact:
+        for value, (local, source, wildcard, exclude_outputs) in plans.items():
             if source not in observations:
                 try:
                     observations[source] = await self.target.query_files(source, root=remote_root)
                 except (OSError, SubprocessError) as exc:
                     observations[source] = exc
-
-        for value, (local, source, wildcard, exclude_outputs) in plans.items():
+            observed = observations[source]
+            if isinstance(observed, (OSError, SubprocessError)):
+                groups[value] = observed
+                continue
             pairs = {}
             try:
-                if not wildcard and source in observations:
-                    observed = observations[source]
-                    if isinstance(observed, (OSError, SubprocessError)):
-                        groups[value] = observed
-                        continue
-                else:
-                    observed = await self.target.query_files(source, root=remote_root)
                 for matched in sorted(item["path"] for item in observed
                                       if item["status"] == "ok" and item["type"] == "file"):
                     destination = os.fspath(context._unmap_path(matched, remote_root)) if wildcard else local
