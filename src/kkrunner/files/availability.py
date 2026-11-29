@@ -278,32 +278,27 @@ def file_is_current(result_files, path, versions):
     return False
 
 
-def capture_result_files(result_files, *, require_outputs=True, cache_versions=None):
+def capture_result_files(result_files, *, require_outputs=True):
     """Discover and capture existing local files for an explicit import."""
     if result_files is None or result_files.captured_at is not None:
         return result_files
     if result_files.remote_patterns_resolved is None:
         result_files = discover_local_files(result_files, require_outputs=require_outputs)
-    return snapshot_result_files(result_files, cache_versions=cache_versions)
+    return snapshot_result_files(result_files)
 
 
-def snapshot_result_files(result_files, *, cache_versions=None, sync=True):
+def snapshot_result_files(result_files, *, sync=True):
     """Capture resolved files without discovering declarations again."""
     if result_files.captured_at is not None or result_files.failed_files:
         return result_files
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
     output_entries = (result_files.stdout, result_files.stderr, *result_files.outputs)
-    cache_entries = tuple(item.file for item in result_files.caches)
     return replace(
         result_files,
         output_versions=snapshot_file_entries(
             _capturable_entries(result_files, output_entries), sync=sync,
             is_pattern=result_files.is_pattern,
         ),
-        cache_versions=(snapshot_file_entries(
-            _capturable_entries(result_files, cache_entries),
-            is_pattern=result_files.is_pattern,
-        ) if cache_versions is None else cache_versions),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )

@@ -161,3 +161,25 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
     with pytest.raises(ValueError, match="already exists"):
         manager.reserve(record, preprocessing=preprocessing)
     assert peer.get(record.id).state == RunState.FAILED
+
+
+def test_processing_reserves_cache_members_without_content_versions(tmp_path):
+    from kkrunner import RunState
+    from kkrunner.files.manifest import CacheEntry
+
+    cache = tmp_path / "cache[1].dat"
+    cache.write_text("mutable")
+    declaration = FileEntry(tmp_path / "cache*.dat", availability_state="available")
+    member = FileEntry(cache, source_pattern=declaration.local_path, availability_state="available")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    processing = replace(
+        manager.new_record(directory=tmp_path, files=FileManifest(
+            caches=(CacheEntry(declaration), CacheEntry(member)),
+            captured_at="2026-10-17T12:34:56+00:00",
+        ), processing_required=True),
+        state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
+    )
+    writer = manager.new_record(directory=tmp_path, files=FileManifest(
+        stdout=FileEntry(cache),
+    ))
+    assert submission_conflicts(writer, processing)

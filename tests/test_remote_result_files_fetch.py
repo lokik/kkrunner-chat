@@ -1290,7 +1290,6 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     assert calls == [str(remote / name) for name in ("first.cache", "second.cache", "second.cache")]
     assert (local / "first.cache").read_text() == "first.cache"
     assert (local / "second.cache").read_text() == "second.cache"
-    assert {version.path.name for version in completed.cache_versions} == {"first.cache", "second.cache"}
 
 
 @pytest.mark.parametrize("kind", ["output", "cache"])
@@ -1352,8 +1351,6 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     assert (local / "first-1.dat").read_text() == "first-1.dat"
     assert (local / "second-1.dat").read_text() == "second-1.dat"
     assert not (local / "second-new.dat").exists()
-    if kind == "cache":
-        assert {version.path.name for version in completed.cache_versions} <= {"first-1.dat", "second-1.dat"}
     if kind == "output":
         assert {version.path.name for version in completed.output_versions} == {"first-1.dat", "second-1.dat"}
 
@@ -1893,7 +1890,7 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
             assert entry.remote_path == str(source)
 
 
-@pytest.mark.parametrize("role", ("input_versions", "output_versions", "cache_versions"))
+@pytest.mark.parametrize("role", ("input_versions", "output_versions"))
 def test_historical_version_paths_are_literal_without_declarations(tmp_path, role):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()

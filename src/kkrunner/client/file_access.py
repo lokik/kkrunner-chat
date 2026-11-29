@@ -84,7 +84,7 @@ class FileAccess:
         }
         captured_paths = {
             os.path.abspath(version.path)
-            for versions in (run.files.input_versions, run.files.output_versions, run.files.cache_versions)
+            for versions in (run.files.input_versions, run.files.output_versions)
             for version in versions
         }
         plans = {}

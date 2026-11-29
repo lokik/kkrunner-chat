@@ -146,7 +146,12 @@ def _reservation_accesses(record, *, remote=None):
         reads, writes = _manifest_accesses(record, remote=True)
         return reads | writes, set()
 
-    reads = set()
+    # Cache paths remain reserved during processing, without hashing their
+    # mutable contents or expanding the original wildcard declarations.
+    reads = {ref for _, ref in _entry_references(
+        record, (cache.file for cache in files.caches if not files.is_pattern(cache.file)),
+        remote=False,
+    )}
     for version in files.all_versions:
         path = os.path.join(_location(record).directory.local, os.fspath(version.path))
         reads.update(FileReference(identity, directory=version.kind == "directory")

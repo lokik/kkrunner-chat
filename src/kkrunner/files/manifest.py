@@ -157,7 +157,6 @@ class FileManifest:
     output_versions: tuple[FileVersion, ...] = ()
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
-    cache_versions: tuple[FileVersion, ...] = ()
     # None: not attempted; True: complete membership frozen; False: discovery failed.
     remote_patterns_resolved: Optional[bool] = None
     input: Optional[FileEntry] = None
@@ -277,7 +276,7 @@ class FileManifest:
             object.__setattr__(self, "mapping", FileMapping(**self.mapping))
         elif self.mapping is not None and not isinstance(self.mapping, FileMapping):
             raise TypeError("FileManifest.mapping must be a FileMapping or None")
-        for name in ("input_versions", "output_versions", "cache_versions"):
+        for name in ("input_versions", "output_versions"):
             object.__setattr__(
                 self,
                 name,
@@ -485,7 +484,7 @@ class FileManifest:
     @property
     def all_versions(self):
         by_path = {str(item.path): item for item in (
-            *self.cache_versions, *self.input_versions, *self.output_versions,
+            *self.input_versions, *self.output_versions,
         )}
         return tuple(by_path[key] for key in sorted(by_path))
 

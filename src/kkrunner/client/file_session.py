@@ -639,14 +639,6 @@ class FileSession:
         return tuple(FileVersion.capture(local, kind=kind, require_digest=True)
                      for local, kind in sorted(paths.values()))
 
-    async def _target_cache_versions(self):
-        return await self._target_versions({
-            entry.remote_path: (entry.local_path, entry.kind)
-            for cache in self._files.caches
-            if (entry := cache.file).remote_path is not None and entry.local_path is not None
-            and not self._files.is_pattern(entry)
-        })
-
     def _flush_declared_handles(self):
         """Use live descriptors only after the caller has reserved their paths."""
         seen = set()
@@ -829,10 +821,7 @@ class FileSession:
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = snapshot_result_files(
-                self._files, sync=sync,
-                cache_versions=None if local else await self._target_cache_versions(),
-            )
+            self._files = snapshot_result_files(self._files, sync=sync)
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_files(str(exc))
