@@ -276,3 +276,35 @@ def test_remote_stdin_requires_a_named_file(tmp_path, backend):
     )
     with pytest.raises(ValueError, match="Remote execution requires named files"):
         client.create_run(spec)
+
+
+def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.touch()
+    second.touch()
+    alias = tmp_path / "alias"
+    alias.symlink_to(first)
+    primary = FileEntry(local_path=str(alias))
+    local = FileManifest(input=primary, stdin=primary)
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=tmp_path, remote_root="/remote",
+    ))
+    original = context._map_path
+    calls = []
+
+    def observed(path, root):
+        calls.append(path)
+        return original(path, root)
+
+    monkeypatch.setattr(context, "_map_path", observed)
+    mapped = asyncio.run(context.map_manifest(local))
+    assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/first"
+    assert calls == [str(alias)]
+
+    alias.unlink()
+    alias.symlink_to(second)
+    mapped = asyncio.run(context.map_manifest(local))
+    assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
+    assert calls == [str(alias), str(alias)]
