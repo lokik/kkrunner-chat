@@ -844,3 +844,38 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     captured = snapshot_result_files(resolved, sync=False)
     assert {version.path for version in captured.output_versions} == {stream, output}
     assert captured.outputs[1] == files.outputs[1]
+
+
+def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch):
+    from kkrunner.files import availability
+
+    stream = tmp_path / "stdout.dat"
+    member = tmp_path / "result-one.dat"
+    for path in (stream, member):
+        path.write_text("result")
+    patterns = (tmp_path / "result-*.dat", tmp_path / "*.dat")
+    named = FileEntry(stream)
+    files = FileManifest(stdout=named, stderr=named,
+                         outputs=(FileEntry(member), *(FileEntry(path) for path in patterns)))
+    original = availability.os.path.isfile
+    calls = []
+
+    def observe(path):
+        if str(path) in (str(stream), str(member)):
+            calls.append(str(path))
+        return original(path)
+
+    monkeypatch.setattr(availability.os.path, "isfile", observe)
+    found = discover_local_files(files)
+    assert calls == [str(stream), str(member)]
+    assert found.availability_state == "available"
+    assert found.result_pattern_members == (
+        ("output", str(patterns[0]), (str(member),)),
+        ("output", str(patterns[1]), tuple(sorted((str(member), str(stream))))),
+    )
+    # A new discovery is independent; it must observe changes again.
+    member.unlink()
+    calls.clear()
+    found = discover_local_files(files)
+    assert calls == [str(stream), str(member)]
+    assert found.outputs[0].availability_state == "failed"
