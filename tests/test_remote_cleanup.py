@@ -488,3 +488,46 @@ def test_remote_cleanup_rejects_missing_remote_identity(tmp_path):
     )
     with pytest.raises(ValueError, match="declared remote manifest"):
         FileAccess(transport).inspect_remote_files(record, (None,))
+
+
+def test_directory_cleanup_checks_nested_changes_before_removal(tmp_path):
+    root = tmp_path / "tree"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "original").write_text("data")
+    kinds = {str(root): "directory"}
+    preview, = remote_file_cleanup((str(root),), kinds=kinds)
+    # The root's own metadata is unchanged by a new grandchild.
+    (nested / "new").write_text("unreviewed data")
+    reply, = remote_file_cleanup((str(root),), kinds=kinds,
+                                 expected={str(root): preview})
+    assert reply["status"] == "changed"
+    assert (nested / "new").read_text() == "unreviewed data"
+
+
+def test_directory_cleanup_does_not_repeat_confirmed_tree_scan(tmp_path, monkeypatch):
+    import os
+
+    root = tmp_path / "tree"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "original").write_text("data")
+    kinds = {str(root): "directory"}
+    preview, = remote_file_cleanup((str(root),), kinds=kinds)
+    scandir = os.scandir
+    visits = []
+    def observe(path):
+        if isinstance(path, (str, bytes, os.PathLike)):
+            visits.append(os.fsdecode(path))
+        return scandir(path)
+
+    # Separate the confirmation scan from shutil.rmtree's own traversal.
+    import shutil
+    removed = []
+    monkeypatch.setattr(shutil, "rmtree", lambda path: removed.append(path))
+    monkeypatch.setattr(os, "scandir", observe)
+    reply, = remote_file_cleanup((str(root),), kinds=kinds,
+                                 expected={str(root): preview})
+    assert reply["status"] == "deleted"
+    assert visits == [str(root), str(nested)]
+    assert removed == [str(root)]

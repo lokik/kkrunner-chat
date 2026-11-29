@@ -278,11 +278,10 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
                     result["status"] = "changed"
                     result["message"] = "File or directory contents changed since confirmation"
                 else:
-                    # Recheck everything just before deletion, including
-                    # additions and removal of descendants since preview.
-                    latest = snapshot(path)
-                    fresh = tree(path) if latest["kind"] == "directory" else []
-                    if latest != state or fresh != members:
+                    # The reviewed tree was just compared in full. Recheck
+                    # its root identity before deleting; a second tree walk
+                    # would not make deletion atomic against external writers.
+                    if snapshot(path) != state:
                         result["status"] = "changed"
                         result["message"] = "File or directory changed during cleanup"
                     else:
