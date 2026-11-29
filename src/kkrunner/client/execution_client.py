@@ -25,11 +25,12 @@ class ExecutionClient:
     """
 
     def __init__(self, backend=None, *, target=None, backend_options=None):
-        from kkrunner.targets import LocalTarget, SshTarget
         self.backend = configured_backend(backend, options=backend_options)
         if target is None:
+            from kkrunner.targets import LocalTarget
             target = LocalTarget()
         elif isinstance(target, str):
+            from kkrunner.targets import SshTarget
             target = SshTarget(target)
         self.target = target
         if not self.target.available:
