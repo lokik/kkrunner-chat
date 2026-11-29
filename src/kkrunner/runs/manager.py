@@ -589,11 +589,16 @@ class RunManager:
         if current.file_state == RunFileState.COLLECTING and status.file_error is not None:
             return current
         files = current.files
-        return self._commit(current, **collection_fields(
+        fields = collection_fields(
             files, processing_required=current.processing_required,
             failure_phase=current.failure_phase, file_error=status.file_error,
             transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
-        ))
+        )
+        # Native facts have already been committed. Under file ownership,
+        # unchanged collection facts need no additional store transaction.
+        if all(getattr(current, key) == value for key, value in fields.items()):
+            return current
+        return self._commit(current, **fields)
 
     def update(self, record, status: RunStatus):
         """Apply supplied facts; never query the backend or collect files."""
