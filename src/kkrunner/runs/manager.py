@@ -569,7 +569,7 @@ class RunManager:
             current = self._record_execution(record, status)
             return self._apply_file_observation(current, status)
 
-    async def _observe_async(self, record, status, *, retrieve_ended=False):
+    async def _observe_async(self, record, status, *, client, retrieve_ended=False):
         """Own file collection only until its changes have been committed."""
         with self._observation_scope(record, status) as existing:
             if existing is not None:
@@ -578,7 +578,7 @@ class RunManager:
                 record, status, retrieve_ended=retrieve_ended,
             )
         if acknowledge:
-            await self._acknowledge_receipts_async(current, result=True)
+            await self._acknowledge_receipts_async(current, result=True, client=client)
         return current
 
     async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
@@ -886,7 +886,7 @@ class RunManager:
                 raise RuntimeError("Target returned wrong number of run statuses")
             for record, status in zip(group, statuses):
                 current[self._record_key(record)] = await self._observe_async(
-                    record, status, retrieve_ended=retrieve_ended,
+                    record, status, client=client, retrieve_ended=retrieve_ended,
                 )
         return tuple(current[self._record_key(record)] for record in records
                      if self._record_key(record) in current)
