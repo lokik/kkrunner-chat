@@ -96,7 +96,7 @@ class SupervisorStreams:
         self._live_spools = {}
         self._sizes = {kind: 0 for kind in self.paths}
         self._followers = set()
-        self._connections = set()
+        self._pending_connections = set()
         self._server = None
         self._terminal = None
         self._socket_dir = socket_dir
@@ -241,6 +241,7 @@ class SupervisorStreams:
             self._session_follower = follower
         writer.write(MAGIC)
         self._followers.add(follower)
+        self._pending_connections.discard(writer)
         return follower
 
     async def attach_initial(self, connection, *, output=True):
@@ -258,7 +259,8 @@ class SupervisorStreams:
         self._initial_task = asyncio.create_task(self._connect(reader, writer, follower=follower))
 
     async def _connect(self, reader, writer, *, follower=None):
-        self._connections.add(writer)
+        if follower is None:
+            self._pending_connections.add(writer)
         disconnect_watch = None
         try:
             if follower is None:
@@ -371,7 +373,7 @@ class SupervisorStreams:
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             finally:
-                self._connections.discard(writer)
+                self._pending_connections.discard(writer)
                 if follower is not None:
                     self._followers.discard(follower)
                     follower.done.set()
@@ -385,10 +387,13 @@ class SupervisorStreams:
     async def finish(self):
         """Let active clients drain their replay and close their connections."""
         self.stop_accepting()
-        # Unregistered connections have no output to drain.
-        draining = {f.writer for f in self._followers} if self._terminal is not None else set()
-        for writer in self._connections - draining:
+        # Unregistered connections have no output to drain. Registered
+        # followers have their own ownership and completion notification.
+        for writer in self._pending_connections:
             writer.transport.abort()
+        if self._terminal is None:
+            for follower in self._followers:
+                follower.writer.transport.abort()
         if self._followers:
             await asyncio.gather(*(f.done.wait() for f in tuple(self._followers)))
         if self._server is not None:

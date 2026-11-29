@@ -676,3 +676,44 @@ def test_completed_supervisor_fallback_resumes_after_delivered_bytes(tmp_path, m
     ))
     assert outcome == facts
     assert sink.getvalue() == b"firstsecond"
+
+
+def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path):
+    async def run():
+        streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
+        await streams.start()
+        pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
+        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+        try:
+            writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+            await writer.drain()
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
+
+            async def wait_for_pending():
+                while not streams._pending_connections:
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(wait_for_pending(), 2)
+            assert len(streams._pending_connections) == 1
+            await streams.publish("out", b"result")
+            streams.terminal({"state": "finished", "return_code": 0})
+            from kkrunner.backends.implementations.supervised.streams import _HEADER
+            import json
+
+            async def drain():
+                code, offset, length = _HEADER.unpack(await reader.readexactly(_HEADER.size))
+                assert (code, offset, await reader.readexactly(length)) == (b"O", 0, b"result")
+                code, offset, length = _HEADER.unpack(await reader.readexactly(_HEADER.size))
+                assert code == b"T"
+                assert json.loads(await reader.readexactly(length))["return_code"] == 0
+
+            await asyncio.wait_for(asyncio.gather(streams.finish(), drain()), 2)
+            assert await asyncio.wait_for(pending_reader.read(), 2) == b""
+            assert not streams._followers
+            assert not streams._pending_connections
+        finally:
+            writer.close()
+            pending_writer.close()
+            await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
+
+    asyncio.run(run())
