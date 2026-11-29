@@ -652,10 +652,15 @@ class Run:
         """Release resources and record file completion before ending reservation."""
         manager = self.manager
         try:
-            fields = manager.completion_fields(
-                record, file_state=file_state, files=files,
-                file_failure_phase=file_failure_phase, file_message=file_message,
-            )
+            files = manager._merged_result_files(record, files)
+            # Classify the actual manifest before choosing resource cleanup.
+            # FileSession has already recorded output publication failures.
+            if files.failed_artifacts and file_failure_phase is None:
+                file_state = RunFileState.FAILED
+                file_failure_phase = manager._collection_failure_phase(record, files)
+                file_message = files.availability_message or file_message
+            fields = dict(files=files, file_state=file_state,
+                          file_failure_phase=file_failure_phase, file_message=file_message)
         except BaseException:
             self._release_resources(preserve=True, suppress_errors=True)
             raise

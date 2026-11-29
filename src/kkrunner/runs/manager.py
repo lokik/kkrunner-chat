@@ -441,12 +441,10 @@ class RunManager:
             if latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return self._commit(
-                latest, **self.completion_fields(
-                    latest, files=latest.files.skip_pending_artifacts(),
-                    file_state=RunFileState.FAILED,
-                    file_failure_phase=FailurePhase.PREPROCESSING,
-                    file_message="Client preprocessing was interrupted before submission",
-                ),
+                latest, files=latest.files.skip_pending_artifacts(),
+                file_state=RunFileState.FAILED,
+                file_failure_phase=FailurePhase.PREPROCESSING,
+                file_message="Client preprocessing was interrupted before submission",
             )
         finally:
             lock.release()
@@ -712,20 +710,6 @@ class RunManager:
         if fields["file_state"] == RunFileState.COLLECTING:
             raise RuntimeError("Successful file collection did not capture its artifacts")
         return self._commit(current, **fields), True
-
-    def completion_fields(
-        self, record, *, file_state, files=None, file_failure_phase=None, file_message=None,
-    ):
-        """Prepare file-only record changes, without I/O or native state interpretation."""
-        result_files = self._merged_result_files(record, files)
-        if file_failure_phase == FailurePhase.OUTPUT:
-            result_files = result_files.fail_pending_artifacts(file_message or "Output publication failed")
-        if result_files.failed_artifacts and file_failure_phase is None:
-            file_state = RunFileState.FAILED
-            file_failure_phase = self._collection_failure_phase(record, result_files)
-            file_message = result_files.availability_message or file_message
-        return dict(files=result_files, file_state=file_state,
-                    file_failure_phase=file_failure_phase, file_message=file_message)
 
     def complete(self, record, status: RunStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
