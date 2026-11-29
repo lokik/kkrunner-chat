@@ -105,7 +105,10 @@ class Target:
         raise NotImplementedError
 
     async def query_files(self, sources, *, root=None, digest=False):
-        """Query literal paths, or expand root-confined patterns, in one batch."""
+        """Query literal paths or root-confined patterns; raise OSError for I/O errors.
+
+        Missing paths are explicit observations, not exceptions.
+        """
         raise NotImplementedError
 
     async def read_file(self, path):
