@@ -202,6 +202,11 @@ class RunStore:
     def _layout_marker(self):
         return self.directory / ".active-layout"
 
+    def _ensure_layout(self):
+        if not self._layout_marker.is_file():
+            with self.submission_lock():
+                pass
+
     def _path(self, record):
         directory = (self.directory / self._bucket(record.created_at)
                      if not record.is_active else self._active_directory)
@@ -210,35 +215,6 @@ class RunStore:
     def _move_record(self, source, destination):
         durable_mkdir(destination.parent, parents=True, exist_ok=True, mode=0o700)
         durable_replace(source, destination)
-
-    def _migrate_layout(self):
-        """Under the submission lock, migrate the old date-only layout once.
-
-        No record contents change. Interrupted moves are safe to resume; only
-        publish the marker after every nonterminal record is in active/.
-        """
-        if self._layout_marker.is_file():
-            return
-        for day in self._day_directories(newest=False):
-            for path in day.glob("*.json"):
-                with FileLock(self._run_lock_path(path.stem)):
-                    record = self._decode(path)
-                    if not record.is_active:
-                        continue
-                    destination = self._path(record)
-                    if destination.exists():
-                        raise CorruptRunRecord(path, "duplicate run identity in active and history")
-                    self._move_record(path, destination)
-            # Also flush moves interrupted before their final directory barrier.
-            fsync_directory(day)
-        if self._active_directory.is_dir():
-            fsync_directory(self._active_directory)
-        durable_write_text(self._layout_marker, "1\n", mode=0o600)
-
-    def _ensure_layout(self):
-        if not self._layout_marker.is_file():
-            with self.submission_lock():
-                pass
 
     def _run_lock_path(self, run_id):
         validate_run_id(run_id)
@@ -287,6 +263,8 @@ class RunStore:
                 and RunStore._bucket(record.created_at) != path.parent.name
             ):
                 raise ValueError("Run identity does not match its persistent location")
+            if record.is_active and path.parent.name != "active":
+                raise ValueError("Active run in dated history; finish or recover it using its original KKRunner version")
             return record
         except CorruptRunRecord:
             raise
@@ -332,7 +310,13 @@ class RunStore:
     def submission_lock(self):
         durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
         with self._lock, FileLock(self.directory / ".submit.lock"):
-            self._migrate_layout()
+            if not self._layout_marker.is_file():
+                if self._day_directories(newest=False):
+                    raise CorruptRunRecord(
+                        self.directory, "Unsupported unmarked run store; finish or recover existing "
+                        "runs with their original KKRunner version and archive the old store",
+                    )
+                durable_write_text(self._layout_marker, "1\n", mode=0o600)
             yield
 
     def save(self, record: RunRecord):
@@ -474,17 +458,10 @@ class RunStore:
         if limit == 0:
             return ()
 
-        if active is True and self.directory.is_dir() and not self._layout_marker.is_file():
-            try:
-                self._ensure_layout()
-            except CorruptRunRecord:
-                if on_error is None:
-                    raise
-                # A tolerant history viewer may still inspect valid records.
-                # Never publish a layout marker while an old shard is unreadable.
+        if active is True and self.directory.is_dir():
+            self._ensure_layout()
         with self._lock:
-            migrated = self._layout_marker.is_file()
-            if active is True and migrated:
+            if active is True:
                 records = tuple(record for record in self._records_in_directory(
                     self._active_directory, newest=newest, on_error=on_error,
                 ) if record.is_active)
@@ -536,8 +513,6 @@ class RunStore:
                             on_error(exc)
                         continue
                     seen.add(record.id)
-                    if active is True and not record.is_active:
-                        continue
                     if active is False and record.is_active:
                         continue
                     records.append(record)

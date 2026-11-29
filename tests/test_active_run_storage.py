@@ -74,36 +74,43 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path):
     assert store.runs(active=False) == (newer,)
 
 
-def test_legacy_migration_resumes_after_interruption(tmp_path, monkeypatch):
+def test_old_layout_is_not_migrated(tmp_path):
     store = RunStore(tmp_path / "runs")
-    old = _record(store, tmp_path, "old", RunState.FINISHED, "2025-01-01T10:00:00+00:00")
-    active = _record(store, tmp_path, "running", RunState.UNKNOWN, "2025-01-02T10:00:00+00:00")
-    originals = {}
-    for record in (old, active):
-        path = store.directory / record.created_at[:10] / (record.id + ".json")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record.to_dict()))
-        originals[record.id] = path.read_bytes()
-    move = store._move_record
+    record = _record(store, tmp_path, "running", RunState.UNKNOWN,
+                     "2025-01-02T10:00:00+00:00")
+    path = store.directory / "2025-01-02" / "running.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(record.to_dict()))
+    original = path.read_bytes()
 
-    def interrupt(source, destination):
-        move(source, destination)
-        raise OSError("interrupted migration")
+    with pytest.raises(CorruptRunRecord, match="Active run in dated history"):
+        store.get(record.id)
+    with pytest.raises(CorruptRunRecord, match="Active run in dated history"):
+        store.runs()
+    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
+        store.runs(active=True)
+    proposed = replace(record, id="proposed", state=RunState.NEW)
+    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
+        RunManager(store).conflicts(proposed)
+    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
+        store.save(proposed)
+    assert not (store.directory / ".active-layout").exists()
+    assert path.read_bytes() == original
+    assert _records(store) == {path}
 
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "_move_record", interrupt)
-        with pytest.raises(OSError, match="interrupted migration"):
-            store.runs(active=True)
-    peer = RunStore(store.directory)
-    assert peer.runs(active=True) == (active,)
-    assert peer.runs() == (old, active)
-    assert len(_records(peer)) == 2
-    for path in _records(peer):
-        assert path.read_bytes() == originals[path.stem]
-    assert (peer.directory / "active" / "running.json").is_file()
-    monkeypatch.setattr(peer, "_day_directories",
-                        lambda **kw: pytest.fail("Repeated migration/history scan"))
-    assert peer.runs(active=True) == (active,)
+
+def test_first_active_query_does_not_read_or_modify_history(tmp_path, monkeypatch):
+    store = RunStore(tmp_path / "runs")
+    old = _record(store, tmp_path, "old", RunState.FINISHED,
+                  "2025-01-01T10:00:00+00:00")
+    store.save(old)
+    store = RunStore(store.directory)
+    original = set(store.directory.rglob("*"))
+
+    monkeypatch.setattr(store, "_day_directories",
+                        lambda **kw: pytest.fail("Active query scanned history"))
+    assert store.runs(active=True) == ()
+    assert set(store.directory.rglob("*")) == original
 
 
 def test_interrupted_archiving_keeps_terminal_record_readable(tmp_path, monkeypatch):
