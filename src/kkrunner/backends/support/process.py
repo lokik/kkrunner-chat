@@ -5,7 +5,6 @@ import asyncio
 import os
 import signal
 
-from kkrunner.execution import MpiSpec
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -92,25 +91,6 @@ def prepare_mpi(request, *, resolve_only=False):
         prepared["stdin"] = None
         result["use_stdin"] = False
     return result
-
-
-def resolve_mpi_options(options):
-    """Query the same target resolver without requiring an executable command."""
-    reply = prepare_mpi({"argv": [], "mpi_argv": [], "mpi": options}, resolve_only=True)
-    launcher = reply["launcher"]
-    return None if launcher is None else tuple(launcher)
-
-
-def resolve_mpi_command(spec: MpiSpec):
-    """Adapt the validated native MpiSpec to the portable target resolver."""
-    if not isinstance(spec, MpiSpec):
-        raise TypeError("resolve_mpi_command() requires an MpiSpec")
-    return resolve_mpi_options({
-        "required": spec.required,
-        "autodetect": spec.autodetect,
-        "launcher": spec.launcher,
-        "process_count": spec.process_count,
-    })
 
 
 async def pump_stream(source, sink, *, eof=None):
