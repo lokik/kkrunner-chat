@@ -175,3 +175,29 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
     assert refreshed != original
     assert calls == [path]
     assert fingerprints == [path, path]
+
+
+def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_path):
+    from dataclasses import replace
+    from kkrunner.files import FileEntry, FileManifest
+
+    path = tmp_path / "input"
+    path.write_bytes(b"input")
+    original = FileVersion.capture(path)
+    saved = FileManifest(input=FileEntry(str(path)), input_versions=(original,))
+    requested = replace(saved, outputs=(FileEntry(str(tmp_path / "output")),))
+    assert saved.merge_result(requested) is requested
+
+    # Equal contents do not imply an equal original stat observation.
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    later = FileVersion.capture(path)
+    assert later == original
+    assert later.fingerprint != original.fingerprint
+    changed = replace(requested, input_versions=(later,))
+    merged = saved.merge_result(changed)
+    assert merged.input_versions[0].fingerprint == original.fingerprint
+    assert merged.outputs == requested.outputs
+
+    missing = replace(requested, input_versions=())
+    assert saved.merge_result(missing).input_versions == (original,)
