@@ -32,32 +32,6 @@ class FileAccess:
         if run.execution.target != self.target:
             raise ValueError("Run belongs to a different transport")
 
-    async def collect_ended_files_async(self, run, status, *, on_resolved=None, sync=True):
-        """Return (manifest, error) after finalizing an ended run's files.
-
-        The caller owns the file reservation and any history update. A transfer
-        failure returns the partially finalized manifest and the original error;
-        successful collection returns the finalized manifest and None.
-        """
-        from kkrunner.client.file_session import FileSession
-
-        self._validate_target(run)
-        if not status.state.is_terminal:
-            raise ValueError("File collection requires terminal execution status")
-        if run.files.captured_at is not None:
-            return run.files, None
-
-        session = None
-        try:
-            session = FileSession.from_attachment(
-                self.target, run.execution, run.files,
-            )
-            return await session.finalize_async(status, on_resolved=on_resolved, sync=sync), None
-        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-            # A session that failed to initialize has no partial state yet.
-            files = run.files.fail_pending_files(str(exc)) if session is None else session.files
-            return files, exc
-
     async def _snapshot_file(self, files, file, entry, destination):
         """Observe the resolved target-side file without affecting result downloads."""
         context = FileContext(self.target, files.mapping)
