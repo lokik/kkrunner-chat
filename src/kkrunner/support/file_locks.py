@@ -28,6 +28,7 @@ class FileLock:
 
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         file = self.path.open("a+b")
+        acquired = False
         try:
             if os.name == "nt":
                 import msvcrt
@@ -38,7 +39,6 @@ class FileLock:
                     msvcrt.locking(file.fileno(), mode, 1)
                 except OSError:
                     if not blocking:
-                        file.close()
                         return False
                     raise
             else:
@@ -50,15 +50,13 @@ class FileLock:
                 try:
                     fcntl.flock(file.fileno(), operation)
                 except BlockingIOError:
-                    file.close()
                     return False
-        except BaseException:
-            if not file.closed:
+            self._file = file
+            acquired = True
+            return True
+        finally:
+            if not acquired:
                 file.close()
-            raise
-
-        self._file = file
-        return True
 
     def release(self):
         """Release the lock. Releasing an unlocked instance is harmless."""
