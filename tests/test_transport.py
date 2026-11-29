@@ -1089,3 +1089,41 @@ def test_publish_directory_rejects_symlink_source(tmp_path):
     assert alias.is_symlink()
     assert source.is_dir()
     assert not destination.exists()
+
+
+def test_tree_transfer_rejects_file_replaced_by_symlink_after_discovery(tmp_path, monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from kkrunner.files import transfer
+
+    root = tmp_path / "source"
+    root.mkdir()
+    member = root / "member"
+    member.write_bytes(b"original")
+    actual = root / "actual"
+    actual.write_bytes(b"other")
+    original = transfer.directory_entries
+
+    def changed(directory):
+        for name, kind, info in original(directory):
+            if name == "member":
+                member.unlink()
+                member.symlink_to(actual)
+            yield name, kind, info
+
+    monkeypatch.setattr(transfer, "directory_entries", changed)
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=output))
+    with pytest.raises(ValueError, match="Not a regular transfer file"):
+        transfer.send_archive(root, tree=True)
+    assert b"kkrunner.complete" not in output.getvalue()
+
+
+def test_exact_batch_upload_can_follow_in_root_symlink(tmp_path):
+    source, remote = tmp_path / "source", tmp_path / "remote"
+    source.mkdir()
+    (source / "actual").write_bytes(b"contents")
+    (source / "alias").symlink_to(source / "actual")
+    asyncio.run(_LoopbackSshTransport().put_files(["alias"], source, remote))
+    assert (remote / "alias").read_bytes() == b"contents"
+    assert not (remote / "alias").is_symlink()
