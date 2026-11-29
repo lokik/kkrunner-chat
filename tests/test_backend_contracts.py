@@ -131,14 +131,13 @@ def test_client_execution_binding_provides_backend_identity_for_job_ref(tmp_path
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import bind_execution
     from kkrunner.client.job import Job
-    from kkrunner.runs.base import ExecutionSpec
 
     endpoint = ExecutionClient(PsijBackend)
     execution = bind_execution(
         endpoint.backend, endpoint.target,
         ref=JobRef("psij", "opaque-id"), status={"state": "running"},
     )
-    job = Job(execution, ExecutionSpec(("true",), directory=str(tmp_path)))
+    job = Job(execution)
     assert job.ref == JobRef("psij", "opaque-id")
     assert job.backend_id == "opaque-id"
     assert job.status().state is RunState.RUNNING

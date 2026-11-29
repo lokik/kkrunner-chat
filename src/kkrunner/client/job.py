@@ -24,9 +24,8 @@ from kkrunner.support.async_utils import run_coro_sync as _run_sync
 class Job:
     """One client handle for any selected execution backend."""
 
-    def __init__(self, execution: BackendExecution, spec, *, output_listener=None):
+    def __init__(self, execution: BackendExecution, *, output_listener=None):
         self.execution = execution
-        self.spec = spec
         # None denotes an in-flight client submission, not a backend observation.
         self._status = execution.snapshot
         self._lock = RLock()

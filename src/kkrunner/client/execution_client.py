@@ -289,7 +289,7 @@ class ExecutionClient:
             self.backend, self.target, local_io=files.local_call_io,
             submission_key=submission_key,
         )
-        return Job(execution, spec), files
+        return Job(execution), files
 
     async def open_run_parts_async(self, execution, manifest, *, output_listener=None):
         """Open an existing execution for observation."""
@@ -305,7 +305,7 @@ class ExecutionClient:
             binding = bind_execution(
                 self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id), status=facts,
             )
-            job = Job(binding, files.spec, output_listener=output_listener)
+            job = Job(binding, output_listener=output_listener)
             return job, files
         except BaseException:
             files.close()

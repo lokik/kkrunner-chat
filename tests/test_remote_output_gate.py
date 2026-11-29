@@ -86,7 +86,7 @@ def _run(tmp_path, state=RunState.FINISHED):
         client.backend, transport, ref=JobRef("kkrunner", "opaque-handle"),
         status={"state": "running", "remote_id": "opaque-handle"},
     )
-    job = Job(execution, spec)
+    job = Job(execution)
     return Run(job, session, client=client), transport, destination
 
 
@@ -253,7 +253,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
         client.backend, client.target, ref=JobRef("kkrunner", "opaque-handle"),
         status={"state": "running", "remote_id": "opaque-handle"},
     )
-    job = Job(execution, spec)
+    job = Job(execution)
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())

@@ -78,8 +78,7 @@ class _ControlledExecution:
 
 def _controlled_job(*, fail_submit=False, already_running=False):
     execution = _ControlledExecution(fail_submit=fail_submit, already_running=already_running)
-    spec = ExecutionSpec(("program",))
-    job = Job(execution, spec)
+    job = Job(execution)
     if not already_running:
         job.configure_submission(
             {"argv": ["program"]}, stream_offsets={}, stream_paths={},
@@ -91,7 +90,7 @@ def test_public_run_latches_cancel_before_submit(tmp_path):
     job, execution = _controlled_job()
     resource = _Resource()
     client = ExecutionClient()
-    run = Run(job, client.file_session(job.spec), client=client,
+    run = Run(job, client.file_session(ExecutionSpec(("program",))), client=client,
               owned_resources=ExecutionResources(resource))
     run.cancel().result(timeout=3)
     assert run.state is RunState.CANCELLED
@@ -135,7 +134,7 @@ def test_cancel_started_run_does_not_close_owned_resources_before_monitor_finish
     resource = _Resource()
     client = ExecutionClient()
     resources = ExecutionResources(resource)
-    run = Run(job, client.file_session(job.spec), client=client, owned_resources=resources)
+    run = Run(job, client.file_session(ExecutionSpec(("program",))), client=client, owned_resources=resources)
     future = run.cancel()
     future.result(timeout=5)
     assert not resources.closed
@@ -238,7 +237,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
 def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
     execution = _ControlledExecution()
     execution.snapshot = JobStatus(RunState.UNKNOWN)
-    job = Job(execution, ExecutionSpec(("program",)))
+    job = Job(execution)
     with pytest.raises(RuntimeError, match="No execution reference"):
         job.cancel().result(timeout=5)
     assert execution.cancel_calls == 0

@@ -86,7 +86,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
             ref=JobRef(client.backend.name, execution.backend_id),
             status={"state": "running"},
         )
-        job = Job(binding, spec)
+        job = Job(binding)
         return job, files
 
     monkeypatch.setattr(ExecutionClient, "open_run_parts_async", fake_open)

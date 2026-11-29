@@ -101,9 +101,9 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert recover_submission(RUN_ID) is None
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
-    attached = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
-    assert attached.spec.is_partial
-    assert attached.spec.argv is None
+    attached, files = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
+    assert files.spec.is_partial
+    assert files.spec.argv is None
     assert attached.wait().return_code == 0
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle))
@@ -211,10 +211,10 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached = open_job(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
+    attached, files = open_job(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
-    assert attached.spec.output_file is None
-    assert attached.spec.error_file is None
+    assert files.spec.output_file is None
+    assert files.spec.error_file is None
     assert attached.state == RunState.FINISHED
 
 
@@ -280,7 +280,7 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
         ref=JobRef("kkrunner", "opaque-target-id"),
         status={"state": state, "return_code": return_code},
     )
-    return Job(binding, _spec(tmp_path))
+    return Job(binding)
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
