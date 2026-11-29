@@ -142,35 +142,9 @@ class RecoveryResult:
         return cls(RecoveryDisposition.UNSUPPORTED, message=message)
 
 
-def job_status_from_facts(state, *, return_code=None, failure_phase=None, message=None,
-                          output_pending=False, file_error=None):
-    """Translate execution facts into the backend-only status vocabulary.
-
-    Staging and postprocessing are client concerns, not Job states. This
-    converter intentionally rejects those states instead of silently mapping
-    them to a completed backend execution.
-    """
-    value = state.value if hasattr(state, "value") else state
-    if value == "submitting":
-        # An attempted submit without a confirmed identity is uncertainty,
-        # not evidence that the job has never been launched.
-        value = "unknown"
-    phase = failure_phase.value if hasattr(failure_phase, "value") else failure_phase
-    if phase == "artifacts":
-        phase = "output"
-    if phase in ("download", "postprocessing"):
-        phase = None
-    return JobStatus(
-        state=RunState(value),
-        return_code=return_code,
-        failure_phase=phase,
-        message=message, output_pending=output_pending, file_error=file_error,
-    )
-
-
 def decode_job_status(reply):
     """Decode the shared JSON status reply at a backend invocation boundary."""
-    return job_status_from_facts(
+    return JobStatus(
         reply.get("state", "unknown"), return_code=reply.get("return_code"),
         failure_phase=reply.get("failure_phase"), message=reply.get("error"),
         output_pending=reply.get("output_pending", False), file_error=reply.get("file_error"),
@@ -327,5 +301,5 @@ class Backend:
 __all__ = [
     "Backend", "BackendCapability", "DirectOperations", "ManagedOperations", "ByteSink", "AsyncByteSink", "ControlReader", "JobFailurePhase", "JobRef", "JobStatus",
     "ObservationUnavailable", "RecoveryDisposition", "RecoveryResult",
-    "UnsupportedCapability", "SubmissionNotStarted", "job_status_from_facts", "decode_job_status",
+    "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
 ]
