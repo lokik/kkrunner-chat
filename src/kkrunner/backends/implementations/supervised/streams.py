@@ -62,7 +62,6 @@ class _Follower:
     writer: asyncio.StreamWriter
     offsets: dict
     wake: asyncio.Event = field(default_factory=asyncio.Event)
-    done: asyncio.Event = field(default_factory=asyncio.Event)
     enabled: bool = True
 
 
@@ -85,11 +84,10 @@ class SupervisorStreams:
         self.disconnected = asyncio.Event()
         self.cancelled = asyncio.Event()
         self._session_follower = None
-        self._initial_task = None
         self._spools = {}
         self._sizes = {kind: 0 for kind in self.paths}
         self._followers = set()
-        self._pending_connections = set()
+        self._connections = {}
         self._server = None
         self._terminal = None
         self._socket_dir = socket_dir
@@ -104,7 +102,7 @@ class SupervisorStreams:
             if self._socket_dir is None:
                 self._socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
             self.socket_path = os.path.join(self._socket_dir, "socket")
-            self._server = await asyncio.start_unix_server(self._connect, self.socket_path)
+            self._server = await asyncio.start_unix_server(self._start_connection, self.socket_path)
             os.chmod(self.socket_path, 0o600)
             return self.socket_path
         except BaseException as startup_error:
@@ -202,7 +200,6 @@ class SupervisorStreams:
         follower = _Follower(writer, offsets.copy(), enabled=output)
         writer.write(MAGIC)
         self._followers.add(follower)
-        self._pending_connections.discard(writer)
         return follower
 
     async def attach_initial(self, connection, *, output=True):
@@ -219,17 +216,37 @@ class SupervisorStreams:
             self._session_follower = follower
             if reader.at_eof() or writer.is_closing():
                 self.disconnected.set()
-        self._initial_task = asyncio.create_task(self._connect(reader, writer, follower=follower))
+        self._start_connection(reader, writer, follower=follower)
+
+    def _start_connection(self, reader, writer, *, follower=None):
+        # A connection accepted just before server.close() can arrive here
+        # after finish() has taken its snapshot. Do not start another handler.
+        if follower is None and self._server is not None and not self._server.is_serving():
+            writer.transport.abort()
+            return
+        task = asyncio.create_task(self._connect(reader, writer, follower=follower))
+        self._connections[writer] = task
+
+        def completed(task):
+            self._connections.pop(writer)
+            if not task.cancelled() and (error := task.exception()) is not None:
+                task.get_loop().call_exception_handler({
+                    "message": "Supervisor connection handler failed",
+                    "exception": error,
+                    "transport": writer.transport,
+                })
+
+        task.add_done_callback(completed)
 
     async def _connect(self, reader, writer, *, follower=None):
-        if follower is None:
-            self._pending_connections.add(writer)
         disconnect_watch = None
         try:
             if follower is None:
                 if not self._server.is_serving():
                     return
                 raw = await reader.readline()
+                if not self._server.is_serving():
+                    return
                 if not raw or len(raw) > _MAX_REQUEST:
                     raise ValueError("Malformed supervisor request")
                 request = json.loads(raw)
@@ -324,10 +341,8 @@ class SupervisorStreams:
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             finally:
-                self._pending_connections.discard(writer)
                 if follower is not None:
                     self._followers.discard(follower)
-                    follower.done.set()
 
     def stop_accepting(self):
         """Retire the execution endpoint without closing existing followers."""
@@ -338,21 +353,15 @@ class SupervisorStreams:
     async def finish(self):
         """Let active clients drain their replay and close their connections."""
         self.stop_accepting()
-        # Unregistered connections have no output to drain. Registered
-        # followers have their own ownership and completion notification.
-        for writer in self._pending_connections:
+        # Only registered followers of a completed calculation can drain.
+        # All handlers (including the inherited connection) have one task
+        # which owns their cleanup and serves as their completion signal.
+        draining = {f.writer for f in self._followers} if self._terminal is not None else set()
+        for writer in self._connections.keys() - draining:
             writer.transport.abort()
-        if self._terminal is None:
-            for follower in self._followers:
-                follower.writer.transport.abort()
-        if self._followers:
-            await asyncio.gather(*(f.done.wait() for f in tuple(self._followers)))
+        await asyncio.gather(*self._connections.values(), return_exceptions=True)
         if self._server is not None:
             await self._server.wait_closed()
-        if self._initial_task is not None:
-            if not self._initial_task.done():
-                self._initial_task.cancel()
-            await asyncio.gather(self._initial_task, return_exceptions=True)
         for spool in self._spools.values():
             spool.close()
         if self._socket_dir is not None:
