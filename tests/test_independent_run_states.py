@@ -63,6 +63,7 @@ def test_processor_failure_does_not_change_successful_execution(tmp_path, tracke
     )
     with pytest.raises(ValueError, match="Cannot parse"):
         run.run()
+    assert run.result is None
     assert run.state is RunState.FINISHED
     assert run.return_code == 0
     assert run.file_state is RunFileState.FAILED

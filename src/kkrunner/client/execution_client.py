@@ -184,15 +184,15 @@ class ExecutionClient:
         key = run.execution.submission_key or run.id
         return (await self._invoke("acknowledge_submission", key))["acknowledged"]
 
-    def acknowledge(self, run):
-        return _run_sync(self.acknowledge_async(run))
+    def acknowledge(self, execution):
+        return _run_sync(self.acknowledge_async(execution))
 
-    async def acknowledge_async(self, run):
-        """Release a delivered receipt after the manager persisted completion."""
+    async def acknowledge_async(self, execution):
+        """Release a delivered receipt for an accepted native execution."""
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
-        self._validate_execution(run.execution)
-        return await self._acknowledge_outcome(run.execution.backend_id)
+        self._validate_execution(execution)
+        return await self._acknowledge_outcome(execution.backend_id)
 
     async def _acknowledge_outcome(self, backend_id):
         if backend_id is None:

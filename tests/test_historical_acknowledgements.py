@@ -166,8 +166,9 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
     fast_client, fast = running("fast")
     entered, release, fast_ack = Event(), Event(), Event()
 
-    async def acknowledge_slow(record):
-        assert manager.store.get(record.id).state == RunState.FINISHED
+    async def acknowledge_slow(execution):
+        assert execution.backend_id == slow.execution.backend_id
+        assert manager.store.get(slow.id).state == RunState.FINISHED
         entered.set()
         assert release.wait(5), "Slow ACK was not released"
 
@@ -207,6 +208,8 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
         client.recover_submission("submission", record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
         client.acknowledge_submission(record)
+    with pytest.raises(ValueError, match="different transport or backend"):
+        client.acknowledge(record.execution)
 
 
 
