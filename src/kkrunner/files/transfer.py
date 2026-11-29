@@ -171,9 +171,12 @@ def send_archive(directory, compression="", tree=False):
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader)
 def receive_archive(directory, compression="", tree=False):
-    """Stage exact files beside their targets, or a complete tree beside its root."""
+    """Stage files and return content digests after successful publication.
+
+    Whole-tree transfers retain their separate directory identity policy.
+    """
+    import hashlib
     import os
-    import shutil
     import sys
     import tarfile
     from contextlib import ExitStack, contextmanager
@@ -181,6 +184,7 @@ def receive_archive(directory, compression="", tree=False):
 
     seen = set()
     directories = []
+    digests = {}
     with ExitStack() as staged:
         root = (staged.enter_context(contextmanager(_staged_directory)(directory))
                 if tree else Path(directory).resolve())
@@ -220,8 +224,14 @@ def receive_archive(directory, compression="", tree=False):
                         temporary = destination
                     else:
                         temporary = staged.enter_context(contextmanager(_staged_local_file)(destination))
+                    digest = None if tree else hashlib.sha256()
                     with archive.extractfile(member) as incoming, temporary.open("wb") as output:
-                        shutil.copyfileobj(incoming, output, 1024 * 1024)
+                        while chunk := incoming.read(1024 * 1024):
+                            output.write(chunk)
+                            if digest is not None:
+                                digest.update(chunk)
+                    if digest is not None:
+                        digests[member.name] = digest.hexdigest()
                     timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
                     os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
                     os.chmod(temporary, member.mode & 0o777)
@@ -231,3 +241,4 @@ def receive_archive(directory, compression="", tree=False):
         # extraction or traversal while restoring descendant permissions.
         for destination, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
             os.chmod(destination, mode)
+    return None if tree else digests

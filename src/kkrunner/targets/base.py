@@ -20,6 +20,8 @@ class Target:
     ``put_file()`` and ``get_file()`` are exact one-file primitives.
     ``put_files()`` and ``get_files()`` accept exact relative paths or explicit
     source/destination pairs, with separate roots for the two filesystems.
+    Single-file transfers return the SHA-256 digest of the published bytes;
+    batch transfers return a mapping of destination paths to those digests.
     Pattern expansion belongs to the caller. Filesystem and transport I/O
     failures raise OSError (including its specific filesystem subclasses);
     raw command execution via run() retains its subprocess contract.
@@ -95,7 +97,7 @@ class Target:
         """Retrieve and replace a complete directory tree."""
         raise NotImplementedError
 
-    async def get_file(self, source, destination, *, verify=None, overwrite=True):
+    async def get_file(self, source, destination, *, expected_digest=None, overwrite=True):
         raise NotImplementedError
 
     async def put_files(self, files, source_directory, destination_directory):
