@@ -107,6 +107,11 @@ class ExecutionStatus:
         if self.return_code is not None and type(self.return_code) is not int:
             raise TypeError("ExecutionStatus.return_code must be an integer or None")
 
+    @property
+    def publication_observed(self):
+        """Whether this reply supplies a final publication decision or error."""
+        return not self.output_pending and (self.state.is_terminal or self.file_error is not None)
+
     @classmethod
     def from_record(cls, record, *, output_pending=False, file_error=None):
         """Project recorded native facts with optional live publication information."""

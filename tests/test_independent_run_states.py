@@ -797,3 +797,24 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     assert recovered.state == live.state == RunState.FINISHED
     assert recovered.return_code == live.return_code == 0
     assert bool(recovered.files.captured_at) == bool(live.record.files.captured_at)
+
+
+@pytest.mark.parametrize("state,pending,error,observed", [
+    (RunState.RUNNING, False, None, False),
+    (RunState.UNKNOWN, False, None, False),
+    (RunState.UNKNOWN, False, "lost publisher", True),
+    (RunState.FINISHED, False, None, True),
+    (RunState.FINISHED, False, "", True),
+    (RunState.FINISHED, True, None, False),
+    (RunState.FINISHED, True, "publisher error", False),
+])
+def test_file_publication_decision_controls_ownership(tmp_path, state, pending, error, observed):
+    manager = RunManager(MemoryRunStore())
+    record = manager.store.save(manager.new_record(directory=tmp_path))
+    status = ExecutionStatus(state, output_pending=pending, file_error=error)
+    assert status.publication_observed is observed
+    with manager._observation_scope(record, status) as owned:
+        assert owned is observed
+    lock = manager.store.observation_lock(record)
+    assert lock.acquire(blocking=False)
+    lock.release()
