@@ -539,3 +539,20 @@ def test_memory_listing_filters_before_limit_and_preserves_order(tmp_path):
     assert store.runs(active=True, newest=True, limit=1) == (active[0],)
     assert store.runs(active=False, newest=True, limit=1) == (finished[0],)
     assert store.runs(newest=True) == (active[0], finished[0], finished[1], active[1])
+
+
+@pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("active", [None, True, False])
+def test_limited_memory_history_preserves_order_at_timestamp_ties(tmp_path, newest, active):
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    for day, running in ((3, True), (1, False), (2, True), (2, False),
+                         (2, True), (2, False), (3, False), (1, True)):
+        record = store.save(replace(manager.new_record(directory=tmp_path),
+                                    created_at=f"2026-01-{day:02d}T00:00:00+00:00"))
+        if not running:
+            save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+
+    ordered = store.runs(active=active, newest=newest)
+    for limit in (0, 1, 2, 3, 5, 20):
+        assert store.runs(active=active, newest=newest, limit=limit) == ordered[:limit]
