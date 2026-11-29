@@ -250,15 +250,18 @@ class RunStore:
         validate_run_id(run_id)
         filename = f"{run_id}.json"
         active = self._active_directory / filename
-        if not check_history and active.is_file():
+        active_exists = active.is_file()
+        if active_exists and not check_history:
             return active
-        paths = tuple(folder / filename
-                      for folder in (self._active_directory, *self._day_directories(newest=True))
-                      if (folder / filename).is_file())
+        paths = [folder / filename for folder in self._day_directories()
+                 if (folder / filename).is_file()]
+        if active_exists:
+            paths.append(active)
         if not paths:
             raise FileNotFoundError(run_id)
         if len(paths) != 1:
-            raise CorruptRunRecord(paths[0], "duplicate run identity across date shards")
+            raise CorruptRunRecord(active if active_exists else max(paths),
+                                   "duplicate run identity across date shards")
         return paths[0]
 
     def observation_lock(self, record):
@@ -340,7 +343,7 @@ class RunStore:
         durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
         with self._lock, FileLock(self.directory / ".submit.lock"):
             if not self._layout_marker.is_file():
-                if self._day_directories(newest=False):
+                if any(self._day_directories()):
                     raise CorruptRunRecord(
                         self.directory, "Unsupported unmarked run store; finish or recover existing "
                         "runs with their original KKRunner version and archive the old store",
@@ -431,12 +434,11 @@ class RunStore:
         with self._lock, FileLock(self._run_lock_path(run_id)):
             return self._decode(self._path_for_id(run_id, check_history=check_history))
 
-    def _day_directories(self, *, newest):
-        if not self.directory.is_dir():
-            return ()
-        days = [path for path in self.directory.iterdir()
-                if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.name) and path.is_dir()]
-        return tuple(sorted(days, key=lambda path: path.name, reverse=newest))
+    def _day_directories(self):
+        if self.directory.is_dir():
+            for path in self.directory.iterdir():
+                if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", path.name) and path.is_dir():
+                    yield path
 
     def _records_in_directory(self, directory, *, on_error=None):
         records = []
@@ -486,7 +488,7 @@ class RunStore:
                 self._active_directory, on_error=on_error,
             ):
                 by_day.setdefault(self._bucket(record.created_at), []).append(record)
-            days = {day.name: day for day in self._day_directories(newest=newest)}
+            days = {day.name: day for day in self._day_directories()}
             records = []
             seen = set()
             for name in sorted(days.keys() | by_day.keys(), reverse=newest):
