@@ -1,12 +1,8 @@
-"""Client-side composition contracts: neither backends nor implementations."""
+"""Client-side output subscription shared by execution and transport."""
 
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Optional, Protocol
-
-if TYPE_CHECKING:
-    from kkrunner.execution import ExecutionStatus
 
 
 class OutputSubscription:
@@ -28,26 +24,3 @@ class OutputSubscription:
             self._changed.clear()
             await self._changed.wait()
         return self.enabled
-
-
-class BackendExecution(Protocol):
-    """One backend execution bound to a location, without client persistence.
-
-    Acceptance and completion return backend facts. An opaque reference is
-    not a promise of reattachment. status() returns None when independent
-    observation is unavailable. Job owns and merges observed state.
-    """
-
-    backend_id: Optional[str]
-    output_error: Optional[BaseException]
-
-    def configure_detached(self, detached: bool) -> None: ...
-    def configure_observation(self, *, stream_offsets, stream_paths) -> None: ...
-
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False) -> ExecutionStatus: ...
-    async def observe(self, on_output, *, output_requested=None) -> ExecutionStatus: ...
-    async def status(self) -> Optional[ExecutionStatus]: ...
-    async def cancel(self) -> Optional[ExecutionStatus]: ...
-    @property
-    def can_stop_observation(self) -> bool: ...
-    async def close(self) -> None: ...

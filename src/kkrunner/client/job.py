@@ -15,7 +15,8 @@ from dataclasses import replace
 from threading import Event, Lock, RLock
 
 from kkrunner.backends.contracts import SubmissionNotStarted
-from kkrunner.client.contracts import BackendExecution, OutputSubscription
+from kkrunner.client.backend_execution import DirectExecution, ManagedExecution
+from kkrunner.client.contracts import OutputSubscription
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState, merge_terminal_outcome
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
@@ -110,7 +111,7 @@ class OutputObservers:
 class Job:
     """One client handle for any selected execution backend."""
 
-    def __init__(self, execution: BackendExecution, *, initial_status=None, output_listener=None):
+    def __init__(self, execution: DirectExecution | ManagedExecution, *, initial_status=None, output_listener=None):
         self.execution = execution
         self._status = (initial_status if initial_status is not None else
                         ExecutionStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
