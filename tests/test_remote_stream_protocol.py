@@ -374,3 +374,21 @@ def test_supervised_cancel_handles_worker_retirement_race(monkeypatch, reply, en
     else:
         with pytest.raises(type(reply) if isinstance(reply, BaseException) else RuntimeError):
             SupervisedBackend.cancel("saved")
+
+
+@pytest.mark.parametrize("diagnostic", [b"", b"SSH connection lost\n"])
+def test_failed_framed_observer_reports_transport_diagnostic_once(diagnostic):
+    async def check():
+        process = _FinishedCommand(
+            STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "unknown", "return_code": None}),
+            diagnostic, returncode=2,
+        )
+        with pytest.raises(StreamProtocolError) as error:
+            await follow_framed_command(process, lambda *_: None)
+        expected = "Remote stream helper exited with status 2"
+        if diagnostic:
+            expected += "; remote transport diagnostic: SSH connection lost"
+        assert str(error.value) == expected
+        assert process.returncode == 2
+
+    asyncio.run(check())
