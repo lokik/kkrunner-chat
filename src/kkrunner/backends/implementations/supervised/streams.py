@@ -14,6 +14,7 @@ from kkrunner.files.streams import open_new_output
 from kkrunner.support.durability import fsync_directory
 
 MAGIC = b"A2SFOLL1"
+CANCEL_ACK = b'{"accepted":true}\n'
 _HEADER = struct.Struct("!cQQ")
 _CODES = {"out": b"O", "err": b"E"}
 _BACK = {code: kind for kind, code in _CODES.items()}
@@ -266,7 +267,7 @@ class SupervisorStreams:
                 request = json.loads(raw)
                 if request.get("command") == "cancel":
                     self.stop_requested.set()
-                    writer.write(b'{"accepted":true}\n')
+                    writer.write(CANCEL_ACK)
                     await writer.drain()
                     return
                 if request.get("command") == "wait":

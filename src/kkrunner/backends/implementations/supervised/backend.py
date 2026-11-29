@@ -22,6 +22,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.implementations.supervised import mailbox
 from kkrunner.backends.implementations.supervised.streams import (
+    CANCEL_ACK,
     SupervisorConnectionError,
     follow_socket,
     output_callback,
@@ -107,24 +108,24 @@ class SupervisedBackend(Backend):
             # Native termination precedes output publication. There is
             # nothing left to cancel even if the receipt is not yet ready.
             return status
+        error = None
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
                 conn.settimeout(timeout)
                 conn.connect(handle["socket_path"])
                 conn.sendall(b'{"command":"cancel"}\n')
-                reply = conn.recv(256)
+                with conn.makefile("rb") as response:
+                    if response.readline(len(CANCEL_ACK) + 1) != CANCEL_ACK:
+                        error = RuntimeError("Supervisor rejected cancellation")
         except (FileNotFoundError, ConnectionRefusedError):
-            return _status(handle)
-        except (ConnectionResetError, BrokenPipeError):
-            # The worker may have retired between the status read and the
-            # cancellation request. Do not mask failures of a live worker.
-            status = _status(handle)
-            if RunState(status["state"]).is_terminal:
-                return status
-            raise
+            pass
+        except (ConnectionResetError, BrokenPipeError) as exc:
+            error = exc
+        # The worker may retire during dispatch. All handled outcomes share
+        # one fresh observation; do not mask failures of a live worker.
         status = _status(handle)
-        if b'"accepted":true' not in reply and not RunState(status["state"]).is_terminal:
-            raise RuntimeError("Supervisor rejected cancellation")
+        if error is not None and not RunState(status["state"]).is_terminal:
+            raise error
         return status
 
     @staticmethod

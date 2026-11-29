@@ -122,6 +122,47 @@ def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, mon
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("reply, final_state", [
+    (b'{"accepted":true}\n', "running"),
+    (b'x"accepted":true\n', "running"),
+    (b'x"accepted":true\n', "finished"),
+])
+def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, reply, final_state):
+    from kkrunner.backends.implementations.supervised import backend
+
+    async def check():
+        path = str(tmp_path / "socket")
+        statuses = iter([{"state": "running"}, {"state": final_state}])
+        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+        monkeypatch.setattr(backend, "_status", lambda handle: next(statuses))
+        closed = asyncio.Event()
+
+        async def respond(reader, writer):
+            try:
+                assert await reader.readline() == b'{"command":"cancel"}\n'
+                writer.write(reply[:5])
+                await writer.drain()
+                await asyncio.sleep(.02)
+                writer.write(reply[5:])
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                closed.set()
+
+        async with await asyncio.start_unix_server(respond, path):
+            cancellation = asyncio.to_thread(backend.SupervisedBackend.cancel, "unused")
+            if reply.startswith(b"x") and final_state == "running":
+                with pytest.raises(RuntimeError, match="rejected cancellation"):
+                    await cancellation
+            else:
+                assert await cancellation == {"state": final_state}
+            await asyncio.wait_for(closed.wait(), 2)
+        assert next(statuses, None) is None
+
+    asyncio.run(check())
+
+
 def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
 
     async def check():
