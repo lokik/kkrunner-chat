@@ -208,19 +208,6 @@ class RunManager:
         )
 
     @staticmethod
-    def _merged_state(latest, requested, *, return_code=None):
-        if requested is None:
-            return latest.state
-        requested = RunState(requested)
-        if latest.state.is_terminal:
-            return merge_terminal_outcome(
-                latest.state, latest.return_code, requested,
-                return_code if type(return_code) is int else None,
-            )[0]
-        # A scheduler may legitimately requeue a running calculation.
-        return requested
-
-    @staticmethod
     def _merged_result_files(latest, requested):
         if requested is _UNCHANGED or requested is None:
             return latest.files
@@ -279,7 +266,18 @@ class RunManager:
                         or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
                             and requested in (RunState.NEW, RunState.SUBMITTING))):
                     requested = None
-            native = self._merged_state(latest, requested, return_code=return_code)
+            native, code = latest.state, latest.return_code
+            if requested is not None:
+                if latest.state.is_terminal:
+                    native, code = merge_terminal_outcome(
+                        native, code, requested,
+                        return_code if type(return_code) is int else None,
+                    )
+                else:
+                    # A scheduler may legitimately requeue a running calculation.
+                    native = requested
+                    if return_code is not _UNCHANGED and return_code is not None:
+                        code = return_code
             # File progress belongs to the owner of the current phase, not to
             # whichever observer reports the numerically most advanced state.
             # Native facts may still arrive while that owner is working.
@@ -319,7 +317,7 @@ class RunManager:
                     client = RunFileState.FAILED
                     file_failure = FailurePhase.POSTPROCESSING
                     file_error = manifest.availability_message or "Output artifacts unavailable"
-            changes = dict(state=native, file_state=client)
+            changes = dict(state=native, return_code=code, file_state=client)
             if latest.is_active and client.is_terminal:
                 changes["finished_at"] = _now()
             if execution is not _UNCHANGED and execution is not None:
@@ -332,16 +330,8 @@ class RunManager:
                 else:
                     execution_update = execution
                 changes["execution"] = execution_update
-            if requested is not None and latest.state.is_terminal:
-                _, code = merge_terminal_outcome(
-                    latest.state, latest.return_code, requested,
-                    return_code if type(return_code) is int else None,
-                )
-                changes["return_code"] = code
             # Stale/unknown liveness cannot erase known terminal facts.
             if requested is not None and native == requested:
-                if not latest.state.is_terminal and return_code is not _UNCHANGED and return_code is not None:
-                    changes["return_code"] = return_code
                 if message is not _UNCHANGED and (
                     not latest.state.is_terminal or native != latest.state or latest.message is None
                     or (latest.return_code is None and type(return_code) is int)
