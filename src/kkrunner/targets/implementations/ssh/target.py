@@ -50,13 +50,18 @@ class SshTarget(Target):
 
     supports_file_transfer = True
 
+    async def _start_framed(self, operation, argument, options, *, mode):
+        command = operation_command(operation, python=self.python_command, framed=mode)
+        return await self.start(
+            (*command, operation_payload((argument,), options)),
+            stdin=asyncio.subprocess.PIPE,
+        )
+
     async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
         from .call import SshCall
-        command = operation_command(operation, python=self.python_command, framed="execute")
-        process = await self.start(
-            (*command, operation_payload((request,), {} if output else {"output": False})),
-            stdin=asyncio.subprocess.PIPE,
+        process = await self._start_framed(
+            operation, request, {} if output else {"output": False}, mode="execute",
         )
         return SshCall(process, on_output, observe_only=observe_only, output=output)
 
@@ -65,11 +70,8 @@ class SshTarget(Target):
         enabled = True if subscription is None else subscription.enabled
         if subscription is not None:
             options["output"] = enabled
-        command = operation_command(operation, python=self.python_command,
-                                    framed="follow" if subscription is None else "observe")
-        process = await self.start(
-            (*command, operation_payload((identity,), options)),
-            stdin=asyncio.subprocess.PIPE,
+        process = await self._start_framed(
+            operation, identity, options, mode="follow" if subscription is None else "observe",
         )
         if subscription is None:
             return await follow_framed_command(process, on_output)
