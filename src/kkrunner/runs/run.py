@@ -82,6 +82,7 @@ class Run:
         self._lock = Lock()
         self._completion_lock = Lock()
         self._observation_lock = observation_lock
+        # Baseline for late nonterminal observations, not current Run state.
         self._monitor_record = record
 
     @classmethod
@@ -225,9 +226,7 @@ class Run:
             return record
         if self._launch_status is not None and (self._settled or self._job.state == RunState.NEW):
             return self._launch_status
-        if self._job.state.is_terminal:
-            return self._job
-        if record is not None and record.state != RunState.NEW:
+        if record is not None and record.state != RunState.NEW and not self._job.state.is_terminal:
             return record
         return self._job
 
@@ -534,7 +533,6 @@ class Run:
                 # Reservation and duplicate-submit checks are atomic at the store.
                 self._record = await manager.reserve_async(self._record, preprocessing=True, recover_conflicts=True)
                 reserved = True
-                self._monitor_record = self._record
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
@@ -551,7 +549,6 @@ class Run:
                     execution=self.execution,
                     files=self.files,
                 )
-                self._monitor_record = self._record
 
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -569,7 +566,8 @@ class Run:
             if manager is not None:
                 self._record = manager._begin_submission_owned(self._record)
                 self._monitor_record = self._record
-            self._launch_status = RunStatus(RunState.SUBMITTING)
+            else:
+                self._launch_status = RunStatus(RunState.SUBMITTING)
             self._file_state = RunFileState.WAITING
             submitted = True
 
@@ -617,21 +615,22 @@ class Run:
                     self._file_state = RunFileState.FAILED if preprocessing and not cancelled else RunFileState.DONE
                     self._file_failure_phase = FailurePhase.PREPROCESSING if preprocessing and not cancelled else None
                     self._file_message = str(exc) if self._file_failure_phase is not None else None
-                    self._launch_status = RunStatus(
+                    launch_status = RunStatus(
                         state, message=None if preprocessing else str(self._exception),
                         failure_phase=None if cancelled or preprocessing else FailurePhase.SUBMISSION,
                     )
                     if reserved:
                         cleanup_error = self._persist_completion(
                             self._record, state=state, file_state=self._file_state,
-                            message=self._launch_status.message,
-                            failure_phase=self._launch_status.failure_phase,
+                            message=launch_status.message,
+                            failure_phase=launch_status.failure_phase,
                             file_failure_phase=self._file_failure_phase, file_message=self._file_message,
                             files=self._file_session.files.skip_pending_artifacts(),
                         )
                         if cleanup_error is not None:
                             raise cleanup_error
                     else:
+                        self._launch_status = launch_status
                         self._release_resources(suppress_errors=True)
                 else:
                     # Missing acceptance is a recoverable submission, not a
@@ -640,8 +639,9 @@ class Run:
                              else RunState.UNKNOWN)
                     # Cleanup errors after a confirmed native exit must not
                     # replace the known calculation outcome.
-                    self._launch_status = (None if self._job.state.is_terminal
-                                           else RunStatus(state, message=str(exc)))
+                    if not reserved:
+                        self._launch_status = (None if self._job.state.is_terminal
+                                               else RunStatus(state, message=str(exc)))
                     self._release_resources(preserve=True, suppress_errors=True)
                     if manager is not None and reserved:
                         self._record = manager._commit(

@@ -246,3 +246,32 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
         finally:
             release.set()
         assert future.result(timeout=5).state == RunState.FINISHED
+
+
+def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, monkeypatch):
+    from kkrunner.runs import RunStatus
+
+    run, job, manager, client = _run(tmp_path)
+    entered = Event()
+    wait = job.wait_async
+
+    async def observing():
+        entered.set()
+        return await wait()
+
+    job.wait_async = observing
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(run.wait)
+        try:
+            assert entered.wait(5)
+            monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(
+                RunStatus(RunState.QUEUED, backend_id=run.backend_id, message="requeued"),
+            )))
+            assert run.refresh() == RunState.QUEUED
+            assert run.failure_message == "requeued"
+        finally:
+            job.finish(RunState.UNKNOWN, "old observer disconnected")
+        future.result(timeout=5)
+    assert run.state == RunState.QUEUED
+    assert run.failure_message == "requeued"
+    assert manager.store.get(run.id).state == RunState.QUEUED

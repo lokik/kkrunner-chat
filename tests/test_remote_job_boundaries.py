@@ -645,11 +645,18 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
 
     execution.status = status
     job = _job(execution, tmp_path)
+    before = job.status()
     observed = job.refresh_status()
     assert observed.state == RunState.FINISHED
     assert observed.return_code == 0
     assert not observed.output_pending
     assert observed.file_error == final.file_error
+    assert before.output_pending
+    assert before.file_error is None
+    assert job.status() == observed
+    assert job.state == observed.state
+    assert job.return_code == observed.return_code
+    assert job.failure_message == observed.message
 
 
 def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
