@@ -554,3 +554,31 @@ def test_file_progress_uses_record_owner_not_manager_default(tmp_path):
     assert completed.file_failure_phase == FailurePhase.PREPROCESSING
     assert completed.file_message == "invalid input"
     assert completed.finished_at is not None
+
+
+@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
+def test_file_progress_reactivation_clears_completion_without_changing_native_outcome(tmp_path, storage):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.execution import FailurePhase
+
+    record = RunRecord.new(directory=tmp_path)
+    if storage != "local":
+        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+        record = store.save(record)
+    ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    failed = ended.update_files(file_state=RunFileState.FAILED,
+                                file_failure_phase=FailurePhase.POSTPROCESSING,
+                                file_message="parser error")
+    assert failed.finished_at is not None
+    processing = failed.update_files(file_state=RunFileState.POSTPROCESSING)
+    assert processing.finished_at is None
+    assert processing.file_failure_phase is None
+    assert processing.file_message is None
+    assert processing.state == ended.state
+    assert processing.return_code == ended.return_code
+    completed = processing.update_files(file_state=RunFileState.POSTPROCESSED)
+    assert completed.finished_at is not None
+    assert completed.update_files(file_state=RunFileState.POSTPROCESSED) == completed
+    if storage != "local":
+        assert store.get(record.id) == completed

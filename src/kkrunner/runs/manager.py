@@ -16,7 +16,7 @@ from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.processing import (
-    ProcessingPending, activate_processing, begin_processing, check_processing,
+    ProcessingPending, begin_processing, check_processing,
     collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record
@@ -549,7 +549,7 @@ class RunManager:
         check_processing(record, retry=True)
         processing = replace(record, file_state=RunFileState.POSTPROCESSING)
         claimed = await self._reserve_recovering(
-            lambda: self._reserve(processing, lambda: record.update(activate_processing)),
+            lambda: self._reserve(processing, lambda: record.update_files(file_state=RunFileState.POSTPROCESSING)),
         )
         try:
             verify_processing_files(claimed)
