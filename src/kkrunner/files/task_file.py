@@ -9,7 +9,7 @@ from typing import Callable, Optional, Union
 _FileTemplate = Union[str, os.PathLike, Callable]
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
 class TaskFile(os.PathLike):
     """One task file declaration, or its resolved path with retained metadata.
 
@@ -60,17 +60,3 @@ class TaskFile(os.PathLike):
 
     def __str__(self):
         return str(self.pathname)
-
-    def __eq__(self, other):
-        if isinstance(other, TaskFile):
-            return (self.pathname, self.type, self.info, self.optional, self.kind, self.collect, self.write) == (
-                other.pathname, other.type, other.info, other.optional, other.kind, other.collect, other.write,
-            )
-        if isinstance(other, str):
-            return self.collect and not self.write and not self.optional and self.type is None and self.info is None and self.kind == "file" and self.pathname == other
-        return NotImplemented
-
-    def __hash__(self):
-        if self.collect and not self.write and not self.optional and self.type is None and self.info is None and self.kind == "file":
-            return hash(self.pathname)
-        return hash((self.pathname, self.type, self.info, self.optional, self.kind, self.collect, self.write))
