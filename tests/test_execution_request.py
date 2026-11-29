@@ -25,7 +25,7 @@ def mapped_request(spec):
 
     async def resolve():
         files = await context.map_manifest(FileManifest.from_spec(spec))
-        directory = await context.map_path(spec.directory)
+        directory = context._map_path(spec.directory, files.mapping.remote_root)
         return target_request(spec, directory, files, path=lambda entry: entry.remote_path)
 
     return asyncio.run(resolve())
