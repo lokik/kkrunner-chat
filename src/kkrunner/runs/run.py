@@ -10,7 +10,7 @@ import asyncio
 from concurrent.futures import Future
 from threading import Lock
 
-from kkrunner.execution import RunFileState
+from kkrunner.execution import NO_EXECUTION_FAILURES, RunFileState
 from kkrunner.runs.base import (
     ExecutionOutcome,
     ExecutionResources,
@@ -20,7 +20,6 @@ from kkrunner.runs.base import (
     SubmissionNotStarted,
 )
 from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
-from kkrunner.execution import NO_EXECUTION_FAILURES
 from kkrunner.runs.stores import resolve_record, store_for
 
 

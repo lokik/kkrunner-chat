@@ -71,14 +71,30 @@ class ExecutionClient:
         tracked=False, detached=None, process_result=None, output_listener=None,
     ):
         """Run a command and wait; Direct attached displays unredirected output."""
-        return self._command_run(
+        runner = self._command_run(
             argv, directory=directory, input_file=input_file, output_file=output_file,
             stdin=stdin, error_file=error_file, input_files=input_files,
             output_files=output_files, cache_files=cache_files, mpi_argv=mpi_argv,
             mpi=mpi, staging=staging, mpi_uses_stdin=mpi_uses_stdin,
             tracked=tracked, detached=detached, process_result=process_result,
             output_listener=output_listener,
-        ).run()
+        )
+        if runner.record is None and BackendCapability.ACKNOWLEDGE in self.backend.supports:
+            return _run_sync(self._run_one_shot(runner))
+        return runner.run()
+
+    async def _run_one_shot(self, runner):
+        """Consume the receipt when the convenience call returns only a result."""
+        from kkrunner.runs.files import receipt_ready_to_acknowledge
+
+        try:
+            return await runner.run_async()
+        finally:
+            if runner.backend_id is not None and receipt_ready_to_acknowledge(runner):
+                try:
+                    await self._acknowledge_outcome(runner.backend_id)
+                except (OSError, SubprocessError, RuntimeError, ValueError):
+                    pass
 
     def submit(
         self, argv, *, directory=".", input_file=None, output_file=None,
@@ -176,7 +192,12 @@ class ExecutionClient:
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
         self._validate_run(run)
-        return (await self._invoke("acknowledge", run.execution.backend_id))["acknowledged"]
+        return await self._acknowledge_outcome(run.execution.backend_id)
+
+    async def _acknowledge_outcome(self, backend_id):
+        if backend_id is None:
+            return False
+        return (await self._invoke("acknowledge", backend_id))["acknowledged"]
 
     def status(self, *runs):
         return _run_sync(self.status_async(*runs))
@@ -204,7 +225,6 @@ class ExecutionClient:
             else:
                 result.append(RunStatus.from_job_status(decode_job_status(facts), backend_id=token))
         return tuple(result)
-
 
     def cancel(self, attachment):
         return _run_sync(self.cancel_async(attachment))

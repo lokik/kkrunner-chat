@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from pathlib import Path
 
 from kkrunner.client.execution_request import target_request
 from kkrunner.files.manifest import (
@@ -58,24 +57,8 @@ class FileSession:
     def remote_directory(self):
         return self._remote_directory
 
-    def _set_file_availability(
-        self,
-        local,
-        state,
-        message=None,
-        *,
-        remote=None,
-        kind="output",
-        source_pattern=None,
-    ):
-        self._files = self._files.with_file_availability(
-            local,
-            state,
-            message,
-            remote_path=remote,
-            kind=kind,
-            source_pattern=source_pattern,
-        )
+    def _set_file_availability(self, local, state, message=None):
+        self._files = self._files.with_artifact_availabilities({local: (state, message)})
 
     @property
     def is_local(self):
@@ -87,22 +70,22 @@ class FileSession:
 
     async def _stage_file(self, entry, used, *, required=True, uploads=None, remote_values=None):
         if entry is None:
-            return None
+            return
         source, target = entry.local_path, entry.remote_path
         previous = used.get(target)
-        if previous is not None and previous != source:
-            raise ValueError(f"Remote input target collision: {target}")
         if previous is not None:
-            return target
+            if previous != source:
+                raise ValueError(f"Remote input target collision: {target}")
+            return
 
         if not self.context.transfers_files and not os.path.isfile(source):
             if required:
                 raise FileNotFoundError(f"Shared input file does not exist: {source}")
-            return None
+            return
         policy = self.context.input_files
         if policy == FileSyncPolicy.NEVER:
             used[target] = source
-            return target
+            return
 
         # Only CHANGED needs content identity to decide whether to upload.
         # ALWAYS with a local source does not need to inspect the target at all.
@@ -124,7 +107,7 @@ class FileSession:
         if local_value is None and remote_value is None:
             if required:
                 raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
-            return None
+            return
 
         if policy.should_transfer(local_value, remote_value):
             if uploads is None:
@@ -133,7 +116,6 @@ class FileSession:
                 uploads.append((source, target))
 
         used[target] = source
-        return target
 
     async def _stage_directory(self, entry, used, *, required=True):
         """Apply the input transfer policy to complete directory contents."""
@@ -142,15 +124,15 @@ class FileSession:
         if previous is not None:
             if previous != source:
                 raise ValueError(f"Remote input target collision: {target}")
-            return target
+            return
         if not self.context.transfers_files and not os.path.isdir(source):
             if required:
                 raise FileNotFoundError(f"Shared input directory does not exist: {source}")
-            return None
+            return
         policy = self.context.input_files
         if policy == FileSyncPolicy.NEVER:
             used[target] = source
-            return target
+            return
         if os.path.lexists(source) and (os.path.islink(source) or not os.path.isdir(source)):
             raise ValueError(f"Directory input is not a regular directory: {source}")
         local_exists = os.path.isdir(source)
@@ -178,12 +160,10 @@ class FileSession:
             if policy.should_transfer(local_digest, remote_digest):
                 await transport.put_directory(source, target)
                 remote_exists = True
-        if required and not remote_exists:
+        if remote_exists:
+            used[target] = source
+        elif required:
             raise FileNotFoundError(f"Required directory exists neither locally nor on target: {source}")
-        if not remote_exists:
-            return None
-        used[target] = source
-        return target
 
     async def _stage_input_pattern(self, matches, used, remote_root, *, required=True):
         """Stage a concrete, previously resolved local input set."""
@@ -268,10 +248,7 @@ class FileSession:
         except Exception as exc:
             self._set_file_availability(local, "failed", str(exc))
             raise
-        self._set_file_availability(
-            local,
-            "available" if available else "skipped",
-        )
+        self._set_file_availability(local, "available" if available else "skipped")
 
     def _pattern_declarations(self, kind):
         entries = (
@@ -294,6 +271,8 @@ class FileSession:
         if not patterns:
             return
         manifest = self._files
+        known_paths = {entry.local_path for entry in manifest.artifacts}
+        new_outputs, new_caches = [], []
         try:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
@@ -308,12 +287,17 @@ class FileSession:
                     if kind == "output" and manifest.output_excluded(remote, remote=True):
                         continue
                     local = os.fspath(self.context._unmap_path(remote, root))
-                    if any(entry.local_path == local for entry in manifest.artifacts):
+                    if local in known_paths:
                         continue
-                    manifest = manifest.with_file_availability(
-                        local, "pending", remote_path=remote, kind=kind,
+                    known_paths.add(local)
+                    member = FileEntry(
+                        local_path=local, remote_path=remote, availability_state="pending",
                         source_pattern=declaration.local_path,
                     )
+                    if kind == "output":
+                        new_outputs.append(member)
+                    else:
+                        new_caches.append(CacheEntry(member))
         except Exception as exc:
             # Do not publish a partial expansion or perform any transfers.
             self._files = replace(self._files.fail_pending_artifacts(str(exc)),
@@ -321,7 +305,10 @@ class FileSession:
             if on_resolved is not None:
                 on_resolved(self._files)
             raise
-        self._files = replace(manifest, remote_patterns_resolved=True)
+        self._files = replace(
+            manifest, outputs=(*manifest.outputs, *new_outputs),
+            caches=(*manifest.caches, *new_caches), remote_patterns_resolved=True,
+        )
         if on_resolved is not None:
             on_resolved(self._files)
 
@@ -348,7 +335,7 @@ class FileSession:
             mandatory = required and not declaration.optional
             members = tuple(entry for entry in concrete if path_matches(entry.remote_path, pattern)
                             and (kind != "output" or not self._files.output_excluded(entry.remote_path, remote=True)))
-            pending = []
+            availability = {}
             try:
                 candidates = []
                 for entry in members:
@@ -359,13 +346,13 @@ class FileSession:
                     if self._published_locally(entry) or entry.availability_state == "skipped":
                         continue
                     if policy == FileSyncPolicy.NEVER and not os.path.exists(entry.local_path):
-                        self._set_file_availability(entry.local_path, "skipped", kind=kind)
+                        availability[entry.local_path] = ("skipped", None)
                         continue
                     if (kind == "cache" and policy == FileSyncPolicy.MISSING
                             and local_file_signature(entry.local_path) is not None):
-                        self._set_file_availability(entry.local_path, "skipped", kind=kind)
+                        availability[entry.local_path] = ("skipped", None)
                         continue
-                    self._set_file_availability(entry.local_path, "pending", kind=kind)
+                    availability[entry.local_path] = ("pending", None)
                     candidates.append(entry)
                 # No root argument: query_files treats these names as literals.
                 observed = await transport.query_files(
@@ -392,21 +379,25 @@ class FileSession:
                         available = transfer = signature is not None and signature != cache_before.get(remote)
                     if transfer:
                         downloads.append((remote, local))
-                        pending.append(local)
                     else:
-                        self._set_file_availability(local, "available" if available else "skipped", kind=kind)
+                        availability[local] = ("available" if available else "skipped", None)
                 if downloads:
                     await transport.get_files(downloads, source_directory=remote_root,
                                               destination_directory=self.context.local_root)
-                for local in pending:
-                    self._set_file_availability(local, "available", kind=kind)
+                for _, local in downloads:
+                    availability[local] = ("available", None)
                 matched_paths = {entry.local_path for entry in members}
-                available = any(entry.local_path in matched_paths and entry.availability_state == "available"
-                                for entry in self._files.artifacts)
-                self._set_file_availability(local_pattern, "available" if available else "skipped", kind=kind)
+                available = any(
+                    entry.local_path in matched_paths and
+                    availability.get(entry.local_path, (entry.availability_state, None))[0] == "available"
+                    for entry in self._files.artifacts
+                )
+                availability[local_pattern] = ("available" if available else "skipped", None)
             except Exception as exc:
-                self._set_file_availability(local_pattern, "failed", str(exc), kind=kind)
+                availability[local_pattern] = ("failed", str(exc))
                 raise
+            finally:
+                self._files = self._files.with_artifact_availabilities(availability)
 
     @staticmethod
     def _published_locally(entry):
@@ -508,7 +499,7 @@ class FileSession:
         try:
             if self.context.output_files == FileSyncPolicy.NEVER:
                 available = await self._sync_one_output(local, remote, False, kind=kind)
-                self._set_file_availability(local, "available" if available else "skipped", kind="cache")
+                self._set_file_availability(local, "available" if available else "skipped")
                 return
             if kind == "directory":
                 entry = (await self.context.target.query_files([remote]))[0]
@@ -530,7 +521,7 @@ class FileSession:
                             state = "available" if available else "skipped"
                 else:
                     raise ValueError(f"Declared directory cache is not a directory: {remote}")
-                self._set_file_availability(local, state, kind="cache")
+                self._set_file_availability(local, state)
                 return
             if (self.context.output_files == FileSyncPolicy.MISSING
                     and local_file_signature(local) is not None):
@@ -543,9 +534,9 @@ class FileSession:
                 else:
                     state = "skipped"
         except Exception as exc:
-            self._set_file_availability(local, "failed", str(exc), kind="cache")
+            self._set_file_availability(local, "failed", str(exc))
             raise
-        self._set_file_availability(local, state, kind="cache")
+        self._set_file_availability(local, state)
 
     async def _sync_cache_files(self):
         exact = set()
@@ -604,8 +595,8 @@ class FileSession:
         for path in local_inputs:
             if os.path.isfile(path):
                 sync_file(path)
-        input_target = await self._stage_file(manifest.input, used)
-        stdin_target = await self._stage_file(manifest.stdin, used)
+        await self._stage_file(manifest.input, used)
+        await self._stage_file(manifest.stdin, used)
         for entry in manifest.inputs:
             required = not entry.optional
             if manifest.is_pattern(entry):
@@ -622,24 +613,10 @@ class FileSession:
         caches = await self._prepare_cache_files(used, manifest, input_patterns)
         staged = {source: target for target, source in used.items()}
 
-        output_target = None if manifest.stdout is None else manifest.stdout.remote_path
-        error_target = None if manifest.stderr is None else manifest.stderr.remote_path
-
         request = target_request(
-            self.spec, remote_directory,
+            self.spec, remote_directory, manifest,
+            path=lambda entry: entry.remote_path, staged_paths=used,
             transform=lambda args: self._remote_argv(args, staged),
-            input_file=input_target, stdin=stdin_target,
-            output_file=output_target, error_file=error_target,
-            output_files=(entry.remote_path for entry in manifest.outputs),
-            output_directories=(entry.remote_path for entry in manifest.outputs if entry.kind == "directory"),
-            protected_files=(
-                *used,
-                *(entry.remote_path
-                  for entry in (*manifest.inputs, *(cache.file for cache in manifest.caches))
-                  if not manifest.is_pattern(entry)),
-            ),
-            protected_patterns=(cache.file.remote_path for cache in manifest.caches
-                                if manifest.is_pattern(cache.file)),
         )
         versions = await self._input_versions(manifest, inputs)
         return request, replace(manifest, caches=caches, input_versions=versions)
@@ -698,7 +675,8 @@ class FileSession:
             directory, manifest = await self._resolve_footprint()
             from kkrunner.client.execution_request import execution_request
             request = execution_request(
-                self.spec, manifest=manifest, allow_live_streams=self._allow_live_streams,
+                self.spec, directory=directory.local, manifest=manifest,
+                allow_live_streams=self._allow_live_streams,
             )
             try:
                 self._flush_declared_handles()
@@ -840,10 +818,15 @@ class FileSession:
             raise RuntimeError("Cannot finalize files before backend output is ready")
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
+        if status.file_error is not None:
+            self._files = self._files.fail_pending_artifacts(status.file_error)
+            try:
+                self.close()
+            finally:
+                raise OSError(status.file_error)
+
         try:
             self.close()
-            if status.file_error is not None:
-                raise OSError(status.file_error)
             if self._files.captured_at is not None:
                 # Finalization is not historical restoration. Never modify
                 # files whose provenance has already been captured.

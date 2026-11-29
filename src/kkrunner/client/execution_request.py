@@ -40,8 +40,12 @@ def execution_request(spec, *, directory=None, map_path: Callable | None = None,
     if not target_dir:
         raise ValueError("Execution directory must not be empty")
     files = FileManifest.from_spec(spec) if manifest is None else manifest
-    if map_path is None and directory is not None and target_dir != spec.directory and files.entries:
+    local_directory = os.path.abspath(spec.directory)
+    local = map_path is None and (directory is None or target_dir in (spec.directory, local_directory))
+    if not local and map_path is None and files.entries:
         raise ValueError("A target path mapping is required for remote file declarations")
+    if local:
+        target_dir = local_directory
 
     for value, entry, live in (
         (spec.input_file, files.input, False),
@@ -50,7 +54,7 @@ def execution_request(spec, *, directory=None, map_path: Callable | None = None,
         (spec.error_file, files.stderr, allow_live_streams),
     ):
         if value is not None and (entry is None or entry.local_path is None):
-            if not live or map_path is not None or target_dir != spec.directory:
+            if not (live and local):
                 raise ValueError("A named file or path is required")
 
     def path(entry):
@@ -63,33 +67,28 @@ def execution_request(spec, *, directory=None, map_path: Callable | None = None,
             raise TypeError("File mapping must return a target pathname")
         return os.fspath(name)
 
-    protected_files, protected_patterns = [], []
-    for entry in (*files.inputs, *(cache.file for cache in files.caches)):
-        (protected_patterns if files.is_pattern(entry) else protected_files).append(path(entry))
-
-    return target_request(
-        spec, target_dir, input_file=path(files.input), stdin=path(files.stdin),
-        output_file=path(files.stdout), error_file=path(files.stderr),
-        protected_files=protected_files, protected_patterns=protected_patterns,
-        output_files=(path(entry) for entry in files.outputs),
-        output_directories=(path(entry) for entry in files.outputs if entry.kind == "directory"),
-    )
+    return target_request(spec, target_dir, files, path=path)
 
 
-def target_request(spec, directory, *, input_file, stdin, output_file, error_file,
-                   protected_files, protected_patterns, output_files, output_directories, transform=list):
-    """Build the wire request from already selected target paths."""
+def target_request(spec, directory, files, *, path, staged_paths=None, transform=list):
+    """Project manifest roles to the wire request using the selected target paths."""
+    caches = tuple(cache.file for cache in files.caches)
+    protected = list(staged_paths) if staged_paths is not None else []
+    protected.extend(path(entry) for entry in (*files.inputs, *caches) if not files.is_pattern(entry))
+    # Staged input patterns already contribute exact members. Cache patterns
+    # also protect pre-existing target-side files that were not uploaded.
+    patterns = (*files.inputs, *caches) if staged_paths is None else caches
     request = {
         **command_request(spec, transform),
         "directory": directory,
-        "input_file": input_file,
-        "stdin": stdin,
-        "output_file": output_file,
-        "error_file": error_file,
-        "protected_files": list(dict.fromkeys(protected_files)),
-        "protected_patterns": list(dict.fromkeys(protected_patterns)),
-        "output_files": list(output_files),
-        "output_directories": list(output_directories),
+        "input_file": None if files.input is None else path(files.input),
+        "stdin": None if files.stdin is None else path(files.stdin),
+        "output_file": None if files.stdout is None else path(files.stdout),
+        "error_file": None if files.stderr is None else path(files.stderr),
+        "protected_files": list(dict.fromkeys(protected)),
+        "protected_patterns": list(dict.fromkeys(path(entry) for entry in patterns if files.is_pattern(entry))),
+        "output_files": [path(entry) for entry in files.outputs],
+        "output_directories": [path(entry) for entry in files.outputs if entry.kind == "directory"],
     }
     import json
     # Validate before contacting a target, not after a possibly accepted submit.

@@ -388,6 +388,19 @@ class FileManifest:
             caches=tuple(replace(x, file=transform(x.file)) for x in self.caches),
         )
 
+    def with_artifact_availabilities(self, changes):
+        """Update known artifact paths together in one manifest pass."""
+        if not changes:
+            return self
+
+        def update(entry):
+            if entry.local_path not in changes:
+                return entry
+            state, message = changes[entry.local_path]
+            return replace(entry, availability_state=state, availability_message=message)
+
+        return self._map_artifacts(update)
+
     def with_file_availability(
         self,
         local_path,
@@ -409,17 +422,7 @@ class FileManifest:
         path = os.fspath(local_path)
         matches = any(x.local_path == path for x in self.artifacts)
         if matches:
-            return self._map_artifacts(
-                lambda item: (
-                    replace(
-                        item,
-                        availability_state=state,
-                        availability_message=message,
-                    )
-                    if item.local_path == path
-                    else item
-                )
-            )
+            return self.with_artifact_availabilities({path: (state, message)})
         file = FileEntry(
             local_path=path,
             remote_path=remote_path,

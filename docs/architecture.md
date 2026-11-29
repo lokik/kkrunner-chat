@@ -32,7 +32,7 @@ Read/write conflicts derive exclusively from the manifest; task names
 have no locking meaning. Clients must declare every read/write/cache footprint.
 
 RunRecord owns persistent run identity, backend identity, manifest, namespaced
-JSON metadata, `processing_required` and the latest processing-attempt ID.
+JSON metadata, native and file state, and `processing_required`.
 Metadata is recursively immutable and cannot change through RunStore.update.
 RunStore.save creates a new record with a unique ID; all subsequent changes
 use its atomic update API. Updates require an existing record and never
@@ -44,13 +44,13 @@ are not migrated. Earlier record formats are unsupported; copying their JSON
 into the current store raises CorruptRunRecord. User configuration
 and Project generation/versioning are separate contracts.
 
-Lifecycle: new -> preprocessing (if required) -> submitting -> queued/running -> downloading (if required) ->
-postprocessing (if required) -> finished. Any phase can fail or be cancelled as
-supported by the backend. UNKNOWN is recoverable uncertainty, never completion.
-Download and processing failures can be explicitly reopened without resubmission.
-When processing is required but its callback is unavailable or another observer
-owns it, the run remains POSTPROCESSING and wait() raises ProcessingPending.
-It never returns a raw outcome as a substitute for the application result.
+Native state covers submission, execution and confirmed termination.
+The file lifecycle covers preprocessing, waiting for published output,
+collection and optional postprocessing. UNKNOWN is recoverable native
+uncertainty. Download and processing failures can be reopened without
+resubmission. Captured files awaiting a callback are READY. An interrupted
+POSTPROCESSING phase requires explicit retry. A caller waiting for required
+processing receives ProcessingPending until it can obtain the application result.
 The callback return object is not persisted; historical applications reconstruct
 it from the recorded application metadata and verified files.
 
@@ -73,11 +73,16 @@ An SSH `Job` owns FOLLOW observation, while its separate
 `FileSession` owns staging, output persistence, synchronization and
 verification. The client constructs the Job and FileSession directly;
 `RunManager` owns persisted lifecycle transitions and `RunFiles` updates file
-availability in the same store. A terminal backend fact must never
-be published directly as a terminal client Run before these phases settle.
+availability in the same store. Native termination and file completion can be
+published independently. Live completion and recovery use the same file
+progression rules.
 
 Backend facts and durable submission/outcome receipts are not a second run
-record. RunRecord remains the authority for end-to-end completion. All completion paths share the same durable commit and result ACK.
+record. RunRecord remains the authority for tracked completion. A tracked
+client acknowledges the terminal receipt after recording file progress that
+allows it to resume without that receipt. Untracked convenience calls that
+return only the result acknowledge it after file finalization. Explicit Run
+handles retain access to the receipt through their backend reference.
 Submission receipts are acknowledged when their backend identity has been
 persisted, including after explicit submission recovery. Status polling does
 not repeat submission ACKs or reconcile historical receipts. The explicit
@@ -102,10 +107,11 @@ process lifetime beyond client detach.
 Temporary directories must remain available for backend execution and processing;
 clients must not delete them on mere loss of observation.
 
-The target-side protocol command is `kkrunner remote`; it rejects incompatible
-control protocol versions. A remote host needs KKRunner and the desired
-executable, plus PSI/J for scheduler use. Application-specific command wrappers
-belong to the application; the protocol implementation remains in KKRunner.
+The installed target-side protocol command is `kkrunner-agent`. It rejects
+incompatible protocol versions. Managed backends require KKRunner and the
+desired executable on the execution host. PSI/J additionally requires its
+scheduler integration. Portable Direct and filesystem operations can be
+delivered to the remote interpreter by SSH.
 
 Application-specific preparation and historical result loading stay outside the
 runner. Applications retain their own parser and result-format registries and
@@ -142,10 +148,9 @@ an execution fact and is not changed to conceal an artifact/processing failure.
 
 ## Completion callbacks and platform support
 
-A completion callback may call its own runner's wait() to inspect the result;
-this does not wait for the callback itself. Other waiters still await callback
-completion and receive its exception. Required processing is a separate callback
-from this observation-completion notification.
+A completion callback receives the result of the observation. When a Run
+finishes normally, its required processing has already completed. The caller
+runs the callback before returning from `run()` or `wait()`.
 
 Managed local execution and the direct-process remote service use POSIX process
 groups and Unix sockets. Linux and macOS are covered by CI; Windows-specific
@@ -194,12 +199,10 @@ the configured backend instance; persisted BackendConfig uses a whitelisted
 backend name and options to reconstruct it. Client Jobs, staging, file synchronization and attachment
 belong to `kkrunner.client`.
 
-`backends.support.class_helper.class_helper` builds an import-only namespace with
-matching static methods, preserving synchronous/asynchronous methods. Each
-backend independently chooses its `SshHelper`: direct uses itself, supervised
-and PSI/J use the generated namespace. SSH transmits **one selected method**,
-not a whole class. The installed helper imports and calls the original method.
-Helper selection does not determine persistence or reattachment capability.
+SSH transmits the selected portable operation or generates an import-only
+wrapper for a selected installed method. The wrapper preserves whether the
+method is synchronous or asynchronous. The backend declares its own
+persistence and reattachment capabilities.
 
 `DirectBackend.stream` is one self-contained asynchronous implementation. Its
 local invocation receives explicit streams and control; its SSH invocation
@@ -279,8 +282,8 @@ the application, not by FileOperations.
 
 ## Portable remote file operations
 
-File metadata and discovery use the stateless `kkrunner remote query-files`
-command over the same versioned JSON control protocol as job operations. A
+File metadata and discovery use the portable `query_files()` operation. The
+installed agent also exposes it as `kkrunner-agent query-files`. A
 request contains `paths`, an optional `root`, and an optional `digest` flag.
 Without `root`, paths are literal, including wildcard characters in filenames.
 With `root`, paths are root-confined Python glob patterns (`**` is recursive),
@@ -396,13 +399,14 @@ authorizes a duplicate submission.
 
 The backend contract and pure identity/status/recovery values live in
 `backends.contracts`. Client Job/composition protocols and attachment contexts
-live in `client.contracts`. `Operation` in that module describes which backend
-method or standalone function to call. `targets.rpc` assembles remote commands,
-encodes JSON arguments and decodes replies. The actual target-side
+live in `client.contracts`. `targets.contracts.Operation` describes which
+backend method or standalone function to call. SSH assembles remote commands
+in its own RPC module. `targets.rpc` encodes arguments and decodes replies.
+The target-side
 `@portable` entry points (`_json_call`, `_stream_call`, `_framed_call`)
-live in `remote.bootstrap`; their function sources travel with each SSH
-operation without importing KKRunner on the target.
-`targets.source` requires an explicit `@portable`
+live in the SSH transport's `bootstrap` module. Their function sources travel
+with each SSH operation and run without importing KKRunner on the target.
+The SSH `source` module requires an explicit `@portable`
 marker and extracts the selected function's source and its `@depends_on`
 dependencies when building a remote command. Detailed portability validation
 of direct-backend methods belongs to `tests/test_direct_portability.py`, not

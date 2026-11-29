@@ -8,7 +8,6 @@ from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
@@ -26,7 +25,7 @@ from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
 from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
 from kkrunner.files.availability import capture_result_files, sync_result_files
-from kkrunner.runs.files import RunFiles
+from kkrunner.runs.files import RunFiles, receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
@@ -709,11 +708,6 @@ class RunManager:
             failure_phase=record.failure_phase,
         )
 
-    def _apply_observation(self, record, status):
-        """Persist supplied facts only; caller owns file progress, not the backend."""
-        current = self._record_execution(record, status)
-        return self._apply_file_observation(record, current, status)
-
     def _apply_file_observation(self, record, current, status):
         if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
                 or not current.is_active or not current.state.is_terminal
@@ -737,7 +731,10 @@ class RunManager:
     def update(self, record, status: RunStatus):
         """Apply supplied facts; never query the backend or collect files."""
         with self._observation_scope(record, status) as existing:
-            return self._apply_observation(record, status) if existing is None else existing
+            if existing is not None:
+                return existing
+            current = self._record_execution(record, status)
+            return self._apply_file_observation(record, current, status)
 
     @staticmethod
     def _collection_failure_phase(record, files):
@@ -1027,17 +1024,9 @@ class RunManager:
 
     async def _acknowledge_result_async(self, record):
         """Best-effort ACK after durable completion; failed ACKs remain retryable."""
-        # Once the complete manifest is captured, the native receipt is no
-        # longer needed for local processing, even if its reservation is active.
-        prepared = (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    and record.files.captured_at is not None)
-        if ((record.is_active and not prepared) or not record.state.is_terminal
-                or record.execution.backend_id is None
-                or BackendCapability.ACKNOWLEDGE not in record.execution.backend.supports):
-            return False
-        if (record.file_failure_phase == FailurePhase.DOWNLOAD
-                and record.files.remote_patterns_resolved is not False):
-            # Retain the terminal backend receipt until collection settles.
+        if (record.execution.backend_id is None
+                or BackendCapability.ACKNOWLEDGE not in record.execution.backend.supports
+                or not receipt_ready_to_acknowledge(record)):
             return False
         # The backend ACK is idempotent. Do not serialize unrelated remote
         # operations or retain a second, process-local history of completions.

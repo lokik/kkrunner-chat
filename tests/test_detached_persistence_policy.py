@@ -53,6 +53,17 @@ def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
     assert (tmp_path / "out.txt").read_text().strip() == "hello"
 
 
+@pytest.mark.parametrize("detached", [False, True])
+def test_one_shot_supervisor_acknowledges_consumed_result(tmp_path, monkeypatch, detached):
+    state_directory = tmp_path / "mailbox"
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state_directory))
+    outcome = ExecutionClient(SupervisedBackend).run(
+        (sys.executable, "-c", "pass"), directory=tmp_path, detached=detached,
+    )
+    assert outcome.return_code == 0
+    assert not list((state_directory / "remote-outcomes").glob("*.json"))
+
+
 def _eventually_exists(path, timeout=5.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

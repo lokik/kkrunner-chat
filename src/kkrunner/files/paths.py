@@ -7,7 +7,6 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path, PurePath
 
-from kkrunner.files.task_file import TaskFile
 
 
 def file_path(value, directory=None, *, required=False):
@@ -41,28 +40,6 @@ def relative_local_path(path, local_root):
         raise ValueError(
             f"Local path {path} is outside mapped root {root}; specify local_root/remote_root explicitly"
         ) from exc
-
-
-def declared_file_paths(values, directory, *, excluded=()):
-    """Combine identical input declarations; reject contradictory optionality.
-
-    The execution layer accepts ordinary filenames, file objects and TaskFile
-    metadata without depending on the task-schema implementation.
-    """
-    merged = {}
-    excluded = set(excluded)
-    for value in values:
-        path = file_path(value, directory)
-        if path is None or path in excluded:
-            continue
-        required = not (isinstance(value, TaskFile) and value.optional)
-        previous = merged.get(path)
-        if previous is not None and previous != required:
-            raise ValueError(
-                f"Conflicting optionality for file {path}: the same input cannot be both required and optional"
-            )
-        merged[path] = required
-    return tuple(merged.items())
 
 
 def has_file_magic(path):

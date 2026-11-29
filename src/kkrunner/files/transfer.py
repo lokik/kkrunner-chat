@@ -1,6 +1,6 @@
 """Exact batch transfer declarations and streaming archive primitives."""
 
-from pathlib import PurePath, PurePosixPath
+from pathlib import PurePath
 import os
 
 from kkrunner.files.staging import _staged_local_file, _staged_directory

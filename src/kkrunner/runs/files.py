@@ -17,12 +17,24 @@ from kkrunner.files.manifest import ArtifactAvailabilityState
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.files.versions import file_digest
 from kkrunner.runs.stores import resolve_record, store_for
-from kkrunner.execution import NO_EXECUTION_FAILURES, RunState
+from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.support.async_utils import run_coro_sync
 
 
 class HistoricalFileMismatchError(OSError):
     """Restored contents differ from a run's captured SHA-256 digest."""
+
+
+def receipt_ready_to_acknowledge(run):
+    """Retain receipts while output is pending or a download can be retried."""
+    if not run.state.is_terminal:
+        return False
+    if not run.file_state.is_terminal and not (
+        run.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+        and run.files.captured_at is not None
+    ):
+        return False
+    return run.file_failure_phase != FailurePhase.DOWNLOAD or run.files.remote_patterns_resolved is False
 
 
 def _unique(values):

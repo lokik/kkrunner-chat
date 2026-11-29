@@ -130,6 +130,23 @@ def test_target_request_normalizes_directory_outputs_before_cleanup(tmp_path):
     assert not tree.exists()
 
 
+def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, monkeypatch):
+    import sys
+
+    from kkrunner import Run, TaskFile
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "stale").touch()
+    spec = ExecutionSpec(
+        (sys.executable, "-c", "from pathlib import Path; Path('reports').mkdir()"),
+        output_files=(TaskFile("reports", kind="directory"),),
+    )
+    run = Run.create(spec)
+    assert run.run().return_code == 0
+    assert list((tmp_path / "reports").iterdir()) == []
+
+
 def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
     from kkrunner import TaskFile
     from kkrunner.files.availability import prepare_target_outputs

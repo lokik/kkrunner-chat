@@ -88,21 +88,21 @@ file-access layer, with the client delegating those requests.
 ``Job.refresh_status()`` asks the backend binding for its status, using an
 independent query when supported or the live call's last facts otherwise.
 ``Run.refresh()`` refreshes and returns the current RunState, whether or not
-the Run is tracked. Use ``run.record`` for the optional durable record.
-A terminal native status while output observation is active means FINISHING;
-the observer still owns completion. After an untracked observer has stopped,
-refresh reports the backend's current progress, or DOWNLOADING if execution
-has ended and result collection is still pending. It does not retrieve
-results, resume observation or invoke postprocessing.
+the Run is tracked. Use ``run.record`` for the optional durable record and
+``run.file_state`` for independent collection and processing progress.
+A terminal native status can arrive while files are still waiting for
+publication. Refreshing an untracked Run updates native facts. The caller
+drives the untracked Run's completion with ``run()`` or ``wait()``.
+
 Job identities are opaque backend references; Job never reads or serializes
 a PID. STATUS, REATTACH and RECOVER are explicit capabilities. Recording a
 direct process identity allows output-only reattachment from saved files,
 not resubmission or recovery of the original exit code. Linux identities also
 support verified cancellation after restart. The direct backend can query that
 process independently over local or SSH transport.
-When a vanished process is verified, its run can become FINISHED with
-``return_code=None``; this releases file reservations, but does not establish
-successful execution or authorize success-only postprocessing.
+When process termination is verified, Direct can report FINISHED with
+``return_code=None``. File reservations follow the file lifecycle. Code that
+requires a successful native execution must check for return code zero.
 
 FileContext owns the shared projection of paths and manifests. A symbolic
 directory preview performs no target I/O; reservation resolves the same mapping

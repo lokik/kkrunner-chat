@@ -56,24 +56,15 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     assert calls == [record.id]
 
 
-def test_completion_callback_can_read_its_own_finished_result(tmp_path):
-    from threading import Event
+def test_completion_callback_receives_finished_result(tmp_path):
+    from kkrunner import ExecutionSpec
 
-    from kkrunner import ExecutionSpec, Run
-
-    ended, results = Event(), []
-    run = None
-
-    def completed(outcome):
-        results.append(run.result)
-        ended.set()
-
+    results = []
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec(["true"], directory=tmp_path), tracked=False,
-        callback=completed,
+        callback=results.append,
     )
-    run.run()
-    assert ended.is_set()
+    assert run.run().return_code == 0
     assert results == [run.result]
 
 
