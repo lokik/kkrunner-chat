@@ -265,8 +265,13 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     binding = DirectExecution if backend is DirectBackend else ManagedExecution
     launch = binding.submit
     calls = []
+    run = None
 
     async def submit(self, request, on_output, *, output_requested=None):
+        assert run.state == kkrunner.RunState.SUBMITTING
+        assert run.return_code is None
+        assert run.failure_phase is None
+        assert run.failure_message is None
         calls.append((self, output_requested.enabled))
         return await launch(self, request, on_output, output_requested=output_requested)
 
@@ -452,3 +457,21 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
         assert operations == ["recover", "acknowledge_submission", "status", "acknowledge"]
     else:
         assert operations == ["status"]
+
+def test_untracked_preflight_failure_remains_a_client_file_failure(tmp_path):
+    from kkrunner import RunFileState
+    from kkrunner.runs import FailurePhase
+
+    def preprocess():
+        raise ValueError("invalid input")
+
+    run = Run.create(ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+                     preprocess=preprocess)
+    with pytest.raises(ValueError, match="invalid input"):
+        run.run()
+    assert run.state == kkrunner.RunState.NEW
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.failure_phase is None
+    assert run.backend_id is None
+
