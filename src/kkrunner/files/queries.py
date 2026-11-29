@@ -37,11 +37,12 @@ def file_digest(path, *, missing_ok=False):
 
 @portable
 @depends_on(_sources, file_digest)
-def query_files(sources, *, root=None, digest=False):
+def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
-    SSH can execute this function and its declared dependencies on a target
-    with Python stdlib but without kkrunner.
+    Rooted callers may reject regular-file aliases using the same resolved
+    path as the containment check. SSH can execute this function and its
+    dependencies on a target without kkrunner.
     """
     import glob
     import os
@@ -50,6 +51,8 @@ def query_files(sources, *, root=None, digest=False):
 
     sources = _sources(sources)
 
+    if reject_file_aliases and root is None:
+        raise ValueError("Rejecting file aliases requires a source root")
     if root is None:
         paths = [os.fsdecode(path) for path in sources]
         real_root = None
@@ -92,6 +95,8 @@ def query_files(sources, *, root=None, digest=False):
                 except ValueError as exc:
                     raise ValueError(f"Expanded file {resolved} is outside source root {root}") from exc
             kind = "file" if stat.S_ISREG(info.st_mode) else "directory" if stat.S_ISDIR(info.st_mode) else "other"
+            if reject_file_aliases and kind == "file" and os.fspath(resolved) != path:
+                raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
             item = {"path": path, "status": "ok", "size": info.st_size, "mtime_ns": info.st_mtime_ns, "type": kind}
             if digest and kind == "file":
                 item["digest"] = file_digest(path)
