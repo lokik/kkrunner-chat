@@ -10,7 +10,7 @@ from kkrunner.execution import RunState
 from kkrunner.remote.stream import StreamProtocolError, read_stream_frames
 
 
-async def follow_framed_command(process, on_output, *, on_started=None, close_input=False):
+async def follow_framed_command(process, on_output, *, on_started=None):
     """Read calculation frames and diagnostics, then reap the SSH command.
 
     Cancelling this coroutine terminates only the transport observer. The
@@ -72,7 +72,7 @@ async def follow_framed_command(process, on_output, *, on_started=None, close_in
                     while await process.stdout.read(65536):
                         pass
                 discarding = asyncio.create_task(discard())
-            if close_input and process.stdin is not None:
+            if process.stdin is not None:
                 process.stdin.close()
                 try:
                     await asyncio.wait_for(asyncio.shield(waiting), timeout=2)
