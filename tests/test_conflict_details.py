@@ -189,11 +189,14 @@ def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=(FileEntry(tmp_path / "tree[1]", kind="directory"),)))
-    for name, expected in (("tree1", False), ("tree[1]/nested", True)):
+    for name, expected in (("tree1", False), ("tree[1]", True),
+                           ("tree[1]/nested", True), ("tree[1]/../tree2", False),
+                           (".", True)):
         path = tmp_path / name
         second = manager.new_record(directory=tmp_path, files=FileManifest(
             outputs=(FileEntry(path, kind="directory"),)))
         assert submission_conflicts(first, second) == expected
+        assert submission_conflicts(second, first) == expected
         assert any(file_reference_overlaps(str(path), ref, directory=True)
                    for ref in referenced_paths(first, remote=False)) == expected
 

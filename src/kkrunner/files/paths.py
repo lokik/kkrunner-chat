@@ -120,8 +120,10 @@ def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
     first_magic = not first_directory and first_pattern is not False and has_file_magic(first)
     second_magic = not second_directory and second_pattern is not False and has_file_magic(second)
     if first_directory and second_directory:
-        return (declaration_matches(first, second, directory=True)
-                or declaration_matches(second, first, directory=True))
+        if first == second:
+            return True
+        a, b = PurePath(first), PurePath(second)
+        return a in b.parents or b in a.parents
     if first_directory:
         return (path_matches(first, second, include_hidden=True, prefix=True) if second_magic
                 else declaration_matches(second, first, directory=True))
