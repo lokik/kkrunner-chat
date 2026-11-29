@@ -47,6 +47,19 @@ def test_installed_call(endpoint_type):
     asyncio.run(verify())
 
 
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+def test_unsupported_recovery_uses_normal_operation_error(endpoint_type, tmp_path):
+    from kkrunner.backends import PsijBackend
+
+    operation = Operation.for_backend(PsijBackend, "recover")
+    request = {
+        "directory": str(tmp_path),
+        "backend_options": {"executor_name": "slurm", "url": "ssh://scheduler"},
+    }
+    with pytest.raises(NotImplementedError, match="local Slurm executor"):
+        asyncio.run(endpoint_type().call(operation, "run-id", request))
+
+
 def test_reject_nonportable_operation_before_submission():
     captured = 10
     def nested(value):

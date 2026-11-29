@@ -104,7 +104,7 @@ def test_recovery_proves_identity_without_claiming_execution_status():
     "reply,expected",
     [
         (None, RecoveryDisposition.INDETERMINATE),
-        ({"unsupported": True, "error": "identity cannot be reconstructed"}, RecoveryDisposition.UNSUPPORTED),
+        (NotImplementedError("identity cannot be reconstructed"), RecoveryDisposition.UNSUPPORTED),
     ],
 )
 def test_remote_recovery_does_not_guess_non_submission(reply, expected):
@@ -112,12 +112,16 @@ def test_remote_recovery_does_not_guess_non_submission(reply, expected):
 
     async def request(action, *args, **kwargs):
         assert action == "recover"
+        if isinstance(reply, Exception):
+            raise reply
         return reply
 
     executor._invoke = request
     result = executor.recover_submission("run-1", _run(None, backend="kkrunner").execution)
     assert result.disposition == expected
     assert result.ref is None
+    if isinstance(reply, Exception):
+        assert result.message == str(reply)
 
 
 @pytest.mark.parametrize(

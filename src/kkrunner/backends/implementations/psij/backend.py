@@ -130,13 +130,10 @@ class PsijBackend(Backend, ManagedOperations):
     def recover(
         run_id: str, request: RecoveryRequest, *, submitted_at: str | None = None,
     ) -> RecoveryReply:
-        try:
-            options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
-            if not supports_recovery(options):
-                raise NotImplementedError("Submission recovery requires a local Slurm executor")
-            facts = slurm.recover(run_id, request["directory"], submitted_at=submitted_at)
-        except NotImplementedError as exc:
-            return {"unsupported": True, "error": str(exc)}
+        options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
+        if not supports_recovery(options):
+            raise NotImplementedError("Submission recovery requires a local Slurm executor")
+        facts = slurm.recover(run_id, request["directory"], submitted_at=submitted_at)
         if facts is None:
             return None
         native_id = facts["native_id"]

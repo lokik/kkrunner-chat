@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict
 from enum import Enum
-from typing import List, Literal, Optional, TypedDict, Union
+from typing import List, Optional, TypedDict
 
 from kkrunner.execution import MpiSpec, RunState
 
@@ -96,12 +96,7 @@ class SubmissionReply(RecoveryReceipt, StatusReply):
     input_file: Optional[str]
 
 
-class UnsupportedRecovery(TypedDict):
-    unsupported: Literal[True]
-    error: str
-
-
-RecoveryReply = Optional[Union[RecoveryReceipt, UnsupportedRecovery]]
+RecoveryReply = Optional[RecoveryReceipt]
 
 
 class AcknowledgeReply(TypedDict):
