@@ -797,8 +797,8 @@ def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, trans
     assert transport.directory_downloads == ([(remote, local)] if transfer else [])
 
 
-@pytest.mark.parametrize("policy", (FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING))
-def test_existence_based_staging_only_hashes_final_target_inputs(tmp_path, monkeypatch, policy):
+@pytest.mark.parametrize("policy", (FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING, FileSyncPolicy.CHANGED))
+def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_path, monkeypatch, policy):
     from kkrunner.client import file_session
     from kkrunner.files.versions import file_digest
 
@@ -833,18 +833,23 @@ def test_existence_based_staging_only_hashes_final_target_inputs(tmp_path, monke
         staging=_launch(local, remote, input_files=policy),
     )
 
-    def unexpected_hash(*args, **kwargs):
-        pytest.fail("Existence-based input staging must not hash local files")
+    local_hashes = []
 
-    monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
+    def observe_hash(path, **kwargs):
+        local_hashes.append(Path(path).name)
+        return file_digest(path, **kwargs)
+
+    monkeypatch.setattr(file_session, "file_digest", observe_hash)
     session = client.file_session(spec)
     try:
         asyncio.run(session.prepare_submission_async())
-        expected_uploads = set(names if policy == FileSyncPolicy.ALWAYS else names[2:])
+        expected_uploads = set(names[2:] if policy == FileSyncPolicy.MISSING else names)
+        assert set(local_hashes) == (set(names[:2]) if policy == FileSyncPolicy.CHANGED else set())
+        assert len(local_hashes) == len(set(local_hashes))
         assert set(target.uploads) == expected_uploads
         hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
-        assert len(hashed) == 1
-        sources, uploads = hashed[0]
+        assert len(hashed) == (3 if policy == FileSyncPolicy.CHANGED else 1)
+        sources, uploads = hashed[-1]
         assert set(map(Path, sources)) == {remote / name for name in names}
         assert set(uploads) == expected_uploads
         if policy == FileSyncPolicy.ALWAYS:

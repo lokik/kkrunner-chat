@@ -107,8 +107,7 @@ class FileSession:
         # ALWAYS with a local source does not need to inspect the target at all.
         # The authoritative input digest is captured after staging.
         compare = policy == FileSyncPolicy.CHANGED
-        local_value = (file_digest(source, missing_ok=True) if compare
-                       else local_file_signature(source))
+        local_value = local_file_signature(source)
         if policy == FileSyncPolicy.ALWAYS and local_value is None and required:
             raise FileNotFoundError(f"Local input file does not exist: {source}")
         if policy == FileSyncPolicy.ALWAYS and local_value is not None:
@@ -121,6 +120,11 @@ class FileSession:
             # Without a local source only existence matters. Capture the
             # authoritative target digest after staging, not twice.
             remote_value = await self.context.target.file_signature(target)
+
+        # A digest only affects CHANGED when both copies exist. The final
+        # target identity is captured separately after staging.
+        if compare and local_value is not None and remote_value is not None:
+            local_value = file_digest(source, missing_ok=True)
 
         if local_value is None and remote_value is None:
             if required:
