@@ -43,6 +43,9 @@ def test_active_queries_and_conflicts_do_not_scan_dated_history(tmp_path, monkey
 
     monkeypatch.setattr(store, "_day_directories", unexpected_history_scan)
     assert store.runs(active=True) == (running,)
+    assert store.get(running.id) == running
+    running = store.update(running, lambda current: replace(current, message="observed"))
+    assert store.get(running.id) == running
     proposed = replace(running, id="proposed", state=RunState.NEW)
     assert RunManager(store).conflicts(proposed) == (running,)
 
@@ -153,3 +156,21 @@ def test_interrupted_reopening_does_not_hide_active_reservation(tmp_path, monkey
         resumed = peer.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     assert store.runs(active=True) == (resumed,)
     assert len(_records(peer)) == 1
+
+
+def test_full_history_still_detects_duplicate_active_and_archived_id(tmp_path):
+    store = RunStore(tmp_path / "runs")
+    running = store.save(_record(store, tmp_path, "same", RunState.RUNNING,
+                                 "2025-01-01T10:00:00+00:00"))
+    archived = replace(running, state=RunState.FINISHED, file_state=RunFileState.DONE)
+    path = store.directory / "2025-01-01" / "same.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(archived.to_dict()))
+    assert store.get(running.id) == running
+    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
+        store.runs()
+    original = path.read_bytes()
+    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
+        store.update(running, lambda current: archived)
+    assert path.read_bytes() == original
+    assert store.get(running.id) == running

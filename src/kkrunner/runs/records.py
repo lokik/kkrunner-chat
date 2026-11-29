@@ -230,6 +230,8 @@ class RunStore:
         return directory / f"{record.id}.json"
 
     def _move_record(self, source, destination):
+        if destination.exists():
+            raise CorruptRunRecord(destination, "duplicate run identity across date shards")
         durable_mkdir(destination.parent, parents=True, exist_ok=True, mode=0o700)
         durable_replace(source, destination)
 
@@ -237,9 +239,12 @@ class RunStore:
         validate_run_id(run_id)
         return self.directory / ".locks" / f"{run_id}.lock"
 
-    def _path_for_id(self, run_id):
+    def _path_for_id(self, run_id, *, check_history=False):
         validate_run_id(run_id)
         filename = f"{run_id}.json"
+        active = self._active_directory / filename
+        if not check_history and active.is_file():
+            return active
         paths = tuple(folder / filename
                       for folder in (self._active_directory, *self._day_directories(newest=True))
                       if (folder / filename).is_file())
@@ -300,6 +305,9 @@ class RunStore:
         destination = self._path(record)
         path = destination
         if previous_path is not None and previous_path != destination:
+            # Check before publishing any new state, not only before moving
+            # the already-updated record into history.
+            self._path_for_id(record.id, check_history=True)
             if not record.is_active:
                 # Publish terminal state before removing the active entry.
                 # A crash can leave a terminal record in active/, never an
@@ -398,24 +406,24 @@ class RunStore:
             raise TypeError("force must be a bool")
         run_id = run if isinstance(run, str) else run.id
         with self._lock, FileLock(self._run_lock_path(run_id)):
-            path = self._path_for_id(run_id)
+            path = self._path_for_id(run_id, check_history=True)
             record = replace(self._decode(path), store=self)
             validate_forget(record, run, force=force)
             path.unlink()
             fsync_directory(path.parent)
             return record
 
-    def _get_unlocked(self, run_id):
-        return replace(self._decode(self._path_for_id(run_id)), store=self)
-
     def get(self, run_id):
+        return self._read_record(run_id)
+
+    def _read_record(self, run_id, *, check_history=False):
         validate_run_id(run_id)
         if not self.directory.is_dir():
             raise FileNotFoundError(run_id)
         # A record may move between namespaces during a lifecycle update.
         # Reuse the per-ID lock so lookup and read see one location.
         with self._lock, FileLock(self._run_lock_path(run_id)):
-            return self._get_unlocked(run_id)
+            return replace(self._decode(self._path_for_id(run_id, check_history=check_history)), store=self)
 
     def _day_directories(self, *, newest):
         if not self.directory.is_dir():
@@ -486,7 +494,7 @@ class RunStore:
                         # filter or returning it, not after discarding its
                         # second (potentially terminal) observation.
                         try:
-                            entries[record.id] = self.get(record.id)
+                            entries[record.id] = self._read_record(record.id, check_history=True)
                         except FileNotFoundError:
                             del entries[record.id]
                         except CorruptRunRecord as exc:
@@ -498,7 +506,7 @@ class RunStore:
                     # invalid. Check the current persisted locations.
                     if record.id in seen:
                         try:
-                            self.get(record.id)
+                            self._read_record(record.id, check_history=True)
                         except FileNotFoundError:
                             pass
                         except CorruptRunRecord as exc:
