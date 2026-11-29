@@ -339,6 +339,8 @@ class FileSession:
         transport = self.context.target
         policy = self.context.output_files
         compare = kind == "output" or policy == FileSyncPolicy.NEVER
+        available_paths = {entry.local_path for entry in self._files.result_files
+                           if entry.availability_state == "available"}
         for declaration in declarations:
             pattern = declaration.remote_path
             local_pattern = declaration.local_path
@@ -401,13 +403,15 @@ class FileSession:
                                               destination_directory=self.context.local_root)
                 for _, local in downloads:
                     availability[local] = ("available", None)
-                matched_paths = {entry.local_path for entry in members}
-                available = any(
-                    entry.local_path in matched_paths and
-                    availability.get(entry.local_path, (entry.availability_state, None))[0] == "available"
-                    for entry in self._files.result_files
-                )
+                available_paths.difference_update(availability)
+                available_paths.update(path for path, (state, _) in availability.items()
+                                       if state == "available")
+                available = any(entry.local_path in available_paths for entry in members)
                 availability[local_pattern] = ("available" if available else "skipped", None)
+                if available:
+                    available_paths.add(local_pattern)
+                else:
+                    available_paths.discard(local_pattern)
             except Exception as exc:
                 availability[local_pattern] = ("failed", str(exc))
                 raise
