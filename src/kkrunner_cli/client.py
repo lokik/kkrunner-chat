@@ -48,13 +48,12 @@ def _emit_output(data, kind):
 
 
 def _direct(args, *, action):
-    from kkrunner.backends import backend_class
-    from kkrunner.remote.handles import decode_handle
+    from kkrunner.backends import backend_for_handle
     from kkrunner.support.async_utils import run_coro_sync
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.targets.contracts import Operation
 
-    backend = backend_class(decode_handle(args.remote_id)["kind"])
+    backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
     operation = Operation.for_backend(backend, action)
     if action != "follow":

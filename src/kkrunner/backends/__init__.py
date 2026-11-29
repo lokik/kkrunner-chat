@@ -25,6 +25,19 @@ def backend_class(kind):
     return getattr(import_module(module, __name__), name)
 
 
+def backend_for_handle(handle):
+    """Select a backend for an explicit native handle, without a run record.
+
+    Direct owns its process identity validation on the execution host. Here
+    the prefix only selects the implementation, never authorizes cancellation.
+    """
+    from kkrunner.remote.handles import decode_handle
+
+    kind = ("direct" if isinstance(handle, str) and handle.startswith(("direct:", "ps:"))
+            else decode_handle(handle)["kind"])
+    return backend_class(kind)
+
+
 def configured_backend(backend=None, *, options=None):
     """Construct one configured backend; never duplicate its options in a transport."""
     from .contracts import Backend
