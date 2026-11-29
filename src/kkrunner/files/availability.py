@@ -180,7 +180,6 @@ def local_manifest(files, status):
     The supervisor writes streams directly during execution. Cancellation and
     execution failure do not retract already written bytes.
     """
-    import os
     from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunState
 
     if status.failure_phase in NO_EXECUTION_FAILURES:
@@ -189,19 +188,14 @@ def local_manifest(files, status):
     published = status.state in (RunState.FINISHED, RunState.CANCELLED) or (
         status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION
     )
-    for entry in (files.stdout, files.stderr):
-        if entry is None or entry.local_path is None:
+    changes = {}
+    for path in dict.fromkeys(files.stream_paths()):
+        if path is None:
             continue
         if status.failure_phase in (FailurePhase.ARTIFACTS, FailurePhase.OUTPUT):
             state, message = "failed", status.message or "Output publication failed"
-        elif status.state == RunState.FINISHED and status.return_code is None:
-            # An unobserved exit cannot prove that the stream was published.
-            state, message = (
-                ("available", None) if os.path.isfile(entry.local_path)
-                else ("skipped", None)
-            )
         elif published:
-            exists = os.path.isfile(entry.local_path)
+            exists = os.path.isfile(path)
             state, message = (
                 ("available", None) if exists else
                 ("failed", "Published output file is missing")
@@ -210,10 +204,10 @@ def local_manifest(files, status):
             )
         else:
             state, message = "skipped", None
-        files = files.with_file_availability(entry.local_path, state, message)
+        changes[path] = state, message
 
     return discover_local_files(
-        files, include_streams=False,
+        files.with_artifact_availabilities(changes), include_streams=False,
         require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
     )
 
