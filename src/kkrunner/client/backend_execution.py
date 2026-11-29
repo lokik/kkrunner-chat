@@ -157,7 +157,9 @@ class DirectExecution(_Execution):
             # Attached Direct streams retain their native session semantics.
             # Detached processes write files; tail only on explicit request.
             self._initial_output = (
-                not self._detached or output_requested is None or output_requested.enabled
+                not self._detached or (
+                    not submit_only and (output_requested is None or output_requested.enabled)
+                )
             )
             facts = await self._open_call(
                 "stream", request, on_output, output=self._initial_output,

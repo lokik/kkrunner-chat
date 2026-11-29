@@ -182,17 +182,15 @@ class Job:
         with self._lock:
             # Standalone submission does not subscribe, even if listeners
             # have been registered for a later explicit wait().
-            subscription = OutputSubscription(
-                not submit_only and not self._observation_stopped.is_set()
-                and self._output_observers.has_listeners,
+            self._output_requested = None if submit_only else OutputSubscription(
+                not self._observation_stopped.is_set() and self._output_observers.has_listeners,
             )
-            self._output_requested = None if submit_only else subscription
         try:
             if self._request is not None:
                 request, self._request = self._request, None
                 try:
                     status = await self.execution.submit(
-                        request, self._observed_output, output_requested=subscription,
+                        request, self._observed_output, output_requested=self._output_requested,
                         submit_only=submit_only,
                     )
                 except SubmissionNotStarted as exc:
