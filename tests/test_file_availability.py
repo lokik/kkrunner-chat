@@ -359,7 +359,8 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
 
     monkeypatch.setattr(availability, "sync_file_data", synchronize)
     session = ExecutionClient().file_session(ExecutionSpec(
-        ("true",), directory=tmp_path, input_files=("input-*.dat",),
+        ("true",), directory=tmp_path, input_file=original, stdin=original,
+        input_files=("input-*.dat",),
     ))
     try:
         asyncio.run(session.prepare_submission_async())
