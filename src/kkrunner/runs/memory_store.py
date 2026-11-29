@@ -40,7 +40,8 @@ class MemoryRunStore:
                 raise FileNotFoundError(run_id) from None
 
     def _write(self, record):
-        record = replace(record, store=self)
+        if record.store is not self:
+            record = replace(record, store=self)
         self._records[record.id] = record
         return record
 
