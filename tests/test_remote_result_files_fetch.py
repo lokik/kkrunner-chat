@@ -1541,9 +1541,10 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
         concrete, "pending", remote_path=remote / concrete.name,
         source_pattern=pattern,
     ), remote_patterns_resolved=True)
+    stale = record
     record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
-    observed = manager.update(record, RunStatus(RunState.RUNNING, files=declared))
+    observed = manager.update(stale, RunStatus(RunState.RUNNING))
     assert observed.files == frozen
 
     # Neither a new local match nor an unconfirmed concrete copy can become

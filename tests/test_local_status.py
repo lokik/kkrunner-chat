@@ -104,10 +104,8 @@ def test_local_status_projection_and_identity_recovery_are_independent(
     assert queried.message == "backend message"
     assert queried.failure_phase == phase
     if stream_state is None:
-        assert queried.files is None
         assert files.stdout.availability_state == "pending"
     else:
-        assert queried.files is None
         assert projected.stdout.availability_state == stream_state
         assert files.stdout.availability_state == "pending"
 
@@ -121,4 +119,4 @@ def test_local_status_without_manifest_keeps_backend_facts(monkeypatch, tmp_path
     status = ExecutionClient(SupervisedBackend).status(execution)[0]
     assert status.state == RunState.FINISHED
     assert status.backend_id == "opaque"
-    assert status.files is None
+    assert status.return_code == 0

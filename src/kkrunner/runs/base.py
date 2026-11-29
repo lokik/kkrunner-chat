@@ -12,7 +12,6 @@ from typing import Any, Optional, Sequence
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
 from kkrunner.client.staging import StagingSpec
 from kkrunner.execution import FailurePhase, MpiSpec, RunState
-from kkrunner.files.manifest import FileManifest
 from kkrunner.files.streams import _close_distinct
 from kkrunner.runs.model import ExecutionMetadata
 
@@ -154,12 +153,11 @@ class ExecutionResources:
 
 @dataclass(frozen=True)
 class RunStatus:
-    """Client projection of execution facts, identity and file availability."""
+    """Client projection of execution facts, identity and output publication."""
 
     state: RunState
     backend_id: Optional[str] = None
     execution: Optional[ExecutionMetadata] = None
-    files: Optional[FileManifest] = None
     return_code: Optional[int] = None
     message: Optional[str] = None
     failure_phase: Optional[FailurePhase] = None
@@ -167,10 +165,10 @@ class RunStatus:
     file_error: Optional[str] = None
 
     @classmethod
-    def from_job_status(cls, status, *, backend_id=None, execution=None, files=None):
-        """Add client identity/file context to already-decoded backend facts."""
+    def from_job_status(cls, status, *, backend_id=None, execution=None):
+        """Add client identity to already-decoded backend facts."""
         return cls(
-            state=status.state, backend_id=backend_id, execution=execution, files=files,
+            state=status.state, backend_id=backend_id, execution=execution,
             return_code=status.return_code, message=status.message,
             failure_phase=None if status.failure_phase is None else status.failure_phase.value,
             output_pending=status.output_pending, file_error=status.file_error,

@@ -671,7 +671,7 @@ class RunManager:
             failure_phase=record.failure_phase,
         )
 
-    def _apply_file_observation(self, record, current, status):
+    def _apply_file_observation(self, current, status):
         if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
                 or not current.is_active or not current.state.is_terminal
                 or current.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
@@ -680,11 +680,7 @@ class RunManager:
         # reply about the publisher (e.g. after receipt cleanup) cannot undo it.
         if current.file_state == RunFileState.COLLECTING and status.file_error is not None:
             return current
-        # The supplied manifest is a snapshot from the original observation.
-        # A newer file owner may already have frozen a plan or retried it.
-        files = (self._merged_result_files(current, status.files)
-                 if current.file_state == record.file_state and current.files == record.files
-                 else current.files)
+        files = current.files
         return self._commit(current, **collection_fields(
             files, processing_required=current.processing_required,
             failure_phase=current.failure_phase, file_error=status.file_error,
@@ -697,7 +693,7 @@ class RunManager:
             if existing is not None:
                 return existing
             current = self._record_execution(record, status)
-            return self._apply_file_observation(record, current, status)
+            return self._apply_file_observation(current, status)
 
     @staticmethod
     def _collection_failure_phase(record, files):
@@ -720,14 +716,13 @@ class RunManager:
     async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
         """Apply supplied facts and collect files, returning whether receipt cleanup is due."""
         previous = self._record_execution(record, status)
-        current = self._apply_file_observation(record, previous, status)
+        current = self._apply_file_observation(previous, status)
         if current.file_state != RunFileState.COLLECTING:
             return current, current.file_state != previous.file_state
         if not status.state.is_terminal or status.output_pending or status.file_error is not None:
             return current, False
         transfers = current.execution.target.transfers_files(shared_filesystem=current.files.shared_filesystem)
-        # Only a captured manifest can finish collection without I/O.
-        # A supplied but uncaptured status manifest is not a result snapshot.
+        # A separate target copy requires explicit retrieval.
         if transfers and not retrieve_ended:
             return current, False
         from kkrunner.client.file_access import FileAccess
