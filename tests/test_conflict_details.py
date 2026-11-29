@@ -220,3 +220,21 @@ def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path,
         expected.add(("local", "write", "write"))
     assert {(item.namespace, item.first_access, item.second_access)
             for item in conflicting_files(cached, writer)} == expected
+
+
+def test_conflict_inspection_returns_each_run_once_even_with_multiple_collisions(tmp_path):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def record(*names):
+        return manager.new_record(directory=tmp_path, files=FileManifest(
+            outputs=tuple(FileEntry(str(tmp_path / name)) for name in names),
+        ))
+
+    first = manager.reserve(record("one", "two"))
+    second = manager.reserve(record("three"))
+    manager.reserve(record("unrelated"))
+    candidate = record("one", "two", "three")
+    assert len(conflicting_files(candidate, first)) == 2
+    assert manager.conflicts(candidate) == (first, second)
+    # Inspection excludes the queried record itself.
+    assert manager.conflicts(first) == ()
