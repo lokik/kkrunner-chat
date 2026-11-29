@@ -25,15 +25,6 @@ def parser(root):
             action.add_argument("--stderr-path", help="explicit backend stderr file (remote-id only)")
 
 
-def _facts(status):
-    return {
-        "state": status.state.value,
-        "return_code": status.return_code,
-        "error": status.message,
-        "failure_phase": None if status.failure_phase is None else status.failure_phase.value,
-    }
-
-
 def _record(args):
     if args.store is None:
         raise ValueError("run_id requires --store pointing to the client RunStore")
@@ -71,28 +62,21 @@ def _persisted(args):
         raise ValueError("--host is only for --remote-id; persisted runs use their recorded transport")
     if args.action == "follow" and (args.stdout_path or args.stderr_path):
         raise ValueError("Explicit stream paths require --remote-id")
-    from kkrunner.runs.observation import follow_record, record_facts
+    from kkrunner.runs.observation import follow_record, record_facts, status_record
+    from kkrunner.support.async_utils import run_coro_sync
 
     record = _record(args)
     if args.action == "follow":
-        from kkrunner.support.async_utils import run_coro_sync
-
         return run_coro_sync(follow_record(record, _emit_output, from_start=args.from_start))
+    if args.action == "status":
+        return run_coro_sync(status_record(record))
     if record.state.is_terminal:
         return record_facts(record)
     if record.execution.backend_id is None:
-        if args.action == "cancel":
-            raise RuntimeError("Run has not been submitted")
-        return record_facts(record)
-    if args.action == "cancel":
-        from kkrunner.runs.manager import RunManager
+        raise RuntimeError("Run has not been submitted")
+    from kkrunner.runs.manager import RunManager
 
-        return record_facts(RunManager(record.store).cancel(record))
-    execution = record.execution
-    from kkrunner.client import ExecutionClient
-
-    client = ExecutionClient.from_config(execution.target, execution.backend)
-    return {**record_facts(record), **_facts(client.status(execution)[0])}
+    return record_facts(RunManager(record.store).cancel(record))
 
 def run(args):
     if args.remote_id:
