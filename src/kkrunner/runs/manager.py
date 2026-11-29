@@ -21,7 +21,7 @@ from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_fields
+from kkrunner.runs.processing import ProcessingPending, collection_fields, process_captured_outcome
 from kkrunner.runs.records import RunRecord
 from kkrunner.execution import NO_EXECUTION_FAILURES
 from kkrunner.runs.stores import resolve_record, store_for
@@ -778,20 +778,6 @@ class RunManager:
             return claimed
         return store.update(claimed, activate)
 
-    def _process_outcome(self, record, process_result):
-        """Interpret the captured files, under the caller's observation lock."""
-        if process_result is None:
-            raise ProcessingPending("Postprocessing requires a client callback")
-        if record.files.failed_artifacts:
-            raise OSError(record.files.availability_message or "Output artifacts unavailable")
-        result = process_result(captured_outcome(record.files, record))
-        latest = resolve_record(record, self.store)
-        if latest.files.failed_artifacts:
-            raise OSError(latest.files.availability_message or "Output artifacts unavailable")
-        if any(v.state() is not FileState.CURRENT for v in latest.files.output_versions):
-            raise RuntimeError("Historical artifacts changed during postprocessing")
-        return result
-
     def retry_postprocessing(self, run, process_result):
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
@@ -803,7 +789,7 @@ class RunManager:
         try:
             claimed = run_coro_sync(self._begin_processing_async(record, retry=True))
             try:
-                result = self._process_outcome(claimed, process_result)
+                result = process_captured_outcome(claimed, process_result)
             except ProcessingPending:
                 raise
             except BaseException as exc:
