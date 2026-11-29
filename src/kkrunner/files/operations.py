@@ -9,7 +9,6 @@ batch-wide snapshot: refresh dependent entries or invalidate() after changes.
 
 from __future__ import annotations
 
-import glob as glob_module
 import os
 import stat as stat_module
 from pathlib import Path
@@ -29,10 +28,9 @@ class FileOperations:
         self.invalidate()
 
     def invalidate(self) -> None:
-        """Forget all observations, including glob and directory snapshots."""
+        """Forget all observations, including directory snapshots."""
         self._stats: dict[Path, os.stat_result] = {}
         self._directories: dict[Path, tuple[str, ...]] = {}
-        self._globs: dict[tuple[str, bool], tuple[Path, ...]] = {}
         self._versions: dict[tuple[Path, bool, bool, str], FileVersion] = {}
 
     @staticmethod
@@ -112,16 +110,6 @@ class FileOperations:
             self._stats.pop(directory, None)
             self._drop_versions(directory)
         return names
-
-    def glob(self, pattern: str | os.PathLike, *, recursive: bool = True,
-             refresh: bool = False) -> tuple[Path, ...]:
-        """Sorted Python glob results, not root-confined remote discovery."""
-        key = os.fspath(self._path(pattern)), recursive
-        if not refresh and key in self._globs:
-            return self._globs[key]
-        paths = tuple(sorted(Path(name) for name in glob_module.glob(key[0], recursive=recursive)))
-        self._globs[key] = paths
-        return paths
 
     def capture_version(self, path: str | os.PathLike, *, digest: bool = True,
                         require_digest: bool = False, kind: str = "file",

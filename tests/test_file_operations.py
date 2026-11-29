@@ -26,35 +26,19 @@ def test_metadata_refresh_updates_cache(tmp_path):
     assert ops.stat(path).st_size == 6
 
 
-def test_directory_and_glob_refresh_update_cache(tmp_path):
+def test_directory_refresh_updates_cache(tmp_path):
     ops = FileOperations()
     (tmp_path / ".hidden").write_text("secret")
     first = tmp_path / "a.out"
     first.write_bytes(b"a")
     assert ops.listdir(tmp_path) == (".hidden", "a.out")
-    assert ops.glob(tmp_path / "*.out") == (first,)
 
     second = tmp_path / "b.out"
     second.write_bytes(b"b")
     assert ops.listdir(tmp_path) == (".hidden", "a.out")
-    assert ops.glob(tmp_path / "*.out") == (first,)
     assert ops.listdir(tmp_path, refresh=True) == (".hidden", "a.out", "b.out")
-    assert ops.glob(tmp_path / "*.out", refresh=True) == (first, second)
     # Refreshed observations are stored for subsequent non-refresh queries.
     assert ops.listdir(tmp_path) == (".hidden", "a.out", "b.out")
-    assert ops.glob(tmp_path / "*.out") == (first, second)
-
-
-def test_recursive_glob(tmp_path):
-    ops = FileOperations()
-    nested = tmp_path / "nested"
-    deep = nested / "deep"
-    deep.mkdir(parents=True)
-    (nested / "one.out").write_bytes(b"x")
-    (deep / "two.out").write_bytes(b"y")
-
-    assert ops.glob(tmp_path / "**" / "*.out") == (deep / "two.out", nested / "one.out")
-    assert ops.glob(tmp_path / "**" / "*.out", recursive=False) == (nested / "one.out",)
 
 
 def test_refresh_replaces_captured_file_version(tmp_path):
@@ -226,7 +210,6 @@ def test_refresh_populates_empty_cache(tmp_path):
     assert ops.stat(first, refresh=True).st_size == 1
     captured = ops.capture_version(first, refresh=True)
     assert ops.listdir(tmp_path, refresh=True) == ("first.out",)
-    assert ops.glob(tmp_path / "*.out", refresh=True) == (first,)
 
     first.write_bytes(b"BBBB")
     second = tmp_path / "second.out"
@@ -234,12 +217,10 @@ def test_refresh_populates_empty_cache(tmp_path):
     assert ops.stat(first).st_size == 1
     assert ops.capture_version(first) is captured
     assert ops.listdir(tmp_path) == ("first.out",)
-    assert ops.glob(tmp_path / "*.out") == (first,)
 
     assert ops.stat(first, refresh=True).st_size == 4
     assert ops.capture_version(first).digest != captured.digest
     assert ops.listdir(tmp_path, refresh=True) == ("first.out", "second.out")
-    assert ops.glob(tmp_path / "*.out", refresh=True) == (first, second)
 
 
 def test_version_capture_missing_is_not_cached(tmp_path):
@@ -263,6 +244,5 @@ def test_symlinked_paths_keep_original_name(tmp_path):
         alias.symlink_to(root, target_is_directory=True)
     except OSError:
         pytest.skip("Symlinks not supported")
-    assert ops.glob(alias / "*") == (alias / "value",)
     assert ops.capture_version(alias / "value").path == alias / "value"
     assert ops.fingerprint(alias / "value") == ops.fingerprint(root / "value")
