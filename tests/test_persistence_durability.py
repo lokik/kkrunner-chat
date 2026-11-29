@@ -280,3 +280,37 @@ def test_run_syncs_artifact_provenance_only_for_tracked_history(tmp_path, monkey
     assert synced == ([source, output] if tracked else [])
     assert len(run.files.input_versions) == 1
     assert len(run.files.output_versions) == 1
+
+
+@pytest.mark.parametrize("missing_ok", [False, True])
+def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypatch, missing_ok):
+    path = tmp_path / "receipt.json"
+    path.write_text("receipt")
+    synced = []
+
+    def sync(directory):
+        assert not path.exists()
+        synced.append(directory)
+
+    monkeypatch.setattr(durability, "fsync_directory", sync)
+    assert durability.durable_unlink(path, missing_ok=missing_ok)
+    assert synced == [tmp_path]
+    if missing_ok:
+        assert not durability.durable_unlink(path, missing_ok=True)
+    else:
+        with pytest.raises(FileNotFoundError):
+            durability.durable_unlink(path)
+    assert synced == [tmp_path]
+
+
+def test_durable_unlink_propagates_directory_barrier_failure(tmp_path, monkeypatch):
+    path = tmp_path / "receipt.json"
+    path.touch()
+
+    def fail(directory):
+        raise FileNotFoundError("directory disappeared")
+
+    monkeypatch.setattr(durability, "fsync_directory", fail)
+    with pytest.raises(FileNotFoundError, match="directory disappeared"):
+        durability.durable_unlink(path, missing_ok=True)
+    assert not path.exists()

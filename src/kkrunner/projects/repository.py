@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from platformdirs import user_state_dir
 
-from kkrunner.support.durability import durable_mkdir, durable_write_json, fsync_directory
+from kkrunner.support.durability import durable_mkdir, durable_unlink, durable_write_json
 from kkrunner.support.file_locks import FileLock
 
 _PROJECT_SCHEMA_VERSION = 2
@@ -316,8 +316,7 @@ class ProjectRepository:
                 try:
                     for record in histories:
                         run_store.forget_under_submission_lock(record)
-                    self._json_path(canonical).unlink()
-                    fsync_directory(self.directory)
+                    durable_unlink(self._json_path(canonical))
                 except ActiveRunDeletionError as exc:
                     raise ProjectDeleteError("Cannot delete a project with active runs") from exc
                 except OSError as exc:
