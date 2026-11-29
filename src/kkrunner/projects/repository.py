@@ -203,10 +203,7 @@ class ProjectRepository:
         with self._hierarchy_lock():
             if project.parent_id is not None:
                 self._read_path(self._json_path(project.parent_id))
-            path = self._json_path(project.id)
-            if path.exists():
-                raise ProjectRepositoryError(f"Generated project id already exists: {project.id}")
-            self._write(project)
+            self._write(project, overwrite=False)
         return project
 
     def save(
@@ -373,10 +370,10 @@ class ProjectRepository:
             raise ProjectRepositoryError(f"Project file name {path.stem!r} does not match id {project.id!r}")
         return project
 
-    def _write(self, project: Project) -> None:
+    def _write(self, project: Project, *, overwrite=True) -> None:
         try:
             durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
-            durable_write_json(
+            published = durable_write_json(
                 self._json_path(project.id),
                 {
                     "schema_version": _PROJECT_SCHEMA_VERSION,
@@ -387,10 +384,12 @@ class ProjectRepository:
                     "directory": project.directory,
                 },
                 mode=0o600,
-                indent=2,
+                indent=2, overwrite=overwrite,
             )
         except OSError as exc:
             raise ProjectRepositoryError(f"Cannot write project {project.id!r}: {exc}") from exc
+        if not published:
+            raise ProjectRepositoryError(f"Generated project id already exists: {project.id}")
 
     def _json_path(self, project_id: str) -> Path:
         return self.directory / f"{project_id}.json"

@@ -89,6 +89,21 @@ def test_create_project_reads_only_its_parent(tmp_path, monkeypatch):
     assert {path.stem for path in repository.directory.glob("*.json")} == {parent.id, root.id, child.id}
 
 
+def test_create_project_never_replaces_existing_identity(tmp_path, monkeypatch):
+    from uuid import UUID
+    import kkrunner.projects.repository as repository_module
+
+    repository = ProjectRepository(tmp_path / "projects")
+    original = repository.create("Original")
+    path = repository.directory / f"{original.id}.json"
+    previous = path.read_bytes()
+    monkeypatch.setattr(repository_module, "uuid4", lambda: UUID(original.id))
+    with pytest.raises(ProjectRepositoryError, match="Generated project id already exists"):
+        repository.create("Collision")
+    assert path.read_bytes() == previous
+    assert repository.project(original.id) == original
+
+
 def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
     repository = ProjectRepository(tmp_path / "projects")
     parent = repository.create("Parent")
