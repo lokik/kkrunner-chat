@@ -677,7 +677,6 @@ class FileSession:
     async def _prepare_async(self):
         from kkrunner.files.availability import snapshot_file_entries
 
-        self.spec.require_complete()
         if self.is_local:
             directory, manifest = await self._resolve_footprint()
             from kkrunner.client.execution_request import execution_request

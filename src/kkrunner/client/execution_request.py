@@ -17,7 +17,6 @@ from kkrunner.files.manifest import FileManifest
 
 def command_request(spec, transform=list):
     """Project client command intent to target-only JSON execution fields."""
-    spec.require_complete()
     return {
         "argv": transform(spec.argv),
         "mpi_argv": None if spec.mpi_argv is None else transform(spec.mpi_argv),
@@ -35,7 +34,6 @@ def execution_request(spec, *, directory=None, map_path: Callable | None = None,
     The existing manifest, when supplied, owns all file declaration semantics.
     Only a local in-process invocation may use unnamed live streams.
     """
-    spec.require_complete()
     target_dir = os.fspath(spec.directory if directory is None else directory)
     if not target_dir:
         raise ValueError("Execution directory must not be empty")

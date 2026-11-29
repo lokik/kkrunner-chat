@@ -283,7 +283,6 @@ class ExecutionClient:
                            allow_live_streams=self.backend.execution_mode == "direct")
 
     def create_run_parts(self, spec, *, submission_key=None):
-        spec.require_complete()
         files = self.file_session(spec)
         execution = bind_execution(
             self.backend, self.target, local_io=files.local_call_io,

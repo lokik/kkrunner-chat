@@ -116,7 +116,6 @@ class Run:
 
         if not isinstance(spec, ExecutionSpec):
             spec = ExecutionSpec(spec)
-        spec.require_complete()
 
         if isinstance(tracked, RunManager):
             manager = tracked
