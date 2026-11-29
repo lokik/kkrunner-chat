@@ -1587,7 +1587,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
 
 
 
-@pytest.mark.parametrize("role", ["input", "output", "frozen_output", "captured_without_identity"])
+@pytest.mark.parametrize("role", ["input", "output", "frozen_output", "captured_without_identity", "captured_without_declaration"])
 def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -1611,10 +1611,10 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                        availability_state="available")
     manifest = FileManifest(
         inputs=(declaration,) if role == "input" else (),
-        outputs=() if role == "input" else (declaration, member),
+        outputs=() if role in ("input", "captured_without_declaration") else (declaration, member),
         input_versions=(version,) if role == "input" else (),
-        output_versions=(version,) if role in ("output", "captured_without_identity") else (),
-        captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity") else None,
+        output_versions=(version,) if role in ("output", "captured_without_identity", "captured_without_declaration") else (),
+        captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity", "captured_without_declaration") else None,
         remote_patterns_resolved=True if role != "input" else None,
         mapping=FileMapping(local, remote),
     )
@@ -1630,6 +1630,10 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     assert (local / "result1.dat").read_text() == "keep local"
     assert restored.files.input_versions == manifest.input_versions
     assert restored.files.output_versions == manifest.output_versions
+    if role == "captured_without_declaration":
+        assert len(restored.files.outputs) == 1
+        assert restored.files.outputs[0].local_path == str(original)
+        assert restored.files.outputs[0].availability_state == "available"
 
 
 
