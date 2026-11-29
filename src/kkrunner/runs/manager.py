@@ -16,7 +16,7 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
-from kkrunner.runs.conflicts import conflicting_files
+from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
@@ -449,14 +449,11 @@ class RunManager:
             finally:
                 store.discard(reserved)
 
-    def _conflicts(self, record, stores):
+    def _conflict_candidates(self, record, stores):
         key = self._record_key(record)
-        return tuple(
-            (other, details)
-            for store in stores
-            for other in store.runs(active=True)
+        return (
+            other for store in stores for other in store.runs(active=True)
             if self._record_key(other) != key
-            if (details := conflicting_files(record, other))
         )
 
     def conflicts(self, record):
@@ -466,7 +463,8 @@ class RunManager:
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            return tuple(other for other, _ in self._conflicts(record, stores))
+            return tuple(other for other in self._conflict_candidates(record, stores)
+                         if submission_conflicts(record, other))
 
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""
@@ -501,7 +499,11 @@ class RunManager:
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            conflicts = self._conflicts(record, stores)
+            conflicts = tuple(
+                (other, details)
+                for other in self._conflict_candidates(record, stores)
+                if (details := conflicting_files(record, other))
+            )
             if conflicts:
                 raise DuplicateSubmissionError(record, conflicts)
             return activate()
