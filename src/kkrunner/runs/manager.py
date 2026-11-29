@@ -490,12 +490,15 @@ class RunManager:
             return target.available and not target.transfers_files(
                 shared_filesystem=record.files.shared_filesystem,
             )
-        return record.execution.available and (
-            self._needs_submission_recovery(record)
-            or (record.execution.backend_id is not None
-                and BackendCapability.STATUS in record.execution.backend.supports
-                and BackendCapability.INDEPENDENT_OUTCOME not in record.execution.backend.supports)
-        )
+        if not record.execution.available:
+            return False
+        if self._needs_submission_recovery(record):
+            return True
+        if record.execution.backend_id is None:
+            return False
+        supports = record.execution.backend.supports
+        return (BackendCapability.STATUS in supports
+                and BackendCapability.INDEPENDENT_OUTCOME not in supports)
 
     async def _reserve_recovering(self, attempt):
         """Explicit higher-level policy: recover abandoned conflicts outside reservation locks."""
@@ -601,7 +604,7 @@ class RunManager:
         fields = collection_fields(
             files, processing_required=current.processing_required,
             failure_phase=current.failure_phase, collection_error=error,
-            transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
+            transfers_files=transfers,
         )
         if fields["file_state"] == RunFileState.COLLECTING:
             raise RuntimeError("Successful file collection did not capture its artifacts")
