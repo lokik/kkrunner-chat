@@ -466,21 +466,26 @@ def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
 
 
 
-def test_remote_named_stdout_is_transferred_and_captured_literally(tmp_path):
+@pytest.mark.parametrize("role", ["output_file", "error_file"])
+def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, role):
     from dataclasses import replace
 
     client, spec, workdir, _ = _text_run(
-        tmp_path, code="print('literal stream')",
+        tmp_path, code=("print('literal stream')" if role == "output_file"
+                        else "import sys; print('literal stream', file=sys.stderr)"),
     )
     source = workdir / "stdout[1].log"
-    spec = replace(spec, output_file=source, output_files=())
+    spec = replace(spec, output_file=None, output_files=(), **({"error_file": source} if role == "error_file" else {}))
+    if role == "output_file":
+        spec = replace(spec, output_file=source)
     (workdir / "stdout1.log").write_text("unrelated")
     run = _processed_run(client, spec)
     assert run.run().return_code == 0
     assert source.read_text() == "literal stream\n"
     assert (workdir / "stdout1.log").read_text() == "unrelated"
     assert run.state.value == "finished", (run.failure_phase, run.failure_message)
-    assert run.files.stdout.local_path == str(source), run.files
-    assert run.files.stdout.availability_state == "available", run.files
+    stream = run.files.stdout if role == "output_file" else run.files.stderr
+    assert stream.local_path == str(source), run.files
+    assert stream.availability_state == "available", run.files
     assert run.files.captured_at is not None, run.files
     assert tuple(version.path for version in run.files.output_versions) == (source,), run.files

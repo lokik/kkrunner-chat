@@ -432,6 +432,7 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
             ConnectionAbortedError, BrokenPipeError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
     relay = None
+    disconnected = False
     try:
         if connection is None:
             try:
@@ -442,10 +443,14 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
                 raise SupervisorConnectionError(str(exc)) from exc
         if control is not None:
             async def forward_control():
+                nonlocal disconnected
                 try:
                     while line := await control.readline():
                         writer.write(line)
                         await writer.drain()
+                    # EOF is an intentional end of this observation channel,
+                    # not a native execution failure.
+                    disconnected = True
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
@@ -458,6 +463,13 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
             if inspect.isawaitable(result):
                 await result
         raise ConnectionError("Supervisor ended without terminal outcome")
+    except (asyncio.IncompleteReadError, SupervisorConnectionError):
+        if not disconnected:
+            raise
+        # The local writer was closed on control EOF. Do not invent a
+        # terminal execution outcome or replay output after detaching.
+        return {"state": "unknown", "return_code": None, "failure_phase": None,
+                "error": "Observation detached"}
     finally:
         if relay is not None:
             relay.cancel()
