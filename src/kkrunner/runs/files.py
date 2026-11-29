@@ -50,13 +50,11 @@ def _missing_result_files(result_files, *, include_outputs=True):
     # Retrieval needs existence, not content identity. Only verify the
     # contents of files actually being restored.
     missing = []
-    for version in versions:
-        if version.kind != "file":
-            continue
+    for path in dict.fromkeys(version.path for version in versions if version.kind == "file"):
         try:
-            version.path.stat()
+            path.stat()
         except FileNotFoundError:
-            missing.append(os.fspath(version.path))
+            missing.append(os.fspath(path))
         except OSError:
             continue
     for entry in dict.fromkeys(entries):
