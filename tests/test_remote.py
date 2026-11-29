@@ -135,15 +135,13 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     version = part_files.files.input_version(local / "input.txt")
     assert version.digest == file_digest(target_input)
     assert not version.is_current()
-    assert not part_files.files.cache_versions
 
     target_input.write_bytes(b"changed after launch")
     target_cache.write_bytes(b"new cache")
     manifest = asyncio.run(part_files.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=None)))
     assert manifest.input_version(local / "input.txt") == version
-    assert len(manifest.cache_versions) == 1
-    assert manifest.cache_versions[0].path == local / "cache.dat"
-    assert manifest.cache_versions[0].digest == file_digest(target_cache)
+    assert manifest.caches[0].file.local_path == str(local / "cache.dat")
+    assert target_cache.read_bytes() == b"new cache"
 
 
 def test_remote_executor_local_transport_streams_output(tmp_path):
@@ -910,7 +908,8 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
         assert (local / "result-one.dat").read_text() == "result"
         assert (local / "cache-one.dat").read_text() == "cache"
         assert {version.path.name for version in files.output_versions} == {"result-one.dat"}
-        assert {version.path.name for version in files.cache_versions} == {"cache-one.dat"}
+        assert any(cache.file.local_path == str(local / "cache-one.dat")
+                   and cache.file.availability_state == "available" for cache in files.caches)
     finally:
         session.close()
 

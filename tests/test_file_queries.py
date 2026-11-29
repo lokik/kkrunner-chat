@@ -294,10 +294,10 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         files.close()
 
 
-def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
+def test_final_cache_discovery_does_not_hash_contents(tmp_path):
+    from pathlib import Path
     from kkrunner import ExecutionSpec, RunState, FileSpec
     from kkrunner.client import ExecutionClient, StagingSpec
-    from kkrunner.files.versions import file_digest
     from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -309,6 +309,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
     (remote / "tree").mkdir()
     (remote / "tree" / "data").write_text("directory")
     calls = []
+    hashes = []
 
     class Observed(LocalTarget):
         is_local = False
@@ -317,6 +318,11 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
         async def query_files(self, sources, *, root=None, digest=False):
             calls.append((tuple(sources), root, digest))
             return await super().query_files(sources, root=root, digest=digest)
+
+        async def call(self, operation, *args, **kwargs):
+            if operation.function is queries.directory_digest:
+                hashes.append(args[0])
+            return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
@@ -329,24 +335,15 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
         asyncio.run(session.prepare_submission_async())
         calls.clear()
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
-        versions = {version.path.name: version for version in files.cache_versions}
-        assert set(versions) == {*names, "tree"}
-        for name in names:
-            assert versions[name].path == local / name
-            assert versions[name].digest == file_digest(remote / name)
-        assert versions["tree"].path == local / "tree"
-        assert versions["tree"].digest == queries.directory_digest(remote / "tree")
-        # Discovery freezes membership before collection. Provenance uses
-        # only those exact names, never a new wildcard expansion.
+        assert set(names) <= {Path(cache.file.remote_path).name
+                              for cache in files.caches if cache.file.remote_path is not None}
+        # Discovery freezes membership without historical cache hashing.
         assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
             ((str(remote / "*.pot"),), str(remote), False),
             ((str(remote / "*.cache"),), str(remote), False),
         ]
-        assert any(
-            root is None and digest
-            and set(sources) == {str(remote / name) for name in (*names, "missing")}
-            for sources, root, digest in calls
-        )
+        assert not any(digest for _, _, digest in calls)
+        assert not hashes
     finally:
         session.close()
 
@@ -394,11 +391,11 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         hashes.clear()
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert {entry.availability_state for entry in files.result_files} == {"skipped"}
-        assert {version.path.name for version in files.cache_versions} == {*names, "tree"}
         assert [sources for sources, root, digest in calls if root is None and not digest] == [
             (str(remote / "tree"),),
         ]
-        assert hashes == [str(remote / "tree")]
+        assert not hashes
+        assert not any(digest for _, _, digest in calls)
         assert all((local / name).read_text() == "local" for name in names)
         assert (local / "tree" / "data").read_text() == "local"
     finally:

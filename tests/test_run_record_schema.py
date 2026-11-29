@@ -188,3 +188,17 @@ def test_dated_history_lookup_and_order(tmp_path):
     with pytest.raises(CorruptRunRecord, match="duplicate run identity") as error:
         store.get(middle.id)
     assert error.value.path == path
+
+
+def test_old_cache_provenance_is_discarded_without_losing_history(tmp_path):
+    from kkrunner import RunManager
+
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunManager(store).new_record(directory=tmp_path))
+    path = store._path(record)
+    data = json.loads(path.read_text())
+    data["files"]["cache_versions"] = [{"obsolete": "cache metadata"}]
+    path.write_text(json.dumps(data))
+    loaded = store.get(record.id)
+    assert loaded == record
+    assert "cache_versions" not in loaded.to_dict()["files"]

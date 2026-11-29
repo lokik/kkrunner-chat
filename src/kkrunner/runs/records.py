@@ -106,7 +106,11 @@ class RunRecord:
                 execution["target"] = execution.pop("transport")
             object.__setattr__(self, "execution", ExecutionMetadata(**execution))
         if isinstance(self.files, dict):
-            object.__setattr__(self, "files", FileManifest(**self.files))
+            files = dict(self.files)
+            # Old records included disposable cache content identities.
+            # Ignore that field on read; never persist it again.
+            files.pop("cache_versions", None)
+            object.__setattr__(self, "files", FileManifest(**files))
         if not isinstance(self.execution, ExecutionMetadata):
             raise TypeError("execution must be ExecutionMetadata")
         if not isinstance(self.files, FileManifest):

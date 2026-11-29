@@ -88,7 +88,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         assert source.read_text() == "launch input"
         assert before.input_version(source).digest == file_digest(source)
     assert before.input_version(tau).is_current()
-    assert not before.output_versions and not before.cache_versions
+    assert not before.output_versions
 
     source.write_text("different input")
     (tau / "mesh").write_text("different mesh")
@@ -98,8 +98,8 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     assert result.input_versions == before.input_versions
     assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
     assert result.output_versions[0].is_current()
-    assert result.cache_versions[0].path == cache
-    assert result.cache_versions[0].is_current()
+    assert result.caches[0].file.availability_state == "available"
+    assert cache.read_text() == "new cache"
 
 
 def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_path):
