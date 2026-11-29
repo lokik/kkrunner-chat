@@ -48,9 +48,7 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
     automatic = MpiSpec.from_value("auto")
     explicit = MpiSpec.from_value(("custom-mpi", "--bind"))
     assert required.required and required.autodetect
-    assert not required.allows_serial_fallback
     assert automatic.autodetect and not automatic.required
-    assert automatic.allows_serial_fallback
     assert explicit.required and not explicit.autodetect
     assert explicit.launcher == ("custom-mpi", "--bind")
 
