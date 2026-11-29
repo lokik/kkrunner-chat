@@ -95,7 +95,8 @@ def test_reuse_install_once_and_isolate_application_errors(loopback):
         assert await pool.call(Operation.standalone(_remote_pid)) == first
         assert await pool.call(Operation.standalone(_add_one), 12) == 25
         assert await pool.call(Operation.standalone(_add_one), 13) == 27
-        assert await pool.call(Operation.standalone(_remote_async), 10) == 10
+        value = {"text": "Příliš žluťoučký kůň", "nested": [None, True, 2.5]}
+        assert await pool.call(Operation.standalone(_remote_async), value) == value
         with pytest.raises(ValueError, match="application error"):
             await pool.call(Operation.standalone(_remote_error))
         assert await pool.call(Operation.standalone(_remote_pid)) == first
