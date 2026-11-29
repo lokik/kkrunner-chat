@@ -110,6 +110,20 @@ class FileSyncPolicy(str, Enum):
         return source_digest != destination_digest
 
 
+def _normalize_mapping_policy(mapping):
+    """Normalize the shared fields of declared and resolved file mappings."""
+    if type(mapping.shared_filesystem) is not bool:
+        raise TypeError("shared_filesystem must be a bool")
+    if mapping.filesystem_id is not None and (not isinstance(mapping.filesystem_id, str) or not mapping.filesystem_id):
+        raise ValueError("filesystem_id must be a nonempty string or None")
+    for name in ("input_sync", "output_sync"):
+        try:
+            value = FileSyncPolicy(getattr(mapping, name))
+        except ValueError as exc:
+            raise ValueError(f"Invalid {name} file synchronization policy") from exc
+        object.__setattr__(mapping, name, (FileSyncPolicy.NEVER if mapping.shared_filesystem else value).value)
+
+
 @dataclass(frozen=True)
 class FileMapping:
     """Resolved mapping and transfer policy of this run's file manifest."""
@@ -124,19 +138,9 @@ class FileMapping:
     def __post_init__(self):
         import os
 
-        if type(self.shared_filesystem) is not bool:
-            raise TypeError("shared_filesystem must be a bool")
-        if self.filesystem_id is not None and (not isinstance(self.filesystem_id, str) or not self.filesystem_id):
-            raise ValueError("filesystem_id must be a nonempty string or None")
         object.__setattr__(self, "local_root", os.fspath(self.local_root))
         object.__setattr__(self, "remote_root", os.fspath(self.remote_root))
-        try:
-            input_sync = FileSyncPolicy(self.input_sync)
-            output_sync = FileSyncPolicy(self.output_sync)
-        except ValueError as exc:
-            raise ValueError("Invalid file synchronization policy") from exc
-        object.__setattr__(self, "input_sync", (FileSyncPolicy.NEVER if self.shared_filesystem else input_sync).value)
-        object.__setattr__(self, "output_sync", (FileSyncPolicy.NEVER if self.shared_filesystem else output_sync).value)
+        _normalize_mapping_policy(self)
 
 
 @dataclass(frozen=True)
