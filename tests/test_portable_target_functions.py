@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from kkrunner.backends.support.process import prepare_mpi, resolve_mpi_options
+from kkrunner.backends.support.process import prepare_mpi
 from kkrunner.client import ExecutionClient
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
@@ -76,22 +76,21 @@ def test_portable_file_query_rejects_escaping_symlink(tmp_path):
         operation_result(result.stdout)
 
 
-def test_portable_mpi_options_matches_local_resolver(monkeypatch):
-    import shutil
-    monkeypatch.setenv("SLURM_NODELIST", "node0")
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/srun" if name == "srun" else None)
-    request = {"required": True, "autodetect": True, "launcher": [], "process_count": 3}
-    native = resolve_mpi_options(request)
-    # The explicit launcher path tests the same implementation in isolation
-    # without relying on the CI host having any MPI software.
-    isolated_request = {**request, "launcher": ["custom-mpi", "--bind"]}
-    result = _isolated(
+def test_portable_mpi_preparation_matches_local_execution(tmp_path):
+    # The explicit executable exists on both sides; no installed MPI is needed.
+    request = {
+        "argv": [sys.executable], "mpi_argv": [sys.executable, "input.inp"],
+        "directory": str(tmp_path),
+        "mpi": {"required": True, "launcher": [sys.executable, "--bind"], "process_count": 3},
+    }
+    native = prepare_mpi(request)
+    isolated = _isolated(
         _operation_script(prepare_mpi),
-        input=json.dumps({"args": [{"argv": [], "mpi_argv": [], "mpi": isolated_request}],
-                          "kwargs": {"resolve_only": True}}),
+        input=json.dumps({"args": [request], "kwargs": {}}),
     )
-    assert native == ("srun", "-n", "3")
-    assert operation_result(result)["launcher"] == ["custom-mpi", "--bind", "-np", "3"]
+    assert native["launcher"] == [sys.executable, "--bind", "-np", "3"]
+    assert native["request"]["argv"] == [*native["launcher"], *request["mpi_argv"]]
+    assert operation_result(isolated) == native
 
 
 def test_portable_output_cleanup_preserves_wildcard_cache(tmp_path):
