@@ -15,7 +15,7 @@ from typing import (
     Awaitable, ClassVar, Mapping, Optional, Protocol, Tuple,
 )
 
-from kkrunner.execution import RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 
 
 class BackendCapability(str, Enum):
@@ -40,40 +40,6 @@ class SubmissionNotStarted(RuntimeError):
     def __init__(self, *args, status=None):
         super().__init__(*args)
         self.status = status
-
-
-class JobFailurePhase(str, Enum):
-    SUBMISSION = "submission"
-    LAUNCH = "launch"
-    EXECUTION = "execution"
-    OUTPUT = "output"
-
-
-@dataclass(frozen=True)
-class JobStatus:
-    """Execution facts only: no download, postprocessing or observation state."""
-
-    state: RunState
-    return_code: Optional[int] = None
-    failure_phase: Optional[JobFailurePhase] = None
-    message: Optional[str] = None
-    # Native producer has exited, but its output is not yet safe to collect.
-    output_pending: bool = False
-    file_error: Optional[str] = None
-
-    def __post_init__(self):
-        state = RunState(self.state)
-        if state == RunState.SUBMITTING:
-            raise ValueError("Submitting is a client launch boundary, not a JobStatus")
-        object.__setattr__(self, "state", state)
-        if type(self.output_pending) is not bool or (self.output_pending and not state.is_terminal):
-            raise ValueError("Pending output requires a confirmed native exit")
-        if self.file_error is not None and not isinstance(self.file_error, str):
-            raise TypeError("file_error must be a string or None")
-        if self.failure_phase is not None and not isinstance(self.failure_phase, JobFailurePhase):
-            object.__setattr__(self, "failure_phase", JobFailurePhase(self.failure_phase))
-        if self.return_code is not None and type(self.return_code) is not int:
-            raise TypeError("JobStatus.return_code must be an integer or None")
 
 
 class RecoveryDisposition(str, Enum):
@@ -127,11 +93,17 @@ class RecoveryResult:
 
 def decode_job_status(reply):
     """Decode the shared JSON status reply at a backend invocation boundary."""
-    return JobStatus(
+    status = ExecutionStatus(
         reply.get("state", "unknown"), return_code=reply.get("return_code"),
         failure_phase=reply.get("failure_phase"), message=reply.get("error"),
         output_pending=reply.get("output_pending", False), file_error=reply.get("file_error"),
     )
+    if status.state == RunState.SUBMITTING:
+        raise ValueError("Submitting is a client launch boundary, not a backend status")
+    if status.failure_phase not in (None, FailurePhase.SUBMISSION, FailurePhase.LAUNCH,
+                                    FailurePhase.EXECUTION, FailurePhase.OUTPUT):
+        raise ValueError("Backend reply contains a client failure phase")
+    return status
 
 
 class UnsupportedCapability(NotImplementedError):
@@ -222,7 +194,7 @@ class Backend:
 
 
 __all__ = [
-    "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader", "JobFailurePhase", "JobStatus",
+    "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader",
     "ObservationUnavailable", "RecoveryDisposition", "RecoveryResult",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
 ]

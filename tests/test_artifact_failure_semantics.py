@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kkrunner.runs.files import output_file_is_current
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest
 from kkrunner.runs import FailurePhase
@@ -42,7 +42,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
     )
     record = manager.transition(record, files=failed_files)
     saved = manager.complete(
-        record, RunStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
+        record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
     )
     assert manager.store.get(record.id) == saved
     assert saved.state is state
@@ -59,7 +59,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
 def test_successful_run_captures_available_files(tmp_path):
     manager, record = _record(tmp_path, local=True)
     (tmp_path / "run.out").write_text("complete")
-    saved = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
+    saved = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state is RunState.FINISHED
     assert saved.return_code == 0
     assert saved.files.availability_state == FileAvailabilityState.AVAILABLE.value
@@ -227,7 +227,7 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
 
     monkeypatch.setattr(availability, "sync_file", fail_sync)
     saved = manager.complete(
-        record, RunStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
+        record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
     )
     assert saved.state is state
     assert saved.return_code == code
@@ -241,7 +241,7 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
 def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypatch, operation):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.client import ExecutionClient, SshTarget
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend, target=SshTarget("cluster"))
@@ -255,8 +255,8 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("launch-failed"))
-    status = RunStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
-                       message="Executable not found", backend_id="launch-failed")
+    status = ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
+                       message="Executable not found")
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *args: (status,)))
     monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda *args: None))
     from kkrunner.client.file_access import FileAccess
@@ -299,7 +299,7 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
         directory=tmp_path, remote_directory=None if mode == "local" else "/work",
         target=target, files=files,
     ))
-    saved = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
+    saved = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == expected_phase

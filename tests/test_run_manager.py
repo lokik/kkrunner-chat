@@ -6,10 +6,11 @@ import pytest
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
-from kkrunner.runs import DuplicateSubmissionError, FailurePhase, RunStatus
+from kkrunner.runs import DuplicateSubmissionError, FailurePhase
+from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
@@ -38,7 +39,7 @@ class _RawRunner:
         pass
 
     def status(self):
-        return JobStatus(self.state, return_code=self.return_code,
+        return ExecutionStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
     async def submit_async(self, *, on_submitted=None):
@@ -101,7 +102,7 @@ class _Executor(ExecutionClient):
 
     async def status_async(self, *runs):
         self.status_calls.append(runs)
-        return tuple((RunStatus(RunState.RUNNING, backend_id=run.backend_id) for run in runs))
+        return tuple((ExecutionStatus(RunState.RUNNING) for run in runs))
 
 
 def _spec(tmp_path, *, dataset="case"):

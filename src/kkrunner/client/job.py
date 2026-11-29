@@ -12,12 +12,10 @@ from concurrent.futures import Future
 from dataclasses import replace
 from threading import Event, RLock
 
-from kkrunner.backends.contracts import JobFailurePhase, JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.client.contracts import BackendExecution, OutputSubscription
-from kkrunner.execution import merge_terminal_outcome
-from kkrunner.runs.base import (
-    FailurePhase, OutputObservers, RunState,
-)
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState, merge_terminal_outcome
+from kkrunner.runs.base import OutputObservers
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -28,7 +26,7 @@ class Job:
         self.execution = execution
         # None denotes an in-flight client submission, not a backend observation.
         self._status = (initial_status if initial_status is not None else
-                        JobStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
+                        ExecutionStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
         self._lock = RLock()
         self._settled = False
         self._exception = None
@@ -67,8 +65,7 @@ class Job:
 
     @property
     def failure_phase(self):
-        phase = self.status().failure_phase
-        return None if phase is None else FailurePhase(phase.value)
+        return self.status().failure_phase
 
     @property
     def failure_message(self):
@@ -81,7 +78,7 @@ class Job:
     def status(self):
         # Expose an immutable snapshot. SUBMITTING is a client boundary;
         # until the backend replies, its execution outcome is unknown.
-        return self._status or JobStatus(RunState.UNKNOWN)
+        return self._status or ExecutionStatus(RunState.UNKNOWN)
 
     def refresh_status(self):
         before = self.status()
@@ -194,8 +191,8 @@ class Job:
                         submit_only=submit_only,
                     )
                 except SubmissionNotStarted as exc:
-                    self._apply_status(exc.status or JobStatus(
-                        RunState.FAILED, failure_phase=JobFailurePhase.SUBMISSION, message=str(exc),
+                    self._apply_status(exc.status or ExecutionStatus(
+                        RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
                     ))
                     raise
                 except BaseException as exc:

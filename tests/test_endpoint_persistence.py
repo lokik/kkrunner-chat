@@ -3,7 +3,7 @@
 from kkrunner import RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
 from kkrunner.client.job import Job
 from kkrunner.runs.manager import RunManager
@@ -75,7 +75,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
             client.backend, client.target,
             backend_id=execution.backend_id,
         )
-        job = Job(binding, initial_status=JobStatus(RunState.RUNNING))
+        job = Job(binding, initial_status=ExecutionStatus(RunState.RUNNING))
         return job, files
 
     monkeypatch.setattr(ExecutionClient, "open_run_parts_async", fake_open)

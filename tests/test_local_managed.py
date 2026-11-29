@@ -13,13 +13,15 @@ from kkrunner import RunFileState
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus, RecoveryDisposition, SubmissionNotStarted
+from kkrunner.backends.contracts import RecoveryDisposition, SubmissionNotStarted
+from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.availability import local_manifest
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
 from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
-from kkrunner.runs.base import FailurePhase, RunStatus
+from kkrunner.runs.base import FailurePhase
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
 from kkrunner.client.job import Job
 from kkrunner.backends.config import BackendConfig
@@ -166,7 +168,7 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path):
 def test_wildcards_track_concrete_file_availability(tmp_path):
     (tmp_path / "one.dat").write_text("x")
     files = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.dat"), availability_state="pending"),))
-    status = RunStatus(RunState.FINISHED, backend_id="test")
+    status = ExecutionStatus(RunState.FINISHED)
     updated = local_manifest(files, status)
     assert len(updated.outputs) == 2
     assert updated.outputs[0].availability_state == "available"
@@ -266,7 +268,7 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"partial output\n")
     files = FileManifest(stdout=FileEntry(local_path=str(out), availability_state="pending"))
-    manifest = local_manifest(files, RunStatus(RunState.CANCELLED))
+    manifest = local_manifest(files, ExecutionStatus(RunState.CANCELLED))
     assert manifest.stdout.availability_state == "available"
     assert out.read_bytes() == b"partial output\n"
 
@@ -279,7 +281,7 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
         SupervisedBackend(), LocalTarget(),
         backend_id="opaque-target-id",
     )
-    return Job(binding, initial_status=JobStatus(state, return_code=return_code))
+    return Job(binding, initial_status=ExecutionStatus(state, return_code=return_code))
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
@@ -440,7 +442,7 @@ assert (root / 'run.out').read_text() == '42\\n'
 def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatch):
     """A terminal backend does not erase the local observation failure."""
     import asyncio
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.remote.stream import StreamProtocolError
 
     runner = _attached_job(tmp_path)
@@ -449,7 +451,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
         raise StreamProtocolError("Unknown supervisor stream protocol")
 
     async def status():
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(runner.execution, "observe", follow)
     monkeypatch.setattr(runner.execution, "status", status)
@@ -495,12 +497,12 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
 
 def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_path, monkeypatch):
     import asyncio
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
 
     job = _attached_job(tmp_path)
 
     async def follow(_on_output, *, output_requested=None):
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     async def never_poll():
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
@@ -525,7 +527,7 @@ def test_initial_supervised_named_streams_are_not_delivered_twice(tmp_path):
 
 def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
     import asyncio
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
 
     job = _attached_job(tmp_path)
     received = []
@@ -546,7 +548,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
         job.add_output_listener(listener)
         await asyncio.wait_for(output_requested.wait_for_change(False), 1)
         on_output(b"second", "out")
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(job.execution, "observe", observe)
     job.wait()

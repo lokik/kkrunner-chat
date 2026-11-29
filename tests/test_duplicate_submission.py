@@ -6,7 +6,7 @@ import pytest
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.client import ExecutionClient
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner import RunState, RunStore
@@ -42,7 +42,7 @@ class _Runner:
         pass
 
     def status(self):
-        return JobStatus(self.state, return_code=self.return_code)
+        return ExecutionStatus(self.state, return_code=self.return_code)
 
     def add_output_error_listener(self, callback):
         pass

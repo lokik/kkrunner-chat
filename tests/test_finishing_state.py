@@ -12,7 +12,8 @@ from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.client import ExecutionClient, SshTarget
-from kkrunner.runs import FailurePhase, RunStatus
+from kkrunner.runs import FailurePhase
+from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.run import Run
 from kkrunner.runs.manager import RunManager
 
@@ -35,8 +36,7 @@ class _Executor(ExecutionClient):
 
     async def status_async(self, *runs):
         return tuple(
-            RunStatus(
-                backend_id=run.backend_id,
+            ExecutionStatus(
                 state=self.status_value,
                 return_code=(0 if self.status_value == RunState.FINISHED else
                              1 if self.status_value in (RunState.FAILED, RunState.CANCELLED) else None),
@@ -119,8 +119,8 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
         raise ValueError("original execution failure")
 
     async def fail_run(*, on_submitted=None):
-        from kkrunner.backends.contracts import JobStatus
-        run._job._apply_status(JobStatus(RunState.RUNNING))
+        from kkrunner.execution import ExecutionStatus
+        run._job._apply_status(ExecutionStatus(RunState.RUNNING))
         await on_submitted()
         run._job._observation_lost("original execution failure")
         await fail_wait()
@@ -177,7 +177,7 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
     calls = []
 
     async def cancel(execution):
-        return RunStatus(RunState.CANCELLED, backend_id=execution.backend_id)
+        return ExecutionStatus(RunState.CANCELLED)
     monkeypatch.setattr(executor, "cancel_async", cancel)
 
     async def collect(access, current, status, *, on_resolved=None):
@@ -219,7 +219,7 @@ def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe)
         files=capture_result_files(stale.files),
     )
     if observe == "update":
-        result = manager.update(stale, RunStatus(RunState.FAILED, return_code=1))
+        result = manager.update(stale, ExecutionStatus(RunState.FAILED, return_code=1))
     else:
         (result,) = manager.refresh((stale,))
     assert result == current
@@ -316,7 +316,7 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
 
 
 def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.client import ExecutionClient
     from kkrunner.backends import DirectBackend
 
@@ -325,15 +325,15 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     )
     job = run._job
     job.execution.backend_id = "native"
-    job._apply_status(JobStatus(RunState.UNKNOWN, message="old connection error"))
+    job._apply_status(ExecutionStatus(RunState.UNKNOWN, message="old connection error"))
 
     async def unknown():
-        return JobStatus(RunState.UNKNOWN, message="old connection error")
+        return ExecutionStatus(RunState.UNKNOWN, message="old connection error")
 
     monkeypatch.setattr(job.execution, "status", unknown)
     assert run.refresh() == RunState.UNKNOWN
     assert run.failure_message == "old connection error"
-    job._apply_status(JobStatus(RunState.FAILED, return_code=7, failure_phase="execution",
+    job._apply_status(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",
                                 message="process exited with 7"))
     assert run.state == RunState.FAILED
     assert run.return_code == 7

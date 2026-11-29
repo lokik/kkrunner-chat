@@ -1,5 +1,5 @@
 import pytest
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner.targets import LocalTarget
 from kkrunner import RunState, RunStore
@@ -100,7 +100,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
         processing_required=True,
     ))
     running = manager.transition(original, state=RunState.RUNNING)
-    completed = manager.complete(running, RunStatus(RunState.FINISHED, return_code=0))
+    completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.files.captured_at is not None
     assert len(completed.files.output_versions) == 1
     old_manifest = running.files
@@ -162,17 +162,17 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
         file_message="download failed",
     )
     assert failed.file_state == RunFileState.FAILED
-    assert RunStatus.from_record(failed) == RunStatus.from_record(collecting)
-    assert RunStatus.from_record(failed) == RunStatus(
-        RunState.FINISHED, backend_id="native", return_code=0, message="complete",
+    assert ExecutionStatus.from_record(failed) == ExecutionStatus.from_record(collecting)
+    assert ExecutionStatus.from_record(failed) == ExecutionStatus(
+        RunState.FINISHED, return_code=0, message="complete",
     )
     # Live observation flags remain independent of stored file lifecycle facts.
-    assert RunStatus.from_record(collecting, output_pending=True) == RunStatus(
-        RunState.FINISHED, backend_id="native", return_code=0, message="complete",
+    assert ExecutionStatus.from_record(collecting, output_pending=True) == ExecutionStatus(
+        RunState.FINISHED, return_code=0, message="complete",
         output_pending=True,
     )
-    assert RunStatus.from_record(failed, file_error="publisher disconnected") == RunStatus(
-        RunState.FINISHED, backend_id="native", return_code=0, message="complete",
+    assert ExecutionStatus.from_record(failed, file_error="publisher disconnected") == ExecutionStatus(
+        RunState.FINISHED, return_code=0, message="complete",
         file_error="publisher disconnected",
     )
 
@@ -204,7 +204,8 @@ def test_file_state_cannot_skip_processing_or_capture(tmp_path):
 
 def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
     from dataclasses import replace
-    from kkrunner.runs import RunStatus, WorkingDirectory
+    from kkrunner.runs import WorkingDirectory
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -214,12 +215,12 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path):
                                execution=record.execution.submitted("native"))
     recovered = manager.transition(stale, state=RunState.RUNNING,
         execution=replace(stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work")))
-    result = manager.update(stale, RunStatus(RunState.RUNNING, backend_id="native"))
+    result = manager.update(stale, ExecutionStatus(RunState.RUNNING))
     assert result.execution == recovered.execution
 
 
-def test_status_binds_identity_without_replacing_submission_configuration(tmp_path):
-    from kkrunner.runs import RunStatus
+def test_submission_acceptance_binds_identity_without_replacing_configuration(tmp_path):
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -227,26 +228,28 @@ def test_status_binds_identity_without_replacing_submission_configuration(tmp_pa
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote/work",
     ))
     submitting = manager.transition(record, state=RunState.SUBMITTING)
-    status = RunStatus(RunState.RUNNING, backend_id="native")
-    running = manager.update(submitting, status)
+    status = ExecutionStatus(RunState.RUNNING)
+    running = manager._record_execution(submitting, status, backend_id="native")
     assert running.execution == submitting.execution.submitted("native")
     assert manager.update(running, status) == running
-    with pytest.raises(ValueError, match="another identity"):
-        manager.update(running, RunStatus(RunState.RUNNING, backend_id="different"))
+    with pytest.raises(ValueError, match="assigned backend identity"):
+        manager._record_execution(running, status, backend_id="different")
+    with pytest.raises(ValueError, match="Backend identity cannot change"):
+        manager._record_execution(submitting, status, backend_id="different")
     assert manager.store.get(running.id) == running
 
 
 def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = str(tmp_path / "out")
     stale = manager.transition(manager.store.save(manager.new_record(directory=tmp_path,
         files=FileManifest(stdout=FileEntry(output)))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
-    current = manager.update(stale, RunStatus(RunState.FINISHED, return_code=0))
-    assert manager.update(stale, RunStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
+    current = manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
 
 
 def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, monkeypatch):
@@ -259,7 +262,7 @@ def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, mo
                                     file_state=RunFileState.COLLECTING)
     monkeypatch.setattr(manager, "_record_observation_owned", lambda *a, **k: pytest.fail("stale capture"))
     with pytest.raises(ProcessingPending, match="File progress changed"):
-        manager.complete(waiting, RunStatus(RunState.FINISHED, return_code=0))
+        manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert manager.store.get(waiting.id) == collecting
 
 
@@ -271,7 +274,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     )))
     collecting = manager.transition(record, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.COLLECTING)
-    saved = manager.complete(collecting, RunStatus(RunState.FAILED, return_code=7))
+    saved = manager.complete(collecting, ExecutionStatus(RunState.FAILED, return_code=7))
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
     assert saved.file_state == RunFileState.FAILED
@@ -286,7 +289,7 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     released = manager.mark_failed(waiting, message="manual release")
     from kkrunner.client.file_access import FileAccess
     monkeypatch.setattr(FileAccess, "collect_ended_files_async", lambda *a, **k: pytest.fail("capture after release"))
-    ended = manager.complete(waiting, RunStatus(RunState.FINISHED, return_code=0))
+    ended = manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert ended.state == RunState.FINISHED
     assert ended.return_code == 0
     assert ended.file_state == released.file_state == RunFileState.FAILED
@@ -297,7 +300,7 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
 def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
     import pytest
     from kkrunner import MemoryRunStore
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     for store in (MemoryRunStore(), RunStore(tmp_path / "runs")):
         owner = RunManager(store)
@@ -308,10 +311,10 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
                 peer.transition(record, file_state=RunFileState.FAILED)
             with pytest.raises(RuntimeError, match="live client"):
                 peer.transition(record, files=record.files)
-            ended = peer.update(record, RunStatus(RunState.FINISHED, return_code=0))
+            ended = peer.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
             assert ended.state == RunState.FINISHED
             assert ended.file_state == RunFileState.WAITING
-        assert peer.collect_files(peer.update(ended, RunStatus(RunState.FINISHED, return_code=0))).file_state == RunFileState.DONE
+        assert peer.collect_files(peer.update(ended, ExecutionStatus(RunState.FINISHED, return_code=0))).file_state == RunFileState.DONE
 
 
 def test_historical_retrieval_cannot_change_active_collection(tmp_path):
@@ -340,35 +343,35 @@ def test_released_reservation_does_not_allow_historical_retrieval_of_running_job
 
 
 def test_scheduler_can_requeue_running_job(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = manager.update(running, RunStatus(RunState.QUEUED))
+    queued = manager.update(running, ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
-    assert manager.update(running, RunStatus(RunState.RUNNING)) == queued
-    resumed = manager.update(queued, RunStatus(RunState.RUNNING))
+    assert manager.update(running, ExecutionStatus(RunState.RUNNING)) == queued
+    resumed = manager.update(queued, ExecutionStatus(RunState.RUNNING))
     assert resumed.state == RunState.RUNNING
 
 
 def test_stale_same_state_reply_does_not_replace_native_diagnostic(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
-    lost = manager.update(running, RunStatus(RunState.UNKNOWN, message="connection lost"))
-    current = manager.update(lost, RunStatus(RunState.UNKNOWN, message="scheduler unavailable"))
-    assert manager.update(lost, RunStatus(RunState.UNKNOWN, message="old error")) == current
+    lost = manager.update(running, ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
+    current = manager.update(lost, ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
+    assert manager.update(lost, ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
 
 
 def test_file_only_change_does_not_invalidate_native_observation(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(running, message="manual release")
-    queued = manager.update(running, RunStatus(RunState.QUEUED))
+    queued = manager.update(running, ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
     assert queued.file_state == released.file_state
     assert queued.file_message == released.file_message
@@ -381,7 +384,7 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     record = manager.store.save(manager.new_record(directory=tmp_path))
     failed = manager.transition(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
                                 file_state=RunFileState.COLLECTING, message="known failure")
-    saved = manager.complete(failed, RunStatus(RunState.FINISHED, return_code=0))
+    saved = manager.complete(failed, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FAILED
     assert saved.return_code is None
     assert saved.message == "known failure"
@@ -389,15 +392,15 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
 
 
 def test_disconnected_client_cannot_replace_another_clients_newer_status(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     peer = RunManager(RunStore(manager.store.directory))
     running = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = peer.update(running, RunStatus(RunState.QUEUED))
+    queued = peer.update(running, ExecutionStatus(RunState.QUEUED))
     # A scheduler may requeue a job. An older client losing its connection
     # has no evidence that the peer's observation was incorrect.
-    assert manager.update(running, RunStatus(RunState.UNKNOWN, message="connection lost")) == queued
+    assert manager.update(running, ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
 
 
 def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):

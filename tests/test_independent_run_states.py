@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.files.availability import capture_result_files
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState, RunStore
 from kkrunner.backends import DirectBackend
@@ -131,27 +131,27 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
     assert second.store.runs(active=True) == ()
 
 def test_native_exit_waits_for_backend_output_publication(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    record = manager.update(record, RunStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert record.state is RunState.FINISHED
     assert record.file_state is RunFileState.WAITING
     assert record.is_active
-    record = manager.update(record, RunStatus(RunState.FINISHED, return_code=0))
+    record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert record.file_state is RunFileState.COLLECTING
     assert record.is_active
 
 
 def test_output_publication_failure_does_not_change_native_exit(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    record = manager.update(record, RunStatus(RunState.FINISHED, return_code=0, file_error="disk full"))
+    record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, file_error="disk full"))
     assert record.state is RunState.FINISHED
     assert record.return_code == 0
     assert record.failure_phase is None
@@ -165,7 +165,7 @@ def test_output_publication_failure_does_not_change_native_exit(tmp_path):
 def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path, monkeypatch, marker):
     import json
     from kkrunner.backends.implementations.supervised import backend
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     if marker:
         (tmp_path / "active").write_text(json.dumps({
@@ -189,7 +189,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = manager.transition(record, state=RunState.FINISHED,
                                 return_code=0, file_state=RunFileState.WAITING)
-    record = manager.update(record, RunStatus(
+    record = manager.update(record, ExecutionStatus(
         RunState(facts["state"]), return_code=facts.get("return_code"), file_error=facts["file_error"],
     ))
     assert record.state == RunState.FINISHED
@@ -233,7 +233,7 @@ def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
 
 
 def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
 
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
@@ -242,10 +242,10 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     job = run._job
 
     async def pending():
-        return JobStatus(RunState.FINISHED, return_code=0, output_pending=True)
+        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
 
     async def lost():
-        return JobStatus(RunState.UNKNOWN, file_error="publisher lost")
+        return ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost")
 
     monkeypatch.setattr(job.execution, "status", pending)
     assert job.refresh_status().output_pending
@@ -261,13 +261,13 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
 @pytest.mark.parametrize("observe", ["update", "refresh"])
 def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     from kkrunner.files import FileManifest, FileEntry
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "out")))))
     record = manager.transition(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    status = RunStatus(RunState.FINISHED, return_code=0)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if observe == "update":
         pending = manager.update(record, status)
         assert pending.file_state == RunFileState.COLLECTING
@@ -283,13 +283,13 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
 
 
 def test_late_publication_error_cannot_undo_confirmed_collection(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
     record = manager.transition(manager.store.save(manager.new_record(directory=tmp_path)),
                                 state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
-    status = RunStatus(RunState.UNKNOWN, file_error="receipt missing")
+    status = ExecutionStatus(RunState.UNKNOWN, file_error="receipt missing")
     assert manager.update(record, status) == record
 
 
@@ -499,7 +499,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     from kkrunner.backends import SupervisedBackend
     from kkrunner.client import FileAccess
     from kkrunner.files import FileEntry, FileManifest, FileMapping
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.targets import LocalTarget, SshTarget
 
     target = SshTarget("cluster") if remote else LocalTarget()
@@ -520,7 +520,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
 
     async def cancel(execution):
         assert execution.backend_id == "native-job"
-        return RunStatus(RunState.CANCELLED, backend_id="native-job",
+        return ExecutionStatus(RunState.CANCELLED,
                          return_code=-15, output_pending=pending)
 
     async def unexpected(*args, **kwargs):
@@ -553,7 +553,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
                                 file_state=RunFileState.COLLECTING)
     # This delayed report contradicts the already confirmed native outcome.
     # It cannot establish that the collection should skip the output.
-    current = manager.update(record, RunStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
+    current = manager.update(record, ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
     assert current.state == RunState.FINISHED
     assert current.return_code == 0
     assert current.failure_phase is None
@@ -570,7 +570,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
 @pytest.mark.parametrize("tracked", [False, True])
 def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, monkeypatch, tracked):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(SupervisedBackend).create_run(
@@ -581,7 +581,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     async def accept(request, on_output, *, output_requested=None, submit_only=False):
         assert run.state == RunState.SUBMITTING
         binding.backend_id = "accepted-job"
-        return JobStatus(RunState.QUEUED)
+        return ExecutionStatus(RunState.QUEUED)
 
     monkeypatch.setattr(binding, "submit", accept)
     if tracked:

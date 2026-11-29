@@ -15,15 +15,13 @@ from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition, 
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
-from kkrunner.execution import RunFileState, merge_terminal_outcome
-from kkrunner.runs.base import FailurePhase, RunState, RunStatus
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, NO_EXECUTION_FAILURES, merge_terminal_outcome
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.processing import ProcessingPending, collection_fields, process_captured_outcome
 from kkrunner.runs.records import RunRecord
-from kkrunner.execution import NO_EXECUTION_FAILURES
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import run_coro_sync
 
@@ -206,7 +204,8 @@ class RunManager:
                 # A nonterminal observation is conditional on the native
                 # facts it started from, not on file or project changes.
                 # Terminal evidence can still refine the record at any time.
-                if (RunStatus.from_record(latest) != RunStatus.from_record(record)
+                if (latest.execution.backend_id != record.execution.backend_id
+                        or ExecutionStatus.from_record(latest) != ExecutionStatus.from_record(record)
                         or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
                             and requested in (RunState.NEW, RunState.SUBMITTING))):
                     requested = None
@@ -586,13 +585,10 @@ class RunManager:
         finally:
             owner.release()
 
-    def _record_execution(self, record, status):
-        execution = None
-        if status.backend_id is not None:
-            if record.execution.backend_id is None:
-                execution = record.execution.submitted(status.backend_id)
-            elif status.backend_id != record.execution.backend_id:
-                raise ValueError("Backend status returned another identity")
+    def _record_execution(self, record, status, *, backend_id=None):
+        # Only submission acceptance supplies a new identity; ordinary
+        # observations refer to the identity in the existing record.
+        execution = None if backend_id is None else record.execution.submitted(backend_id)
         return self._commit(
             record, state=status.state, execution=execution,
             return_code=status.return_code, message=status.message,
@@ -620,7 +616,7 @@ class RunManager:
             return current
         return self._commit(current, **fields)
 
-    def update(self, record, status: RunStatus):
+    def update(self, record, status: ExecutionStatus):
         """Apply supplied facts; never query the backend or collect files."""
         with self._observation_scope(record, status) as existing:
             if existing is not None:
@@ -654,7 +650,7 @@ class RunManager:
             return current, False
         from kkrunner.client.file_access import FileAccess
         files, error = await FileAccess(current.execution.target).collect_ended_files_async(
-            current, RunStatus.from_record(current),
+            current, ExecutionStatus.from_record(current),
             on_resolved=lambda manifest: self._commit(current, files=manifest),
         )
         fields = collection_fields(
@@ -666,11 +662,11 @@ class RunManager:
             raise RuntimeError("Successful file collection did not capture its artifacts")
         return self._commit(current, **fields), True
 
-    def complete(self, record, status: RunStatus):
+    def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
         return run_coro_sync(self.complete_async(record, status))
 
-    async def complete_async(self, record, status: RunStatus):
+    async def complete_async(self, record, status: ExecutionStatus):
         """Collect confirmed output; postprocessing remains a separate operation."""
         if not status.state.is_terminal:
             raise ValueError("Completion requires a confirmed terminal execution state")
@@ -725,7 +721,7 @@ class RunManager:
             if current.file_state != RunFileState.COLLECTING:
                 raise ValueError("Backend output has not been confirmed ready for collection")
             current, acknowledge = await self._record_observation_owned(
-                current, RunStatus.from_record(current), retrieve_ended=True,
+                current, ExecutionStatus.from_record(current), retrieve_ended=True,
             )
         if acknowledge:
             await self._acknowledge_result_async(current)
@@ -904,7 +900,7 @@ class RunManager:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
                 if record.execution.target.available:
-                    status = RunStatus.from_record(record)
+                    status = ExecutionStatus.from_record(record)
                     current[key] = await self._observe_async(
                         record, status, retrieve_ended=retrieve_ended,
                     )

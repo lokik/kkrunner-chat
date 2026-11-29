@@ -7,8 +7,8 @@ when only the execution contracts are required.
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from kkrunner.execution import FailurePhase, MpiNotFoundWarning, MpiSpec, RunFileState, RunState
-    from kkrunner.runs.base import ExecutionOutcome, ExecutionSpec, RunStatus
+    from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, MpiSpec, RunFileState, RunState
+    from kkrunner.runs.base import ExecutionOutcome, ExecutionSpec
     from kkrunner.runs.manager import (
         DuplicateSubmissionError,
         RunManager,
@@ -36,7 +36,7 @@ __all__ = [
     "RunRecord",
     "RunState",
     "RunFileState",
-    "RunStatus",
+    "ExecutionStatus",
     "RunStore",
     "MemoryRunStore",
     "RunStoreProtocol",
@@ -48,11 +48,10 @@ def __getattr__(name):
     if name in (
         "ExecutionOutcome",
         "ExecutionSpec",
-        "RunStatus",
     ):
         from . import base
         value = getattr(base, name)
-    elif name in ("FailurePhase", "MpiNotFoundWarning", "MpiSpec", "RunFileState", "RunState"):
+    elif name in ("ExecutionStatus", "FailurePhase", "MpiNotFoundWarning", "MpiSpec", "RunFileState", "RunState"):
         from kkrunner import execution
         value = getattr(execution, name)
     elif name in (

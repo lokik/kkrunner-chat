@@ -5,7 +5,7 @@ from threading import Barrier
 
 import pytest
 
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
 from kkrunner.files import FileEntry, FileManifest
@@ -419,7 +419,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         manager.transition(record, state=RunState.RUNNING)
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, RunStatus(RunState.FAILED))
+        manager.complete(record, ExecutionStatus(RunState.FAILED))
     assert store.runs() == ()
     saved = store.save(record)
     assert store.update(saved, lambda current: current) == saved
@@ -427,7 +427,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         store.update(record, lambda current: current)
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, RunStatus(RunState.FAILED))
+        manager.complete(record, ExecutionStatus(RunState.FAILED))
     assert store.runs() == ()
 
 
@@ -440,7 +440,7 @@ def test_reused_id_rejects_stale_record(store, tmp_path):
     with pytest.raises(ValueError, match="different persistent identity"):
         store.update(old, lambda current: pytest.fail("Stale record reached updater"))
     with pytest.raises(ValueError, match="different persistent identity"):
-        manager.complete(old, RunStatus(RunState.FAILED))
+        manager.complete(old, ExecutionStatus(RunState.FAILED))
     with pytest.raises(ValueError, match="different persistent identity"):
         manager.forget(old, force=True)
     with pytest.raises(ValueError, match="different persistent identity"):

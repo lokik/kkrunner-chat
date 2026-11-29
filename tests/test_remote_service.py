@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from kkrunner.runs import FailurePhase, RunStatus
+from kkrunner.runs import FailurePhase
+from kkrunner.execution import ExecutionStatus
 from kkrunner import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
@@ -76,8 +77,8 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
     monkeypatch.setattr(
         psij_slurm,
         "status",
-        lambda native_id: RunStatus(
-            state, backend_id=native_id, return_code=return_code, failure_phase=phase, message=error
+        lambda native_id: ExecutionStatus(
+            state, return_code=return_code, failure_phase=phase, message=error
         ),
     )
     expected = {
@@ -229,8 +230,8 @@ def test_psij_cancellation_does_not_invent_terminal_state(monkeypatch, tmp_path)
         return Job()
 
     monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
-    from kkrunner.backends.contracts import JobStatus
-    monkeypatch.setattr(psij_slurm, "status", lambda _: JobStatus(RunState.RUNNING))
+    from kkrunner.execution import ExecutionStatus
+    monkeypatch.setattr(psij_slurm, "status", lambda _: ExecutionStatus(RunState.RUNNING))
     status = scheduler_operations.PsijBackend.cancel(remote_id)
     assert status["state"] == RunState.RUNNING.value
     assert calls == ["42", "cancel"]

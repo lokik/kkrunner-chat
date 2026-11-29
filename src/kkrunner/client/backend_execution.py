@@ -12,11 +12,11 @@ import warnings
 from functools import partial
 
 from kkrunner.backends.contracts import (
-    BackendCapability, JobFailurePhase, JobStatus, ObservationUnavailable,
+    BackendCapability, ObservationUnavailable,
     SubmissionNotStarted, UnsupportedCapability, decode_job_status,
 )
 from kkrunner.targets.contracts import Operation
-from kkrunner.execution import MpiNotFoundWarning, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
 class _Execution:
@@ -101,7 +101,7 @@ class _Execution:
         if (output_requested is not None and output_requested.enabled
                 and output_requested.enabled_late and status.state.is_terminal
                 and facts.get("output_drained") is not True
-                and status.failure_phase not in (JobFailurePhase.LAUNCH, JobFailurePhase.SUBMISSION)):
+                and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
             if self._follow_options["stdout_path"] or self._follow_options["stderr_path"]:
                 from kkrunner.support.growing_file_tail import replay_named_output
                 try:
@@ -168,7 +168,7 @@ class DirectExecution(_Execution):
             )
         except BaseException as exc:
             if self._call is None and isinstance(exc, Exception):
-                status = JobStatus(RunState.FAILED, failure_phase=JobFailurePhase.LAUNCH, message=str(exc))
+                status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
             raise
         status = self._decode_reply(facts)
@@ -217,7 +217,7 @@ class ManagedExecution(_Execution):
             facts = await self.target.call(self._operation("submit"), request)
         status = self._decode_reply(facts)
         if self.backend_id is None:
-            if status.state == RunState.FAILED and status.failure_phase == JobFailurePhase.SUBMISSION:
+            if status.state == RunState.FAILED and status.failure_phase == FailurePhase.SUBMISSION:
                 raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
             raise ObservationUnavailable("Backend accepted no execution identity")
         return status

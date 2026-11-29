@@ -44,7 +44,6 @@ def test_remote_endpoint_status_queries_opaque_handles_individually():
     executor._invoke = request
     statuses = executor.status(*(_run(ref).execution for ref in ("job-1", "job-2")))
     assert calls == [("status", ("job-1",), {}), ("status", ("job-2",), {})]
-    assert [status.backend_id for status in statuses] == ["job-1", "job-2"]
     assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
     assert statuses[1].failure_phase == FailurePhase.LAUNCH
     assert "missing executable" in statuses[1].message
@@ -146,7 +145,6 @@ def test_status_reports_backend_facts_without_claiming_client_transfer(facts, ex
     executor._invoke = request
     (status,) = executor.status(_run("opaque-job", backend="kkrunner").execution)
     assert status.state == expected_state
-    assert status.backend_id == "opaque-job"
     assert status.return_code == facts.get("return_code")
     assert status.failure_phase == (
         None if facts.get("failure_phase") is None else FailurePhase(facts["failure_phase"])

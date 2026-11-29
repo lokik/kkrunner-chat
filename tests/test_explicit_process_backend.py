@@ -40,10 +40,10 @@ def test_native_client_capabilities_match_backend(tmp_path):
 
 
 def test_backend_status_uses_shared_state_enum_without_client_phases():
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.runs.base import RunState
     from kkrunner.execution import RunState as SharedState
     assert RunState is SharedState
-    assert JobStatus("running").state is RunState.RUNNING
+    assert ExecutionStatus("running").state is RunState.RUNNING
     with pytest.raises(ValueError, match="not a valid RunState"):
-        JobStatus("collecting")
+        ExecutionStatus("collecting")

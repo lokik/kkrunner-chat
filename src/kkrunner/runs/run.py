@@ -10,13 +10,10 @@ import asyncio
 from concurrent.futures import Future
 from threading import Lock
 
-from kkrunner.execution import NO_EXECUTION_FAILURES, RunFileState
+from kkrunner.execution import ExecutionStatus, FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.base import (
     ExecutionOutcome,
     ExecutionResources,
-    FailurePhase,
-    RunState,
-    RunStatus,
     SubmissionNotStarted,
 )
 from kkrunner.runs.processing import (
@@ -223,8 +220,7 @@ class Run:
 
     @property
     def failure_phase(self):
-        phase = self._native_source().failure_phase
-        return None if phase is None else FailurePhase(phase)
+        return self._native_source().failure_phase
 
     @property
     def failure_message(self):
@@ -260,20 +256,20 @@ class Run:
                 self._record = self.manager._commit(self._record, file_state=state, **options)
                 self._file_state = self._record.file_state
 
-    def _publish_execution(self):
+    def _publish_execution(self, *, accepted=False):
         """Publish observed native facts, preferring confirmed stored cancellation."""
         status = self._job.status()
         if self.manager is not None:
             with self._completion_lock:
                 self._record = self.manager._record_execution(
-                    self._record, RunStatus.from_job_status(status, backend_id=self.backend_id),
+                    self._record, status, backend_id=self.backend_id if accepted else None,
                 )
                 pending = status.output_pending or (
                     self._record.state.is_terminal and not status.state.is_terminal
                     and status.file_error is None
                     and self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)
                 )
-                status = RunStatus.from_record(
+                status = ExecutionStatus.from_record(
                     self._record, output_pending=pending, file_error=status.file_error,
                 )
         return status
@@ -314,7 +310,7 @@ class Run:
             # Fresh execution still owns its live call and must drain it.
             if (on_submitted is None and record is not None and record.state.is_terminal
                     and record.file_state in (RunFileState.COLLECTING, RunFileState.READY, RunFileState.POSTPROCESSING)):
-                status = RunStatus.from_record(record)
+                status = ExecutionStatus.from_record(record)
             else:
                 try:
                     if on_submitted is None:
@@ -546,7 +542,7 @@ class Run:
             submitted = True
 
             async def accepted():
-                self._publish_execution()
+                self._publish_execution(accepted=True)
                 self._started = True
                 if manager is not None:
                     await manager._acknowledge_submission_async(self._record, client=self.client)
@@ -601,7 +597,7 @@ class Run:
                         backend_id = self.backend_id
                         state = RunState.SUBMITTING if backend_id is None else RunState.UNKNOWN
                         self._record = manager._record_execution(
-                            self._record, RunStatus(state, backend_id=backend_id, message=str(exc)),
+                            self._record, ExecutionStatus(state, message=str(exc)), backend_id=backend_id,
                         )
 
             finally:
@@ -834,7 +830,7 @@ class Run:
                 if status is not None and (status.state.is_terminal or status.file_error is not None) and self._started:
                     with self._completion_lock:
                         self._record = self.manager.update(
-                            self._record, RunStatus.from_job_status(status, backend_id=self.backend_id),
+                            self._record, status,
                         )
                 published.set_result(status)
             except BaseException as exc:

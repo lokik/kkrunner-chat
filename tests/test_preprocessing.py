@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunManager, RunState, RunStore, TaskFile
 from kkrunner.client import ExecutionClient
@@ -196,9 +196,9 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(proposed)
         with pytest.raises(RuntimeError, match="live client"):
-            manager.complete(reserved, RunStatus(RunState.FINISHED))
+            manager.complete(reserved, ExecutionStatus(RunState.FINISHED))
         assert manager.conflicts(proposed) == (reserved,)
-    manager.complete(reserved, RunStatus(RunState.FINISHED))
+    manager.complete(reserved, ExecutionStatus(RunState.FINISHED))
     assert not manager.conflicts(proposed)
     manager.reserve(proposed)
 
@@ -289,7 +289,7 @@ def test_terminal_publication_follows_actual_resource_cleanup(tmp_path, outcome)
 
 
 def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.backends import SupervisedBackend
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -299,10 +299,10 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
     active = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job"))
     with manager.store.observation_lock(active):
-        ended = manager.update(active, RunStatus(RunState.FINISHED, return_code=0))
+        ended = manager.update(active, ExecutionStatus(RunState.FINISHED, return_code=0))
         assert ended.state == RunState.FINISHED
         assert ended.file_state == active.file_state
-        assert manager.update(active, RunStatus(RunState.CANCELLED)) == ended
+        assert manager.update(active, ExecutionStatus(RunState.CANCELLED)) == ended
         assert manager.store.get(active.id) == ended
 
 

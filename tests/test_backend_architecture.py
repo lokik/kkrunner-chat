@@ -142,12 +142,12 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
 
 
 def test_native_scheduler_status_contains_only_execution_facts(monkeypatch):
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.backends.implementations.psij import slurm
 
     monkeypatch.setattr(slurm, "_slurm_details", lambda identity: {"JobState": "COMPLETED", "ExitCode": "7:0"})
     status = slurm.status("42")
-    assert isinstance(status, JobStatus)
+    assert isinstance(status, ExecutionStatus)
     assert status.state.value == "failed"
     assert status.return_code == 7
     assert not hasattr(status, "files")

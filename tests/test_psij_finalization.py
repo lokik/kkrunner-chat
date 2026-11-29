@@ -1,6 +1,6 @@
 from kkrunner import RunState
 from kkrunner.backends import PsijBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client.backend_execution import ManagedExecution
 from kkrunner.client.job import Job
 from kkrunner.targets import LocalTarget
@@ -8,7 +8,7 @@ from kkrunner.targets import LocalTarget
 
 def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
     execution = ManagedExecution(PsijBackend(), LocalTarget(), backend_id="native-job")
-    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
+    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
 
     import asyncio
     import pytest

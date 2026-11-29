@@ -89,8 +89,8 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
 
 class _UnknownRunner:
     def status(self):
-        from kkrunner.backends.contracts import JobStatus
-        return JobStatus(self.state, return_code=self.return_code)
+        from kkrunner.execution import ExecutionStatus
+        return ExecutionStatus(self.state, return_code=self.return_code)
 
     result = object()
     return_code = None

@@ -13,7 +13,7 @@ from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.job import Job
 from kkrunner.client.staging import StagingSpec
-from kkrunner.runs.base import RunState, RunStatus
+from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -211,12 +211,12 @@ class ExecutionClient:
             try:
                 facts = await self._invoke("status", token)
             except (OSError, SubprocessError) as exc:
-                result.append(RunStatus(
-                    RunState.UNKNOWN, backend_id=token,
+                result.append(ExecutionStatus(
+                    RunState.UNKNOWN,
                     message=f"Cannot query execution status: {exc}",
                 ))
             else:
-                result.append(RunStatus.from_job_status(decode_job_status(facts), backend_id=token))
+                result.append(decode_job_status(facts))
         return tuple(result)
 
     def cancel(self, execution):
@@ -239,9 +239,7 @@ class ExecutionClient:
             reply = await self._invoke("cancel", native_id)
         except NotImplementedError as exc:
             raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
-        return RunStatus.from_job_status(
-            decode_job_status(reply), backend_id=native_id,
-        )
+        return decode_job_status(reply)
 
     def recover_submission(self, execution, *, submitted_at=None):
         return _run_sync(self.recover_submission_async(execution, submitted_at=submitted_at))

@@ -6,7 +6,8 @@ from threading import Event, Thread
 import pytest
 
 from kkrunner import ExecutionSpec, RunState
-from kkrunner.backends.contracts import JobFailurePhase, JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import SubmissionNotStarted
+from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.runs.base import ExecutionResources
@@ -26,7 +27,7 @@ class _ControlledExecution:
 
     def __init__(self, *, fail_submit=False, already_running=False):
         self.backend_id = "job-1" if already_running else None
-        self.native_status = JobStatus(RunState.RUNNING if already_running else RunState.NEW)
+        self.native_status = ExecutionStatus(RunState.RUNNING if already_running else RunState.NEW)
         self.output_error = None
         self.fail_submit = fail_submit
         self.entered = Event()
@@ -51,13 +52,13 @@ class _ControlledExecution:
         if self.fail_submit:
             raise SubmissionNotStarted("submission rejected")
         self.backend_id = "job-1"
-        return JobStatus(RunState.QUEUED)
+        return ExecutionStatus(RunState.QUEUED)
 
     async def observe(self, on_output, *, output_requested=None):
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
-        return JobStatus(RunState.CANCELLED)
+        return ExecutionStatus(RunState.CANCELLED)
 
     async def status(self):
         return self.native_status
@@ -112,7 +113,7 @@ def test_cancel_during_submit_is_dispatched_after_submission():
     try:
         assert execution.entered.wait(5)
         assert job.state == RunState.SUBMITTING
-        assert job.status() == JobStatus(RunState.UNKNOWN)
+        assert job.status() == ExecutionStatus(RunState.UNKNOWN)
         future = job.cancel()
     finally:
         execution.release.set()
@@ -162,9 +163,9 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
                 raise TimeoutError("test did not release cancellation")
             if first_fails:
                 raise OSError("connection lost")
-            return JobStatus(RunState.RUNNING)
+            return ExecutionStatus(RunState.RUNNING)
         execution.cancelled.set()
-        return JobStatus(RunState.CANCELLED)
+        return ExecutionStatus(RunState.CANCELLED)
 
     execution.cancel = cancel
     async def scenario():
@@ -204,7 +205,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     closing, release_close = Event(), Event()
 
     async def observe(on_output, *, output_requested=None):
-        return JobStatus(RunState.UNKNOWN)
+        return ExecutionStatus(RunState.UNKNOWN)
 
     async def close():
         closing.set()
@@ -233,7 +234,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
 
 def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
     execution = _ControlledExecution()
-    execution.native_status = JobStatus(RunState.UNKNOWN)
+    execution.native_status = ExecutionStatus(RunState.UNKNOWN)
     job = Job(execution, initial_status=execution.native_status)
     with pytest.raises(RuntimeError, match="No execution reference"):
         job.cancel().result(timeout=5)

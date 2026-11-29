@@ -14,7 +14,8 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import PsijBackend
-from kkrunner.backends.contracts import BackendCapability, JobFailurePhase, JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import BackendCapability, SubmissionNotStarted
+from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.implementations.psij import slurm
 from kkrunner.backends.implementations.psij.submission import prepare_job, prepare_outputs
@@ -159,9 +160,9 @@ def test_local_slurm_status_does_not_need_psij_installation(monkeypatch):
     calls = []
     def scheduler_status(native_id):
         calls.append(native_id)
-        return JobStatus(
+        return ExecutionStatus(
             RunState.FAILED, return_code=7,
-            failure_phase=JobFailurePhase.EXECUTION,
+            failure_phase=FailurePhase.EXECUTION,
         )
     monkeypatch.setattr(slurm, "status", scheduler_status)
     facts = PsijBackend.status(handle("native-7"))
@@ -328,7 +329,7 @@ def test_slurm_cancel_preserves_scheduler_status_authority(monkeypatch):
 
     def status(native_id):
         queried.append(native_id)
-        return JobStatus(RunState.RUNNING)
+        return ExecutionStatus(RunState.RUNNING)
 
     monkeypatch.setattr(slurm, "status", status)
     facts = PsijBackend.cancel(handle("123"))
@@ -462,7 +463,7 @@ def test_slurm_status_nonzero_completion_is_failed(monkeypatch):
     facts = slurm.status("123")
     assert facts.state is RunState.FAILED
     assert facts.return_code == 7
-    assert facts.failure_phase is JobFailurePhase.EXECUTION
+    assert facts.failure_phase is FailurePhase.EXECUTION
 
 
 @pytest.mark.parametrize("output", [False, True])
@@ -500,7 +501,7 @@ def test_slurm_follow_uses_scheduler_facts_when_native_exit_code_is_missing(monk
 
     def scheduler_status(native_id):
         queries.append(native_id)
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(slurm, "status", scheduler_status)
     out, err = io.BytesIO(), io.BytesIO()
@@ -519,7 +520,7 @@ def test_slurm_follow_prefers_authoritative_failure_to_native_success(monkeypatc
     monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job", lambda identity: native)
     monkeypatch.setattr(
         slurm, "status",
-        lambda native_id: JobStatus(RunState.FAILED, 7, JobFailurePhase.EXECUTION),
+        lambda native_id: ExecutionStatus(RunState.FAILED, 7, FailurePhase.EXECUTION),
     )
     facts = asyncio.run(PsijBackend.follow(handle(), io.BytesIO(), io.BytesIO()))
     assert facts["state"] == "failed"
@@ -532,7 +533,7 @@ def test_slurm_follow_waits_for_authoritative_terminal_state(monkeypatch):
     native = NativeJob()
     native.update("COMPLETED")
     monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job", lambda identity: native)
-    states = iter((JobStatus(RunState.RUNNING), JobStatus(RunState.FINISHED, return_code=0)))
+    states = iter((ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.FINISHED, return_code=0)))
     queries = []
 
     def scheduler_status(native_id):
@@ -554,7 +555,7 @@ def test_slurm_status_uses_same_authority_as_follow(monkeypatch):
 
     def scheduler_status(native_id):
         queried.append(native_id)
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(slurm, "status", scheduler_status)
     assert PsijBackend.status(handle()) == {

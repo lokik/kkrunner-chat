@@ -7,7 +7,6 @@ from uuid import uuid4
 from kkrunner.backends.contracts import (
     Backend,
     BackendCapability,
-    JobFailurePhase,
     SubmissionNotStarted,
 )
 from kkrunner.backends.support.messages import (
@@ -19,7 +18,7 @@ from kkrunner.backends.support.messages import (
     normalize_request,
     status_reply,
 )
-from kkrunner.execution import RunState
+from kkrunner.execution import FailurePhase, RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
 
 from . import slurm
@@ -95,7 +94,7 @@ class PsijBackend(Backend):
             "remote_id": remote_id,
             **status_reply(
                 state, native_status.exit_code,
-                failure_phase=JobFailurePhase.EXECUTION if state == RunState.FAILED else None,
+                failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
             ),
         }
 

@@ -7,8 +7,7 @@ import shlex
 import subprocess
 from datetime import datetime
 
-from kkrunner.backends.contracts import JobFailurePhase, JobStatus
-from kkrunner.execution import RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 
 
 _SLURM_STATE_MAP = {
@@ -123,7 +122,7 @@ def _slurm_accounting_matches(run_id, submitted_at):
     return tuple(matches)
 
 
-def status(native_id: str) -> JobStatus:
+def status(native_id: str) -> ExecutionStatus:
     """Read scheduler facts for a local Slurm job without initializing PSI/J."""
     native_id = str(native_id)
     # A PSI/J attach initially reports NEW; short-lived remote commands
@@ -167,10 +166,10 @@ def status(native_id: str) -> JobStatus:
         return_code = 0
     elif state == RunState.FINISHED and return_code != 0:
         state = RunState.FAILED
-    return JobStatus(
+    return ExecutionStatus(
         state=state,
         return_code=return_code,
-        failure_phase=JobFailurePhase.EXECUTION if state == RunState.FAILED else None,
+        failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
     )
 
 

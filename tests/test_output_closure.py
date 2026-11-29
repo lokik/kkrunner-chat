@@ -7,7 +7,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.files.streams import close_output_files
@@ -69,7 +69,7 @@ def _managed_job():
         client.backend, client.target,
         backend_id="job-1",
     )
-    return Job(binding, initial_status=JobStatus(RunState.RUNNING))
+    return Job(binding, initial_status=ExecutionStatus(RunState.RUNNING))
 
 
 def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):
@@ -107,7 +107,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
         calls.append("observe")
         if monitor_fails:
             raise errors[0]
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     def finish_bytes():
         calls.append("finish")
@@ -138,7 +138,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     job = _managed_job()
 
     async def finished(*args, **kwargs):
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     def close_decoder():
         raise error
@@ -164,7 +164,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     job = _managed_job()
 
     async def finished(*args, **kwargs):
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(job.execution, "observe", finished)
     run = Run(job, files, client=client)
