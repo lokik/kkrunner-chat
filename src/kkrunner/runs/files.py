@@ -113,16 +113,10 @@ async def retrieve_result_files(record, *, reserve):
 
     access = FileAccess(record.execution.target)
 
-    # Preserve the final output for the same path. Distinct spellings that
-    # normalize to one path retain the former sorted-path precedence.
-    digests = {}
-    for versions in (record.files.input_versions, record.files.output_versions):
-        for version in versions:
-            raw = os.fspath(version.path)
-            path = os.path.abspath(raw)
-            previous = digests.get(path)
-            if previous is None or raw >= previous[0]:
-                digests[path] = (raw, version.digest)
+    # The manifest supplies final versions in sorted pathname order.
+    # Preserve that precedence even when distinct spellings normalize alike.
+    digests = {os.path.abspath(version.path): version.digest
+               for version in record.files.all_versions}
     # Input identity is tracked by input_versions, not output availability.
     result_paths = {entry.local_path for entry in record.files.result_files}
     result_paths.update(os.fspath(version.path) for version in record.files.output_versions)
@@ -155,7 +149,7 @@ async def retrieve_result_files(record, *, reserve):
             # wildcard resolves to a canonical transfer destination.
             # Every route to that destination must enforce its digest.
             for key in (path, entry.local_path):
-                _, digest = digests.get(os.path.abspath(key), (None, None))
+                digest = digests.get(os.path.abspath(key))
                 if digest is None:
                     continue
                 prior = expected.setdefault(entry.local_path, digest)
