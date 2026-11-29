@@ -423,7 +423,6 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
 
 
 def test_owned_processing_uses_collected_manifest_and_preserves_project_reassignment(tmp_path, monkeypatch):
-    import asyncio
     from kkrunner.files import FileEntry, FileManifest
 
     store = RunStore(tmp_path / "runs")
@@ -443,7 +442,8 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         store.reassign_project(ready.id, "new-project", expected_project_id=None)
         with monkeypatch.context() as patch:
             patch.setattr(store, "get", lambda *args: pytest.fail("Redundant history lookup"))
-            claimed = asyncio.run(manager._begin_processing_async(ready))
+            from kkrunner.runs.processing import begin_processing
+            claimed = begin_processing(ready)
         assert claimed.file_state == RunFileState.POSTPROCESSING
         assert claimed.files == ready.files
         assert claimed.project_id == "new-project"

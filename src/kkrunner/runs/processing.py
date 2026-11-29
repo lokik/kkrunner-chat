@@ -4,6 +4,8 @@ Processing is coordinated by Run and durably claimed by RunManager.
 """
 
 
+from dataclasses import replace
+
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 
 
@@ -82,6 +84,47 @@ async def collect_result_files(source, status, *, processing_required=False,
 
 class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
+
+
+def check_processing(record, *, retry=False):
+    """Validate the phase before claiming or using captured results."""
+    if not record.processing_required or not record.state.is_terminal:
+        raise ValueError("Processing requires an ended calculation and a declared processor")
+    if retry:
+        if not (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                or (record.file_state == RunFileState.FAILED
+                    and record.file_failure_phase == FailurePhase.POSTPROCESSING)):
+            raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
+    elif record.file_state != RunFileState.READY:
+        raise ProcessingPending("Run files are not awaiting processing")
+    if record.files.captured_at is None:
+        raise ValueError("Postprocessing requires captured artifacts")
+
+
+def verify_processing_files(record):
+    """Verify provenance under file ownership, without creating a new baseline."""
+    from kkrunner.files.versions import FileState
+
+    manifest = record.files
+    if manifest.failed_files:
+        raise OSError(manifest.availability_message or "Output artifacts unavailable")
+    if any(v.state() is not FileState.CURRENT for v in manifest.output_versions):
+        raise ValueError("Postprocessing requires unchanged captured artifacts")
+
+
+def activate_processing(current):
+    from kkrunner.runs.records import _now
+
+    return replace(current, file_state=RunFileState.POSTPROCESSING,
+                   updated_at=_now(), finished_at=None,
+                   file_failure_phase=None, file_message=None)
+
+
+def begin_processing(record, *, retry=False):
+    """Enter postprocessing when the caller already owns the files."""
+    check_processing(record, retry=retry)
+    verify_processing_files(record)
+    return record.update(activate_processing)
 
 
 def captured_outcome(files, status):
