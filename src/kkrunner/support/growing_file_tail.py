@@ -290,8 +290,7 @@ async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interv
 @portable
 @depends_on(follow_polled_files, close_output_sources)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
-                                    output, poll_interval, reader=None, cancel=None,
-                                    disconnect_on_eof=True):
+                                    output, poll_interval, reader=None, cancel=None):
     """Wait for native completion independently of an optional file reader.
 
     The reader is created only for an active subscription. It is stopped
@@ -301,8 +300,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     place while unsubscribed. The completion
     coroutine owns the backend's native wait; this operation owns its task.
     A Direct execution can also provide its native cancellation callback.
-    EOF normally ends an independent observation; a detached execution
-    may instead keep waiting for its own native completion.
+    Control EOF ends an incomplete observation, not the detached execution.
     """
     import asyncio
     import inspect
@@ -360,7 +358,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                 line = controls.result()
                 controls = None
                 if not line:
-                    if disconnect_on_eof and not (waiting.done() and tail is None):
+                    if not (waiting.done() and tail is None):
                         raise ConnectionError("File observation disconnected")
                     continue
                 command = line.strip()

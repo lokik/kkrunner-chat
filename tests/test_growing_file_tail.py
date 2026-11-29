@@ -519,6 +519,41 @@ def test_output_cursor_advances_only_after_delivery(tmp_path):
     asyncio.run(check())
 
 
+def test_control_eof_ends_observation_without_requesting_native_cancellation():
+    from kkrunner.support.growing_file_tail import observe_file_subscription
+
+    async def check():
+        control = asyncio.StreamReader()
+        entered = asyncio.Event()
+        released = asyncio.Event()
+        cancellations = []
+
+        async def completion():
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                released.set()
+
+        task = asyncio.create_task(observe_file_subscription(
+            completion(), {}, {}, {}, control, output=False, poll_interval=.02,
+            cancel=lambda: cancellations.append(True),
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            control.feed_eof()
+            with pytest.raises(ConnectionError, match="File observation disconnected"):
+                await asyncio.wait_for(task, 2)
+            assert released.is_set()
+            assert cancellations == []
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("installed_reader", [False, True])
 def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_reader):
     import io
