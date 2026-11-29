@@ -164,6 +164,10 @@ def test_recovered_stream_paths_update_only_declared_stream_locations():
     assert updated.caches == manifest.caches
     assert manifest.stdout.remote_path == "/previous/stdout"
     assert updated.with_remote_stream_paths(stdout="", stderr=None) is updated
+    assert updated.with_remote_stream_paths(stdout="/recovered/out", stderr="/recovered/err") is updated
+    changed = updated.with_remote_stream_paths(stdout="/recovered/out", stderr="/new/err")
+    assert changed.stdout is updated.stdout
+    assert changed.stderr.remote_path == "/new/err"
 
 
 def test_recovered_stream_paths_do_not_create_unrecorded_stream():
