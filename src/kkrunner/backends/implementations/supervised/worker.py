@@ -89,10 +89,10 @@ async def _stop_process_group(pid, exited, *, timeout=1.0):
     await exited
 
 
-def _set_active_state(active, state, return_code=None, **facts):
-    """Change the transient execution state without a gap in status queries."""
+def _set_active_state(active, facts):
+    """Publish encoded transient facts without a gap in status queries."""
     temporary = active.with_suffix(".next")
-    temporary.write_text(json.dumps(status_reply(state, return_code, **facts)))
+    temporary.write_text(json.dumps(facts))
     temporary.replace(active)
 
 
@@ -103,7 +103,8 @@ async def _run(spec):
         detached=spec.get("detached", True),
         socket_dir=spec.get("socket_dir"),
     )
-    state, phase, return_code, message = RunState.FAILED, FailurePhase.LAUNCH, 127, None
+    outcome = status_reply(RunState.FAILED, _LAUNCH_FAILURE_RETURN_CODE,
+                           failure_phase=FailurePhase.LAUNCH)
     file_error = None
     process = None
     streams_started = False
@@ -119,7 +120,7 @@ async def _run(spec):
             await streams.start()
             streams_started = True
             active = Path(streams.socket_path).with_name("active")
-            _set_active_state(active, RunState.RUNNING)
+            _set_active_state(active, status_reply(RunState.RUNNING))
             if initial_socket is not None:
                 await streams.attach_initial(initial_socket, output=spec.get("initial_output", True))
                 initial_socket = None  # The asyncio stream now owns the socket.
@@ -129,8 +130,8 @@ async def _run(spec):
             # supervisor cannot create its FOLLOW socket.
             os.close(int(spec["socket_fd"]))
         if streams.stop_requested.is_set():
-            state, phase, return_code = RunState.CANCELLED, None, -signal.SIGTERM
-            return return_code
+            outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
+            return outcome["return_code"]
         stdin = subprocess.DEVNULL
         if spec.get("stdin"):
             stdin = open(spec["stdin"], "rb")
@@ -144,7 +145,8 @@ async def _run(spec):
                     stdin.close()
                 except OSError as exc:
                     file_error = f"Failed to close process input: {exc}"
-        state, phase, return_code = RunState.RUNNING, None, None
+        outcome = status_reply(RunState.RUNNING)
+        cancelled = False
         output_error = asyncio.get_running_loop().create_future()
 
         async def pump(source, kind):
@@ -165,13 +167,13 @@ async def _run(spec):
         async def finish_output():
             await exited
             code = process.returncode
-            native = (RunState.CANCELLED if state == RunState.CANCELLED else
+            native = (RunState.CANCELLED if cancelled else
                       RunState.FINISHED if code == 0 else RunState.FAILED)
-            native_phase = FailurePhase.EXECUTION if native == RunState.FAILED else None
-            _set_active_state(active, native, code, failure_phase=native_phase,
-                              output_pending=True)
+            facts = status_reply(native, code,
+                                 failure_phase=FailurePhase.EXECUTION if native == RunState.FAILED else None)
+            _set_active_state(active, dict(facts, output_pending=True))
             results = await asyncio.gather(*pumps, return_exceptions=True)
-            return native, code, native_phase, results
+            return facts, results
 
         completion = asyncio.create_task(finish_output())
         stop = asyncio.create_task(streams.stop_requested.wait())
@@ -184,9 +186,9 @@ async def _run(spec):
                 # Native termination is independent of draining the pipes.
                 # Attached live-only output can finish draining afterwards.
                 if not exited.done() and not output_error.done():
-                    state, phase = RunState.CANCELLED, None
+                    cancelled = True
                 await _stop_process_group(process.pid, exited)
-            state, return_code, phase, pump_results = await completion
+            outcome, pump_results = await completion
             pump_error = (
                 output_error.result() if output_error.done() else
                 next((value for value in pump_results if isinstance(value, BaseException)), None)
@@ -200,11 +202,13 @@ async def _run(spec):
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
     except Exception as exc:
-        message = _exception_message(exc)
-        state, phase = RunState.FAILED, (FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION)
         if process is not None and process.returncode is None:
             await _stop_process_group(process.pid, exited)
-        return_code = process.returncode if process is not None else 127
+        outcome = status_reply(
+            RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,
+            failure_phase=FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION,
+            error=_exception_message(exc),
+        )
     finally:
         if initial_socket is not None:
             initial_socket.close()
@@ -214,19 +218,15 @@ async def _run(spec):
             except OSError as exc:
                 if file_error is None:
                     file_error = f"Failed to sync process output: {exc}"
-        outcome = status_reply(state, return_code, failure_phase=phase,
-                               error=message, file_error=file_error)
+        if file_error is not None:
+            outcome["file_error"] = file_error
+        return_code = outcome["return_code"]
         try:
             publish_outcome(spec["receipt_id"], outcome)
         except OSError as exc:
             # No durable terminal receipt exists. The client must preserve its
             # active run and retry recovery, never commit FINISHED from a socket.
-            outcome = {
-                "state": RunState.UNKNOWN.value,
-                "return_code": None,
-                "failure_phase": None,
-                "error": f"Unable to persist terminal receipt: {exc}",
-            }
+            outcome = status_reply(RunState.UNKNOWN, error=f"Unable to persist terminal receipt: {exc}")
         finally:
             # start() already attempted cleanup if startup failed. There is
             # no server to notify in that case; avoid a second failing cleanup.
@@ -235,7 +235,7 @@ async def _run(spec):
                     active.unlink(missing_ok=True)
                 streams.terminal(outcome)
                 await streams.finish()
-    return return_code if return_code is not None else 127
+    return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
 
 
 def main():

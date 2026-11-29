@@ -289,10 +289,10 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
     reported = []
     original = remote_process_worker._set_active_state
 
-    def publish_state(active, state, return_code=None, **facts):
+    def publish_state(active, facts):
         if facts.get("output_pending"):
             raise error_type("cannot publish native state")
-        original(active, state, return_code, **facts)
+        original(active, facts)
 
     monkeypatch.setattr(remote_process_worker, "_set_active_state", publish_state)
     monkeypatch.setattr(
@@ -631,10 +631,7 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
             release.touch()
             assert await asyncio.wait_for(task, 5) == exit_code
             receipt = SupervisedBackend.status(remote_id)
-            assert receipt["state"] == facts["state"]
-            assert receipt["return_code"] == facts["return_code"]
-            assert receipt["failure_phase"] == facts["failure_phase"]
-            assert not receipt.get("output_pending", False)
+            assert receipt == {key: value for key, value in facts.items() if key != "output_pending"}
         finally:
             release.touch()
             await asyncio.wait_for(task, 5)
