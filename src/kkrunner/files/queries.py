@@ -136,8 +136,8 @@ def directory_entries(root):
 def directory_digest(root):
     """Content digest of a tree, including dotfiles and empty directories.
 
-    Return None for symlinks or other nonregular entries, which cannot be
-    compared reliably. The function is portable to SSH without dependencies.
+    Return None for missing or nonregular trees, including symlinks.
+    Propagate filesystem read failures. Portable to SSH without dependencies.
     """
     import hashlib
     import os
@@ -146,7 +146,7 @@ def directory_digest(root):
     root = os.fspath(root)
     try:
         mode = os.lstat(root).st_mode
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError):
         return None
     if not stat.S_ISDIR(mode):
         return None
