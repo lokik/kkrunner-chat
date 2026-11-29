@@ -899,7 +899,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     )
     session = client.file_session(spec)
     try:
-        directory, manifest = session.submission_footprint()
+        directory, manifest = asyncio.run(session.submission_footprint_async())
         assert directory.target == str(remote)
         assert manifest.mapping.remote_root == str(remote)
         session.prepare_submission()
