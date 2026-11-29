@@ -52,6 +52,17 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
     assert automatic.autodetect and not automatic.required
     assert explicit.required and not explicit.autodetect
     assert explicit.launcher == ("custom-mpi", "--bind")
+    assert required.requested and automatic.requested and explicit.requested
+    assert not MpiSpec.from_value(False).requested
+    assert required.process_count is None
+    assert MpiSpec.from_value(1).process_count == 1
+    assert MpiSpec.from_value(True, process_count=4, warning=False) == MpiSpec.from_value(4, warning=False)
+    with pytest.raises(ValueError, match="specified twice"):
+        MpiSpec.from_value(4, process_count=2)
+    with pytest.raises(ValueError, match="must be required"):
+        MpiSpec(launcher=("custom-mpi",))
+    with pytest.raises(ValueError, match="requires MPI"):
+        MpiSpec(process_count=4)
 
 
 def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
