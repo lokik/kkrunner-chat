@@ -102,12 +102,14 @@ class RunManager:
         return tuple(stores[key] for key in sorted(stores))
 
     def file_reference_records(self):
-        """Read the reference scope, including transient file reservations.
+        """Read actual run references, excluding internal scoped reservations.
 
-        These records are for file-reference inspection, not a history listing.
-        The returned snapshot does not reserve files against subsequent changes.
+        Temporary scopes protect files through the atomic conflict check, not
+        through history references. In particular a file mutation must not
+        appear as another run referencing the files it is mutating.
         """
         return tuple(record for store in self._reservation_stores()
+                     if store is not _TEMPORARY_RESERVATIONS
                      for record in store.runs())
 
     def client_for(self, record):

@@ -370,6 +370,19 @@ def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
         pass
     assert manager.store.runs() == (active,)
 
+    # The cleanup's own scope is not an extra saved run referencing its files.
+    unrelated = FileEntry(remote_path="/work/other")
+    peer = RunManager(manager.store)
+    proposed = peer.new_record(
+        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+        files=FileManifest(outputs=(unrelated,), mapping=mapping),
+    )
+    with manager.file_mutation((unrelated,), remote_of=historical):
+        assert peer.file_reference_records() == (active,)
+        with pytest.raises(DuplicateSubmissionError):
+            peer.reserve(proposed)
+    assert peer.conflicts(proposed) == ()
+
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, fails):
@@ -396,6 +409,7 @@ def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, f
                 with pytest.raises(DuplicateSubmissionError):
                     pool.submit(peer.reserve, proposed).result(timeout=5)
                 assert store.runs() == (peer.store.get(unrelated.id),)
+                assert peer.file_reference_records() == store.runs()
                 if fails:
                     raise OSError("mutation failed")
         assert pool.submit(peer.reserve, proposed).result(timeout=5).id == proposed.id
