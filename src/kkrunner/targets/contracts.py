@@ -1,10 +1,9 @@
-"""Backend operation descriptions and command transport contracts."""
+"""Backend operation descriptions for command transports."""
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Callable
 
 @dataclass(frozen=True)
 class Operation:
@@ -48,21 +47,3 @@ class Operation:
     @classmethod
     def standalone(cls, function: Callable):
         return cls(function=function)
-
-
-class RunningCommand(Protocol):
-    """A running command with independently readable output streams."""
-
-    stdout: asyncio.StreamReader
-    stderr: asyncio.StreamReader
-    stdin: asyncio.StreamWriter | None
-    pid: int
-    returncode: int | None
-
-    async def wait(self) -> int: ...
-
-    def terminate(self) -> None: ...
-
-    def kill(self) -> None: ...
-
-
