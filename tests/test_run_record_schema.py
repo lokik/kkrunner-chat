@@ -151,7 +151,14 @@ def test_obsolete_processing_token_is_rejected_without_modifying_history(tmp_pat
 def test_history_mutations_reject_invalid_run_ids(tmp_path, run_id):
     store = RunStore(tmp_path / "runs")
     with pytest.raises(ValueError, match="filename component"):
+        store.get(run_id)
+    assert not store.directory.exists()
+    with pytest.raises(ValueError, match="filename component"):
+        store.observation_lock(run_id)
+    with pytest.raises(ValueError, match="filename component"):
         store.reassign_project(run_id, "project", expected_project_id=None)
+    with pytest.raises(ValueError, match="filename component"):
+        store.get(run_id)
     with pytest.raises(ValueError, match="filename component"):
         store.forget(run_id)
     assert store.runs() == ()
