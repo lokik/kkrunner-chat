@@ -103,23 +103,48 @@ def test_supervisor_rejects_offsets_outside_spool(tmp_path):
     asyncio.run(run())
 
 
-def test_attached_supervisor_detects_session_disconnect(tmp_path):
+def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_path):
+    import socket
 
     async def run():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err", detached=False)
         await streams.start()
-        reader = writer = None
+        connection, supervisor = socket.socketpair()
+        owner_writer = None
         try:
+            # The listening socket can accept a subscriber while the inherited
+            # connection is still being installed during supervisor startup.
             reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-            writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
-            await writer.drain()
-            assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
-            writer.close()
-            await writer.wait_closed()
-            await asyncio.wait_for(streams.disconnected.wait(), 2)
-        finally:
-            if writer is not None:
+            try:
+                writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+                await writer.drain()
+                assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
+                subscriber = next(iter(streams._followers))
+                assert streams._session_follower is None
+
+                await streams.attach_initial(supervisor)
+                owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
+                assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
+                assert streams._session_follower is not subscriber
+
                 writer.close()
+                await writer.wait_closed()
+                await asyncio.wait_for(subscriber.done.wait(), 2)
+                assert not streams.disconnected.is_set()
+
+                owner_writer.close()
+                await owner_writer.wait_closed()
+                await asyncio.wait_for(streams.disconnected.wait(), 2)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            if owner_writer is not None:
+                owner_writer.close()
+                await owner_writer.wait_closed()
+            else:
+                connection.close()
+                supervisor.close()
             await streams.finish()
 
     asyncio.run(run())

@@ -200,8 +200,6 @@ class SupervisorStreams:
                 raise ValueError("Requested live-only output is no longer available")
         writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
         follower = _Follower(writer, offsets.copy(), enabled=output)
-        if not self.detached and self._session_follower is None:
-            self._session_follower = follower
         writer.write(MAGIC)
         self._followers.add(follower)
         self._pending_connections.discard(writer)
@@ -217,8 +215,10 @@ class SupervisorStreams:
         except BaseException:
             writer.close()
             raise
-        if not self.detached and (reader.at_eof() or writer.is_closing()):
-            self.disconnected.set()
+        if not self.detached:
+            self._session_follower = follower
+            if reader.at_eof() or writer.is_closing():
+                self.disconnected.set()
         self._initial_task = asyncio.create_task(self._connect(reader, writer, follower=follower))
 
     async def _connect(self, reader, writer, *, follower=None):
