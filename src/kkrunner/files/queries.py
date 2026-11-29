@@ -57,6 +57,7 @@ def query_files(sources, *, root=None, digest=False):
         absolute_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
         real_root = absolute_root.resolve()
         paths = []
+        seen_patterns = set()
         for source in sources:
             given = Path(os.fspath(source)).expanduser()
             path = given if given.is_absolute() else absolute_root / given
@@ -67,6 +68,9 @@ def query_files(sources, *, root=None, digest=False):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}")
+            if pattern in seen_patterns:
+                continue
+            seen_patterns.add(pattern)
             # The root is a concrete directory, not part of the glob.
             rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
             matches = sorted(glob.glob(rooted_pattern, recursive=True)) if glob.has_magic(relative) else [pattern]

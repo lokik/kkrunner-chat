@@ -434,3 +434,30 @@ def test_local_signature_observes_regular_files_and_propagates_io_errors(tmp_pat
     with pytest.raises(PermissionError) as error:
         queries.local_file_signature(file)
     assert error.value.errno == errno.EACCES
+
+
+def test_rooted_query_expands_each_normalized_pattern_once(tmp_path, monkeypatch):
+    import glob
+
+    for name in ("one.dat", "two.dat", "other.txt"):
+        (tmp_path / name).write_text(name)
+    original = glob.glob
+    expansions = []
+
+    def observe(pattern, **kwargs):
+        expansions.append(pattern)
+        return original(pattern, **kwargs)
+
+    monkeypatch.setattr(glob, "glob", observe)
+    items = queries.query_files(
+        ["*.dat", str(tmp_path / "*.dat"), "./*.dat", "*.txt", "one.dat"],
+        root=tmp_path,
+    )
+    assert [item["path"] for item in items] == [
+        str(tmp_path / name) for name in ("one.dat", "two.dat", "other.txt")
+    ]
+    assert len(expansions) == 2
+
+    # Exact unrooted queries still return one observation per requested path.
+    exact = str(tmp_path / "one.dat")
+    assert [item["path"] for item in queries.query_files([exact, exact])] == [exact, exact]
