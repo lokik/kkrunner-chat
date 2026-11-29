@@ -19,7 +19,7 @@ class _RecoveringExecutor(ExecutionClient):
         self.recovered = recovered
         self.recovery_calls = []
 
-    async def acknowledge_submission_async(self, key, execution):
+    async def acknowledge_submission_async(self, execution):
         pass
 
     async def status_async(self, *executions):
@@ -28,8 +28,8 @@ class _RecoveringExecutor(ExecutionClient):
             for item in executions
         )
 
-    async def recover_submission_async(self, key, execution, *, submitted_at=None):
-        self.recovery_calls.append((key, execution, submitted_at))
+    async def recover_submission_async(self, execution, *, submitted_at=None):
+        self.recovery_calls.append((execution.submission_key, execution, submitted_at))
         return self.recovered
 
 
@@ -51,7 +51,7 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(client, "_invoke", no_receipt)
-    recovery = client.recover_submission(record.execution.submission_key, record.execution)
+    recovery = client.recover_submission(record.execution)
     assert recovery == RecoveryResult.indeterminate("Remote submission receipt was not found")
 
 
