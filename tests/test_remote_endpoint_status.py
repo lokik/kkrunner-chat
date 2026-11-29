@@ -88,7 +88,7 @@ def test_recovery_proves_identity_without_claiming_execution_status():
 
     executor._invoke = request
     result = executor.recover_submission(
-        "run-1", _attachment(_run(None, backend="kkrunner")),
+        "run-1", _run(None, backend="kkrunner").execution,
         submitted_at="2026-10-13T08:00:00+02:00",
     )
     assert calls == [(
@@ -120,7 +120,7 @@ def test_remote_recovery_does_not_guess_non_submission(reply, expected):
         return reply
 
     executor._invoke = request
-    result = executor.recover_submission("run-1", _attachment(_run(None, backend="kkrunner")))
+    result = executor.recover_submission("run-1", _run(None, backend="kkrunner").execution)
     assert result.disposition == expected
     assert result.ref is None
 

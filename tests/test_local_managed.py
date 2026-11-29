@@ -13,7 +13,6 @@ from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import RecoveryDisposition, SubmissionNotStarted
-from kkrunner.client.contracts import SubmissionContext
 from kkrunner.client.contracts import JobAttachment
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.availability import local_manifest
@@ -99,7 +98,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
         # The receipt, not the recovery request, identifies the launched directory.
         recovered = executor.recover_submission(
-            RUN_ID, SubmissionContext(_record(tmp_path / "other", None).execution),
+            RUN_ID, _record(tmp_path / "other", None).execution,
         )
         assert recovered.ref.token == handle
         assert recovered.directory == str(tmp_path)
@@ -152,7 +151,7 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
 
 def test_missing_ticket_keeps_submission_uncertain(tmp_path):
     assert ExecutionClient(SupervisedBackend).recover_submission(
-        RUN_ID, SubmissionContext(_record(tmp_path, None).execution)
+        RUN_ID, _record(tmp_path, None).execution
     ).disposition is RecoveryDisposition.INDETERMINATE
 
 

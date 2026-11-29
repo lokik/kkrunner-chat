@@ -165,8 +165,8 @@ class ExecutionClient:
         operation = Operation.for_backend(type(self.backend), name)
         return await self.target.call(operation, *args, **kwargs)
 
-    def _validate_run(self, run):
-        if run.execution.target != self.target or run.execution.backend != self.backend_config:
+    def _validate_execution(self, execution):
+        if execution.target != self.target or execution.backend != self.backend_config:
             raise ValueError("Run belongs to a different transport or backend")
 
     def submission_directory(self, spec):
@@ -180,7 +180,7 @@ class ExecutionClient:
         """Release the submission receipt after the manager persisted acceptance."""
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
-        self._validate_run(run)
+        self._validate_execution(run.execution)
         key = run.execution.submission_key or run.id
         return (await self._invoke("acknowledge_submission", key))["acknowledged"]
 
@@ -191,7 +191,7 @@ class ExecutionClient:
         """Release a delivered receipt after the manager persisted completion."""
         if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
             return False
-        self._validate_run(run)
+        self._validate_execution(run.execution)
         return await self._acknowledge_outcome(run.execution.backend_id)
 
     async def _acknowledge_outcome(self, backend_id):
@@ -208,7 +208,7 @@ class ExecutionClient:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This backend has no independent status query")
         for run in runs:
-            self._validate_run(run)
+            self._validate_execution(run.execution)
             if not run.execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
 
@@ -237,7 +237,7 @@ class ExecutionClient:
         from kkrunner.backends.contracts import UnsupportedCapability
         if BackendCapability.CANCEL not in self.backend.supports:
             raise UnsupportedCapability("Backend does not support cancellation after restart")
-        self._validate_run(attachment)
+        self._validate_execution(attachment.execution)
         native_id = attachment.execution.backend_id
         if native_id is None:
             raise ValueError("Run has no native execution identity")
@@ -250,14 +250,22 @@ class ExecutionClient:
             decode_job_status(reply), backend_id=native_id,
         )
 
-    async def _recover_submission(self, submission_key, submission, *, submitted_at=None):
-        directory = await self.target.resolve_path(submission.execution.directory.target)
+    def recover_submission(self, submission_key, execution, *, submitted_at=None):
+        return _run_sync(self.recover_submission_async(submission_key, execution, submitted_at=submitted_at))
+
+    async def recover_submission_async(self, submission_key, execution, *, submitted_at=None):
+        """Recover a native job reference using its original execution metadata."""
+        from kkrunner.backends.contracts import RecoveryResult
+
+        if BackendCapability.RECOVER not in self.backend.supports:
+            return RecoveryResult.unsupported("The selected backend has no submission recovery")
+        self._validate_execution(execution)
+        directory = await self.target.resolve_path(execution.directory.target)
         state = await self._invoke(
             "recover", submission_key,
             {"backend": self.backend.name, "backend_options": dict(self.backend.options), "directory": directory},
             submitted_at=submitted_at,
         )
-        from kkrunner.backends.contracts import RecoveryResult
         if state is None:
             return RecoveryResult.indeterminate("Remote submission receipt was not found")
         if state.get("unsupported"):
@@ -269,16 +277,6 @@ class ExecutionClient:
             JobRef(self.backend.name, str(remote_id)), directory=state.get("directory") or directory,
             output_file=state.get("output_file"), error_file=state.get("error_file"),
         )
-
-    def recover_submission(self, submission_key, submission, *, submitted_at=None):
-        return _run_sync(self.recover_submission_async(submission_key, submission, submitted_at=submitted_at))
-
-    async def recover_submission_async(self, submission_key, submission, *, submitted_at=None):
-        if BackendCapability.RECOVER not in self.backend.supports:
-            from kkrunner.backends.contracts import RecoveryResult
-            return RecoveryResult.unsupported("The selected backend has no submission recovery")
-        self._validate_run(submission)
-        return await self._recover_submission(submission_key, submission, submitted_at=submitted_at)
 
     def file_session(self, spec):
         return FileSession(FileContext(self.target, spec.staging), spec,
@@ -298,8 +296,8 @@ class ExecutionClient:
         if BackendCapability.REATTACH not in self.backend.supports:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("The selected backend does not support reattachment")
-        self._validate_run(attachment)
         execution = attachment.execution
+        self._validate_execution(execution)
         if execution.backend_id is None:
             raise ValueError("Run lacks a backend identity")
         facts = await self._invoke("status", execution.backend_id)

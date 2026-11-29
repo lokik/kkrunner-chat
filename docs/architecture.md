@@ -368,8 +368,9 @@ not unpack it into a scheduler ID and reconstruct it from transport options.
 A client `Job` may expose `JobRef(backend.name, handle)` without interpreting
 the handle. Native scheduler IDs remain native backend facts.
 
-`JobAttachment` and `SubmissionContext` are client snapshots of persisted
-execution and file declarations. Clients project the target request and
+`JobAttachment` combines execution metadata with persisted file declarations
+for observation. Submission recovery uses the execution metadata.
+Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
 Only an `ExecutionClient` creates or reopens the Job and FileSession pair.
 Backends do not manufacture client Jobs.

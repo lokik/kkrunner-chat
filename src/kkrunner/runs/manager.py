@@ -424,10 +424,9 @@ class RunManager:
             ), False
         client = self.client_for(record)
         from kkrunner.runs.model import WorkingDirectory
-        from kkrunner.client.contracts import SubmissionContext
         recovery = await client.recover_submission_async(
             record.execution.submission_key or record.id,
-            SubmissionContext(record.execution),
+            record.execution,
             submitted_at=record.updated_at,
         )
         if recovery.disposition is RecoveryDisposition.FOUND:

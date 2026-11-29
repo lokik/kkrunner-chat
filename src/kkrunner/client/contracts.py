@@ -24,13 +24,6 @@ class JobAttachment:
     files: FileManifest
 
 
-@dataclass(frozen=True)
-class SubmissionContext:
-    """Original submitted execution context, before its JobRef was known."""
-
-    execution: ExecutionMetadata
-
-
 class OutputSubscription:
     """The desired output subscription on one Job's asyncio loop."""
 

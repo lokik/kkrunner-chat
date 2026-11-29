@@ -10,7 +10,6 @@ import pytest
 from kkrunner import RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import RecoveryDisposition
-from kkrunner.client.contracts import SubmissionContext
 from kkrunner.client.contracts import JobAttachment
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import backend as process_operations
@@ -98,7 +97,7 @@ def test_local_status_projection_and_identity_recovery_are_independent(
         files,
     )
     recovered = ExecutionClient(SupervisedBackend).recover_submission(
-        "test-run", SubmissionContext(submission.execution),
+        "test-run", submission.execution,
     )
     assert recovered.disposition is RecoveryDisposition.FOUND
     assert recovered.ref.backend == "kkrunner"

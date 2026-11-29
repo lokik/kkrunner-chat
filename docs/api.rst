@@ -104,7 +104,6 @@ Clients, targets and pooling
 
    ExecutionClient
    StagingSpec
-   SubmissionContext
    JobAttachment
    ClientPool
    default_client_pool
