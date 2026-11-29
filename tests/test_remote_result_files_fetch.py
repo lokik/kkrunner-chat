@@ -1637,7 +1637,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
 
 
 
-@pytest.mark.parametrize("role", ("stdin", "stdout", "stderr"))
+@pytest.mark.parametrize("role", ("stdin", "stdout", "stderr", "merged"))
 def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -1650,7 +1650,8 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     (remote / "stream1.dat").write_text("unrelated remote")
     (remote / path.name).write_text("historical")
     manifest = FileManifest(
-        **{role: FileEntry(path, remote / path.name)},
+        **{name: FileEntry(path, remote / path.name)
+           for name in (("stdout", "stderr") if role == "merged" else (role,))},
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -1661,7 +1662,10 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     restored = manager.retrieve_result_files(record)
     assert path.read_text() == "historical"
     assert (local / "stream1.dat").read_text() == "unrelated"
-    if role != "stdin":
+    if role == "merged":
+        assert restored.files.stdout == restored.files.stderr
+        assert restored.files.stdout.availability_state == "available"
+    elif role != "stdin":
         assert getattr(restored.files, role).availability_state == "available"
     else:
         assert restored == record
