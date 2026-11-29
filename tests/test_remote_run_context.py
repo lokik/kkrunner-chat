@@ -116,6 +116,10 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
         ("~", "/home/user"),
         ("~/projects", "/home/user/projects"),
         ("projects", "/home/user/projects"),
+        ("", "/home/user"),
+        ("~/projects/../work", "/home/user/work"),
+        ("../work", "/home/work"),
+        ("~other/projects", "/home/user/~other/projects"),
     ],
 )
 def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatch, root, expected):

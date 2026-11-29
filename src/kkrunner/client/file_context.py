@@ -31,14 +31,10 @@ class FileContext:
     async def _resolved_remote_root(self):
         if self.target.is_local:
             return os.fspath(self.local_root)
-        root = self.remote_root
-        if root is not None and posixpath.isabs(root):
-            return posixpath.normpath(root)
-        home = await self.target.home_directory()
-        if root is None or root == "~":
-            return home
-        suffix = root[2:] if root.startswith("~/") else root
-        return posixpath.normpath(posixpath.join(home, suffix))
+        root = self.remote_root if self.remote_root is not None else "~"
+        if not posixpath.isabs(root) and root != "~" and not root.startswith("~/"):
+            root = "~/" + root
+        return await self.target.resolve_path(root)
 
     def _map_path(self, path, remote_root):
         if self.target.is_local:
