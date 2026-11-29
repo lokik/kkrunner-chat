@@ -62,9 +62,6 @@ class FileContext:
         """Map without target I/O, leaving the target home symbolic as '~'."""
         return self._map_path(path, self._target_root("~"))
 
-    async def map_path(self, path):
-        return self._map_path(path, await self._resolved_remote_root())
-
     async def map_manifest(self, manifest):
         """Project declared file identities; do not stage files or capture versions."""
         if self.target.is_local:
@@ -110,9 +107,6 @@ class FileContext:
         local = self.local_root.joinpath(*PurePosixPath(relative).parts)
         relative_local_path(local, self.local_root)
         return local
-
-    async def unmap_path(self, path):
-        return self._unmap_path(path, await self._resolved_remote_root())
 
     def expand_input(self, entry, remote_root):
         """Expand a reserved target pattern into exact local/target pairs.
