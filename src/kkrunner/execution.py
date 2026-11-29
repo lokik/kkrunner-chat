@@ -158,7 +158,3 @@ class MpiSpec:
     @property
     def requested(self) -> bool:
         return self.required or self.autodetect or bool(self.launcher)
-
-    @property
-    def allows_serial_fallback(self) -> bool:
-        return self.autodetect and not self.required
