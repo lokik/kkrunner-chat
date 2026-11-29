@@ -178,6 +178,7 @@ def local_file_signature(path):
 
 
 @portable
+@depends_on(directory_entries)
 def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
     """Inspect or remove exact declared paths, including whole directories.
 
@@ -201,9 +202,8 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
             raise ValueError("Cleanup root must be absolute")
         real_root = os.path.realpath(root)
 
-    def snapshot(path):
-        """Use lstat, so a symlink is observed rather than followed."""
-        info = os.stat(path, follow_symlinks=False)
+    def snapshot(path, info):
+        """Serialize a non-following stat observation."""
         kind = ("directory" if stat.S_ISDIR(info.st_mode) else
                 "file" if stat.S_ISREG(info.st_mode) else
                 "symlink" if stat.S_ISLNK(info.st_mode) else "other")
@@ -213,18 +213,9 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
         }
 
     def tree(path):
-        """Sorted complete tree snapshot; scandir does not follow links."""
-        members = []
-        def walk(directory):
-            with os.scandir(directory) as entries:
-                children = sorted(entries, key=lambda item: item.name)
-            for entry in children:
-                detail = snapshot(entry.path)
-                members.append(detail)
-                if detail["kind"] == "directory":
-                    walk(entry.path)
-        walk(path)
-        return members
+        # Keep the existing depth-first confirmation order.
+        entries = sorted(directory_entries(path), key=lambda entry: entry[0].split(os.sep))
+        return [snapshot(os.path.join(path, name), info) for name, _, info in entries]
 
     results = []
     for given in paths:
@@ -258,7 +249,7 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
                     raise ValueError("Path or parent is a symbolic link")
 
             try:
-                state = snapshot(path)
+                state = snapshot(path, os.lstat(path))
             except FileNotFoundError:
                 result["status"] = "missing"
                 results.append(result)
@@ -288,7 +279,7 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
                     # The reviewed tree was just compared in full. Recheck
                     # its root identity before deleting; a second tree walk
                     # would not make deletion atomic against external writers.
-                    if snapshot(path) != state:
+                    if snapshot(path, os.lstat(path)) != state:
                         result["status"] = "changed"
                         result["message"] = "File or directory changed during cleanup"
                     else:
