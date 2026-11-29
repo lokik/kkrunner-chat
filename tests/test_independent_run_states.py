@@ -356,10 +356,19 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     assert not record.execution.available
     assert record.execution.backend_id is None
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
+    monkeypatch.setattr(manager, "_record_execution",
+                        lambda *a, **k: pytest.fail("No new native observation"))
+    # A stale collecting snapshot must not re-publish native facts, even
+    # when another owner is currently collecting the results.
+    latest = save_snapshot(record, message="newer native diagnostic")
+    with manager.store.observation_lock(record):
+        assert manager.refresh((record,)) == (latest,)
     saved, = manager.refresh((record,))
     assert saved.file_state == RunFileState.READY
+    assert saved.message == latest.message
     assert saved.files.captured_at is not None
     assert manager.retry_postprocessing(saved, lambda outcome: outcome.output_file) == str(output)
+    assert manager.refresh((record,))[0].file_state == RunFileState.POSTPROCESSED
 
 
 def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monkeypatch):
@@ -381,6 +390,8 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     from kkrunner import ProcessingPending
     with pytest.raises(ProcessingPending, match="collect_files"):
         manager.attach(stale)
+    monkeypatch.setattr(manager, "_record_execution",
+                        lambda *a, **k: pytest.fail("No new native observation"))
     saved = manager.collect_files(stale)
     assert saved.file_state == RunFileState.READY
     assert saved.files.captured_at is not None

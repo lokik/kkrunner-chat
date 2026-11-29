@@ -582,10 +582,14 @@ class RunManager:
 
     async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
         """Apply supplied facts and collect files, returning whether receipt cleanup is due."""
-        previous = self._record_execution(record, status)
-        current = self._apply_file_observation(previous, status)
+        current = self._record_execution(record, status)
+        return await self._collect_observed_files_owned(current, status, retrieve_ended=retrieve_ended)
+
+    async def _collect_observed_files_owned(self, record, status, *, retrieve_ended=False):
+        """Apply publication facts and collect files without rewriting native facts."""
+        current = self._apply_file_observation(record, status)
         if current.file_state != RunFileState.COLLECTING:
-            return current, current.file_state != previous.file_state
+            return current, current.file_state != record.file_state
         if not status.state.is_terminal or status.output_pending or status.file_error is not None:
             return current, False
         transfers = current.execution.target.transfers_files(shared_filesystem=current.files.shared_filesystem)
@@ -665,7 +669,7 @@ class RunManager:
                 current = await self._reopen_download_owned_async(current)
             if current.file_state != RunFileState.COLLECTING:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            current, acknowledge = await self._record_observation_owned(
+            current, acknowledge = await self._collect_observed_files_owned(
                 current, ExecutionStatus.from_record(current), retrieve_ended=True,
             )
         if acknowledge:
@@ -836,11 +840,22 @@ class RunManager:
             if record.state.is_terminal and record.file_state == RunFileState.COLLECTING:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
-                if record.execution.target.available:
-                    status = ExecutionStatus.from_record(record)
-                    current[key] = await self._observe_async(
-                        record, status, retrieve_ended=retrieve_ended,
-                    )
+                owner = self._store_for(record).observation_lock(record)
+                if not owner.acquire(blocking=False):
+                    current[key] = resolve_record(record, self.store)
+                    continue
+                try:
+                    latest = resolve_record(record, self.store)
+                    acknowledge = False
+                    if latest.file_state == RunFileState.COLLECTING and latest.execution.target.available:
+                        latest, acknowledge = await self._collect_observed_files_owned(
+                            latest, ExecutionStatus.from_record(latest), retrieve_ended=retrieve_ended,
+                        )
+                    current[key] = latest
+                finally:
+                    owner.release()
+                if acknowledge:
+                    await self._acknowledge_receipts_async(latest, result=True)
                 continue
             if not record.execution.available:
                 continue
