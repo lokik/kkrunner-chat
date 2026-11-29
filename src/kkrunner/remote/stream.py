@@ -47,16 +47,6 @@ class StreamProtocolError(RuntimeError):
     """Malformed or unsupported remote stream protocol data."""
 
 
-def encode_stream_frame(kind, data):
-    if kind not in ("out", "err"):
-        raise ValueError(f"Unknown stream kind: {kind!r}")
-    return _PROTOCOL.encode(kind, data)
-
-
-def encode_terminal_frame(outcome):
-    return _PROTOCOL.encode("terminal", outcome)
-
-
 async def _read_exactly(source, size):
     try:
         return await source.readexactly(size)
