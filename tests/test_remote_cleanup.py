@@ -16,7 +16,9 @@ from .test_ssh_direct import LoopbackSshTransport
 
 
 def _identity(reply):
-    return [reply[key] for key in ("mtime_ns", "size", "device", "inode")]
+    return {reply_key: reply[reply_key] for reply_key in (
+        "kind", "mtime_ns", "size", "device", "inode", "contents",
+    )}
 
 
 def test_remote_cleanup_guards_changed_and_missing_files(tmp_path):
@@ -36,6 +38,20 @@ def test_remote_cleanup_guards_changed_and_missing_files(tmp_path):
     assert [item["status"] for item in result] == ["changed", "deleted"]
     assert keep.exists() and not remove.exists()
     assert remote_file_cleanup([str(remove)], str(root))[0]["status"] == "missing"
+
+
+@pytest.mark.parametrize("legacy_type", [list, tuple])
+def test_remote_cleanup_rejects_legacy_confirmation_without_deleting(tmp_path, legacy_type):
+    path = tmp_path / "result.out"
+    path.write_text("keep")
+    preview = remote_file_cleanup((str(path),))[0]
+    legacy = legacy_type(preview[key] for key in ("mtime_ns", "size", "device", "inode"))
+    reply = remote_file_cleanup((str(path),), expected={str(path): legacy})[0]
+    assert reply["status"] == "changed"
+    assert path.read_text() == "keep"
+    assert remote_file_cleanup(
+        (str(path),), expected={str(path): _identity(preview)},
+    )[0]["status"] == "deleted"
 
 
 def test_remote_cleanup_rejects_unrelated_paths_symlinks_and_directories(tmp_path):
@@ -358,7 +374,7 @@ def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch
     preview = access.inspect_remote_files(record, (symbolic, absolute))
     assert [item["path"] for item in preview] == [symbolic, absolute]
     assert [item["status"] for item in preview] == ["ok", "skipped"]
-    deleted = access.delete_remote_files(record, {symbolic: tuple(_identity(preview[0]))})
+    deleted = access.delete_remote_files(record, {symbolic: _identity(preview[0])})
     assert deleted[0]["path"] == symbolic
     assert deleted[0]["status"] == "deleted"
     assert not path.exists()
@@ -419,7 +435,9 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
     with pytest.raises(ValueError, match="declared remote manifest"):
         access.inspect_remote_files(record, (str(pattern),))
     with pytest.raises(ValueError, match="declared remote manifest"):
-        access.delete_remote_files(record, {str(pattern): [0, 0, 0, 0]})
+        access.delete_remote_files(record, {str(pattern): {
+            "kind": "file", "mtime_ns": 0, "size": 0, "device": 0, "inode": 0, "contents": [],
+        }})
     review = access.inspect_remote_files(record, (str(member),))
     assert review[0]["status"] == "ok"
     assert access.delete_remote_files(record, {str(member): _identity(review[0])})[0]["status"] == "deleted"

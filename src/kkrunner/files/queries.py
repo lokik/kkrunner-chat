@@ -184,7 +184,8 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
     Unexpected changes cause that directory to be skipped.
     Errors on one target do not interrupt cleanup of other selected targets.
     Resolve symbolic home paths on the target, retaining the original
-    declaration as the request, confirmation and reply key.
+    declaration as the request, confirmation and reply key. Confirmation
+    uses the same named identity fields as the preview, including contents.
     """
     import os
     import shutil
@@ -273,14 +274,7 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
                 result["status"] = "ok"
             else:
                 confirmed = expected.get(given)
-                # Existing consumers pass a four-number list for regular files.
-                if isinstance(confirmed, (list, tuple)):
-                    confirmed = {
-                        "kind": "file", "mtime_ns": confirmed[0],
-                        "size": confirmed[1], "device": confirmed[2],
-                        "inode": confirmed[3], "contents": [],
-                    }
-                if confirmed is None or any(
+                if not isinstance(confirmed, dict) or any(
                     confirmed.get(key) != result.get(key)
                     for key in ("kind", "mtime_ns", "size", "device", "inode", "contents")
                 ):
