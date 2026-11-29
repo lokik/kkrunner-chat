@@ -17,7 +17,7 @@ from threading import Event, Lock, RLock
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.client.backend_execution import DirectExecution, ManagedExecution
 from kkrunner.client.contracts import OutputSubscription
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunState, merge_terminal_outcome
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -95,8 +95,10 @@ class Job:
 
     def __init__(self, execution: DirectExecution | ManagedExecution, *, initial_status=None, output_listener=None):
         self.execution = execution
-        self._status = (initial_status if initial_status is not None else
-                        ExecutionStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
+        self._standalone_status = (initial_status if initial_status is not None else
+                                   ExecutionStatus(RunState.NEW if execution.backend_id is None else RunState.UNKNOWN))
+        self._run = None
+        self._publication = (None, None)
         self._lock = RLock()
         self._settled = False
         self._exception = None
@@ -126,30 +128,70 @@ class Job:
     @property
     def state(self):
         """Last observed state; inspecting a Job never performs I/O."""
-        return self._status.state
+        with self._lock:
+            return self._standalone_status.state if self._run is None else self._run.state
 
     @property
     def exception(self):
         return self._exception
 
+    def bind_run(self, run):
+        """Transfer native state ownership to the Run before it can be used."""
+        with self._lock:
+            if self._run is not None or self.observing or self._settled:
+                raise RuntimeError("Cannot bind an active or already bound Job")
+            initial = self._standalone_status
+            self._run = run
+            del self._standalone_status
+            if initial.state != RunState.NEW:
+                self._apply_status(initial)
+
     def status(self):
-        return self._status
+        with self._lock:
+            if self._run is None:
+                return self._standalone_status
+            record = self._run.record
+            pending, error = self._publication
+            return ExecutionStatus.from_record(
+                record,
+                output_pending=record.state.is_terminal and (
+                    record.file_state in (RunFileState.NEW, RunFileState.WAITING)
+                    and (pending if pending is not None else
+                         record.file_state == RunFileState.WAITING and error is None)
+                ),
+                file_error=error,
+            )
+
+    def _record_before_observation(self):
+        return None if self._run is None else self._run.record
 
     def refresh_status(self):
-        before = self.status()
-        if before.state.is_terminal and before.return_code is not None and not before.output_pending:
-            return before
+        with self._lock:
+            before = self.status()
+            record = self._record_before_observation()
+            if before.state.is_terminal and before.return_code is not None and not before.output_pending:
+                return before
         observed = _run_sync(self.execution.status())
         with self._lock:
             if observed is not None and (
                 observed.state.is_terminal or observed.file_error is not None or self.status() == before
             ):
-                self._apply_status(observed)
+                self._apply_status(observed, before=record)
             return self.status()
 
-    def _apply_status(self, status):
+    def _apply_status(self, status, *, before=None):
         with self._lock:
-            current = self._status
+            current = self.status()
+            if self._run is not None:
+                # The record transition is the only merge of native facts.
+                # Publication belongs to this observer, not to the native exit.
+                committed = self._run._record_native(status, before=before, backend_id=self.backend_id)
+                if not current.state.is_terminal or current.output_pending:
+                    if status.state.is_terminal or status.file_error is not None:
+                        self._publication = (status.output_pending, status.file_error)
+                    elif ExecutionStatus.from_record(committed) == status:
+                        self._publication = (None, None)
+                return
             if current.state.is_terminal:
                 # A publication reply can settle output without relabeling
                 # a confirmed execution outcome.
@@ -167,13 +209,13 @@ class Job:
                     status = replace(current, return_code=code)
                 else:
                     status = replace(status, output_pending=current.output_pending, file_error=current.file_error)
-            self._status = status
+            self._standalone_status = status
 
-    def _observation_lost(self, message):
+    def _observation_lost(self, message, *, before=None):
         with self._lock:
             if not self.state.is_terminal:
-                self._status = replace(self.status(), state=RunState.UNKNOWN,
-                                       failure_phase=None, message=message)
+                self._apply_status(replace(self.status(), state=RunState.UNKNOWN,
+                                           failure_phase=None, message=message), before=before)
 
     def add_output_listener(self, callback):
         self._output_observers.add(callback)
@@ -234,6 +276,7 @@ class Job:
             self._output_requested = None if submit_only else OutputSubscription(
                 not self._observation_stopped.is_set() and self._output_observers.has_listeners,
             )
+        before = self._record_before_observation()
         try:
             if self._request is not None:
                 request, self._request = self._request, None
@@ -248,11 +291,12 @@ class Job:
                     ))
                     raise
                 except BaseException as exc:
-                    self._observation_lost(str(exc))
+                    self._observation_lost(str(exc), before=before)
                     raise
-                self._apply_status(status)
+                self._apply_status(status, before=before)
                 if on_submitted is not None:
                     await on_submitted()
+            before = self._record_before_observation()
             # A cancellation queued during submission must survive a request
             # to detach observation before the observer is created.
             self._ensure_cancel_task(starting=True)
@@ -265,32 +309,38 @@ class Job:
                         self._observed_output, output_requested=self._output_requested,
                     ))
             if detached:
-                self._observation_lost("Observation detached")
+                self._observation_lost("Observation detached", before=before)
                 return
             self._ensure_cancel_task()
             try:
                 status = await self._observer
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
                 if not self._observation_stopped.is_set():
+                    self._observation_lost(str(exc), before=before)
                     raise
-                self._observation_lost("Observation detached")
+                self._observation_lost("Observation detached", before=before)
                 return
             except Exception as exc:
                 self._output_error = self._output_error or exc
                 if not self.state.is_terminal or self.status().output_pending:
+                    queried = self._record_before_observation()
                     try:
                         status = await self.execution.status()
                     except Exception:
                         status = None
-                    if status is not None:
-                        self._apply_status(status)
+                    if status is not None and (status.state.is_terminal or status.file_error is not None):
+                        self._apply_status(status, before=queried)
                 if not self.state.is_terminal:
-                    self._observation_lost(str(exc))
+                    self._observation_lost(str(exc), before=before)
                 return
+            except BaseException as exc:
+                self._observation_lost(str(exc), before=before)
+                raise
             self._output_error = self._output_error or self.execution.output_error
-            self._apply_status(status)
-            if not self.state.is_terminal:
-                self._observation_lost(status.message or "Observation ended without terminal backend status")
+            if not status.state.is_terminal and not self.state.is_terminal:
+                status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
+                                 message=status.message or "Observation ended without terminal backend status")
+            self._apply_status(status, before=before)
         finally:
             with self._lock:
                 self._observer = None
@@ -306,8 +356,6 @@ class Job:
                     await self.execution.close()
                 except BaseException as exc:
                     self._output_error = self._output_error or exc
-                    if not self.state.is_terminal:
-                        self._observation_lost(str(exc))
             finally:
                 with self._lock:
                     if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
@@ -322,15 +370,16 @@ class Job:
             if submit_only or self.backend_id is None:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Job was cancelled before submission")
-                if self.state != RunState.NEW or self._request is None or self.backend_id is not None:
+                expected = RunState.NEW if self._run is None else RunState.SUBMITTING
+                if self.state != expected or self._request is None or self.backend_id is not None:
                     raise RuntimeError("Job is not prepared for submission")
-                self._status = ExecutionStatus(RunState.SUBMITTING)
+                if self._run is None:
+                    self._apply_status(ExecutionStatus(RunState.SUBMITTING))
             self._loop = asyncio.get_running_loop()
         try:
             await self._monitor(on_submitted, submit_only=submit_only)
         except BaseException as exc:
             self._exception = exc
-            self._observation_lost(str(exc))
         finally:
             if not submit_only or self._exception is not None:
                 try:
@@ -338,7 +387,6 @@ class Job:
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
                     self._output_error = self._output_error or exc
-                    self._observation_lost(str(exc))
                 self._settled = True
             with self._lock:
                 self._loop = None
@@ -376,10 +424,10 @@ class Job:
         # when this callback runs. A caller may immediately submit another.
         try:
             result = task.result()
+            self._confirm_cancellation(result)
         except BaseException as exc:
             future.set_exception(exc)
         else:
-            self._confirm_cancellation(result)
             future.set_result(result)
 
     def _confirm_cancellation(self, status):
@@ -402,13 +450,21 @@ class Job:
             self._cancel_future = future
             self._cancel_task = None
             if self.state == RunState.NEW:
-                self._status = replace(self.status(), state=RunState.CANCELLED)
-                future.set_result(None)
+                try:
+                    self._apply_status(replace(self.status(), state=RunState.CANCELLED))
+                except BaseException as exc:
+                    future.set_exception(exc)
+                else:
+                    future.set_result(None)
                 return future
             if self._loop is not None:
                 self._schedule(self._ensure_cancel_task)
                 return future
             if self.backend_id is None:
+                # The Run has committed SUBMITTING but its caller may not have
+                # entered the native loop yet. Dispatch once identity is known.
+                if self._run is not None and self.state == RunState.SUBMITTING and self._request is not None:
+                    return future
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
             self._cancel_task = future  # dispatched outside the observation loop

@@ -328,3 +328,36 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         assert job.state == RunState.CANCELLED
 
     asyncio.run(scenario())
+
+
+def test_cancel_between_record_submission_and_native_caller(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    execution = _ControlledExecution()
+    job = Job(execution)
+    client = ExecutionClient()
+    run = Run(job, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
+              client=client)
+    entered, release = Event(), Event()
+    original = job.run_async
+
+    async def run_async(**kwargs):
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return await original(**kwargs)
+
+    monkeypatch.setattr(job, "run_async", run_async)
+    execution.release.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        outcome = pool.submit(run.run)
+        try:
+            assert entered.wait(5)
+            assert run.record.state == job.state == RunState.SUBMITTING
+            cancelled = run.cancel()
+            assert not cancelled.done()
+        finally:
+            release.set()
+        cancelled.result(timeout=5)
+        assert outcome.result(timeout=5).state == RunState.CANCELLED
+    assert run.record.state == RunState.CANCELLED
+    assert execution.cancel_calls == 1
