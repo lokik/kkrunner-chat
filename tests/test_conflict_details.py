@@ -275,3 +275,36 @@ def test_conflict_scan_reuses_candidate_projection_but_refreshes_between_scans(t
         manager.reserve(candidate)
     assert error.value.conflicts == (second,)
     assert projected == [False, False]
+
+
+def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def entry(name, **kwargs):
+        return FileEntry(str(tmp_path / name), **kwargs)
+
+    left = manager.new_record(directory=tmp_path, files=FileManifest(
+        outputs=(entry("shared"), entry("one.dat"), entry("tree/nested"),
+                 *(entry(f"unrelated-{i}") for i in range(20))),
+    ))
+    right = manager.new_record(directory=tmp_path, files=FileManifest(
+        inputs=(entry("shared"), *(entry(f"other-{i}") for i in range(20))),
+        outputs=(entry("*.dat"), entry("tree", kind="directory")),
+    ))
+    original = FileReference.overlaps
+
+    def overlaps(first, second):
+        assert first.pattern or first.directory or second.pattern or second.directory
+        return original(first, second)
+
+    monkeypatch.setattr(FileReference, "overlaps", overlaps)
+    expected = {
+        ("shared", "read", "shared"),
+        ("one.dat", "write", "*.dat"),
+        ("tree/nested", "write", "tree"),
+    }
+    assert {(item.first_path.removeprefix(str(tmp_path) + "/"), item.second_access,
+             item.second_path.removeprefix(str(tmp_path) + "/"))
+            for item in conflicting_files(left, right)} == expected
+    assert submission_conflicts(left, right)
+    assert submission_conflicts(right, left)

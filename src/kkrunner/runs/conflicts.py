@@ -214,8 +214,19 @@ def _conflicting_accesses(left, right, left_accesses):
             ("write", writes1, "read", reads2),
             ("read", reads1, "write", writes2),
         ):
+            if not paths1 or not paths2:
+                continue
+            # The projection already normalizes exact paths and includes their
+            # local aliases. Only patterns and directories need pairwise tests.
+            special = tuple(ref for ref in paths2 if ref.pattern or ref.directory)
             for ref1 in paths1:
-                for ref2 in paths2:
+                if ref1.pattern or ref1.directory:
+                    candidates = paths2
+                else:
+                    if ref1 in paths2:
+                        yield FileConflict(namespace, ref1.path, access1, ref1.path, access2)
+                    candidates = special
+                for ref2 in candidates:
                     if ref1.overlaps(ref2):
                         yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
