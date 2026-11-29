@@ -1690,8 +1690,8 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path):
     assert restored.files.stdout.availability_state == "available"
 
 
-@pytest.mark.parametrize("operation", ["discover", "download"])
-def test_historical_ssh_error_does_not_prevent_other_file_restoration(tmp_path, monkeypatch, operation):
+@pytest.mark.parametrize("operation", ["context", "discover", "download"])
+def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypatch, operation):
     from subprocess import CalledProcessError
     from kkrunner import RunManager, RunStore
 
@@ -1712,7 +1712,14 @@ def test_historical_ssh_error_does_not_prevent_other_file_restoration(tmp_path, 
     record = manager.transition(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     error = CalledProcessError(255, ["ssh", "transfer"])
-    if operation == "discover":
+    if operation == "context":
+        from kkrunner.client.file_context import FileContext
+
+        async def resolve_root(self):
+            raise error
+
+        monkeypatch.setattr(FileContext, "_resolved_remote_root", resolve_root)
+    elif operation == "discover":
         async def expand(self, source, root):
             if str(source).endswith("/first"):
                 raise error
@@ -1726,8 +1733,13 @@ def test_historical_ssh_error_does_not_prevent_other_file_restoration(tmp_path, 
         monkeypatch.setattr(SshTarget, "get_file", download)
     restored = manager.retrieve_result_files(record)
     assert not (local / "first").exists()
-    assert (local / "second").read_text() == "second"
     assert restored.files.outputs[0].availability_state == "failed"
     assert restored.files.outputs[0].availability_message == str(error)
-    assert restored.files.outputs[1].availability_state == "available"
+    if operation == "context":
+        assert not (local / "second").exists()
+        assert restored.files.outputs[1].availability_state == "failed"
+        assert restored.files.outputs[1].availability_message == str(error)
+    else:
+        assert (local / "second").read_text() == "second"
+        assert restored.files.outputs[1].availability_state == "available"
     assert manager.store.get(record.id) == restored
