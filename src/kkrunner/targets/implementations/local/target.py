@@ -52,12 +52,7 @@ class LocalTarget(Target):
         enabled = subscription.enabled
         call = LocalCall(function, identity, on_output, observe_only=True,
                          output=enabled, follow_options=options)
-        try:
-            if completion is not None:
-                return await call.wait_with_completion(subscription, completion)
-            return await call.wait_with_output(subscription)
-        finally:
-            await call.close()
+        return await call.observe(subscription, completion)
 
     async def call(self, operation: Operation, *args, **kwargs):
         # Local calls execute directly; argument payloads must still
