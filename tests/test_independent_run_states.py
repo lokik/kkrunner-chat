@@ -609,3 +609,21 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
         record = manager.store.get(run.id)
         assert record.state == RunState.QUEUED
         assert record.file_state == RunFileState.WAITING
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tracked):
+    manager = RunManager(MemoryRunStore()) if tracked else False
+    run = ExecutionClient().create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path,
+                      output_files=("missing.dat",)),
+        tracked=manager,
+    )
+    with pytest.raises(OSError, match="missing"):
+        run.run()
+    assert run.state == RunState.FINISHED
+    assert run.return_code == 0
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.ARTIFACTS
+    if tracked:
+        assert manager.store.get(run.id).file_failure_phase == FailurePhase.ARTIFACTS

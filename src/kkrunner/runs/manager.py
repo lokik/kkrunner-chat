@@ -638,7 +638,7 @@ class RunManager:
         return self._commit(current, **collection_fields(
             files, processing_required=current.processing_required,
             failure_phase=current.failure_phase, file_error=status.file_error,
-            collection_failure_phase=self._collection_failure_phase(current, files),
+            transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
         ))
 
     def update(self, record, status: RunStatus):
@@ -648,12 +648,6 @@ class RunManager:
                 return existing
             current = self._record_execution(record, status)
             return self._apply_file_observation(current, status)
-
-    @staticmethod
-    def _collection_failure_phase(record, files):
-        return (FailurePhase.DOWNLOAD
-                if record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem)
-                else FailurePhase.ARTIFACTS)
 
     async def _observe_async(self, record, status, *, retrieve_ended=False):
         """Own file collection only until its changes have been committed."""
@@ -687,7 +681,7 @@ class RunManager:
         fields = collection_fields(
             files, processing_required=current.processing_required,
             failure_phase=current.failure_phase, collection_error=error,
-            collection_failure_phase=self._collection_failure_phase(current, files),
+            transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
         )
         if fields["file_state"] == RunFileState.COLLECTING:
             raise RuntimeError("Successful file collection did not capture its artifacts")
