@@ -28,13 +28,12 @@ class GrowingFileTail:
     None as an initial offset means start at current EOF (live-only observation).
     """
 
-    def __init__(self, paths, *, offsets=None, watch_paths=(), poll_interval=1.0, chunk_size=65536,
+    def __init__(self, paths, *, offsets=None, poll_interval=1.0, chunk_size=65536,
                  sources=None):
         if poll_interval <= 0:
             raise ValueError("poll_interval must be positive")
         self.paths = dict(paths)
         self.offsets = offsets if offsets is not None else {kind: 0 for kind in self.paths}
-        self.watch_paths = tuple(watch_paths)
         self.poll_interval = poll_interval
         self.chunk_size = chunk_size
         self._owns_sources = sources is None
@@ -61,7 +60,7 @@ class GrowingFileTail:
             return self
         try:
             watched = set()
-            for path in (*self.paths.values(), *self.watch_paths):
+            for path in self.paths.values():
                 if path is None:
                     continue
                 directory = os.path.abspath(os.fspath(Path(path).parent))
@@ -98,10 +97,10 @@ class GrowingFileTail:
         """Freeze bytes already present when job completion is observed."""
         return output_sizes(self.paths, self._sources)
 
-    def read_available(self, paths=None, *, max_sizes=None):
+    def read_available(self, *, max_sizes=None):
         """Yield bounded chunks, committing their cursors as they are consumed."""
         return read_output_chunks(
-            self.paths if paths is None else paths, self.offsets, self._sources,
+            self.paths, self.offsets, self._sources,
             max_sizes=max_sizes, chunk_size=self.chunk_size,
         )
 
@@ -188,7 +187,7 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, enabled, active):
+async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, active):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
     import inspect
@@ -197,8 +196,8 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, enab
     limits = None
     while active():
         copied = False
-        for kind, data in read(limits) if enabled() else ():
-            if not enabled():
+        for kind, data in read(limits) if active() else ():
+            if not active():
                 break
             pending = emit(kind, data)
             if inspect.isawaitable(pending):
@@ -209,7 +208,7 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, enab
             if inspect.isawaitable(result):
                 result = await result
             if result is not None:
-                if not enabled():
+                if not active():
                     return result, False
                 limits = sizes()
                 # Bytes can appear after the preceding read, but before the
@@ -218,7 +217,7 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, enab
                                       for kind, size in limits.items()):
                     continue
         if result is not None:
-            if not enabled():
+            if not active():
                 return result, False
             if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
                    for kind, size in limits.items()):
@@ -254,7 +253,7 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
 
         return await follow_file_output(
             lambda limits: tail.read_available(max_sizes=limits), tail.snapshot_sizes, tail.offsets,
-            on_chunk, terminal, wait, enabled=active, active=active,
+            on_chunk, terminal, wait, active=active,
         )
 
 
@@ -275,7 +274,7 @@ async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interv
     return await follow_file_output(
         lambda limits: read_output_chunks(paths, offsets, sources, max_sizes=limits),
         lambda: output_sizes(paths, sources), offsets, on_chunk, terminal, wait,
-        enabled=active, active=active,
+        active=active,
     )
 
 
