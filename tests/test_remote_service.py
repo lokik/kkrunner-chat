@@ -69,7 +69,7 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
 ):
     _, process_id, _ = _process_handle(tmp_path)
     _, psij_id = _psij_handle(tmp_path)
-    monkeypatch.setattr(process_operations, "_process_outcome", lambda receipt_id: (state, return_code, phase, error))
+    monkeypatch.setattr(process_operations, "_process_outcome", lambda receipt_id: (state, return_code, phase, error, None))
     monkeypatch.setattr(
         psij_slurm,
         "status",
@@ -258,7 +258,8 @@ def test_cancel_requests_supervisor_without_inventing_terminal_state(tmp_path, m
     handle, _, outcome = _process_handle(tmp_path)
     handle["socket_path"] = str(tmp_path / "socket")
     remote_id = encode_handle(handle)
-    (tmp_path / "active").write_text("running")
+    import json
+    (tmp_path / "active").write_text(json.dumps(messages.status_reply(RunState.RUNNING)))
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
     sent = []
@@ -657,16 +658,19 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
             assert pipe.readline().endswith(b"/socket\n")
     receipt = remote_mailbox.read_outcome(receipt_id)
     assert opened and opened[0].stream.closed
-    assert receipt["state"] == RunState.FAILED.value
+    assert "stdin close failed" in receipt["file_error"]
     if launch_failure:
+        assert receipt["state"] == RunState.FAILED.value
         assert return_code == 127
         assert receipt["failure_phase"] == FailurePhase.LAUNCH.value
         assert "calculation executable missing" in receipt["error"]
         assert "stdin close failed" not in receipt["error"]
     else:
         assert return_code == 0
-        assert receipt["failure_phase"] == FailurePhase.EXECUTION.value
-        assert "stdin close failed" in receipt["error"]
+        assert receipt["state"] == RunState.FINISHED.value
+        assert receipt["return_code"] == 0
+        assert receipt["failure_phase"] is None
+        assert receipt["error"] is None
 
 
 @pytest.mark.parametrize("failure_point", ("socket_directory", "first_pipe", "second_pipe"))
@@ -799,7 +803,7 @@ def test_follow_recovers_only_empty_handshake_with_launch_failure_receipt(
     facts = messages.status_reply(state, 127, failure_phase=phase)
     monkeypatch.setattr(process_operations.SupervisedBackend, "status", staticmethod(lambda handle: facts))
 
-    async def closed_socket(path, offsets, on_chunk, *, output=True, **options):
+    async def closed_socket(path, offsets, on_chunk, *, output=True, control=None):
         reader = asyncio.StreamReader()
         reader.feed_data(wire)
         reader.feed_eof()
@@ -827,7 +831,7 @@ def test_malformed_follow_greeting_is_not_hidden_by_launch_failure_receipt(tmp_p
         staticmethod(lambda handle: messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH)),
     )
 
-    async def malformed_socket(*args, **kwargs):
+    async def malformed_socket(*args, output=True, control=None):
         reader = asyncio.StreamReader()
         reader.feed_data(b"BADMAGIC")
         reader.feed_eof()
@@ -848,7 +852,7 @@ def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, m
         staticmethod(lambda handle: messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH)),
     )
 
-    async def closed_socket(*args, **kwargs):
+    async def closed_socket(*args, output=True, control=None):
         raise supervisor.SupervisorClosedBeforeFollow(b"", len(supervisor.MAGIC))
 
     monkeypatch.setattr(process_operations, "follow_socket", closed_socket)

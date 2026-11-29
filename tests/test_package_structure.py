@@ -73,7 +73,7 @@ def test_root_exports_common_execution_entry_points():
         "RunManager",
         "RunStore",
         "MemoryRunStore",
-        "RunState",
+        "RunState", "RunFileState",
         "TaskFile",
         "ProcessingPending",
         "Run", "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec",

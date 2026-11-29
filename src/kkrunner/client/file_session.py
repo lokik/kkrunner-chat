@@ -43,6 +43,7 @@ class FileSession:
         if not context.target.is_local:
             for value, entry in (
                 (spec.input_file, self._files.input),
+                (spec.stdin, self._files.stdin),
                 (spec.output_file, self._files.stdout),
                 (spec.error_file, self._files.stderr),
             ):
@@ -759,9 +760,15 @@ class FileSession:
 
     def submission_footprint(self):
         """Resolve names once, without creating or transferring files."""
-        return _run_sync(self._resolve_footprint())
+        return _run_sync(self.submission_footprint_async())
+
+    async def submission_footprint_async(self):
+        return await self._resolve_footprint()
 
     def prepare_submission(self):
+        return _run_sync(self.prepare_submission_async())
+
+    async def prepare_submission_async(self):
         """Stage files before backend submit; persistent Run records the manifest."""
         if self._prepared is None:
             # Run has acquired its reservation before entering this method.
@@ -769,7 +776,7 @@ class FileSession:
             # or other file use. Path targets are opened only when needed.
             if self._streams is None:
                 self._streams = OutputStreams(self.spec.output_file, self.spec.error_file)
-            request, manifest = _run_sync(self._prepare_async())
+            request, manifest = await self._prepare_async()
             self._prepared = request
             self._remote_directory = request["directory"]
             self._files = manifest
@@ -786,11 +793,15 @@ class FileSession:
 
     def local_call_io(self, detached=False):
         """Borrow local live streams for an in-process backend invocation."""
-        if detached and any(
-            value is not None and not isinstance(value, (str, os.PathLike))
-            for value in (self.spec.output_file, self.spec.error_file)
-        ):
-            raise ValueError("Detached output requires a named file or None")
+        if detached:
+            for value in (self.spec.output_file, self.spec.error_file):
+                if value is None or isinstance(value, (str, bytes, os.PathLike)):
+                    continue
+                file_path(value, self.spec.directory, required=True)
+                try:
+                    os.fstat(value.fileno())
+                except (AttributeError, OSError, ValueError, TypeError) as exc:
+                    raise ValueError("Detached output requires a named file with a file descriptor") from exc
         self._streams.open(self.spec.directory)
         files = {kind: stream for kind, stream in (
             ("out", self._streams.output_file), ("err", self._streams.error_file),
@@ -825,8 +836,8 @@ class FileSession:
 
     async def finalize_async(self, status, *, on_resolved=None):
         """Finalize owned files on the existing event loop, if any."""
-        if not status.state.is_terminal:
-            raise RuntimeError("Cannot finalize files before terminal backend status")
+        if not status.state.is_terminal or status.output_pending:
+            raise RuntimeError("Cannot finalize files before backend output is ready")
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
         try:
@@ -842,19 +853,22 @@ class FileSession:
             if self.files_are_local:
                 from kkrunner.files.availability import local_manifest
                 self._files = local_manifest(self._files, status)
-                if required and self._files.failed_artifacts:
-                    raise FileNotFoundError(self._files.availability_message)
             else:
                 await self._resolve_result_patterns(
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
                 await self._synchronize(required=required)
-            from kkrunner.files.availability import capture_result_files
+            if self._files.failed_artifacts:
+                error = FileNotFoundError if self.files_are_local else OSError
+                raise error(self._files.availability_message or "File collection failed")
+            from kkrunner.files.availability import snapshot_result_files
 
-            self._files = capture_result_files(
-                self._files, require_outputs=required,
+            self._files = snapshot_result_files(
+                self._files,
                 cache_versions=None if self.files_are_local else await self._target_cache_versions(),
             )
+            if self._files.failed_artifacts:
+                raise OSError(self._files.availability_message or "File capture failed")
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_artifacts(str(exc))

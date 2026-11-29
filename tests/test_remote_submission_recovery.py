@@ -34,8 +34,8 @@ def test_psij_recovery_uses_backend_native_identity(monkeypatch):
         submitted_at="2026-10-13T08:00:00+02:00",
     )
     assert calls == [("client-run", "/scratch/case", "2026-10-13T08:00:00+02:00")]
-    # Recovery establishes identity and paths; STATUS is a separate operation.
     assert "state" not in recovered
+    assert "return_code" not in recovered
     assert recovered["directory"] == "/scratch/case"
     assert recovered["output_file"] == "/scratch/case/run.out"
     handle = decode_handle(recovered["remote_id"])

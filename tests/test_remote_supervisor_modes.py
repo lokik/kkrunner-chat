@@ -50,7 +50,7 @@ def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, 
         await writer.wait_closed()
         assert await asyncio.wait_for(task, timeout=5) != 0
         assert captured[0][0][1].value == "cancelled"
-        assert captured[0][1] == {"error": None}
+        assert captured[0][1] == {"error": None, "file_error": None}
 
     asyncio.run(check())
 
@@ -92,7 +92,7 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
         else:
             assert (tmp_path / "stdout").read_bytes() == b"first\nlast\n"
         assert captured[0][0][1].value == "finished"
-        assert captured[0][1] == {"error": None}
+        assert captured[0][1] == {"error": None, "file_error": None}
 
     asyncio.run(check())
 
@@ -138,16 +138,16 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "failure, expected_phase, expected_message",
+    "failure, expected_message",
     [
         pytest.param(
-            "publish", "execution", "Failed to write process output: disk full during output", id="spool-write"
+            "publish", "Failed to write process output: disk full during output", id="spool-write"
         ),
-        pytest.param("sync", "artifacts", "Failed to sync process output: cannot fsync output", id="final-sync"),
+        pytest.param("sync", "Failed to sync process output: cannot fsync output", id="final-sync"),
     ],
 )
 def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
-    tmp_path, monkeypatch, failure, expected_phase, expected_message
+    tmp_path, monkeypatch, failure, expected_message
 ):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
     from kkrunner.runs.base import FailurePhase, RunState
@@ -174,13 +174,15 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
     asyncio.run(check())
     assert len(reported) == 1
     args, kwargs = reported[0]
-    assert args[1] == RunState.FAILED
-    assert args[3] == FailurePhase(expected_phase)
+    assert args[2] is not None
+    # A pump failure may kill the process or race with its natural exit.
+    # A final fsync failure cannot change the exit that already happened.
+    assert args[1] == (RunState.FINISHED if args[2] == 0 else RunState.FAILED)
+    assert args[3] == (None if args[2] == 0 else FailurePhase.EXECUTION)
     if failure == "sync":
         assert args[2] == 0
-        assert kwargs["error"] == expected_message
-    else:
-        assert expected_message in kwargs["error"]
+    assert kwargs["error"] is None
+    assert kwargs["file_error"] == expected_message
 
 
 def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch):
@@ -512,7 +514,9 @@ def test_spool_failure_releases_other_backpressured_channel(tmp_path, monkeypatc
 
             outcome = await asyncio.wait_for(completed(), 5)
             assert outcome["state"] == "failed"
-            assert "disk full" in outcome["error"]
+            assert outcome["return_code"] != 0
+            assert outcome["failure_phase"] == "execution"
+            assert "disk full" in outcome["file_error"]
         finally:
             client.close()
             await asyncio.wait_for(task, 5)
@@ -520,7 +524,7 @@ def test_spool_failure_releases_other_backpressured_channel(tmp_path, monkeypatc
     asyncio.run(check())
 
 
-def test_exited_process_with_open_output_pipe_reports_finishing(tmp_path, monkeypatch):
+def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.remote.handles import encode_handle
@@ -554,10 +558,15 @@ def test_exited_process_with_open_output_pipe_reports_finishing(tmp_path, monkey
             })
 
             async def finishing():
-                while SupervisedBackend.status(remote_id)["state"] != "finishing":
+                while True:
+                    facts = SupervisedBackend.status(remote_id)
+                    if facts["state"] == "finished":
+                        return facts
                     await asyncio.sleep(.01)
 
-            await asyncio.wait_for(finishing(), 5)
+            facts = await asyncio.wait_for(finishing(), 5)
+            assert facts["return_code"] == 0
+            assert facts["output_pending"] is True
             assert not task.done()
             assert mailbox.read_outcome(spec["receipt_id"]) is None
             release.touch()

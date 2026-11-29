@@ -432,7 +432,7 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
             ConnectionAbortedError, BrokenPipeError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
     relay = None
-    disconnected = False
+    control_eof = False
     try:
         if connection is None:
             try:
@@ -443,33 +443,37 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
                 raise SupervisorConnectionError(str(exc)) from exc
         if control is not None:
             async def forward_control():
-                nonlocal disconnected
+                nonlocal control_eof
                 try:
                     while line := await control.readline():
                         writer.write(line)
                         await writer.drain()
-                    # EOF is an intentional end of this observation channel,
-                    # not a native execution failure.
-                    disconnected = True
+                    control_eof = True
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
-        async for kind, offset, data in receive(reader):
-            if kind == "terminal":
-                if control is None:
-                    data.pop("output_drained", None)
-                return data
-            result = on_chunk(kind, offset, data)
-            if inspect.isawaitable(result):
-                await result
-        raise ConnectionError("Supervisor ended without terminal outcome")
-    except (asyncio.IncompleteReadError, SupervisorConnectionError):
-        if not disconnected:
-            raise
-        # The local writer was closed on control EOF. Do not invent a
-        # terminal execution outcome or replay output after detaching.
-        return {"state": "unknown", "return_code": None, "failure_phase": None,
-                "error": "Observation detached"}
+        frames = receive(reader)
+        try:
+            while True:
+                try:
+                    kind, offset, data = await frames.__anext__()
+                except (asyncio.IncompleteReadError, SupervisorConnectionError):
+                    if not control_eof:
+                        raise
+                    # We deliberately closed this observation. It establishes
+                    # neither successful execution nor a terminal receipt.
+                    from kkrunner.backends.support.messages import status_reply
+                    from kkrunner.execution import RunState
+                    return status_reply(RunState.UNKNOWN)
+                if kind == "terminal":
+                    if control is None:
+                        data.pop("output_drained", None)
+                    return data
+                result = on_chunk(kind, offset, data)
+                if inspect.isawaitable(result):
+                    await result
+        finally:
+            await frames.aclose()
     finally:
         if relay is not None:
             relay.cancel()

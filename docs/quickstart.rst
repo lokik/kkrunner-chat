@@ -39,26 +39,33 @@ independently. The default is direct execution, local or over SSH.
 Submit without waiting
 ----------------------
 
-:func:`kkrunner.submit` takes the same arguments as :func:`kkrunner.run`,
-but returns the started Run instead of waiting for its result. Both display
-available unredirected output, unless an explicit output listener is supplied.
+:func:`kkrunner.submit` starts an independent calculation and returns its
+Run without an observer. Use a detached backend, or explicitly set
+``detached=True`` for Direct execution. Call ``wait()`` when you want to observe
+and finalize the result. Name output files to retain output produced while
+no observer is attached.
 
 .. testcode::
 
+   import tempfile
+   from pathlib import Path
    from kkrunner import submit
 
-   job = submit([sys.executable, "-c", "print(42)"])
-   print(job.wait().return_code)
+   with tempfile.TemporaryDirectory() as directory:
+       job = submit([sys.executable, "-c", "print(42)"],
+                    backend="kkrunner", directory=directory, output_file="stdout.txt")
+       print(job.wait().return_code)
+       print(Path(directory, "stdout.txt").read_text().strip())
 
 .. testoutput::
 
-   42
    0
+   42
 
-Submission is separate from detachment: select ``backend="kkrunner"`` for
-a supervised run that survives client exit. Set ``tracked=True`` to save
-a client run record; with named output files, use the returned ``job.id`` to
-reconnect through a RunManager.
+Tracking is separate from detachment. Set ``tracked=True`` to save a client
+run record; use the returned ``job.id`` to reconnect through a RunManager.
+A standalone Direct submission cannot recover the original exit code after
+disconnect; a supervised or scheduler job can retain it.
 
 Prepare a Run
 --------------
@@ -101,8 +108,7 @@ For repeated commands, construct an :class:`~kkrunner.ExecutionClient` once:
    from kkrunner import ExecutionClient
 
    client = ExecutionClient(target="user@cluster")
-   runner = client.submit("program")
-   result = runner.wait()
+   result = client.run("program")
 
 File paths in the specification are relative to ``directory``; absolute paths
 can be used when a file belongs elsewhere. A single path is accepted for
@@ -119,7 +125,7 @@ submission. To transfer additional resources to the Run, pass
 ``owned_resources=ExecutionResources(...)`` to ``Run.create()`` or ``ExecutionClient.create_run()``. Ownership transfers when
 the factory returns successfully; the caller cleans up if construction fails.
 Run releases these resources after execution, output synchronization and
-postprocessing have settled, including when nobody calls ``wait()``.
+postprocessing have settled in the caller's ``run()`` or ``wait()`` operation.
 An unstarted Run can release its resources with ``close()`` or ``cancel()``.
 Resources remain owned when observation ends with an uncertain outcome or
 postprocessing is still pending; ``close()`` rejects those states. Ownership

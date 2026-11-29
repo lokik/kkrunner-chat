@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 
 from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.records import RunRecord
@@ -58,7 +59,7 @@ def _entry_references(record, entries, *, remote):
     return result
 
 
-def _manifest_accesses(record, *, remote=None):
+def _manifest_accesses(record, *, remote=None, collecting=False):
     """Resolve declared read/write paths on the execution host."""
     files = record.files
     directory = record.execution.directory
@@ -70,6 +71,18 @@ def _manifest_accesses(record, *, remote=None):
     caches = tuple(cache.file for cache in files.caches)
     outputs = tuple(entry for entry in (files.stdout, files.stderr, *files.outputs)
                     if entry is not None)
+    if collecting:
+        # Collection only reads the producer's published artifacts. The
+        # client may still need local inputs for subsequent interpretation.
+        artifacts = (*(entry for entry in outputs if entry.collect), *caches)
+        separate = directory.remote is not None and not files.shared_filesystem
+        if remote and separate:
+            return accesses(artifacts), set()
+        reads = accesses(files.input_entries)
+        if separate and (files.mapping is None or files.mapping.output_sync != FileSyncPolicy.NEVER):
+            return reads, accesses(artifacts)
+        return reads | accesses(artifacts), set()
+
     reads = accesses((*files.input_entries, *caches))
     if (not remote and directory.remote is not None and files.mapping is not None
             and not files.shared_filesystem):
@@ -88,6 +101,31 @@ def _manifest_accesses(record, *, remote=None):
         # Uploads may replace target inputs even when the local source is read-only.
         writes |= accesses(files.input_entries)
     return reads, writes
+
+
+def _reservation_accesses(record, *, remote=None):
+    """Reserve the accesses of the current file phase, not historical references."""
+    files = record.files
+    if record.file_state == RunFileState.COLLECTING:
+        return _manifest_accesses(record, remote=remote, collecting=True)
+    if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
+            or files.captured_at is None):
+        return _manifest_accesses(record, remote=remote)
+    remote = record.execution.directory.remote is not None if remote is None else remote
+    if remote:
+        if not files.shared_filesystem:
+            return set(), set()
+        # Shared files may be accessed through a different local mount by
+        # another client. Retain the declared target aliases conservatively.
+        reads, writes = _manifest_accesses(record, remote=True)
+        return reads | writes, set()
+
+    reads = set()
+    for version in files.all_versions:
+        path = os.path.join(record.execution.directory.local, os.fspath(version.path))
+        reads.update(FileReference(identity, directory=version.kind == "directory")
+                     for identity in local_path_identities(path))
+    return reads, set()
 
 
 def filesystem_namespace(record):
@@ -157,13 +195,13 @@ def _conflicting_accesses(left, right):
                         yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
     yield from matches(
-        _manifest_accesses(left, remote=False),
-        _manifest_accesses(right, remote=False),
+        _reservation_accesses(left, remote=False),
+        _reservation_accesses(right, remote=False),
         "local",
     )
     if _compare_target_filesystems(left, right):
         yield from matches(
-            _manifest_accesses(left), _manifest_accesses(right), "target",
+            _reservation_accesses(left), _reservation_accesses(right), "target",
         )
 
 

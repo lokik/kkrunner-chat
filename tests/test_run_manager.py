@@ -2,6 +2,7 @@ from subprocess import CalledProcessError
 from threading import Event
 import pytest
 
+from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase, RunStatus
 from kkrunner.client.contracts import JobAttachment
 from kkrunner.client.run_parts import RunParts
@@ -40,15 +41,21 @@ class _RawRunner:
         return JobStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
-    def submit(self):
+    async def submit_async(self, *, on_submitted=None):
         if self.on_submit:
             self.on_submit()
         self.backend_id = "native-1"
         self.state = RunState.QUEUED
+        if on_submitted is not None:
+            await on_submitted()
+        return self.status()
 
-    def wait(self):
-        self._done.wait()
-        return self.result
+    def configure_observation(self, **observation):
+        pass
+
+    async def wait_async(self):
+        assert self._done.is_set(), "The test must complete the native job before waiting"
+        return self.status()
 
     def finish(self, return_code=0):
         self.result.return_code = return_code
@@ -88,7 +95,13 @@ class _Executor(ExecutionClient):
         parts.job = runner
         return parts
 
-    def status(self, *runs):
+    async def acknowledge_submission_async(self, record):
+        pass
+
+    async def acknowledge_async(self, record):
+        pass
+
+    async def status_async(self, *runs):
         self.status_calls.append(runs)
         return tuple((RunStatus(RunState.RUNNING, backend_id=run.execution.backend_id) for run in runs))
 
@@ -131,10 +144,10 @@ def test_submit_persists_submitting_before_backend_call(tmp_path):
     "return_code, expected_state, expected_phase",
     [
         pytest.param(0, RunState.FINISHED, None, id="postprocess-success"),
-        pytest.param(7, RunState.FAILED, FailurePhase.EXECUTION, id="skip-processing-on-failure"),
+        pytest.param(7, RunState.FAILED, FailurePhase.EXECUTION, id="postprocess-failure"),
     ],
 )
-def test_completion_postprocesses_only_successful_execution(tmp_path, return_code, expected_state, expected_phase):
+def test_completion_postprocesses_native_outcomes(tmp_path, return_code, expected_state, expected_phase):
     manager = _manager(tmp_path)
     executor = _Executor()
     processed = []
@@ -148,10 +161,12 @@ def test_completion_postprocesses_only_successful_execution(tmp_path, return_cod
     executor.runners[0].finish(return_code)
     result = run.wait()
     assert result.return_code == return_code
-    assert processed == ([result] if return_code == 0 else [])
+    assert processed == [result]
+    assert result.state == expected_state
     stored = manager.store.get(run.id)
     assert stored.state == expected_state
     assert stored.failure_phase == expected_phase
+    assert stored.file_state == RunFileState.POSTPROCESSED
     if return_code == 0:
         assert stored.finished_at is not None
     else:
@@ -294,8 +309,10 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     )
     stale = manager.transition(record, state=RunState.RUNNING,
                                execution=record.execution.submitted("native"))
-    current = manager.transition(stale, state=RunState.POSTPROCESSING, return_code=0)
-    status = executor.status
+    current = manager.complete(stale, state=RunState.FINISHED,
+                               file_state=RunFileState.POSTPROCESSING, return_code=0,
+                               artifacts_available=True)
+    status = executor.status_async
     get = manager.store.get
     reads = []
 
@@ -303,11 +320,11 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         reads.append(run_id)
         return get(run_id)
 
-    def query(*attachments):
+    async def query(*attachments):
         assert not reads
-        return status(*attachments)
+        return await status(*attachments)
 
     monkeypatch.setattr(manager.store, "get", read)
-    monkeypatch.setattr(executor, "status", query)
+    monkeypatch.setattr(executor, "status_async", query)
     assert manager.refresh((stale,)) == (current,)
     assert executor.status_calls == [(JobAttachment(stale.execution, stale.files),)]

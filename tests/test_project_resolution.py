@@ -21,7 +21,7 @@ def test_persistence_requires_an_existing_project(tmp_path):
         resolve_project_manager(True)
     with pytest.raises(ValueError, match="bound to a project"):
         resolve_project_manager(manager)
-    with pytest.raises(ValueError, match="belong to an existing project"):
+    with pytest.raises(ValueError, match="must belong to an existing project"):
         manager.new_record()
 
 

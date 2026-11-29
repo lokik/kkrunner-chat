@@ -1,4 +1,4 @@
-"""Snapshots, retrieval and cleanup of declared files on a target."""
+"""Backend-independent snapshots, retrieval and cleanup on a filesystem target."""
 
 import asyncio
 import glob
@@ -6,6 +6,7 @@ import os
 import posixpath
 from dataclasses import replace
 from functools import partial
+from subprocess import SubprocessError
 
 from kkrunner.client.file_context import FileContext
 from kkrunner.files.paths import relative_local_path, rooted_literal_pattern
@@ -24,6 +25,8 @@ def _destination_path(path):
 
 
 class FileAccess:
+    """File operations requiring only a target and a manifest, never a backend."""
+
     def __init__(self, target):
         self.target = target
 
@@ -32,6 +35,9 @@ class FileAccess:
             raise ValueError("Run belongs to a different transport")
 
     def collect_ended_files(self, run, status, *, on_resolved=None):
+        return _run_sync(self.collect_ended_files_async(run, status, on_resolved=on_resolved))
+
+    async def collect_ended_files_async(self, run, status, *, on_resolved=None):
         """Return (manifest, error) after finalizing an ended run's files.
 
         The caller owns the file reservation and any history update. A transfer
@@ -46,22 +52,20 @@ class FileAccess:
         if run.files.captured_at is not None:
             return run.files, None
 
-        async def collect():
-            session = None
-            try:
-                session = FileSession.from_attachment(
-                    self.target, replace(run, files=run.files.retry_failed_artifacts()),
-                )
-                return await session.finalize_async(status, on_resolved=on_resolved), None
-            except (OSError, RuntimeError, ValueError) as exc:
-                # A session that failed to initialize has no partial state yet.
-                files = run.files.fail_pending_artifacts(str(exc)) if session is None else session.files
-                return files, exc
-            finally:
-                if session is not None:
-                    session.close()
+        session = None
+        try:
+            session = FileSession.from_attachment(
+                self.target, run,
+            )
+            return await session.finalize_async(status, on_resolved=on_resolved), None
+        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+            # A session that failed to initialize has no partial state yet.
+            files = run.files.fail_pending_artifacts(str(exc)) if session is None else session.files
+            return files, exc
+        finally:
+            if session is not None:
+                session.close()
 
-        return _run_sync(collect())
 
     async def _snapshot_file(self, run, file, *, destination=None):
         """Observe target-side content without affecting normal result downloads."""
@@ -135,7 +139,7 @@ class FileAccess:
                     previous = pairs.setdefault(target, pair)
                     if previous.remote_path != matched:
                         raise ValueError(f"Different historical sources map to {target}")
-            except OSError as exc:
+            except (OSError, SubprocessError) as exc:
                 yield value, exc
             else:
                 yield value, tuple(pairs.values())
@@ -152,7 +156,7 @@ class FileAccess:
     async def _resolve_result_files(self, run, files):
         pairs = {}
         async for _, result in self._resolve_result_groups(run, files):
-            if isinstance(result, OSError):
+            if isinstance(result, (OSError, SubprocessError)):
                 raise result
             for entry in result:
                 previous = pairs.setdefault(entry.local_path, entry)

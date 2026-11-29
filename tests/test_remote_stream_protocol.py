@@ -263,17 +263,18 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
         remote_id = None
         frames = read_stream_frames(process.stdout)
         try:
-            kind, facts = await asyncio.wait_for(anext(frames), 10)
+            kind, facts = await asyncio.wait_for(frames.__anext__(), 10)
             assert kind == "started"
             remote_id = facts["remote_id"]
             process.stdin.close()
             # No signal to the helper: closing stdin alone must be sufficient.
             code = await asyncio.wait_for(process.wait(), 5)
             assert code == 0, (await process.stderr.read()).decode(errors="replace")
-            kind, facts = await asyncio.wait_for(anext(frames), 5)
+            kind, facts = await asyncio.wait_for(frames.__anext__(), 5)
             assert kind == "terminal"
             assert facts["state"] == "unknown"
             assert facts["return_code"] is None
+            assert [frame async for frame in frames] == []
             assert SupervisedBackend.status(remote_id)["state"] == "running"
             gate.touch()
 
