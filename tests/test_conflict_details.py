@@ -394,3 +394,19 @@ def test_component_matching_preserves_glob_and_prefix_semantics(path, pattern, h
     from kkrunner.files.paths import path_matches
 
     assert path_matches(path, pattern, include_hidden=hidden, prefix=prefix) is expected
+
+
+@pytest.mark.parametrize("name,pattern,expected", [
+    ("tree[1]/../tree2", "tree[[]1]/**/*.dat", False),
+    ("tree[1]", "tree[[]1]/**/*.dat", True),
+    ("tree[1]", "tree[[]1]/.hidden/*.dat", True),
+    ("tree[1]", "tree1/**/*.dat", False),
+])
+def test_directory_and_glob_reservations_are_symmetric(tmp_path, name, pattern, expected):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    directory = manager.new_record(directory=tmp_path, files=FileManifest(
+        outputs=(FileEntry(tmp_path / name, kind="directory"),)))
+    wildcard = manager.new_record(directory=tmp_path, files=FileManifest(
+        outputs=(FileEntry(tmp_path / pattern),)))
+    assert submission_conflicts(directory, wildcard) == expected
+    assert submission_conflicts(wildcard, directory) == expected
