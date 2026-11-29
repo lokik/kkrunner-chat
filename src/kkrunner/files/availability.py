@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from kkrunner.files.versions import FileVersion
-from kkrunner.files.manifest import FileEntry
+from kkrunner.files.manifest import CacheEntry, FileEntry
 from kkrunner.support.durability import sync_file
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.support.decorators import portable
@@ -145,20 +145,20 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
                 concrete for concrete in matches
                 if kind != "output" or not files.output_excluded(concrete)
             )
-            for concrete in collected:
-                # A wildcard must not overwrite an exact artifact's own
-                # availability, e.g. a failed or unpublished stdout.
-                if any(item.local_path == concrete for item in files.artifacts):
-                    continue
-                files = files.with_file_availability(
-                    concrete,
-                    "available",
-                    kind=kind,
-                    source_pattern=path,
-                )
-            state = "available" if any(
-                item.local_path in collected and item.availability_state == "available"
-                for item in files.artifacts
+            # Preserve existing declarations and their availability (including
+            # failed stdout). Publish all new members in one manifest update.
+            known = {item.local_path: item.availability_state for item in files.artifacts}
+            members = tuple(
+                FileEntry(local_path=concrete, availability_state="available", source_pattern=path)
+                for concrete in dict.fromkeys(collected) if concrete not in known
+            )
+            if members:
+                if kind == "output":
+                    files = replace(files, outputs=(*files.outputs, *members))
+                else:
+                    files = replace(files, caches=(*files.caches, *(CacheEntry(member) for member in members)))
+            state = "available" if members or any(
+                known.get(concrete) == "available" for concrete in collected
             ) else "skipped"
             if matches and not collected:
                 # There were output files, but all were explicitly excluded.
