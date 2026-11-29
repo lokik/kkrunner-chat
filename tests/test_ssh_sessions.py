@@ -100,6 +100,10 @@ def test_reuse_install_once_and_isolate_application_errors(loopback):
         with pytest.raises(ValueError, match="application error"):
             await pool.call(Operation.standalone(_remote_error))
         assert await pool.call(Operation.standalone(_remote_pid)) == first
+        for invalid, exception in ((object(), TypeError), (float("nan"), ValueError)):
+            with pytest.raises(exception):
+                await pool.call(Operation.standalone(_remote_async), invalid)
+            assert await pool.call(Operation.standalone(_remote_pid)) == first
 
     try:
         asyncio.run(run())
