@@ -38,7 +38,7 @@ def _emit_output(data, kind):
     stream.flush()
 
 
-def _direct(args, *, action):
+def _direct(args):
     from kkrunner.backends import backend_for_handle
     from kkrunner.support.async_utils import run_coro_sync
     from kkrunner.targets import LocalTarget, SshTarget
@@ -46,8 +46,8 @@ def _direct(args, *, action):
 
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
-    operation = Operation.for_backend(backend, action)
-    if action != "follow":
+    if args.action != "follow":
+        operation = Operation.for_backend(backend, args.action)
         return run_coro_sync(target.call(operation, args.remote_id))
     offset = 0 if args.from_start else None
     from kkrunner.client.backend_execution import follow_native
@@ -83,7 +83,7 @@ def run(args):
     if args.remote_id:
         if args.store:
             raise ValueError("--store cannot be combined with --remote-id")
-        result = _direct(args, action=args.action)
+        result = _direct(args)
     else:
         result = _persisted(args)
     if args.action != "follow":
