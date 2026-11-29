@@ -787,19 +787,15 @@ class RunManager:
                 pass
         return False
 
-    def reconcile_acknowledgements(self, *, on_error=None):
-        """Explicitly retry receipt ACKs; return IDs whose outcome receipts were removed."""
-        return run_coro_sync(self.reconcile_acknowledgements_async(on_error=on_error))
+    def reconcile_acknowledgements(self, run):
+        """Retry receipt ACKs for one selected run; return whether its outcome was removed."""
+        return run_coro_sync(self.reconcile_acknowledgements_async(run))
 
-    async def reconcile_acknowledgements_async(self, *, on_error=None):
-        options = {} if on_error is None else {"on_error": on_error}
-        acknowledged = []
-        for record in self.store.runs(**options):
-            if record.execution.available and await self._acknowledge_receipts_async(
-                record, submission=True, result=True,
-            ):
-                acknowledged.append(record.id)
-        return tuple(acknowledged)
+    async def reconcile_acknowledgements_async(self, run):
+        record = resolve_record(run, self.store)
+        return record.execution.available and await self._acknowledge_receipts_async(
+            record, submission=True, result=True,
+        )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
         return run_coro_sync(self.refresh_async(
