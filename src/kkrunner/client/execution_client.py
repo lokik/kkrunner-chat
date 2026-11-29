@@ -261,15 +261,16 @@ class ExecutionClient:
             return RecoveryResult.unsupported("The selected backend has no submission recovery")
         self._validate_execution(execution)
         directory = await self.target.resolve_path(execution.directory.target)
-        state = await self._invoke(
-            "recover", submission_key,
-            {"backend": self.backend.name, "backend_options": dict(self.backend.options), "directory": directory},
-            submitted_at=submitted_at,
-        )
+        try:
+            state = await self._invoke(
+                "recover", submission_key,
+                {"backend": self.backend.name, "backend_options": dict(self.backend.options), "directory": directory},
+                submitted_at=submitted_at,
+            )
+        except NotImplementedError as exc:
+            return RecoveryResult.unsupported(str(exc))
         if state is None:
             return RecoveryResult.indeterminate("Remote submission receipt was not found")
-        if state.get("unsupported"):
-            return RecoveryResult.unsupported(state.get("error"))
         remote_id = state.get("remote_id")
         if not remote_id:
             raise RuntimeError("Recovered submission has no remote_id")

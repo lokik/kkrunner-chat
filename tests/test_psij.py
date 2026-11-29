@@ -361,19 +361,18 @@ def test_recover_live_submission_exposes_native_job_and_files(monkeypatch, tmp_p
 def test_recovery_without_reliable_scheduler_facts_is_unsupported(monkeypatch, tmp_path):
     monkeypatch.setattr(slurm, "recover",
                         lambda *a, **k: (_ for _ in ()).throw(NotImplementedError("accounting unavailable")))
-    reply = PsijBackend.recover("run-id", {"directory": str(tmp_path)})
-    assert reply["unsupported"] is True
-    assert "accounting unavailable" in reply["error"]
+    with pytest.raises(NotImplementedError, match="accounting unavailable"):
+        PsijBackend.recover("run-id", {"directory": str(tmp_path)})
 
 
 def test_nonlocal_scheduler_cannot_use_local_slurm_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr(slurm, "recover",
                         lambda *a, **k: pytest.fail("must not query local scheduler"))
-    reply = PsijBackend.recover("run-id", {
-        "directory": str(tmp_path),
-        "backend_options": {"executor_name": "slurm", "url": "ssh://scheduler"},
-    })
-    assert reply["unsupported"] is True
+    with pytest.raises(NotImplementedError, match="local Slurm executor"):
+        PsijBackend.recover("run-id", {
+            "directory": str(tmp_path),
+            "backend_options": {"executor_name": "slurm", "url": "ssh://scheduler"},
+        })
 
 
 def test_slurm_live_recovery(monkeypatch, tmp_path):

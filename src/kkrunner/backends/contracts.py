@@ -274,7 +274,8 @@ class Backend:
     ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its
     sinks; cancelling it releases observation without cancelling execution.
     recover(key, request, submitted_at=...) returns a receipt, None when
-    indeterminate, or an explicit unsupported reply. It never resubmits.
+    indeterminate, or raises NotImplementedError when recovery is unsupported.
+    It never resubmits.
     Each instance owns validated immutable options and its actual capabilities.
     Static native operations remain methods of its class.
     The client supplies its transport and client resources.
