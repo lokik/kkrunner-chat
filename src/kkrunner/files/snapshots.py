@@ -41,10 +41,7 @@ def snapshot_request(manifest, directory, file, destination):
     if path is None:
         raise ValueError("Snapshot requires one concrete file, not a wildcard")
     entry = matching_file(manifest, path)
-    if has_file_magic(path) and not (
-        entry is not None and not manifest.is_pattern(entry)
-        and os.path.abspath(entry.local_path) == path
-    ):
+    if has_file_magic(path) and (entry is None or manifest.is_pattern(entry)):
         raise ValueError("Snapshot requires one concrete file, not a wildcard")
     if entry is None:
         raise ValueError(f"File is not a declared output or cache: {path}")
