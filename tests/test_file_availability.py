@@ -497,18 +497,18 @@ def test_capture_named_stream_with_literal_glob_characters(tmp_path):
 def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
     from kkrunner.execution import RunState
     from kkrunner.files.availability import local_manifest
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     path = tmp_path / "combined.log"
     entry = FileEntry(local_path=str(path), availability_state="pending")
     manifest = FileManifest(stdout=entry, stderr=entry)
     for code, expected in ((None, "skipped"), (0, "failed")):
-        result = local_manifest(manifest, RunStatus(RunState.FINISHED, return_code=code))
+        result = local_manifest(manifest, ExecutionStatus(RunState.FINISHED, return_code=code))
         assert result.stdout == result.stderr
         assert result.stdout.availability_state == expected
     path.write_text("partial output")
     for code in (None, 0):
-        result = local_manifest(manifest, RunStatus(RunState.FINISHED, return_code=code))
+        result = local_manifest(manifest, ExecutionStatus(RunState.FINISHED, return_code=code))
         assert result.stdout == result.stderr
         assert result.stdout.availability_state == "available"
 

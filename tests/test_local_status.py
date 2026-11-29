@@ -117,5 +117,4 @@ def test_local_status_without_manifest_keeps_backend_facts(monkeypatch, tmp_path
     )
     status = ExecutionClient(SupervisedBackend).status(execution)[0]
     assert status.state == RunState.FINISHED
-    assert status.backend_id == "opaque"
     assert status.return_code == 0

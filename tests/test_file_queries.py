@@ -283,7 +283,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
     from kkrunner import ExecutionSpec, RunState, TaskFile
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.files.versions import file_digest
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -313,7 +313,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
     try:
         asyncio.run(session.prepare_submission_async())
         calls.clear()
-        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         versions = {version.path.name: version for version in files.cache_versions}
         assert set(versions) == {*names, "tree"}
         for name in names:
@@ -340,7 +340,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
 def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path):
     from kkrunner import ExecutionSpec, RunState, TaskFile
     from kkrunner.client import ExecutionClient, StagingSpec
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -377,7 +377,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         asyncio.run(session.prepare_submission_async())
         calls.clear()
         hashes.clear()
-        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert {entry.availability_state for entry in files.result_files} == {"skipped"}
         assert {version.path.name for version in files.cache_versions} == {*names, "tree"}
         assert [sources for sources, root, digest in calls if root is None and not digest] == [

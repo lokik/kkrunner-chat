@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.projects import ProjectRepository
 from kkrunner import ExecutionSpec, RunManager, RunState
@@ -41,7 +41,7 @@ class _Runner:
         pass
 
     def status(self):
-        return JobStatus(self.state, return_code=self.return_code)
+        return ExecutionStatus(self.state, return_code=self.return_code)
 
     def cancel(self):
         self.state = RunState.CANCELLED

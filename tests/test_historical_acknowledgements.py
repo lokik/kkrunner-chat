@@ -14,7 +14,7 @@ from kkrunner import RunState, RunStore
 
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import RecoveryResult
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.runs.manager import RunManager
 
@@ -98,7 +98,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
 
     async def status(*runs):
         queries.extend(run.backend_id for run in runs)
-        return tuple(RunStatus(RunState.RUNNING, backend_id=run.backend_id) for run in runs)
+        return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
 
     monkeypatch.setattr(client, "status_async", status)
     assert manager.refresh()[0].state == RunState.RUNNING

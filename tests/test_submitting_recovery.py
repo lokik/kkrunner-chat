@@ -7,7 +7,8 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import RecoveryResult
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileEntry, FileManifest
-from kkrunner.runs import DuplicateSubmissionError, RunStatus
+from kkrunner.runs import DuplicateSubmissionError
+from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
 from ._helpers import use_test_client
@@ -24,7 +25,7 @@ class _RecoveringExecutor(ExecutionClient):
 
     async def status_async(self, *executions):
         return tuple(
-            RunStatus(RunState.QUEUED, backend_id=item.backend_id)
+            ExecutionStatus(RunState.QUEUED)
             for item in executions
         )
 

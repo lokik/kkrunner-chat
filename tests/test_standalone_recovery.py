@@ -240,7 +240,7 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
 
 
 def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypatch):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.backends import DirectBackend
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -254,7 +254,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
-    status = RunStatus(RunState.FINISHED, return_code=0)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
     pending = manager.update(record, status)
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.COLLECTING

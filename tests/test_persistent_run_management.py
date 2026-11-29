@@ -12,7 +12,8 @@ from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
 from kkrunner.client import ExecutionClient, LocalTarget
-from kkrunner.runs import ActiveRunDeletionError, RunStatus
+from kkrunner.runs import ActiveRunDeletionError
+from kkrunner.execution import ExecutionStatus
 
 
 def stored(manager, directory, *, state=RunState.UNKNOWN, backend="kkrunner"):
@@ -34,8 +35,8 @@ def test_cancel_unknown_preserves_running_reply(tmp_path, monkeypatch):
         backend=SimpleNamespace(supports={BackendCapability.CANCEL}),
         acknowledge_submission_async=AsyncMock(return_value=False),
         acknowledge_async=AsyncMock(return_value=False),
-        cancel_async=AsyncMock(side_effect=lambda attachment: seen.append(attachment) or RunStatus(
-            RunState.RUNNING, backend_id="opaque-42",
+        cancel_async=AsyncMock(side_effect=lambda attachment: seen.append(attachment) or ExecutionStatus(
+            RunState.RUNNING,
         )),
     )
     monkeypatch.setattr(manager, "client_for", lambda _record: client)
@@ -52,8 +53,8 @@ def test_cancel_unknown_accepts_confirmed_terminal_reply(tmp_path, monkeypatch):
         backend=SimpleNamespace(supports={BackendCapability.CANCEL}),
         acknowledge_submission_async=AsyncMock(return_value=False),
         acknowledge_async=AsyncMock(return_value=False),
-        cancel_async=AsyncMock(return_value=RunStatus(
-            RunState.CANCELLED, backend_id="opaque-42",
+        cancel_async=AsyncMock(return_value=ExecutionStatus(
+            RunState.CANCELLED,
         )),
     ))
     assert manager.cancel(record.id).state == RunState.CANCELLED
@@ -163,7 +164,7 @@ def test_stale_monitor_cannot_restore_forgotten_record(tmp_path):
             latest, state=RunState.FINISHED,
         ))
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, RunStatus(RunState.FINISHED))
+        manager.complete(record, ExecutionStatus(RunState.FINISHED))
     with pytest.raises(FileNotFoundError):
         manager.transition(record, state=RunState.FINISHED)
     assert separate_store.runs() == ()
@@ -186,4 +187,3 @@ def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
     status = client.cancel(record.execution)
     assert calls == [("cancel", ("opaque-42",))]
     assert status.state == RunState.CANCELLED
-    assert status.backend_id == "opaque-42"

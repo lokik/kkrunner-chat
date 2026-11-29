@@ -337,7 +337,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     from .test_remote import _OperationLoopbackTransport
 
@@ -368,7 +368,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
         files=files, remote_directory=str(remote),
     )
     try:
-        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert files.captured_at is not None
         assert not files.failed_files
         assert stale.read_text() == "unrelated old local data"

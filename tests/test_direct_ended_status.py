@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import DirectBackend
@@ -135,10 +135,10 @@ def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = manager.transition(record, state=RunState.RUNNING)
-    unknown = manager.complete(record, RunStatus(RunState.FINISHED, return_code=None))
+    unknown = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert unknown.state == RunState.FINISHED
     confirmed = manager.complete(
-        unknown, RunStatus(RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7"),
+        unknown, ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7"),
     )
     assert confirmed.state == RunState.FAILED
     assert confirmed.return_code == 7
@@ -148,24 +148,24 @@ def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
     record = manager.transition(record, state=RunState.RUNNING)
-    from kkrunner.runs.base import RunStatus
-    pending = manager.update(record, RunStatus(RunState.FINISHED, return_code=None))
+    from kkrunner.execution import ExecutionStatus
+    pending = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.COLLECTING
     assert pending.return_code is None
-    finished = manager.complete(pending, RunStatus(RunState.FINISHED))
+    finished = manager.complete(pending, ExecutionStatus(RunState.FINISHED))
     assert finished.state == RunState.FINISHED
     assert finished.return_code is None
 
 
 @pytest.mark.parametrize("code,expected", ((0, RunState.FINISHED), (7, RunState.FAILED)))
 def test_liveness_observation_preserves_known_exit_outcome(tmp_path, code, expected):
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
     record = manager.transition(record, state=expected, file_state=RunFileState.COLLECTING, return_code=code)
-    observed = manager.update(record, RunStatus(RunState.FINISHED, return_code=None))
+    observed = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert observed.return_code == code
     assert observed.state == expected
 
@@ -259,7 +259,7 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
 
 
 def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     local = tmp_path / "local"
@@ -282,7 +282,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
 
     monkeypatch.setattr(manager, "client_for", unexpected)
     monkeypatch.setattr("kkrunner.runs.manager.capture_result_files", unexpected)
-    updated = manager.update(record, RunStatus(RunState.FINISHED))
+    updated = manager.update(record, ExecutionStatus(RunState.FINISHED))
     assert updated.state == RunState.FINISHED
     assert updated.file_state == RunFileState.COLLECTING
     assert updated.files == record.files

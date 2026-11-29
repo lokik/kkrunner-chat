@@ -109,8 +109,7 @@ directory preview performs no target I/O; reservation resolves the same mapping
 without staging or opening output files. FileSession adds transfer results and
 cache baselines after staging. Run applies the resolved directory and manifest
 to its record before RunManager reserves it; ExecutionClient never rewrites a
-RunRecord. Native status replies use one decoder before projection into client
-RunStatus values.
+RunRecord. Native status replies use one decoder and return shared ExecutionStatus values in request order. Backend identity remains in ExecutionMetadata.
 
 Tracking is opt-in for every backend: ``tracked=True`` uses the default
 RunManager, and ``tracked=manager`` selects a specific manager. The default

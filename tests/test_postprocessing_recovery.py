@@ -7,12 +7,12 @@ import pytest
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.runs import FailurePhase
 from kkrunner.client import ExecutionClient
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
@@ -42,7 +42,7 @@ class _RawRunner:
         pass
 
     def status(self):
-        return JobStatus(self.state, return_code=self.return_code)
+        return ExecutionStatus(self.state, return_code=self.return_code)
 
     async def run_async(self, *, on_submitted=None):
         self.backend_id = "job-1"
@@ -177,7 +177,7 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     def concurrent_change(outcome):
         current = manager.store.get(failed.id)
         if during_retry == "refreshed":
-            manager.update(current, RunStatus(RunState.FAILED, return_code=7))
+            manager.update(current, ExecutionStatus(RunState.FAILED, return_code=7))
         else:
             with pytest.raises(RuntimeError, match="live client"):
                 manager.transition(

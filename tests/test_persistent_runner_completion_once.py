@@ -13,7 +13,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.runs.manager import RunManager
@@ -52,7 +52,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     job = part_job
     assert type(job) is Job
     job.execution.backend_id = record.execution.backend_id
-    job._apply_status(JobStatus(RunState.RUNNING))
+    job._apply_status(ExecutionStatus(RunState.RUNNING))
     complete = Event()
 
     async def wait_for_backend():
@@ -60,7 +60,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         return job.status()
 
     def finish(state, message=None, *, file_error=None):
-        job._apply_status(JobStatus(
+        job._apply_status(ExecutionStatus(
             state,
             return_code=0 if state == RunState.FINISHED else None,
             message=message, file_error=file_error,
@@ -131,7 +131,8 @@ def test_unknown_observation_does_not_finalize_execution(tmp_path):
 
 @pytest.mark.parametrize("return_code", [0, 7])
 def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeypatch, return_code):
-    from kkrunner.runs import FailurePhase, RunStatus
+    from kkrunner.runs import FailurePhase
+    from kkrunner.execution import ExecutionStatus
 
     run, job, manager, client = _run(tmp_path)
     job.finish(RunState.UNKNOWN, "connection lost")
@@ -143,7 +144,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     phase = None if return_code == 0 else FailurePhase.EXECUTION
     message = None if return_code == 0 else "program failed"
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *records: tuple(
-        RunStatus(state, backend_id=record.backend_id,
+        ExecutionStatus(state,
                   return_code=return_code, failure_phase=phase, message=message)
         for record in records
     )))
@@ -210,7 +211,7 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
 
 
 def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     run, job, manager, client = _run(tmp_path)
     entered = Event()
@@ -227,7 +228,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
             assert entered.wait(5)
             for state in (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED):
                 monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *records: tuple(
-                    RunStatus(state, backend_id=record.backend_id,
+                    ExecutionStatus(state,
                               return_code=0 if state == RunState.FINISHED else None)
                     for record in records
                 )))
@@ -270,7 +271,7 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
 
 
 def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, monkeypatch):
-    from kkrunner.runs import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     run, job, manager, client = _run(tmp_path)
     entered = Event()
@@ -286,7 +287,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
         try:
             assert entered.wait(5)
             monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(
-                RunStatus(RunState.QUEUED, backend_id=run.backend_id, message="requeued"),
+                ExecutionStatus(RunState.QUEUED, message="requeued"),
             )))
             assert run.refresh() == RunState.QUEUED
             assert run.failure_message == "requeued"

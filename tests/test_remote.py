@@ -113,7 +113,7 @@ def _expose_shared_input(remote_root, name, data):
 def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_path):
     from kkrunner.files.queries import query_files
     from kkrunner.files.versions import file_digest
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     class FilesOnlyTransport(_OperationLoopbackTransport):
         async def run(self, argv, **_kwargs):
@@ -139,7 +139,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
 
     target_input.write_bytes(b"changed after launch")
     target_cache.write_bytes(b"new cache")
-    manifest = asyncio.run(part_files.finalize_async(RunStatus(RunState.FINISHED, return_code=None)))
+    manifest = asyncio.run(part_files.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=None)))
     assert manifest.input_version(local / "input.txt") == version
     assert len(manifest.cache_versions) == 1
     assert manifest.cache_versions[0].path == local / "cache.dat"
@@ -840,7 +840,7 @@ def test_existence_based_staging_only_hashes_final_target_inputs(tmp_path, monke
 def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch):
     from kkrunner.client import file_session
     from kkrunner.files.versions import file_digest
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -867,7 +867,7 @@ def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch)
             pytest.fail("ALWAYS output staging must not compare local contents")
 
         monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
-        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert {version.path.name for version in files.output_versions} == {
             "exact.dat", "part-1.dat", "part-2.dat",
         }
@@ -879,7 +879,7 @@ def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch)
 
 
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -906,7 +906,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
         asyncio.run(session.prepare_submission_async())
         (remote / "result-one.dat").write_text("result")
         (remote / "cache-one.dat").write_text("cache")
-        files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert (local / "result-one.dat").read_text() == "result"
         assert (local / "cache-one.dat").read_text() == "cache"
         assert {version.path.name for version in files.output_versions} == {"result-one.dat"}

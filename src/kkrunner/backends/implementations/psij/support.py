@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from kkrunner.backends.contracts import JobFailurePhase, JobStatus
 from kkrunner.backends.support.messages import (
     status_reply,
 )
-from kkrunner.execution import RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 from kkrunner.support.growing_file_tail import follow_growing_files, observe_file_subscription
 
 from . import slurm
@@ -80,9 +79,9 @@ def job_status(handle, *, native=None):
     if native is None:
         native = _attach_job(handle).status
     state = psij_state(native, attached=True)
-    return JobStatus(
+    return ExecutionStatus(
         state, return_code=native.exit_code,
-        failure_phase=JobFailurePhase.EXECUTION if state == RunState.FAILED else None,
+        failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
         message=native.message,
     )
 

@@ -84,6 +84,41 @@ NO_EXECUTION_FAILURES = frozenset((
 
 
 @dataclass(frozen=True)
+class ExecutionStatus:
+    """Execution facts and live output publication, independent of job identity."""
+
+    state: RunState
+    return_code: Optional[int] = None
+    failure_phase: Optional[FailurePhase] = None
+    message: Optional[str] = None
+    # Native producer has exited, but its output is not yet safe to collect.
+    output_pending: bool = False
+    file_error: Optional[str] = None
+
+    def __post_init__(self):
+        state = RunState(self.state)
+        object.__setattr__(self, "state", state)
+        if type(self.output_pending) is not bool or (self.output_pending and not state.is_terminal):
+            raise ValueError("Pending output requires a confirmed native exit")
+        if self.file_error is not None and not isinstance(self.file_error, str):
+            raise TypeError("file_error must be a string or None")
+        if self.failure_phase is not None and not isinstance(self.failure_phase, FailurePhase):
+            object.__setattr__(self, "failure_phase", FailurePhase(self.failure_phase))
+        if self.return_code is not None and type(self.return_code) is not int:
+            raise TypeError("ExecutionStatus.return_code must be an integer or None")
+
+    @classmethod
+    def from_record(cls, record, *, output_pending=False, file_error=None):
+        """Project recorded native facts with optional live publication information."""
+        return cls(
+            record.state,
+            return_code=record.return_code, message=record.message,
+            failure_phase=record.failure_phase,
+            output_pending=output_pending, file_error=file_error,
+        )
+
+
+@dataclass(frozen=True)
 class MpiSpec:
     """Portable MPI launch semantics independent of the execution host."""
 

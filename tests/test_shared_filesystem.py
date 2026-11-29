@@ -10,7 +10,8 @@ from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, TaskFile
 from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
 from kkrunner.files.manifest import FileManifest
-from kkrunner.runs.base import RunStatus, SubmissionNotStarted
+from kkrunner.runs.base import SubmissionNotStarted
+from kkrunner.execution import ExecutionStatus
 
 
 class SharedMount(LocalTarget):
@@ -72,7 +73,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "cache").write_text("cache")
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
-    files = asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+    files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert files.shared_filesystem
     assert not files.failed_files
     assert {version.path.name for version in files.output_versions} == {
@@ -102,7 +103,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     asyncio.run(session.prepare_submission_async())
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
-        asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
 
 
 def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monkeypatch):
@@ -129,7 +130,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     )
     from unittest.mock import AsyncMock
     monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(
-        RunStatus(RunState.FINISHED, return_code=0, backend_id="shared-job"),
+        ExecutionStatus(RunState.FINISHED, return_code=0),
     )))
     from kkrunner.client.file_access import FileAccess
     monkeypatch.setattr(FileAccess, "collect_ended_files",
@@ -182,7 +183,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
     ))
     record = manager.transition(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    saved = manager.update(record, RunStatus(RunState.FINISHED, return_code=0))
+    saved = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FINISHED
     assert saved.files == files
 

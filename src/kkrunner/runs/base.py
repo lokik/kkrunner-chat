@@ -156,45 +156,6 @@ class ExecutionResources:
             _close_distinct(resources, suppress_errors=suppress_errors)
 
 
-@dataclass(frozen=True)
-class RunStatus:
-    """Client projection of execution facts, identity and output publication."""
-
-    state: RunState
-    backend_id: Optional[str] = None
-    return_code: Optional[int] = None
-    message: Optional[str] = None
-    failure_phase: Optional[FailurePhase] = None
-    output_pending: bool = False
-    file_error: Optional[str] = None
-
-    @classmethod
-    def from_record(cls, record, *, output_pending=False, file_error=None):
-        """Project recorded native facts with optional live publication information."""
-        return cls(
-            record.state, backend_id=record.execution.backend_id,
-            return_code=record.return_code, message=record.message,
-            failure_phase=record.failure_phase,
-            output_pending=output_pending, file_error=file_error,
-        )
-
-    @classmethod
-    def from_job_status(cls, status, *, backend_id=None):
-        """Add client identity to already-decoded backend facts."""
-        return cls(
-            state=status.state, backend_id=backend_id,
-            return_code=status.return_code, message=status.message,
-            failure_phase=None if status.failure_phase is None else status.failure_phase.value,
-            output_pending=status.output_pending, file_error=status.file_error,
-        )
-
-    def __post_init__(self):
-        if not isinstance(self.state, RunState):
-            object.__setattr__(self, "state", RunState(self.state))
-        if self.failure_phase is not None and not isinstance(self.failure_phase, FailurePhase):
-            object.__setattr__(self, "failure_phase", FailurePhase(self.failure_phase))
-
-
 def _pathlike(value):
     from kkrunner.files.task_file import TaskFile
 

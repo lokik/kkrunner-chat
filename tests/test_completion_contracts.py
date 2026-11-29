@@ -10,7 +10,7 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner import RunState, RunStore
-from kkrunner.runs import RunStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.client import ExecutionClient
@@ -25,7 +25,7 @@ def test_missing_output_respects_optionality(tmp_path, optional):
         directory=tmp_path,
         files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),)),
     ))
-    record = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
+    record = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert record.state == RunState.FINISHED
     assert record.file_state == (RunFileState.DONE if optional else RunFileState.FAILED)
 
@@ -51,7 +51,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     record = manager.transition(
         record, state=RunState.RUNNING, execution=record.execution.submitted("receipt"),
     )
-    status = RunStatus(terminal_state, backend_id="receipt", return_code=0)
+    status = ExecutionStatus(terminal_state, return_code=0)
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (status,)))
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
     (finished,) = manager.refresh((record,))
@@ -88,8 +88,10 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
+    record = manager.transition(record, state=RunState.RUNNING,
+                                execution=record.execution.submitted("receipt"))
     record = manager.complete(
-        record, RunStatus(RunState.FINISHED, return_code=0, backend_id="receipt"),
+        record, ExecutionStatus(RunState.FINISHED, return_code=0),
     )
     assert record.state == RunState.FINISHED
     assert manager.reconcile_acknowledgements() == (record.id,)
@@ -162,7 +164,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
 def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     stale = manager.store.save(manager.new_record(directory=tmp_path))
-    manager.complete(stale, RunStatus(state, return_code=0))
+    manager.complete(stale, ExecutionStatus(state, return_code=0))
     with pytest.raises(RuntimeError, match="already finalized"):
         manager.attach(stale)
 
@@ -198,15 +200,15 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
 
 def _accept_job(job, *, identity="native-1", state=RunState.FINISHED):
     """Simulate backend acceptance without replacing the client Job itself."""
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
     job.execution.backend_id = identity
-    job._apply_status(JobStatus(
+    job._apply_status(ExecutionStatus(
         state, return_code=0 if state == RunState.FINISHED else None,
     ))
 
 
 def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=lambda outcome: outcome)
     job = run._job
@@ -218,7 +220,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
 
     async def observe(on_output, *, output_requested=None):
         observed.append(manager.store.get(run.id))
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(job.execution, "submit", submit)
     monkeypatch.setattr(job.execution, "observe", observe)
@@ -477,8 +479,10 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
 
     monkeypatch.setattr(manager, "client_for", unexpected)
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig(backend)))
+    record = manager.transition(record, state=RunState.RUNNING,
+                                execution=record.execution.submitted("native-job"))
     record = manager.complete(
-        record, RunStatus(RunState.FINISHED, return_code=0, backend_id="native-job"),
+        record, ExecutionStatus(RunState.FINISHED, return_code=0),
     )
     assert manager.reconcile_acknowledgements() == ()
     assert manager.store.get(record.id) == record
@@ -494,7 +498,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     ))
     record = manager.transition(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("receipt"))
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (RunStatus(RunState.RUNNING, backend_id="receipt"),)))
+    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (ExecutionStatus(RunState.RUNNING),)))
     attempts = []
 
     async def acknowledge(key, execution):
@@ -526,7 +530,7 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
     stale = manager.store.save(manager.new_record(directory=tmp_path, target=client.target, backend=client.backend_config))
     stale = manager.transition(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                execution=stale.execution.submitted("receipt"))
-    status = RunStatus(RunState.FINISHED, backend_id="receipt", return_code=0)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
     monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(status,)))
     finished, = manager.refresh((stale,))
     assert finished.file_state == RunFileState.DONE
@@ -539,7 +543,7 @@ def test_complete_rejects_nonterminal_status_without_mutating_record(tmp_path, s
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
     with pytest.raises(ValueError, match="confirmed terminal"):
-        manager.complete(record, RunStatus(state))
+        manager.complete(record, ExecutionStatus(state))
     assert manager.store.get(record.id) == record
 
 
@@ -556,11 +560,11 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
         pytest.fail("No backend status request is needed for supplied terminal facts")
 
     monkeypatch.setattr(manager, "client_for", unexpected)
-    pending = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    pending = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.WAITING
     assert pending.files.captured_at is None
-    completed = manager.complete(pending, RunStatus(RunState.FINISHED, return_code=0))
+    completed = manager.complete(pending, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.file_state == RunFileState.DONE
     assert completed.files.output_versions[0].is_current()
-    assert manager.complete(completed, RunStatus(RunState.FINISHED, return_code=0)) == completed
+    assert manager.complete(completed, ExecutionStatus(RunState.FINISHED, return_code=0)) == completed

@@ -7,7 +7,7 @@ import pytest
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient
 from kkrunner.client.backend_execution import ManagedExecution
@@ -42,7 +42,7 @@ def replay_observer(monkeypatch):
     async def observe(self, on_output, *, output_requested=None):
         on_output(b"replayed output\n", "out")
         await asyncio.sleep(0)
-        return JobStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(ManagedExecution, "observe", observe)
 

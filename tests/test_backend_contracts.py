@@ -2,12 +2,10 @@
 
 import pytest
 
-from kkrunner.execution import RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 
 from kkrunner.backends.contracts import (
     BackendCapability,
-    JobFailurePhase,
-    JobStatus,
     RecoveryDisposition,
     RecoveryResult,
     decode_job_status,
@@ -19,9 +17,11 @@ from kkrunner.backends.contracts import (
 @pytest.mark.parametrize("state", ("preprocessing", "collecting", "postprocessing", "submitting"))
 def test_client_phases_are_not_backend_statuses(state):
     with pytest.raises(ValueError):
-        JobStatus(state)
-    with pytest.raises(ValueError):
         decode_job_status({"state": state})
+
+
+def test_submitting_is_a_client_execution_status():
+    assert ExecutionStatus(RunState.SUBMITTING).state is RunState.SUBMITTING
 
 
 @pytest.mark.parametrize("phase", ("preprocessing", "files", "download", "postprocessing"))
@@ -30,11 +30,12 @@ def test_native_reply_rejects_client_failure_phases(phase):
         decode_job_status({"state": "failed", "failure_phase": phase})
 
 
-@pytest.mark.parametrize("phase", tuple(JobFailurePhase))
+@pytest.mark.parametrize("phase", (FailurePhase.SUBMISSION, FailurePhase.LAUNCH,
+                                  FailurePhase.EXECUTION, FailurePhase.OUTPUT))
 def test_native_reply_preserves_backend_failure_phase(phase):
     assert decode_job_status({
         "state": "failed", "return_code": 7, "failure_phase": phase.value, "error": "exit 7",
-    }) == JobStatus(RunState.FAILED, return_code=7, failure_phase=phase, message="exit 7")
+    }) == ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=phase, message="exit 7")
 
 
 
@@ -54,13 +55,13 @@ def test_recovery_result_requires_job_identity_only_if_found():
 
 
 def test_status_validates_execution_facts_without_client_phases():
-    status = JobStatus("failed", return_code=7, failure_phase="execution", message="exit 7")
+    status = ExecutionStatus("failed", return_code=7, failure_phase="execution", message="exit 7")
     assert status.state is RunState.FAILED
-    assert status.failure_phase is JobFailurePhase.EXECUTION
+    assert status.failure_phase is FailurePhase.EXECUTION
     with pytest.raises(ValueError):
-        JobStatus("downloading")
+        ExecutionStatus("downloading")
     with pytest.raises(TypeError):
-        JobStatus(RunState.FINISHED, return_code=True)
+        ExecutionStatus(RunState.FINISHED, return_code=True)
 
 
 def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
@@ -139,6 +140,6 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
         endpoint.backend, endpoint.target,
         backend_id="opaque-id",
     )
-    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
+    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     assert job.backend_id == "opaque-id"
     assert job.status().state is RunState.RUNNING

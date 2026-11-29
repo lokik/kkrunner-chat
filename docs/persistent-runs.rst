@@ -127,7 +127,7 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   output publication is confirmed.
 * ``manager.refresh()`` reconciles backend facts and durable terminal receipts.
 * ``manager.complete(record, status)`` accepts an already confirmed terminal
-  ``RunStatus`` and uses the same output collection as refresh, without querying
+  ``ExecutionStatus`` and uses the same output collection as refresh, without querying
   the backend. It respects pending publication and exclusive file ownership;
   it does not run application postprocessing.
 * ``manager.attach(id, process_result=...)`` resumes a nonterminal run.

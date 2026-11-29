@@ -7,7 +7,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import JobStatus
+from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient, StagingSpec
 from kkrunner.client.backend_execution import ManagedExecution
 from kkrunner.client.file_context import FileContext
@@ -85,7 +85,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     execution = ManagedExecution(
         client.backend, transport, backend_id="opaque-handle",
     )
-    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
+    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     return Run(job, session, client=client), transport, destination
 
 
@@ -142,13 +142,13 @@ def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, ex
 
 
 def test_file_finalization_owns_pending_artifact_failures(tmp_path):
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     run, _, destination = _run(tmp_path)
     session = run._file_session
     (tmp_path / "authoritative.out").unlink()
     with pytest.raises(FileNotFoundError, match="was not created"):
-        asyncio.run(session.finalize_async(RunStatus(RunState.FINISHED, return_code=0)))
+        asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert session.files.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 
@@ -205,7 +205,7 @@ def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_p
 @pytest.mark.parametrize("storage", ("local", "remote", "shared"))
 @pytest.mark.parametrize("phase", (FailurePhase.LAUNCH, FailurePhase.SUBMISSION))
 def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, monkeypatch):
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     local = tmp_path / "local"
     remote = tmp_path / "remote"
@@ -227,7 +227,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
         pytest.fail("A failed launch must not synchronize result files")
 
     monkeypatch.setattr(session, "_synchronize", unexpected_transfer)
-    final = asyncio.run(session.finalize_async(RunStatus(RunState.FAILED, return_code=127, failure_phase=phase)))
+    final = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=phase)))
     assert final.captured_at is None
     assert not final.output_versions
     assert not final.cache_versions
@@ -238,9 +238,9 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
 @pytest.mark.parametrize("observer", ["untracked", "tracked", "historical"])
 def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, monkeypatch, observer):
     from kkrunner import MemoryRunStore, RunFileState, RunManager
-    from kkrunner.backends.contracts import JobStatus
+    from kkrunner.execution import ExecutionStatus
     from kkrunner.files import availability
-    from kkrunner.runs.base import RunStatus
+    from kkrunner.execution import ExecutionStatus
 
     destination = tmp_path / "out"
     destination.write_bytes(b"old local output")
@@ -251,7 +251,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     execution = ManagedExecution(
         client.backend, client.target, backend_id="opaque-handle",
     )
-    job = Job(execution, initial_status=JobStatus(RunState.RUNNING))
+    job = Job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())
@@ -265,9 +265,9 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
         pytest.fail("A failed publisher must not collect files")
 
     monkeypatch.setattr(availability, "local_manifest", unexpected)
-    status = JobStatus(RunState.FINISHED, return_code=0, file_error="publisher lost")
+    status = ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost")
     if observer == "historical":
-        result = manager.update(record, RunStatus.from_job_status(status))
+        result = manager.update(record, status)
     else:
         async def wait():
             job._apply_status(status)

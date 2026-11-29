@@ -36,7 +36,7 @@ Execution and durable records
 
    MpiSpec
    MpiNotFoundWarning
-   RunStatus
+   ExecutionStatus
    FailurePhase
    RunRecord
    CorruptRunRecord
@@ -83,8 +83,6 @@ Backends and their execution contracts
 
    Backend
    BackendCapability
-   JobStatus
-   JobFailurePhase
    RecoveryDisposition
    RecoveryResult
    ObservationUnavailable

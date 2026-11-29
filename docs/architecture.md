@@ -68,7 +68,7 @@ repeated after a crash and must tolerate that (idempotence or transactional side
 effects); exactly-once side effects are not promised.
 
 A backend `Job` owns only execution submission, observation and cancellation.
-`JobStatus` describes backend facts, with no downloading or postprocessing.
+`ExecutionStatus` describes backend facts, with no downloading or postprocessing.
 `backend_id` is an opaque identity scoped by the configured backend, rather than a client `run_id`.
 Execution metadata and the file manifest supply the context for reattachment
 without exposing a durable record to a backend. An untracked or managed
@@ -408,8 +408,7 @@ of direct-backend methods belongs to `tests/test_direct_portability.py`, not
 to import time or every SSH call; local operation references do not require
 source delivery.
 `backends.contracts.decode_job_status` decodes native replies for both live
-backend bindings and endpoint-wide queries. `RunStatus.from_job_status` only
-adds client context to already-decoded backend facts.
+backend bindings and endpoint-wide queries. Both layers use the same `ExecutionStatus`; identity stays in execution metadata.
 Local short calls invoke the selected method directly; asynchronous methods
 run in the caller's event loop. Synchronous entry points use `asyncio.run`
 only at an independent interpreter/CLI boundary.
