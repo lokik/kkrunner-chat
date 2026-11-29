@@ -141,6 +141,8 @@ def test_invalid_pid_is_not_probed(monkeypatch, pid):
     [
         None,
         {},
+        {"pid": 42, "start_time": 1.0},
+        {"pid": 42, "start_time": 1.0, "time_basis": "epoch", "unknown": 1},
         {"pid": True, "start_time": 1.0, "time_basis": "epoch"},
         {"pid": 42, "start_time": True, "time_basis": "epoch"},
         {"pid": 42, "start_time": float("nan"), "time_basis": "epoch"},

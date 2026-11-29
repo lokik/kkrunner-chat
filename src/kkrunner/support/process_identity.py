@@ -64,11 +64,7 @@ class ProcessIdentity:
 
     @classmethod
     def from_dict(cls, value):
-        required = {"pid", "start_time", "time_basis"}
         if not isinstance(value, dict):
-            raise ValueError("Invalid process identity")
-        fields = value.keys()
-        if not required <= fields or fields - required - {"boot_id"}:
             raise ValueError("Invalid process identity")
         try:
             return cls(**value)
