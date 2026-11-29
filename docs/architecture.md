@@ -331,8 +331,8 @@ before launch, so a failed launch cannot expose output from a previous run.
 `Run.create(spec, target=None, backend=None, tracked=False, detached=None)` selects client-side
 record storage and process lifetime independently. `tracked=True` uses
 `RunManager.get_default()`, while an explicit manager (including a project
-manager) controls where the record is stored. `RunManager.as_default(manager)`
-selects a scoped default without changing other contexts.
+manager) controls where the record is stored. Pass it explicitly as `tracked=manager`
+when selecting a store other than the user-level default.
 
 All backends default to untracked execution. Direct local and direct SSH
 default to attached execution; supervisor and PSI/J jobs are detached.
