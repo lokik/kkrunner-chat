@@ -353,13 +353,13 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
         outputs=(
-            FileEntry(str(pattern), str(remote / pattern.name)),
-            FileEntry(str(stale), str(remote / stale.name), source_pattern=str(pattern)),
+            FileEntry(str(pattern), str(remote / pattern.name), availability_state="pending"),
+            FileEntry(str(stale), str(remote / stale.name), source_pattern=str(pattern), availability_state="pending"),
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
-                      source_pattern=str(pattern)),
+                      source_pattern=str(pattern), availability_state="pending"),
         ),
         mapping=FileMapping(str(local), str(remote)), remote_patterns_resolved=True,
-    ).initialize_availability()
+    )
     (remote / "result-late.dat").write_text("not in the frozen set")
     staging = StagingSpec.from_mapping(files.mapping)
     context = FileContext(_OperationLoopbackTransport(), staging)

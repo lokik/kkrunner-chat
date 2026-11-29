@@ -221,7 +221,7 @@ class _Files:
         self.error = error
         self.spec = ExecutionSpec(["true"], directory=tmp_path)
         from kkrunner.files import FileEntry, FileManifest
-        self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"))).initialize_availability()
+        self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"), availability_state="pending"))
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
 
     async def prepare_submission_async(self, *, sync=True):

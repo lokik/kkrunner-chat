@@ -265,7 +265,7 @@ def test_captured_pattern_members_are_literal_names(tmp_path):
     literal = tmp_path / "result[1].dat"
     literal.write_text("literal")
     pattern = str(tmp_path / "result*.dat")
-    declared = FileManifest(outputs=(FileEntry(pattern),)).initialize_availability()
+    declared = FileManifest(outputs=(FileEntry(pattern, availability_state="pending"),))
     discovered = discover_local_files(declared)
 
     # This later file would match an erroneous second expansion of the
@@ -518,7 +518,6 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     stream = FileEntry(tmp_path / "out", availability_state="available")
     cache = CacheEntry(FileEntry(tmp_path / "cache", availability_state="available"), before=(10, 20))
     files = FileManifest(stdout=stream, stderr=stream, caches=(cache,))
-    assert files.initialize_availability() is files
     assert files.skip_pending_files() is files
     assert files.fail_pending_files("irrelevant") is files
     assert files.retry_failed_files() is files

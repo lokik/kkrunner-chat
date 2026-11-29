@@ -81,7 +81,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     remote.write_bytes(b"streamed\n")
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), output_file=destination, directory=tmp_path)
-    files = FileManifest(stdout=FileEntry(str(destination), str(remote))).initialize_availability()
+    files = FileManifest(stdout=FileEntry(str(destination), str(remote), availability_state="pending"))
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
     execution = ManagedExecution(
@@ -222,7 +222,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     context = FileContext(client.target, StagingSpec(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ))
-    files = asyncio.run(context.map_manifest(FileManifest.from_spec(spec))).initialize_availability()
+    files = asyncio.run(context.map_manifest(FileManifest.from_spec(spec)))
     session = FileSession(context, spec, files=files)
 
     async def unexpected_transfer(*args, **kwargs):
@@ -248,7 +248,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), directory=tmp_path, output_file=destination)
     client = ExecutionClient(SupervisedBackend)
-    files = FileManifest(stdout=FileEntry(str(destination))).initialize_availability()
+    files = FileManifest(stdout=FileEntry(str(destination), availability_state="pending"))
     session = FileSession(FileContext(client.target, spec.staging), spec, files=files)
     execution = ManagedExecution(
         client.backend, client.target, backend_id="opaque-handle",
