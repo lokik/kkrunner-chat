@@ -80,6 +80,19 @@ def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
     with pytest.raises(ValueError, match="Only failed downloads"):
         manager.collect_files(bad.id)
 
+    # An invalid download retry must not attempt to recover or compete with
+    # another calculation's legitimate reservation.
+    competing = manager.new_record(
+        directory=tmp_path, target=bad.execution.target,
+        remote_directory=bad.execution.directory.remote, files=bad.files,
+    )
+    with manager.store.observation_lock(competing):
+        reserved = manager.reserve(competing, preprocessing=True)
+        with pytest.raises(ValueError, match="Only failed downloads"):
+            manager.collect_files(bad.id)
+        assert manager.store.get(reserved.id) == reserved
+    assert manager.store.get(bad.id) == bad
+
 
 def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tmp_path, monkeypatch):
     manager, initial = _record(tmp_path)
