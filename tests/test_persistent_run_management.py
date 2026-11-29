@@ -38,7 +38,7 @@ def test_cancel_unknown_preserves_running_reply(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(manager, "client_for", lambda _record: client)
     latest = manager.cancel(record.id)
-    assert seen[0].execution.backend_id == "opaque-42"
+    assert seen[0].backend_id == "opaque-42"
     assert latest.state == RunState.RUNNING
     assert manager.store.get(record.id).state == RunState.RUNNING
 
