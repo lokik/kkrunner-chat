@@ -98,27 +98,24 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
             finished.set_result(status)
 
     def status_changed(_job, status):
-        if not psij_status(status).state.is_terminal:
+        facts = psij_status(status, attached=True)
+        if not facts.state.is_terminal:
             return
         try:
-            loop.call_soon_threadsafe(deliver, status)
+            loop.call_soon_threadsafe(deliver, facts)
         except RuntimeError:
             pass  # Observation has already closed its event loop.
 
     async def wait_terminal():
-        native = await finished
+        facts = await finished
         if is_local_slurm(handle):
             # The callback only wakes us; Slurm supplies the authoritative
             # terminal status, possibly after its accounting record catches up.
             while True:
-                facts = await asyncio.to_thread(job_status, handle, native=native)
+                facts = await asyncio.to_thread(job_status, handle)
                 if facts.state.is_terminal:
                     break
                 await asyncio.sleep(max(poll_interval, 1.0))
-        else:
-            # PSI/J already supplied terminal facts. No blocking scheduler
-            # query or worker thread is needed to interpret them.
-            facts = job_status(handle, native=native)
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,
