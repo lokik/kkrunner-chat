@@ -193,17 +193,16 @@ class ProjectRepository:
         directory: str | Path | None = None,
     ) -> Project:
         """Create a root or child project at generation one."""
-        parent = None if parent_id is None else _project_id(parent_id)
         project = Project(
             id=uuid4().hex,
             generation=1,
             name=name,
-            parent_id=parent,
+            parent_id=parent_id,
             directory=directory,
         )
         with self._hierarchy_lock():
-            if parent is not None:
-                self.project(parent)
+            if project.parent_id is not None:
+                self._read_path(self._json_path(project.parent_id))
             path = self._json_path(project.id)
             if path.exists():
                 raise ProjectRepositoryError(f"Generated project id already exists: {project.id}")
@@ -244,7 +243,7 @@ class ProjectRepository:
                         raise ProjectRepositoryError("Project hierarchy contains a cycle")
                     seen.add(parent_id)
                     try:
-                        child = self.project(parent_id)
+                        child = self._read_path(self._json_path(parent_id))
                     except KeyError as exc:
                         raise ProjectRepositoryError(
                             f"Project {child.id!r} references missing parent {parent_id!r}"
