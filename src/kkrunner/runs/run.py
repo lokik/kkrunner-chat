@@ -578,7 +578,7 @@ class Run:
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
-            self._observation_lock = self.manager._claim_client_files(self._record)
+            _, self._observation_lock = self.manager._claim_client_files(self._record)
 
     def _release_observation(self):
         lock = self._observation_lock
