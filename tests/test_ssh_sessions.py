@@ -451,3 +451,20 @@ def test_worker_reports_failed_installation_before_invocation():
     reply = json.loads(line)
     assert reply["loaded"] is False
     assert reply["error"]["type"] == "ValueError"
+
+
+@pytest.mark.parametrize("kind, number", [(ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)])
+def test_rpc_reconstructs_only_supported_error_types(kind, number):
+    from kkrunner.targets.rpc import RemoteOperationError, operation_reply_value
+
+    reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
+    with pytest.raises(kind, match="failure") as exc:
+        operation_reply_value(reply)
+    if number is not None:
+        assert exc.value.errno == number
+    reply["error"]["type"] = "RuntimeError"
+    with pytest.raises(RemoteOperationError, match="RuntimeError: failure"):
+        operation_reply_value(reply)
+    del reply["error"]["type"]
+    with pytest.raises(RemoteOperationError, match="Invalid backend operation error"):
+        operation_reply_value(reply)
