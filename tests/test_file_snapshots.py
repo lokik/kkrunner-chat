@@ -373,3 +373,29 @@ def test_captured_snapshot_without_native_identity(tmp_path):
     historical = reader.store.save(historical)
     assert snapshot_file(historical, "result.dat") == b"captured result"
     assert FileAccess(historical.execution.target).snapshot_file(historical, "result.dat") == b"captured result"
+
+
+def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
+    from kkrunner.files.snapshots import matching_file
+
+    manifest = FileManifest(
+        inputs=(FileEntry(tmp_path / "input.dat"),),
+        outputs=(FileEntry(tmp_path / "unrelated*.txt"), FileEntry(tmp_path / "*.dat")),
+        caches=(CacheEntry(FileEntry(tmp_path / "cache*.dat")),),
+    )
+    assert matching_file(manifest, tmp_path / "input.dat") is None
+    assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.caches[0].file
+    assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs[1]
+
+
+def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path):
+    from kkrunner.files.snapshots import check_destination
+
+    actual = tmp_path / "actual.bin"
+    actual.write_bytes(b"output")
+    source = tmp_path / "result.dat"
+    source.symlink_to(actual)
+    manifest = FileManifest(outputs=(FileEntry(tmp_path / "result*.dat"),))
+    with pytest.raises(ValueError, match="overlaps"):
+        check_destination(manifest, source, actual)
+    assert actual.read_bytes() == b"output"
