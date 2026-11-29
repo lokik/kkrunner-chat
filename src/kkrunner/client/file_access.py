@@ -57,10 +57,6 @@ class FileAccess:
             # A session that failed to initialize has no partial state yet.
             files = run.files.fail_pending_artifacts(str(exc)) if session is None else session.files
             return files, exc
-        finally:
-            if session is not None:
-                session.close()
-
 
     async def _snapshot_file(self, run, file, *, destination=None):
         """Observe target-side content without affecting normal result downloads."""
