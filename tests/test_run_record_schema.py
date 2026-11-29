@@ -118,7 +118,7 @@ def test_run_store_lookup_preserves_missing_directory_error(tmp_path):
         RunStore(tmp_path / "absent").get("missing-run")
 
 
-def test_processing_token_is_not_part_of_persisted_history(tmp_path):
+def test_obsolete_processing_token_is_rejected_without_modifying_history(tmp_path):
     from kkrunner.runs.manager import RunManager
 
     store = RunStore(tmp_path / "runs")
@@ -129,7 +129,10 @@ def test_processing_token_is_not_part_of_persisted_history(tmp_path):
     assert "processing_attempt" not in data
     data["processing_attempt"] = "old-client-token"
     path.write_text(json.dumps(data))
-    assert store.get(record.id) == record
+    original = path.read_bytes()
+    with pytest.raises(CorruptRunRecord, match="processing_attempt"):
+        store.get(record.id)
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("run_id", ["", "..", "a/b", "a\\b"])

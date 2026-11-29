@@ -254,9 +254,6 @@ class RunStore:
                     "Finish or recover existing runs with their original KKRunner version, "
                     "then explicitly archive the old store or select a new empty store."
                 )
-            # Earlier records stored a redundant client processing token.
-            # It has no bearing on the durable execution or artifact identity.
-            data.pop("processing_attempt", None)
             record = RunRecord(**data)
             if record.id != path.stem or (
                 path.parent.name != "active"
