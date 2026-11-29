@@ -335,7 +335,14 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
     """All four policies obey the non-destructive source/target matrix."""
     from kkrunner import FileSpec
 
-    transport = _SpyTransport()
+    queries = []
+
+    class Observed(_SpyTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            queries.append((tuple(sources), digest))
+            return await super().query_files(sources, root=root, digest=digest)
+
+    transport = Observed()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     artifact = workdir / "artifact.dat"
@@ -373,6 +380,11 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
     if download:
         expected_downloads.append((remote_artifact, artifact))
     assert transport.downloads == expected_downloads
+    output_queries = [digest for sources, digest in queries if str(remote_artifact) in sources]
+    if policy == FileSyncPolicy.NEVER and local_value is None:
+        assert not output_queries
+    else:
+        assert output_queries == [policy != FileSyncPolicy.ALWAYS and local_value is not None]
 
     state = (
         "available" if generated_value is not None
@@ -1033,3 +1045,33 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
         None,
         ("directory", directory_digest(remote / "second")),
     ]
+
+
+def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_path):
+    workdir = tmp_path / "local" / "calculation"
+    artifact = workdir / "result.dat"
+    remote_artifact = tmp_path / "remote" / "calculation" / artifact.name
+    observed = []
+
+    class Observed(_SpyTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            result = await super().query_files(sources, root=root, digest=digest)
+            if str(remote_artifact) in sources:
+                observed.append(digest)
+                if not digest:
+                    artifact.write_text("external local copy")
+            return result
+
+    transport = Observed()
+    executor, spec, _, _ = _text_run(
+        tmp_path, transport, declared_output_files=(artifact,),
+        output_files=FileSyncPolicy.MISSING,
+        code="from pathlib import Path; Path('result.dat').write_text('remote')",
+    )
+    runner = _processed_run(executor, spec)
+    assert runner.run().return_code == 0
+    assert observed == [False, True]
+    assert artifact.read_text() == "external local copy"
+    assert all(destination != artifact for _, destination in transport.downloads)
+    entry = next(entry for entry in runner.files.outputs if entry.local_path == str(artifact))
+    assert entry.availability_state == "skipped"
