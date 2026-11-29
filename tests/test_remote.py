@@ -1027,17 +1027,23 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
     ]
 
 
-def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path):
+@pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER])
+def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path, policy):
     from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
     from kkrunner.files.queries import directory_digest, directory_digests
 
     class Target(LoopbackFileTransfer):
+        async def query_files(self, sources, *, root=None, digest=False):
+            queries.append(tuple(sources))
+            return await super().query_files(sources, root=root, digest=digest)
+
         async def call(self, operation, *args, **kwargs):
             if operation.resolve() is directory_digests:
                 calls.append(tuple(args[0]))
             return await super().call(operation, *args, **kwargs)
 
     calls = []
+    queries = []
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
@@ -1047,14 +1053,19 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
         directory.mkdir()
         (directory / "data").write_text(name)
     manifest = FileManifest(
-        mapping=FileMapping(str(local), str(remote), input_sync="never"),
+        mapping=FileMapping(str(local), str(remote), input_sync="never", output_sync=policy),
         caches=tuple(CacheEntry(FileEntry(str(local / name), remote_path=str(remote / name),
                                           kind="directory")) for name in names),
     )
     context = SimpleNamespace(target=Target(), transfers_files=True,
-                              input_files=FileSyncPolicy.NEVER, output_files=FileSyncPolicy.CHANGED)
+                              input_files=FileSyncPolicy.NEVER, output_files=policy)
     session = FileSession(context, None, files=manifest, local_directory=local)
     caches = asyncio.run(session._cache_baselines(manifest))
+    if policy == FileSyncPolicy.NEVER:
+        assert caches is manifest.caches
+        assert not calls and not queries
+        return
+    assert len(queries) == 1
     assert calls == [(str(remote / "first"), str(remote / "second"))]
     assert [cache.before for cache in caches] == [
         ("directory", directory_digest(remote / "first")),

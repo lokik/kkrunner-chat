@@ -252,39 +252,39 @@ class FileSession:
 
     async def _cache_baselines(self, manifest):
         """Observe target cache contents after all input staging is complete."""
+        if not manifest.caches or self.context.output_files == FileSyncPolicy.NEVER:
+            return manifest.caches
         exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
         for cache in manifest.caches:
             entry = cache.file
             (patterns if manifest.is_pattern(entry) else exact).append(entry.remote_path)
 
-        signatures = {}
-        if self.context.output_files != FileSyncPolicy.NEVER and (patterns or exact):
-            # Capture pre-run baselines after staging in one metadata request.
-            entries = await self.context.target.query_files(
-                [*patterns, *(rooted_literal_pattern(path, remote_root) for path in exact)],
-                root=remote_root,
+        # Capture pre-run baselines after staging in one metadata request.
+        entries = await self.context.target.query_files(
+            [*patterns, *(rooted_literal_pattern(path, remote_root) for path in exact)],
+            root=remote_root,
+        )
+        signatures = {
+            item["path"]: (item["size"], item["mtime_ns"])
+            for item in entries
+            if item["status"] == "ok" and item["type"] == "file"
+        }
+        directories = {item["path"] for item in entries
+                       if item["status"] == "ok" and item["type"] == "directory"}
+        cache_directories = [
+            cache.file.remote_path for cache in manifest.caches
+            if cache.file.kind == "directory" and cache.file.remote_path in directories
+        ]
+        if cache_directories:
+            digests = await self.context.target.call(
+                Operation.standalone(directory_digests), cache_directories,
             )
-            signatures = {
-                item["path"]: (item["size"], item["mtime_ns"])
-                for item in entries
-                if item["status"] == "ok" and item["type"] == "file"
-            }
-            directories = {item["path"] for item in entries
-                           if item["status"] == "ok" and item["type"] == "directory"}
-            cache_directories = [
-                cache.file.remote_path for cache in manifest.caches
-                if cache.file.kind == "directory" and cache.file.remote_path in directories
-            ]
-            if cache_directories:
-                digests = await self.context.target.call(
-                    Operation.standalone(directory_digests), cache_directories,
-                )
-                for path in cache_directories:
-                    digest = digests[path]
-                    if digest is None:
-                        raise ValueError(f"Cannot identify cache directory contents: {path}")
-                    signatures[path] = ("directory", digest)
+            for path in cache_directories:
+                digest = digests[path]
+                if digest is None:
+                    raise ValueError(f"Cannot identify cache directory contents: {path}")
+                signatures[path] = ("directory", digest)
 
         exact = set(exact)
         return (
@@ -602,7 +602,7 @@ class FileSession:
                 fsync_directory(directory)
 
         used = await self._stage_inputs(plan, manifest.mapping.remote_root)
-        caches = await self._cache_baselines(manifest) if manifest.caches else ()
+        caches = await self._cache_baselines(manifest)
         request = target_request(
             self.spec, remote_directory, manifest,
             path=lambda entry: entry.remote_path, staged_paths=used,
