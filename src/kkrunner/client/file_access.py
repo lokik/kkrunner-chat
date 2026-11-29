@@ -130,29 +130,33 @@ class FileAccess:
             except (OSError, SubprocessError) as exc:
                 groups[value] = exc
 
-        # Exact names have an unambiguous owner in the combined reply. A
-        # wildcard can overlap another declaration and is still queried alone.
-        batch = None
-        if exact:
-            sources = next(iter(exact)) if len(exact) == 1 else tuple(exact)
+        # Resolve each exact source once. If a batch fails, isolate its
+        # distinct sources; wildcards still need independent discovery.
+        observations = {}
+        if len(exact) > 1:
             try:
-                observed = await self.target.query_files(sources, root=remote_root)
-            except (OSError, SubprocessError) as exc:
-                # Only a failed multi-source query needs isolation. A single
-                # exact source has one outcome even when several names map to it.
-                if len(exact) == 1:
-                    batch = exc
+                observed = await self.target.query_files(tuple(exact), root=remote_root)
+            except (OSError, SubprocessError):
+                pass
             else:
-                batch = {item["path"]: item for item in observed}
+                by_path = {item["path"]: item for item in observed}
+                observations = {source: (by_path[path],) if path in by_path else ()
+                                for source, path in exact.items()}
+        for source in exact:
+            if source not in observations:
+                try:
+                    observations[source] = await self.target.query_files(source, root=remote_root)
+                except (OSError, SubprocessError) as exc:
+                    observations[source] = exc
 
         for value, (local, source, wildcard, exclude_outputs) in plans.items():
             pairs = {}
             try:
-                if batch is not None and not wildcard and source in exact:
-                    if isinstance(batch, Exception):
-                        raise batch
-                    item = batch.get(exact[source])
-                    observed = () if item is None else (item,)
+                if not wildcard and source in observations:
+                    observed = observations[source]
+                    if isinstance(observed, (OSError, SubprocessError)):
+                        groups[value] = observed
+                        continue
                 else:
                     observed = await self.target.query_files(source, root=remote_root)
                 for matched in sorted(item["path"] for item in observed

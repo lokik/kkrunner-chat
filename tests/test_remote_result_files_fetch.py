@@ -1839,7 +1839,8 @@ def test_historical_exact_file_discovery_batches_without_losing_literal_names(tm
 
 
 @pytest.mark.parametrize("outcome", ("available", "missing", "error"))
-def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outcome):
+@pytest.mark.parametrize("failed_batch", (False, True))
+def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outcome, failed_batch):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
@@ -1847,6 +1848,12 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
     if outcome == "available":
         source.write_text("result")
     paths = (local / "first.dat", local / "second.dat")
+    extra = local / "extra.dat"
+    extra_source = remote / "extra.dat"
+    extra_source.write_text("extra")
+    declarations = tuple(FileEntry(path, source) for path in paths)
+    if failed_batch:
+        declarations += (FileEntry(extra, extra_source),)
     target = SshTarget("loopback")
     record = RunRecord(
         id="alias-batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -1854,7 +1861,7 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
         files=FileManifest(
-            outputs=tuple(FileEntry(path, source) for path in paths),
+            outputs=declarations,
             mapping=FileMapping(local, remote),
         ),
     )
@@ -1863,13 +1870,19 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
 
     async def query(self, sources, *, root=None, digest=False):
         calls.append(sources)
-        if outcome == "error":
+        if not isinstance(sources, str) or (sources == str(source) and outcome == "error"):
             raise error
         return await LocalTarget.query_files(self, sources, root=root, digest=digest)
 
     monkeypatch.setattr(SshTarget, "query_files", query)
-    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, paths))
-    assert calls == [str(source)]
+    requested = (*paths, extra) if failed_batch else paths
+    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, requested))
+    if failed_batch:
+        assert calls == [(str(source), str(extra_source)), str(source), str(extra_source)]
+        entry, = groups[extra]
+        assert entry.remote_path == str(extra_source)
+    else:
+        assert calls == [str(source)]
     for path in paths:
         if outcome == "error":
             assert groups[path] is error
