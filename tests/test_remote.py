@@ -539,17 +539,20 @@ def test_remote_directory_mapping(tmp_path, root_mode, remote_root, expected):
     else:
         local = Path.home() / "calculations" / "Fe"
         launch = StagingSpec() if remote_root is None else StagingSpec(remote_root=remote_root)
-    context = FileContext(endpoint.target, launch)
-    mapped = asyncio.run(context.map_directory(local))
-    assert mapped == expected
+    session = endpoint.file_session(ExecutionSpec(("true",), directory=local, staging=launch))
+    directory, _ = asyncio.run(session.submission_footprint_async())
+    assert directory.remote == expected
 
 
 def test_remote_directory_mapping_rejects_path_outside_local_root(tmp_path):
     local_root = tmp_path / "local"
     endpoint = _executor()
-    context = FileContext(endpoint.target, StagingSpec(local_root=local_root, remote_root="/scratch/tester"))
+    session = endpoint.file_session(ExecutionSpec(
+        ("true",), directory=tmp_path / "elsewhere",
+        staging=StagingSpec(local_root=local_root, remote_root="/scratch/tester"),
+    ))
     with pytest.raises(ValueError, match="outside mapped root"):
-        asyncio.run(context.map_directory(tmp_path / "elsewhere"))
+        asyncio.run(session.submission_footprint_async())
 
 
 def test_remote_none_stream_files_are_live_only(tmp_path):

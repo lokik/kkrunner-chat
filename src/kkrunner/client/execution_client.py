@@ -169,10 +169,6 @@ class ExecutionClient:
         if execution.target != self.target or execution.backend != self.backend_config:
             raise ValueError("Run belongs to a different transport or backend")
 
-    def submission_directory(self, spec):
-        """Preview the file service's target mapping without contacting the target."""
-        return FileContext(self.target, spec.staging).preview_path(spec.directory)
-
     def acknowledge_submission(self, submission_key, execution):
         return _run_sync(self.acknowledge_submission_async(submission_key, execution))
 

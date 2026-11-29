@@ -147,7 +147,6 @@ class Run:
                 directory=spec.directory,
                 target=config,
                 backend=client.backend_config,
-                remote_directory=None if config.is_local else client.submission_directory(spec),
                 run_id=run_id,
                 submission_key=submission_key,
                 detached=detached,

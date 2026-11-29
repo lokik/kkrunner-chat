@@ -28,27 +28,17 @@ class FileContext:
         self.input_files = FileSyncPolicy(staging.input_sync) if self.transfers_files else FileSyncPolicy.NEVER
         self.output_files = FileSyncPolicy(staging.output_sync) if self.transfers_files else FileSyncPolicy.NEVER
 
-    def _target_root(self, home):
-        """Use the same root rules for a symbolic preview and a resolved path."""
+    async def _resolved_remote_root(self):
         if self.target.is_local:
             return os.fspath(self.local_root)
         root = self.remote_root
         if root is not None and posixpath.isabs(root):
             return posixpath.normpath(root)
+        home = await self.target.home_directory()
         if root is None or root == "~":
             return home
         suffix = root[2:] if root.startswith("~/") else root
-        if posixpath.isabs(home):
-            return posixpath.normpath(posixpath.join(home, suffix))
-        # Keep '~' symbolic: normalizing '~/..' before resolving the home
-        # would turn an absolute target location into an unrelated relative path.
-        suffix = posixpath.normpath(suffix)
-        return home if suffix == "." else posixpath.join(home, suffix)
-
-    async def _resolved_remote_root(self):
-        if self.target.is_local or (self.remote_root is not None and posixpath.isabs(self.remote_root)):
-            return self._target_root("~")
-        return self._target_root(await self.target.home_directory())
+        return posixpath.normpath(posixpath.join(home, suffix))
 
     def _map_path(self, path, remote_root):
         if self.target.is_local:
@@ -57,10 +47,6 @@ class FileContext:
         if not relative.parts:
             return remote_root
         return posixpath.join(remote_root, *relative.parts)
-
-    def preview_path(self, path):
-        """Map without target I/O, leaving the target home symbolic as '~'."""
-        return self._map_path(path, self._target_root("~"))
 
     async def map_manifest(self, manifest):
         """Project declared file identities; do not stage files or capture versions."""
