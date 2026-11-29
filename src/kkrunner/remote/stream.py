@@ -47,10 +47,12 @@ class StreamProtocolError(RuntimeError):
     """Malformed or unsupported remote stream protocol data."""
 
 
-async def _read_exactly(source, size):
+async def _read_exactly(source, size, *, eof_ok=False):
     try:
         return await source.readexactly(size)
     except asyncio.IncompleteReadError as exc:
+        if eof_ok and not exc.partial:
+            return None
         raise StreamProtocolError("Remote stream ended in the middle of a frame") from exc
 
 
@@ -61,11 +63,10 @@ async def read_stream_frames(source):
         raise StreamProtocolError("Remote stream has an unknown protocol header")
 
     while True:
-        first = await source.read(1)
-        if not first:
+        header = await _read_exactly(source, _HEADER.size, eof_ok=True)
+        if header is None:
             return
-        rest = await _read_exactly(source, _HEADER.size - 1)
-        code, size = _HEADER.unpack(first + rest)
+        code, size = _HEADER.unpack(header)
         if code in (b"T", b"S"):
             if size > 4096:
                 raise StreamProtocolError("Status frame is too large")
