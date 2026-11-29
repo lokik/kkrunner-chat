@@ -368,22 +368,6 @@ def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_pat
     lock.release()
 
 
-def test_discarded_reservation_cannot_be_recreated_by_update(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    spec = ExecutionSpec(argv=(), directory=tmp_path, output_file="out")
-    proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
-    with manager.preprocessing_reservation(spec):
-        reserved, = manager.conflicts(proposed)
-        assert isinstance(reserved.store, MemoryRunStore)
-        assert manager.store.runs() == ()
-    with pytest.raises(FileNotFoundError):
-        manager.transition(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
-    assert reserved.store.runs() == ()
-    assert manager.store.runs() == ()
-
-
 @pytest.mark.parametrize("field, message", [
     ("submission_key", "Submission key"),
     ("backend_id", "Backend identity"),

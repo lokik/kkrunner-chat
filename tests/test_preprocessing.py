@@ -163,17 +163,19 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
     assert run.state == RunState.FINISHED
 
 
-def test_save_only_refresh_tolerates_completed_reservation(tmp_path):
+def test_save_only_is_not_an_observable_run(tmp_path):
     from kkrunner import MemoryRunStore
+    from kkrunner.runs.conflicts import FileReservation
     manager = RunManager(MemoryRunStore())
     spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
     proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
     with manager.preprocessing_reservation(spec):
-        active = manager.conflicts(proposed)
-        assert manager.refresh(active)[0].file_state == RunFileState.PREPROCESSING
+        active, = manager.conflicts(proposed)
+        assert isinstance(active, FileReservation)
         assert manager.refresh() == ()
-    # The scoped reservation has been discarded, not moved to history.
-    assert manager.refresh(active) == ()
+        with pytest.raises(DuplicateSubmissionError):
+            manager.reserve(proposed, recover_conflicts=True)
+    assert not manager.conflicts(proposed)
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -212,8 +214,7 @@ def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
             assert not store.runs()
             (active,) = manager.conflicts(proposed)
         assert not manager.conflicts(proposed)
-        with pytest.raises(FileNotFoundError):
-            active.store.get(active.id)
+        assert active not in manager.conflicts(proposed)
     assert not store.runs()
 
 
@@ -501,7 +502,7 @@ def test_save_only_reservation_does_not_synchronize_files(tmp_path, monkeypatch)
     assert (tmp_path / "input[1]").read_text() == "input[1]"
 
 
-def test_file_reference_scope_includes_temporary_reservations_and_deduplicates_stores(tmp_path):
+def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_stores(tmp_path):
     disk = RunStore(tmp_path / "runs")
     peer = RunStore(disk.directory)
     manager = RunManager(disk, conflict_stores=(peer,))
@@ -511,11 +512,6 @@ def test_file_reference_scope_includes_temporary_reservations_and_deduplicates_s
                          input_files=(TaskFile("input", write=True),))
     with RunManager().preprocessing_reservation(spec):
         records = manager.file_reference_records()
-        assert len(records) == 2
-        assert sum(record.id == saved.id for record in records) == 1
-        reservation = next(record for record in records if record.id != saved.id)
-        assert reservation.state == RunState.NEW
-        assert reservation.file_state == RunFileState.PREPROCESSING
-        assert reservation.files.inputs[0].local_path == str(tmp_path / "input")
+        assert records == (saved,)
         assert len(disk.runs()) == 1
     assert tuple(record.id for record in manager.file_reference_records()) == (saved.id,)

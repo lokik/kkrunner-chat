@@ -8,6 +8,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
+from threading import RLock
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, RecoveryDisposition, UnsupportedCapability
@@ -16,10 +17,9 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
-from kkrunner.runs.conflicts import conflicting_runs
+from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
 from kkrunner.runs.files import receipt_ready_to_acknowledge
-from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.processing import ProcessingPending, collection_fields, process_captured_outcome
 from kkrunner.runs.records import RunRecord
@@ -30,7 +30,8 @@ from kkrunner.support.async_utils import run_coro_sync
 _UNCHANGED = object()
 
 # Internal, process-wide reservations are not application run history.
-_TEMPORARY_RESERVATIONS = MemoryRunStore()
+_TEMPORARY_RESERVATIONS = {}
+_RESERVATION_LOCK = RLock()
 
 
 def _now():
@@ -38,14 +39,14 @@ def _now():
 
 
 class DuplicateSubmissionError(RuntimeError):
-    """A persistent run would duplicate an active calculation namespace."""
+    """A proposed operation conflicts with active file accesses."""
 
     def __init__(self, record, conflicts):
         self.record = record
         self.conflicts = tuple(other for other, _ in conflicts)
         self.file_conflicts = {other.key: details for other, details in conflicts}
         super().__init__(
-            "Run conflicts with {} active run{}".format(len(self.conflicts), "" if len(self.conflicts) == 1 else "s")
+            "Operation conflicts with {} active reservation{}".format(len(self.conflicts), "" if len(self.conflicts) == 1 else "s")
         )
 
 
@@ -74,7 +75,7 @@ class RunManager:
         # Deduplicate disk stores opened through separate objects. The primary
         # store wins, and all managers take locks in the same order.
         stores = {} if self.store is None else {self.store.lock_key: self.store}
-        for store in (_TEMPORARY_RESERVATIONS, *self.conflict_stores, *additional):
+        for store in (*self.conflict_stores, *additional):
             stores.setdefault(store.lock_key, store)
         return tuple(stores[key] for key in sorted(stores))
 
@@ -86,7 +87,6 @@ class RunManager:
         appear as another run referencing the files it is mutating.
         """
         return tuple(record for store in self._reservation_stores()
-                     if store is not _TEMPORARY_RESERVATIONS
                      for record in store.runs())
 
     def client_for(self, record):
@@ -112,12 +112,9 @@ class RunManager:
                                   output_sync=FileSyncPolicy.MISSING)
             # This is a temporary reservation, not a new project calculation.
             # An unbound project manager can restore any historical record.
-            scope = RunManager.new_record(
-                self,
-                directory=execution.directory.local,
-                remote_directory=execution.directory.remote,
+            scope = FileReservation(
+                directory=execution.directory,
                 target=execution.target,
-                backend=execution.backend,
                 files=FileManifest(
                     inputs=tuple(FileEntry(remote_path=entry.remote_path) for entry in entries
                                  if entry.remote_path is not None),
@@ -398,43 +395,59 @@ class RunManager:
     @contextmanager
     def preprocessing_reservation(self, spec):
         """Reserve save-only preprocessing paths; the writer owns file durability."""
-        record = RunManager.new_record(
-            self, directory=spec.directory, files=FileManifest.from_spec(spec),
-        )
-        with self._scoped_reservation(record):
+        scope = FileReservation(FileManifest.from_spec(spec),
+                                WorkingDirectory(os.path.abspath(os.fspath(spec.directory))))
+        with self._scoped_reservation(scope):
             yield
 
     @contextmanager
-    def _scoped_reservation(self, record, *, conflict_stores=()):
-        """Reserve a synchronous scope in the internal store, never in run history."""
-        store = _TEMPORARY_RESERVATIONS
-        record = replace(record, store=store)
-        with store.observation_lock(record):
-            reserved = self._reserve(record, lambda: store.save(
-                replace(record, file_state=RunFileState.PREPROCESSING, updated_at=_now()),
-            ), conflict_stores=conflict_stores)
-            try:
-                yield reserved
-            finally:
-                store.discard(reserved)
+    def _scoped_reservation(self, reservation, *, conflict_stores=()):
+        """Register a process-local filesystem operation until its scope exits."""
+        stores = self._reservation_stores(*conflict_stores)
+        with self._reservation_locks(stores):
+            self._check_conflicts(reservation, stores)
+            _TEMPORARY_RESERVATIONS[reservation.key] = reservation
+        try:
+            yield reservation
+        finally:
+            with _RESERVATION_LOCK:
+                del _TEMPORARY_RESERVATIONS[reservation.key]
 
-    def _conflict_candidates(self, record, stores):
-        key = self._record_key(record)
-        return (
-            other for store in stores for other in store.runs(active=True)
-            if self._record_key(other) != key
-        )
-
-    def conflicts(self, record):
-        """Inspect the same reservation domain as reserve(), without reserving."""
-        store = self._store_for(record)
-        stores = self._reservation_stores(*(() if store is None else (store,)))
+    @contextmanager
+    def _reservation_locks(self, stores):
+        # All store locks precede the process-local reservation lock.
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            return tuple(other for other, _ in conflicting_runs(
-                record, self._conflict_candidates(record, stores),
-            ))
+            locks.enter_context(_RESERVATION_LOCK)
+            yield
+
+    def _conflict_candidates(self, record, stores):
+        key = record.key if isinstance(record, FileReservation) else self._record_key(record)
+        for store in stores:
+            for other in store.runs(active=True):
+                if self._record_key(other) != key:
+                    yield other
+        for other in _TEMPORARY_RESERVATIONS.values():
+            if other.key != key:
+                yield other
+
+    def _check_conflicts(self, record, stores):
+        conflicts = tuple(conflicting_runs(
+            record, self._conflict_candidates(record, stores), all_details=True,
+        ))
+        if conflicts:
+            raise DuplicateSubmissionError(record, conflicts)
+
+    def conflicts(self, record, *, all_details=False):
+        """Inspect active reservations, optionally returning collision details."""
+        store = None if isinstance(record, FileReservation) else self._store_for(record)
+        stores = self._reservation_stores(*(() if store is None else (store,)))
+        with self._reservation_locks(stores):
+            conflicts = conflicting_runs(
+                record, self._conflict_candidates(record, stores), all_details=all_details,
+            )
+            return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
 
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""
@@ -466,14 +479,8 @@ class RunManager:
     def _reserve(self, record, activate, *, conflict_stores=()):
         """Check the footprint and activate a record under the same store locks."""
         stores = self._reservation_stores(self._store_for(record), *conflict_stores)
-        with ExitStack() as locks:
-            for store in stores:
-                locks.enter_context(store.submission_lock())
-            conflicts = tuple(conflicting_runs(
-                record, self._conflict_candidates(record, stores), all_details=True,
-            ))
-            if conflicts:
-                raise DuplicateSubmissionError(record, conflicts)
+        with self._reservation_locks(stores):
+            self._check_conflicts(record, stores)
             return activate()
 
     @contextmanager
@@ -491,9 +498,7 @@ class RunManager:
             if any(entry.local_path is None or entry.remote_path is not None
                    or not os.path.isabs(entry.local_path) for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
-            scope = RunManager.new_record(
-                self, directory=os.getcwd(), files=FileManifest(outputs=entries),
-            )
+            scope = FileReservation(FileManifest(outputs=entries), WorkingDirectory(os.getcwd()))
             conflict_stores = ()
         else:
             execution = remote_of.execution
@@ -504,9 +509,8 @@ class RunManager:
             if any(entry.remote_path is None or entry.local_path is not None
                    for entry in entries):
                 raise ValueError("Remote file mutation requires remote-only paths")
-            scope = RunManager.new_record(
-                self, directory=execution.directory.local, remote_directory=execution.directory.remote,
-                target=execution.target,
+            scope = FileReservation(
+                directory=execution.directory, target=execution.target,
                 files=FileManifest(outputs=entries, mapping=remote_of.files.mapping),
             )
             store = self._store_for(remote_of)
@@ -542,7 +546,7 @@ class RunManager:
             except DuplicateSubmissionError as exc:
                 refreshable = tuple(
                     conflict for conflict in exc.conflicts
-                    if conflict.store is not _TEMPORARY_RESERVATIONS
+                    if isinstance(conflict, RunRecord)
                     and self._record_key(conflict) not in attempted_refresh
                     and self._can_recover_conflict(conflict)
                 )

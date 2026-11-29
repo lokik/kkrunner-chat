@@ -3,14 +3,34 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
+from uuid import uuid4
 
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget, SshTarget, Target
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
-from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.runs.records import RunRecord
+from kkrunner.runs.model import WorkingDirectory
+
+
+@dataclass(frozen=True)
+class FileReservation:
+    """A live client filesystem operation, not a calculation or history record."""
+
+    files: FileManifest
+    directory: WorkingDirectory
+    target: Target = field(default_factory=LocalTarget)
+    id: str = field(default_factory=lambda: uuid4().hex)
+
+    @property
+    def key(self):
+        return ("file-reservation", self.id)
+
+
+def _location(record):
+    return record.execution if isinstance(record, RunRecord) else record
 
 
 @dataclass(frozen=True)
@@ -30,7 +50,7 @@ class FileReference:
 
 def _entry_references(record, entries, *, remote):
     files = record.files
-    directory = record.execution.directory
+    directory = _location(record).directory
 
     def path(entry):
         if entry is None:
@@ -63,7 +83,7 @@ def _entry_references(record, entries, *, remote):
 def _manifest_accesses(record, *, remote=None, collecting=False):
     """Resolve declared read/write paths on the execution host."""
     files = record.files
-    directory = record.execution.directory
+    directory = _location(record).directory
     remote = directory.remote is not None if remote is None else remote
 
     def accesses(entries):
@@ -109,12 +129,14 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 def _reservation_accesses(record, *, remote=None):
     """Reserve the accesses of the current file phase, not historical references."""
     files = record.files
+    if isinstance(record, FileReservation):
+        return _manifest_accesses(record, remote=remote)
     if record.file_state == RunFileState.COLLECTING:
         return _manifest_accesses(record, remote=remote, collecting=True)
     if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
             or files.captured_at is None):
         return _manifest_accesses(record, remote=remote)
-    remote = record.execution.directory.remote is not None if remote is None else remote
+    remote = _location(record).directory.remote is not None if remote is None else remote
     if remote:
         if not files.shared_filesystem:
             return set(), set()
@@ -125,7 +147,7 @@ def _reservation_accesses(record, *, remote=None):
 
     reads = set()
     for version in files.all_versions:
-        path = os.path.join(record.execution.directory.local, os.fspath(version.path))
+        path = os.path.join(_location(record).directory.local, os.fspath(version.path))
         reads.update(FileReference(identity, directory=version.kind == "directory")
                      for identity in local_path_identities(path))
     return reads, set()
@@ -133,7 +155,7 @@ def _reservation_accesses(record, *, remote=None):
 
 def filesystem_namespace(record):
     """Identity of the execution filesystem, shared by reservations and cleanup."""
-    transport = record.execution.target
+    transport = _location(record).target
     if isinstance(transport, LocalTarget):
         return ("local",)
     mapping = record.files.mapping
@@ -148,11 +170,11 @@ def filesystem_namespace(record):
 def referenced_paths(record, *, remote=None):
     """All declared references and captured local versions, without expanding globs."""
     if remote is None:
-        remote = record.execution.directory.remote is not None
+        remote = _location(record).directory.remote is not None
     references = _entry_references(record, record.files.entries, remote=remote)
     if not remote:
         for version in record.files.all_versions:
-            path = os.path.join(record.execution.directory.local, os.fspath(version.path))
+            path = os.path.join(_location(record).directory.local, os.fspath(version.path))
             references.update(FileReference(identity, directory=version.kind == "directory")
                               for identity in local_path_identities(path))
     return references
@@ -160,7 +182,7 @@ def referenced_paths(record, *, remote=None):
 
 def _compare_target_filesystems(left, right):
     """Compare target paths only when they add a namespace beyond local paths."""
-    if left.execution.directory.remote is None and right.execution.directory.remote is None:
+    if _location(left).directory.remote is None and _location(right).directory.remote is None:
         return False
     first, second = filesystem_namespace(left), filesystem_namespace(right)
     return first == second or ("unknown",) in (first, second)
@@ -204,7 +226,7 @@ def _conflicting_accesses(left, right, left_accesses):
     )
     if _compare_target_filesystems(left, right):
         yield from matches(
-            left_accesses(left.execution.directory.remote is not None),
+            left_accesses(_location(left).directory.remote is not None),
             _reservation_accesses(right), "target",
         )
 
@@ -233,11 +255,11 @@ def conflicting_runs(left, candidates, *, all_details=False):
             yield right, details
 
 
-def conflicting_files(left: RunRecord, right: RunRecord) -> tuple[FileConflict, ...]:
+def conflicting_files(left: RunRecord | FileReservation, right: RunRecord | FileReservation) -> tuple[FileConflict, ...]:
     """Describe collisions, including conservative wildcard overlaps."""
     return next((details for _, details in conflicting_runs(left, (right,), all_details=True)), ())
 
 
-def submission_conflicts(left: RunRecord, right: RunRecord) -> bool:
+def submission_conflicts(left: RunRecord | FileReservation, right: RunRecord | FileReservation) -> bool:
     """Conservatively exclude overlapping declared read/write operations."""
     return next(conflicting_runs(left, (right,)), None) is not None
