@@ -175,8 +175,8 @@ def directory_digest(root):
 @portable
 @depends_on(directory_digest)
 def directory_digests(paths):
-    """Capture exact directory content identities in one target operation."""
-    return {path: directory_digest(path) for path in paths}
+    """Capture each distinct directory content identity once per operation."""
+    return {path: directory_digest(path) for path in dict.fromkeys(paths)}
 
 
 def checked_files(results):
