@@ -10,6 +10,7 @@ from typing import Any, Optional, Sequence
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
 from kkrunner.client.staging import StagingSpec
 from kkrunner.execution import FailurePhase, MpiSpec, RunState
+from kkrunner.files.file_spec import FileSpec
 from kkrunner.files.streams import _close_distinct
 
 
@@ -68,11 +69,7 @@ class ExecutionResources:
 
 
 def _pathlike(value):
-    from kkrunner.files.file_spec import FileSpec
-
-    if isinstance(value, FileSpec):
-        return value
-    if isinstance(value, os.PathLike):
+    if isinstance(value, os.PathLike) and not isinstance(value, FileSpec):
         return os.fspath(value)
     return value
 

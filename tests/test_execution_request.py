@@ -157,7 +157,10 @@ def test_single_argument_and_file_declarations(command):
     spec = ExecutionSpec(
         command, mpi_argv=Path("mpi-program"), mpi=8,
         input_files="input.dat", output_files=Path("result.dat"), cache_files=artifact,
+        input_file=FileSpec("primary.in", write=True), output_file=Path("stdout"),
     )
+    assert spec.input_file == FileSpec("primary.in", write=True)
+    assert spec.output_file == "stdout"
     assert spec.argv == ("program with spaces",)
     assert spec.mpi_argv == ("mpi-program",)
     assert spec.mpi == MpiSpec.from_value(8)
