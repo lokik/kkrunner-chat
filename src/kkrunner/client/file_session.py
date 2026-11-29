@@ -552,7 +552,7 @@ class FileSession:
             await self._sync_patterns(patterns, kind="cache", seen_remote=exact)
 
     async def _prepare_request(self, remote_directory, manifest, *, sync):
-        from kkrunner.support.durability import sync_file
+        from kkrunner.support.durability import fsync_directory, sync_file_data
 
         used = {}
         # Resolve all local source patterns before the first upload. The
@@ -576,9 +576,13 @@ class FileSession:
                     if entry.local_path in input_patterns else (entry.local_path,)
                 )
             )
+            directories = set()
             for path in local_inputs:
                 if os.path.isfile(path):
-                    sync_file(path)
+                    sync_file_data(path)
+                    directories.add(os.path.dirname(path))
+            for directory in sorted(directories):
+                fsync_directory(directory)
         await self._stage_file(manifest.input, used)
         await self._stage_file(manifest.stdin, used)
         for entry in manifest.inputs:
