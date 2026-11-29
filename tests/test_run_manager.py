@@ -199,6 +199,8 @@ def test_refresh_batches_status_queries(tmp_path, monkeypatch):
     # must not trigger repeated queries or completion of the same execution.
     refreshed = manager.refresh((*records, records[0]))
     assert [record.state for record in refreshed] == [RunState.RUNNING] * 3
+    assert [record.key for record in refreshed] == [records[0].key, records[1].key, records[0].key]
+    assert refreshed[0] is refreshed[2]
     assert refreshed[0] == refreshed[2]
     assert len(clients) == 1
     assert clients[0].status_calls == [tuple(record.execution for record in records)]
