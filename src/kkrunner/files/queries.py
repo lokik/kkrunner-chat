@@ -15,7 +15,7 @@ def _sources(sources):
 
     if isinstance(sources, (str, bytes, os.PathLike)):
         return (sources,)
-    return tuple(sources)
+    return sources
 
 
 @portable
@@ -54,7 +54,7 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     if reject_file_aliases and root is None:
         raise ValueError("Rejecting file aliases requires a source root")
     if root is None:
-        paths = [os.fsdecode(path) for path in sources]
+        paths = (os.fsdecode(path) for path in sources)
         real_root = None
     else:
         absolute_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
