@@ -134,6 +134,10 @@ class RunManager:
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
+        return run_coro_sync(self.retrieve_result_files_async(run))
+
+    async def retrieve_result_files_async(self, run):
+        """Restore historical files under one observation and event loop."""
         @contextmanager
         def reserve(record, entries):
             from kkrunner.files.manifest import FileMapping, FileSyncPolicy
@@ -164,7 +168,7 @@ class RunManager:
                 yield
 
         with self._history_edit(run) as (_, record):
-            return run_files.retrieve_result_files(record, reserve=reserve)
+            return await run_files.retrieve_result_files(record, reserve=reserve)
 
     def new_record(
         self,

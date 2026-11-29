@@ -27,9 +27,8 @@ def loopback_file_transport(monkeypatch):
 
 
 def _download_discovered(access, run, paths):
-    groups = access.resolve_result_groups(run, paths)
-
     async def download():
+        groups = await access.resolve_result_groups_async(run, paths)
         for entries in groups.values():
             assert isinstance(entries, tuple)
             for entry in entries:
@@ -180,7 +179,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
         processing_required=True,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        executor.resolve_result_groups(run, (local_path,))
+        asyncio.run(executor.resolve_result_groups_async(run, (local_path,)))
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
@@ -226,12 +225,20 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     record = store.save(record)
     manager = RunManager(store)
     use_test_client(manager, ExecutionClient(target=SshTarget("loopback")))
-    if query_error:
-        async def expand(self, source, root):
-            if source == str(remote / auxiliary.name):
-                raise PermissionError("cannot inspect auxiliary")
-            return await LocalTarget.expand_files(self, source, root)
-        monkeypatch.setattr(SshTarget, "expand_files", expand)
+    loops = []
+
+    async def expand(self, source, root):
+        loops.append(asyncio.get_running_loop())
+        if query_error and source == str(remote / auxiliary.name):
+            raise PermissionError("cannot inspect auxiliary")
+        return await LocalTarget.expand_files(self, source, root)
+
+    async def download(self, source, destination, **kwargs):
+        assert loops and asyncio.get_running_loop() is loops[0]
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "expand_files", expand)
+    monkeypatch.setattr(SshTarget, "get_file", download)
     update = store.update
     writes = []
 
@@ -552,7 +559,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
         ),
     )
     access = FileAccess(client.target)
-    entry, = access.resolve_result_groups(record, (destination,))[destination]
+    entry, = asyncio.run(access.resolve_result_groups_async(record, (destination,)))[destination]
     with pytest.raises(FileExistsError):
         asyncio.run(access.download_result_file(entry))
     if existing == "dangling_link":
@@ -701,7 +708,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
         assert Path(temporary).read_text() == "result"
         raise ValueError("not the historical content")
 
-    entry, = access.resolve_result_groups(run, (destination,))[destination]
+    entry, = asyncio.run(access.resolve_result_groups_async(run, (destination,)))[destination]
     with pytest.raises(ValueError, match="not the historical content"):
         asyncio.run(access.download_result_file(entry, verify=verify))
     assert not destination.exists()
@@ -896,7 +903,7 @@ def test_historical_output_glob_excludes_input_and_cache_namespaces(tmp_path):
         ),
     )
     pattern = str(local / "**/*.dat")
-    pairs = FileAccess(client.target).resolve_result_groups(run, (pattern,))[pattern]
+    pairs = asyncio.run(FileAccess(client.target).resolve_result_groups_async(run, (pattern,)))[pattern]
     assert {pair.local_path for pair in pairs} == {str(local / "result.dat")}
 
 

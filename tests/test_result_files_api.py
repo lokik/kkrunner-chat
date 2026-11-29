@@ -145,6 +145,6 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
             target=target,
             files=FileManifest(stdout=FileEntry(str(source)), mapping=mapping),
         )
-        assert access.resolve_result_groups(record, (source,)) == {}
+        assert asyncio.run(access.resolve_result_groups_async(record, (source,))) == {}
     assert not destination.exists()
     assert source.read_text() == "result"
