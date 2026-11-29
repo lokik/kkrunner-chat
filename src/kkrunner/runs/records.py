@@ -315,10 +315,11 @@ class RunStore:
         destination = self._path(record)
         path = destination
         if previous_path is not None and previous_path != destination:
-            # Check before publishing any new state, not only before moving
-            # the already-updated record into history.
-            self._path_for_id(record.id, check_history=True)
             if not record.is_active:
+                # The active lookup skipped dated history. Check it before
+                # publishing terminal state. A dated lookup already checked
+                # every shard under the same per-ID lock.
+                self._path_for_id(record.id, check_history=True)
                 # Publish terminal state before removing the active entry.
                 # A crash can leave a terminal record in active/, never an
                 # active reservation hidden in the dated history.

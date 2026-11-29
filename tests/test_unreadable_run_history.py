@@ -64,3 +64,32 @@ def test_manager_refresh_skips_bad_history_only_when_explicitly_requested(tmp_pa
     manager.refresh(on_error=errors.append)
     assert store.get(good.id).id == good.id
     assert errors and all(isinstance(error, CorruptRunRecord) for error in errors)
+
+
+def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner import RunState, RunFileState
+
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = _record(manager, tmp_path, "retry")
+    finished = store.update(record, lambda current: replace(
+        current, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
+    ))
+    historical_path = store._path(finished)
+    scans = []
+    directories = store._day_directories
+
+    def counted():
+        scans.append(True)
+        yield from directories()
+
+    monkeypatch.setattr(store, "_day_directories", counted)
+    retry = store.update(finished, lambda current: replace(
+        current, file_state=RunFileState.COLLECTING,
+    ))
+    assert len(scans) == 1
+    assert retry.is_active
+    assert not historical_path.exists()
+    assert store.get(retry.id) == retry
+    assert store.runs(active=True) == (retry,)
