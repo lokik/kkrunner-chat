@@ -206,10 +206,8 @@ def recover(run_id, directory, *, submitted_at=None):
             }
 
     if submitted_at is None or not _slurm_accounting_stores_comments():
-        raise NotImplementedError(
-            "Slurm cannot safely determine whether this submission already "
-            "finished because job comments are unavailable in accounting"
-        )
+        # A submission can still become visible in squeue later.
+        return None
     accounting = _slurm_accounting_matches(run_id, submitted_at)
     if len(accounting) > 1:
         raise RuntimeError(f"Multiple Slurm accounting records carry KKRunner run id {run_id!r}")
@@ -217,9 +215,7 @@ def recover(run_id, directory, *, submitted_at=None):
         # An empty sacct result is not authoritative negative evidence:
         # Slurm accounting can lag behind the scheduler. Do not release
         # the client's SUBMITTING reservation and risk a duplicate job.
-        raise NotImplementedError(
-            "Slurm has no matching job in squeue or accounting yet; submission acceptance is still uncertain"
-        )
+        return None
     native_id, workdir, stdout, stderr = accounting[0]
     return {
         "native_id": str(native_id),

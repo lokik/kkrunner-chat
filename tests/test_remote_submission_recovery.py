@@ -53,6 +53,26 @@ def test_psij_recovery_returns_none_when_backend_has_no_match(monkeypatch):
     )
 
 
+def test_slurm_accounting_delay_keeps_recovery_retryable(monkeypatch):
+    slurm = scheduler_operations.slurm
+    monkeypatch.setattr(slurm, "_slurm_current_matches", lambda key: ())
+    monkeypatch.setattr(slurm, "_slurm_accounting_stores_comments", lambda: True)
+    accounting = []
+    monkeypatch.setattr(slurm, "_slurm_accounting_matches", lambda key, since: accounting)
+
+    request = {"backend": "psij", "directory": "/scratch/case"}
+    since = "2026-10-13T08:00:00+02:00"
+    assert scheduler_operations.PsijBackend.recover(
+        "client-run", request, submitted_at=since,
+    ) is None
+
+    accounting.append(("42", "/scratch/case", None, None))
+    result = scheduler_operations.PsijBackend.recover(
+        "client-run", request, submitted_at=since,
+    )
+    assert decode_handle(result["remote_id"])["native_id"] == "42"
+
+
 def test_ticket_and_outcome_share_configured_state_root(tmp_path, monkeypatch):
     key = "f" * 32
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))

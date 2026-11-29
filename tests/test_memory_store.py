@@ -73,8 +73,8 @@ def test_foreign_record_transition_uses_owner(tmp_path):
 @pytest.mark.parametrize("first_memory", [False, True])
 def test_conflict_recovery_refreshes_foreign_store(tmp_path, monkeypatch, first_memory):
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    a = RunManager(disk, conflict_stores=[memory], submitting_grace=0)
-    b = RunManager(memory, conflict_stores=[disk], submitting_grace=0)
+    a = RunManager(disk, conflict_stores=[memory])
+    b = RunManager(memory, conflict_stores=[disk])
     first, second = (b, a) if first_memory else (a, b)
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
     old = first.reserve(first.new_record(directory=tmp_path, files=files))

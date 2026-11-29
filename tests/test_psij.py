@@ -426,8 +426,7 @@ def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch, tmp
             return ""
         raise AssertionError(argv)
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    with pytest.raises(NotImplementedError, match="uncertain"):
-        slurm.recover("run", str(tmp_path), submitted_at="2026-10-13T08:00:00+02:00")
+    assert slurm.recover("run", str(tmp_path), submitted_at="2026-10-13T08:00:00+02:00") is None
 
 
 def test_slurm_recovery_rejects_ambiguous_live_jobs(monkeypatch, tmp_path):

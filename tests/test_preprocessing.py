@@ -16,8 +16,8 @@ from kkrunner.files import FileManifest
 
 def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
     store = tmp_path / "runs"
-    manager = RunManager(RunStore(store), submitting_grace=0)
-    other = RunManager(RunStore(store), submitting_grace=0)
+    manager = RunManager(RunStore(store))
+    other = RunManager(RunStore(store))
     input_file = tmp_path / "generated.inp"
     client = ExecutionClient()
     spec = ExecutionSpec(
@@ -146,8 +146,8 @@ def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
 
 
 def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
-    other = RunManager(RunStore(tmp_path / "runs"), submitting_grace=0)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    other = RunManager(RunStore(tmp_path / "runs"))
     run = ExecutionClient().create_run(ExecutionSpec(
         (sys.executable, "-c", "pass"), directory=tmp_path, input_files=(TaskFile("input", write=True),),
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
