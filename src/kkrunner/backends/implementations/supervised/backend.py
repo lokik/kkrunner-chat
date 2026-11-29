@@ -129,11 +129,9 @@ class SupervisedBackend(Backend):
     @staticmethod
     def acknowledge(remote_id: str) -> bool:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        # Acknowledgement can race with the worker's retirement after publication.
-        if mailbox.read_outcome(handle["receipt_id"]) is None:
-            return False
-        Path(handle["socket_path"]).with_name("active").unlink(missing_ok=True)
-        return mailbox.acknowledge_outcome(handle["receipt_id"])
+        return mailbox.acknowledge_outcome(
+            handle["receipt_id"], active_path=Path(handle["socket_path"]).with_name("active"),
+        )
 
     @staticmethod
     def recover(
