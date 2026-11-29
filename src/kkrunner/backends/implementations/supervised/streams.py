@@ -132,42 +132,36 @@ class SupervisorStreams:
         self._sizes[kind] += len(data)
         wire = None
         drain_writer = None
+        named = self.paths[kind] is not None
         for follower in self._followers:
-            # A terminal-only connection has no output cursors.
-            if not follower.enabled or follower.writer.is_closing():
+            writer = follower.writer
+            if not follower.enabled or writer.is_closing():
                 continue
             # A lagging named channel catches up from its original file.
-            # Other channels can still receive current bytes directly.
-            if self.paths[kind] is not None and follower.offsets[kind] < offset:
+            if named and follower.offsets[kind] < offset:
                 follower.wake.set()
                 continue
-            if wire is None:
-                wire = frame(kind, offset, data)
-            if not self.detached and follower is self._session_follower and self.paths[kind] is None:
-                # An attached live-only stream has no independent lifetime.
-                # Apply ordinary pipe backpressure even after native exit;
-                # a disconnected observer aborts the writer and releases drain().
-                writer = follower.writer
-                try:
+            owner = follower is self._session_follower
+            blocking = owner and not named
+            try:
+                if blocking or writer.transport.get_write_buffer_size() < _HIGH:
+                    if wire is None:
+                        wire = frame(kind, offset, data)
                     writer.write(wire)
                     follower.offsets[kind] += len(data)
-                    if writer.transport.get_write_buffer_size() >= _HIGH:
+                if writer.transport.get_write_buffer_size() >= _HIGH:
+                    if blocking:
+                        # Only the attached live-only owner applies backpressure.
                         drain_writer = writer
-                except (ConnectionError, OSError):
+                    elif not named:
+                        writer.transport.abort()
+                    elif follower.offsets[kind] < self._sizes[kind]:
+                        follower.wake.set()
+            except (ConnectionError, OSError):
+                # Failure of an observer is not failure of the output file.
+                if owner:
                     self.disconnected.set()
-                    writer.transport.abort()
-                continue
-            # A full buffer skips the write; a write that fills the buffer
-            # triggers exactly the same backpressure handling below.
-            if follower.writer.transport.get_write_buffer_size() < _HIGH:
-                follower.writer.write(wire)
-                follower.offsets[kind] += len(data)
-            if follower.writer.transport.get_write_buffer_size() >= _HIGH:
-                if self.paths[kind] is None:
-                    # Live-only bytes cannot be recovered after disconnect.
-                    follower.writer.transport.abort()
-                elif follower.offsets[kind] < self._sizes[kind]:
-                    follower.wake.set()
+                writer.transport.abort()
         if drain_writer is not None:
             try:
                 await drain_writer.drain()
