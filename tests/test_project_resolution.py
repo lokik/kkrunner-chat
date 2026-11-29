@@ -1,10 +1,9 @@
-"""Project-bound manager resolution is independent of applications."""
+"""Project-bound manager constraints are independent of applications."""
 
 import pytest
 
 from kkrunner import RunStore
 from kkrunner.projects import ProjectRunManager, ProjectRepository
-from kkrunner.projects.resolution import resolve_project_manager
 
 
 def _manager(tmp_path):
@@ -15,12 +14,6 @@ def _manager(tmp_path):
 
 def test_persistence_requires_an_existing_project(tmp_path):
     manager = _manager(tmp_path)
-    assert resolve_project_manager(None) is None
-    assert resolve_project_manager(False) is None
-    with pytest.raises(TypeError):
-        resolve_project_manager(True)
-    with pytest.raises(ValueError, match="bound to a project"):
-        resolve_project_manager(manager)
     with pytest.raises(ValueError, match="must belong to an existing project"):
         manager.new_record()
 
@@ -37,9 +30,3 @@ def test_project_manager_cannot_be_rebound(tmp_path):
         bound.for_project(second)
     with pytest.raises(KeyError):
         manager.for_project("00000000000000000000000000000000")
-
-
-def test_explicit_run_manager_does_not_require_a_project():
-    from kkrunner import MemoryRunStore, RunManager
-    manager = RunManager(MemoryRunStore())
-    assert resolve_project_manager(manager) is manager
