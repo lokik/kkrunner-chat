@@ -253,6 +253,9 @@ def test_terminal_publication_follows_actual_resource_cleanup(tmp_path, outcome)
             current = manager.store.get(run.id)
             assert current.is_active
             assert not run.file_state.is_terminal
+            assert run.file_state == current.file_state
+            assert run.file_failure_phase == current.file_failure_phase
+            assert run.file_message == current.file_message
             assert other.conflicts(proposed) == (current,)
             if outcome != "preprocessing-error":
                 assert (tmp_path / "out").read_text().strip() == "result"
@@ -284,6 +287,9 @@ def test_terminal_publication_follows_actual_resource_cleanup(tmp_path, outcome)
     assert current.state == (RunState.NEW if outcome == "preprocessing-error" else RunState.FINISHED)
     assert current.file_state == (RunFileState.FAILED if outcome.endswith("-error") else
                                   RunFileState.POSTPROCESSED if outcome == "processing" else RunFileState.DONE)
+    assert run.file_state == current.file_state
+    assert run.file_failure_phase == current.file_failure_phase
+    assert run.file_message == current.file_message
     assert not other.conflicts(proposed)
     if outcome != "preprocessing-error":
         assert current.files.output_versions
@@ -517,3 +523,18 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
         assert records == (saved,)
         assert len(disk.runs()) == 1
     assert tuple(record.id for record in manager.file_reference_records()) == (saved.id,)
+
+
+def test_rejected_preprocessing_has_local_diagnostics_without_history(tmp_path):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
+    existing = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec)))
+    run = ExecutionClient().create_run(spec, tracked=manager)
+    with manager.store.observation_lock(existing):
+        with pytest.raises(DuplicateSubmissionError):
+            run.run()
+    assert run.state == RunState.NEW
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.file_message
+    assert manager.store.runs() == (existing,)

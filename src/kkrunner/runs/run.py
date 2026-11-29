@@ -67,9 +67,11 @@ class Run:
         self._process_result = process_result
         self.callback = callback
         self.result = None
-        self._file_state = RunFileState.NEW if record is None else record.file_state
-        self._file_failure_phase = None
-        self._file_message = None
+        # Untracked progress, pre-reservation progress, or an unpublished
+        # terminal outcome. Published tracked progress belongs to RunRecord.
+        self._pending_file_state = None
+        self._pending_file_failure_phase = None
+        self._pending_file_message = None
         self._exception = None
         self._result_exception = None
         self._settled = False
@@ -241,21 +243,26 @@ class Run:
 
     @property
     def file_state(self):
-        return self._file_state if self._record is None or self._record.file_state == RunFileState.NEW else self._record.file_state
+        record = self._record
+        if record is not None and record.file_state != RunFileState.NEW:
+            return record.file_state
+        return self._pending_file_state or RunFileState.NEW
 
     @property
     def file_failure_phase(self):
-        return self._file_failure_phase if self._record is None or self._record.file_state == RunFileState.NEW else self._record.file_failure_phase
+        return self._pending_file_failure_phase if self._record is None or self._record.file_state == RunFileState.NEW else self._record.file_failure_phase
 
     @property
     def file_message(self):
-        return self._file_message if self._record is None or self._record.file_state == RunFileState.NEW else self._record.file_message
+        return self._pending_file_message if self._record is None or self._record.file_state == RunFileState.NEW else self._record.file_message
 
     def _set_file_state(self, state, *, files=None):
-        self._file_state = state
-        if self.manager is not None:
+        if self.manager is None:
+            self._pending_file_state = state
+        else:
             with self._completion_lock:
                 self._record = self.manager._record_files_owned(self._record, file_state=state, files=files)
+                self._pending_file_state = None
 
     def _publish_execution(self, *, accepted=False):
         """Publish observed native facts, preferring confirmed stored cancellation."""
@@ -276,9 +283,9 @@ class Run:
         return status
 
     def _fail_files(self, phase, exc):
-        self._file_state = RunFileState.FAILED
-        self._file_failure_phase = phase
-        self._file_message = str(exc)
+        self._pending_file_state = RunFileState.FAILED
+        self._pending_file_failure_phase = phase
+        self._pending_file_message = str(exc)
         self._exception = exc
 
     def add_output_listener(self, callback):
@@ -296,7 +303,6 @@ class Run:
         try:
             record = self._record
             if on_submitted is None and record is not None and not record.is_active:
-                self._file_state = record.file_state
                 if record.file_state == RunFileState.FAILED:
                     self._exception = RuntimeError(record.file_message or "Run file processing failed")
                 elif record.file_state == RunFileState.POSTPROCESSED:
@@ -354,7 +360,7 @@ class Run:
                     return
                 if state == RunFileState.DONE:
                     self.result = captured_outcome(fields["files"], status)
-                    self._file_state = state
+                    self._pending_file_state = state
                     return
                 self._set_file_state(RunFileState.READY, files=fields["files"])
             if self._process_result is None:
@@ -364,10 +370,9 @@ class Run:
             try:
                 if self.manager is not None:
                     self._record = await self.manager._begin_processing_async(self._record)
-                    self._file_state = self._record.file_state
                     self.result = process_captured_outcome(self._record, self._process_result)
                 else:
-                    self._file_state = RunFileState.POSTPROCESSING
+                    self._pending_file_state = RunFileState.POSTPROCESSING
                     self.result = self._process_result(captured_outcome(self._file_session.files, status))
             except ProcessingPending as exc:
                 self._result_exception = exc
@@ -377,7 +382,7 @@ class Run:
                 self.result = None
                 self._fail_files(FailurePhase.POSTPROCESSING, exc)
                 return
-            self._file_state = RunFileState.POSTPROCESSED
+            self._pending_file_state = RunFileState.POSTPROCESSED
         except BaseException as exc:
             if on_submitted is not None and not self._started:
                 raise
@@ -396,7 +401,8 @@ class Run:
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
-            if self.state.is_terminal and self._file_state != RunFileState.FAILED:
+            if (self.state.is_terminal
+                    and (self._pending_file_state or self.file_state) != RunFileState.FAILED):
                 self._fail_files(collection_failure_phase(not self._file_session.files_are_local), exc)
         try:
             if self.manager is not None:
@@ -405,8 +411,8 @@ class Run:
             else:
                 try:
                     self._release_resources(
-                        preserve=not self._file_state.is_terminal,
-                        suppress_errors=self.exception is not None or not self._file_state.is_terminal,
+                        preserve=not self.file_state.is_terminal,
+                        suppress_errors=self.exception is not None or not self.file_state.is_terminal,
                     )
                 except BaseException as exc:
                     self._fail_files(FailurePhase.FILES, exc)
@@ -482,7 +488,7 @@ class Run:
         manager = self.manager
         submitted = False
         reserved = False
-        self._file_state = RunFileState.PREPROCESSING
+        self._pending_file_state = RunFileState.PREPROCESSING
         try:
             if manager is not None:
                 from dataclasses import replace
@@ -496,6 +502,7 @@ class Run:
                 # Reservation and duplicate-submit checks are atomic at the store.
                 self._record = await manager.reserve_async(self._record, preprocessing=True, recover_conflicts=True)
                 reserved = True
+                self._pending_file_state = None
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
@@ -527,7 +534,8 @@ class Run:
 
             if manager is not None:
                 self._record = manager._begin_submission_owned(self._record)
-            self._file_state = RunFileState.WAITING
+            else:
+                self._pending_file_state = RunFileState.WAITING
             submitted = True
 
             async def accepted():
@@ -560,15 +568,15 @@ class Run:
             self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
             try:
                 if definitely_absent:
-                    preprocessing = self._file_state == RunFileState.PREPROCESSING
-                    self._file_state = RunFileState.FAILED if preprocessing and not cancelled else RunFileState.DONE
-                    self._file_failure_phase = FailurePhase.PREPROCESSING if preprocessing and not cancelled else None
-                    self._file_message = str(exc) if self._file_failure_phase is not None else None
+                    preprocessing = self.file_state == RunFileState.PREPROCESSING
+                    self._pending_file_state = RunFileState.FAILED if preprocessing and not cancelled else RunFileState.DONE
+                    self._pending_file_failure_phase = FailurePhase.PREPROCESSING if preprocessing and not cancelled else None
+                    self._pending_file_message = str(exc) if self._pending_file_failure_phase is not None else None
                     if reserved:
                         status = self._job.status()
                         cleanup_error = self._persist_completion(
-                            self._record, status=status, file_state=self._file_state,
-                            file_failure_phase=self._file_failure_phase, file_message=self._file_message,
+                            self._record, status=status, file_state=self._pending_file_state,
+                            file_failure_phase=self._pending_file_failure_phase, file_message=self._pending_file_message,
                             files=self._file_session.files.skip_pending_files(),
                         )
                         if cleanup_error is not None:
@@ -640,6 +648,7 @@ class Run:
             record, status=status, files=files, file_state=file_state,
             file_failure_phase=file_failure_phase, file_message=file_message,
         )
+        self._pending_file_state = self._pending_file_failure_phase = self._pending_file_message = None
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
             cleanup_error = OSError(self._record.file_message or "Run file processing failed")
         return cleanup_error
@@ -651,14 +660,14 @@ class Run:
             # manifest are current. Terminal persistence merges native facts
             # with the latest store record in its own atomic update.
             record = self._record
-            if not record.is_active or not self._file_state.is_terminal:
+            if not record.is_active or self._pending_file_state is None or not self._pending_file_state.is_terminal:
                 latest = self._record = resolve_record(record, self.manager.store)
                 return latest if latest.file_state == RunFileState.READY else None
             try:
                 cleanup_error = self._persist_completion(
                     record, files=self._file_session.files,
-                    file_state=self._file_state, file_failure_phase=self._file_failure_phase,
-                    file_message=self._file_message,
+                    file_state=self._pending_file_state, file_failure_phase=self._pending_file_failure_phase,
+                    file_message=self._pending_file_message,
                 )
             except BaseException:
                 self._record = resolve_record(record, self.manager.store)
@@ -699,7 +708,7 @@ class Run:
             try:
                 if self.manager is not None:
                     self._record = resolve_record(self._record, self.manager.store)
-                    self._file_state = self._record.file_state
+                    self._pending_file_state = None
                     if self._record.is_active and (
                         self._record.files != self._file_session.files
                         or self._record.execution.directory != self._file_session.working_directory
@@ -799,7 +808,7 @@ class Run:
                 and self.backend_id is None and self._job.state == RunState.CANCELLED
             )
             if cancelled_before_submit:
-                self._file_state = RunFileState.DONE
+                self._pending_file_state = RunFileState.DONE
                 self._exception = asyncio.CancelledError("Run was cancelled before submission")
                 self._settled = True
         if cancelled_before_submit:
