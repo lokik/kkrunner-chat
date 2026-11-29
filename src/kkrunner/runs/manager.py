@@ -173,7 +173,8 @@ class RunManager:
             with self._scoped_reservation(scope, conflict_stores=(self._store_for(record),)):
                 yield
 
-        with self._history_edit(run) as (_, record):
+        with self._history_edit(run) as store:
+            record = resolve_record(run, store)
             return await run_files.retrieve_result_files(record, reserve=reserve)
 
     def new_record(
@@ -612,7 +613,8 @@ class RunManager:
         """Collect confirmed output; postprocessing remains a separate operation."""
         if not status.state.is_terminal:
             raise ValueError("Completion requires a confirmed terminal execution state")
-        with self._history_edit(record) as (_, current):
+        with self._history_edit(record) as store:
+            current = resolve_record(record, store)
             if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
             updated, acknowledge = await self._record_observation_owned(
@@ -653,7 +655,8 @@ class RunManager:
         return run_coro_sync(self.collect_files_async(run))
 
     async def collect_files_async(self, run):
-        with self._history_edit(run) as (_, current):
+        with self._history_edit(run) as store:
+            current = resolve_record(run, store)
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
             if not current.state.is_terminal or not current.execution.target.available:
@@ -887,19 +890,20 @@ class RunManager:
 
     @contextmanager
     def _history_edit(self, run):
-        """Manual history edits may not revoke live client file ownership."""
+        """Hold file ownership for manual history edits; the operation reads its record."""
         store = store_for(run, self.store)
         if store is None:
             raise RuntimeError("No run store is configured")
         owner = self._claim_client_files(run)
         try:
-            yield store, resolve_record(run, store)
+            yield store
         finally:
             owner.release()
 
     def mark_failed(self, run, *, message=None):
         """Explicitly override an unowned record, without asserting process termination."""
-        with self._history_edit(run) as (_, record):
+        with self._history_edit(run) as store:
+            record = resolve_record(run, store)
             if not record.is_active:
                 return record
             return self._record_files_owned(record, file_state=RunFileState.FAILED,
@@ -908,8 +912,8 @@ class RunManager:
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
-        with self._history_edit(run) as (store, record):
-            return store.forget(record, force=force)
+        with self._history_edit(run) as store:
+            return store.forget(run, force=force)
 
     def cancel(self, run):
         return run_coro_sync(self.cancel_async(run))
