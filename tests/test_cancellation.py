@@ -287,3 +287,44 @@ def test_cancel_during_uncertain_submission_does_not_claim_success():
     with pytest.raises(RuntimeError, match="before cancellation was dispatched"):
         future.result(timeout=5)
     assert execution.cancel_calls == 0
+
+
+def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
+    job, execution = _controlled_job(already_running=True)
+
+    async def scenario():
+        entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        closed = []
+
+        async def cancel():
+            entered.set()
+            await release.wait()
+            return ExecutionStatus(RunState.CANCELLED)
+
+        async def observe(on_output, *, output_requested=None):
+            observed.set()
+            return ExecutionStatus(RunState.CANCELLED)
+
+        async def close():
+            closed.append(future.done())
+
+        execution.cancel = cancel
+        execution.observe = observe
+        execution.close = close
+        future = job.cancel()
+        observation = None
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            observation = asyncio.create_task(job.wait_async())
+            await asyncio.wait_for(observed.wait(), 5)
+            assert not closed
+            assert not observation.done()
+        finally:
+            release.set()
+            await asyncio.wait_for(asyncio.wrap_future(future), 5)
+            if observation is not None:
+                await asyncio.wait_for(observation, 5)
+        assert closed == [True]
+        assert job.state == RunState.CANCELLED
+
+    asyncio.run(scenario())
