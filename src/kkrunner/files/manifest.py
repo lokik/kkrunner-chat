@@ -328,19 +328,19 @@ class FileManifest:
     @property
     def availability_state(self):
         """Derived summary for callers; never stored independently."""
-        statuses = tuple(x.availability_state for x in self.result_files)
+        statuses = {x.availability_state for x in self.result_files}
         if "failed" in statuses:
             return "failed"
         if not statuses or None in statuses or "pending" in statuses:
             return "pending"
-        if all(x == "skipped" for x in statuses):
+        if statuses == {"skipped"}:
             return "skipped"
         return "available"
 
     @property
     def availability_message(self):
-        failures = self.failed_files
-        return None if not failures else failures[0].availability_message
+        return next((entry.availability_message for entry in self.result_files
+                     if entry.availability_state == "failed"), None)
 
     def merge_result(self, requested: FileManifest):
         """Accept a newer manifest without discarding captured evidence."""
