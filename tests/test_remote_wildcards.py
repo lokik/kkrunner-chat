@@ -485,3 +485,34 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
     assert stream.availability_state == "available", run.files
     assert run.files.captured_at is not None, run.files
     assert tuple(version.path for version in run.files.output_versions) == (source,), run.files
+
+
+def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
+    from kkrunner.client import SshTarget, StagingSpec
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.files.manifest import FileEntry
+
+    root = tmp_path.resolve() / "local"
+    directory = root / "nested"
+    directory.mkdir(parents=True)
+    source = directory / "file[1].dat"
+    source.write_text("input")
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=root, remote_root="/remote",
+    ))
+    pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat")
+    matches = context.expand_input(pattern, "/remote")
+    assert [(entry.local_path, entry.remote_path) for entry in matches] == [
+        (str(source), "/remote/nested/file[1].dat"),
+    ]
+
+    alias = directory / "alias.dat"
+    alias.symlink_to(source)
+    with pytest.raises(ValueError, match="symbolic-link alias"):
+        context.expand_input(pattern, "/remote")
+    alias.unlink()
+    outside = tmp_path / "outside.dat"
+    outside.write_text("outside")
+    alias.symlink_to(outside)
+    with pytest.raises(ValueError, match="outside source root"):
+        context.expand_input(pattern, "/remote")

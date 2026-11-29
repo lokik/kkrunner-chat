@@ -107,6 +107,9 @@ class FileContext:
             path = item["path"]
             if os.path.realpath(path) != path:
                 raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
-            matches.append(replace(entry, local_path=path,
-                                   remote_path=self._map_path(path, remote_root)))
+            # The rooted query and alias check establish the concrete local
+            # identity. Map its relative name without resolving it again.
+            relative = Path(path).relative_to(self.local_root)
+            remote = path if self.target.is_local else posixpath.join(remote_root, *relative.parts)
+            matches.append(replace(entry, local_path=path, remote_path=remote))
         return tuple(matches)
