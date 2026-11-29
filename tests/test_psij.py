@@ -343,6 +343,25 @@ def test_cancel_observes_existing_native_job(monkeypatch, immediate):
     assert facts["return_code"] == (1 if immediate else None)
 
 
+def test_cancel_without_native_status_does_not_reattach(monkeypatch):
+    from kkrunner.backends.implementations.psij import support
+
+    native = NativeJob()
+    native.status = None
+    attachments = []
+
+    def attach(identity):
+        attachments.append(identity["native_id"])
+        return native
+
+    monkeypatch.setattr(native, "cancel", lambda: None)
+    monkeypatch.setattr(operations, "_attach_job", attach)
+    monkeypatch.setattr(support, "_attach_job", attach)
+    facts = PsijBackend.cancel(handle("pbs-1", "pbs"))
+    assert attachments == ["pbs-1"]
+    assert facts["state"] == "unknown"
+
+
 def test_slurm_cancel_preserves_scheduler_status_authority(monkeypatch):
     native = NativeJob()
     native.update("ACTIVE")

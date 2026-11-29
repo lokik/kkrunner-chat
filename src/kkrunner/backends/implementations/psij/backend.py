@@ -110,7 +110,7 @@ class PsijBackend(Backend):
         handle = decode_handle(remote_id, expected_kind="psij")
         job = _attach_job(handle)
         job.cancel()
-        facts = job_status(handle, native=job.status)
+        facts = job_status(handle, job=job)
         return status_reply(
             facts.state, facts.return_code,
             failure_phase=facts.failure_phase, error=facts.message,

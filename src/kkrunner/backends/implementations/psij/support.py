@@ -71,7 +71,7 @@ def _attach_job(handle):
     return job
 
 
-def job_status(handle, *, native=None):
+def job_status(handle, *, job=None):
     """Resolve the authoritative status for both STATUS and FOLLOW.
 
     For local Slurm use scheduler facts. PSI/J attachment callbacks only
@@ -80,9 +80,9 @@ def job_status(handle, *, native=None):
     """
     if is_local_slurm(handle):
         return slurm.status(str(handle["native_id"]))
-    if native is None:
-        native = _attach_job(handle).status
-    return psij_status(native, attached=True)
+    if job is None:
+        job = _attach_job(handle)
+    return psij_status(job.status, attached=True)
 
 
 async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, output=True, control=None):
