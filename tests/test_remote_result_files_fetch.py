@@ -44,7 +44,7 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     remote_later.write_text("not part of the historical snapshot")
     local_first = local_directory / "result-1.dat"
     local_first.write_text("keep-local")
-    executor = ExecutionClient(target=SshTarget("loopback"))
+    executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
         id="historical",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -103,7 +103,7 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
     (remote_dir / ".hidden.dat").write_text("hidden")
     existing = local_root / "calc" / "part-a.dat"
     existing.write_text("keep")
-    executor = ExecutionClient(target=SshTarget("loopback"))
+    executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
         id="wildcard-fetch",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -140,7 +140,7 @@ def test_remote_staged_result_keeps_canonical_file_absent(tmp_path):
     captured = FileVersion.capture(local, require_digest=True)
     local.unlink()
     (remote_dir / "run.out").write_bytes(b"original result")
-    executor = ExecutionClient(target=SshTarget("loopback"))
+    executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
         id="staged-result",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -181,7 +181,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard):
     name = "*.dat" if wildcard else "result.dat"
     local_path = local_root / "alias" / name
     remote_path = remote_dir / name
-    executor = ExecutionClient(target=SshTarget("loopback"))
+    executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
         id="escaped-result",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -216,7 +216,7 @@ def test_fetch_validates_canonical_path_before_explicit_staging(tmp_path):
     (remote / "bad" / "output.dat").write_bytes(b"remote")
     canonical = local / "bad" / "output.dat"
     staged = local / "staged-output.dat"
-    executor = ExecutionClient(target=SshTarget("loopback"))
+    executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
         id="escaped-staged",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -587,7 +587,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
             mapping=FileMapping(str(local), str(remote)),
         ),
     )
-    client.fetch_result_files(record, (destination,))
+    FileAccess(client.target).fetch_result_files(record, (destination,))
     if existing == "dangling_link":
         assert destination.is_symlink()
         assert not (local / "missing").exists()
@@ -730,7 +730,7 @@ def test_staged_result_destinations_must_be_distinct(tmp_path, collision):
     else:
         destinations = {first: target, second: target}
     with pytest.raises(ValueError, match="Different historical sources"):
-        client.fetch_result_files(run, (first, second), destinations=destinations)
+        FileAccess(client.target).fetch_result_files(run, (first, second), destinations=destinations)
     assert not tuple(local.iterdir())
 
     verified = []
@@ -740,7 +740,7 @@ def test_staged_result_destinations_must_be_distinct(tmp_path, collision):
         verified.append((path, Path(temporary).read_text()))
 
     staged = local / "other.dat"
-    restored = client.fetch_result_files(
+    restored = FileAccess(client.target).fetch_result_files(
         run, (first, second), destinations={first: target, second: staged}, verify=verify,
     )
     assert restored == (str(first), str(second))
@@ -921,7 +921,7 @@ def test_historical_output_glob_excludes_input_and_cache_namespaces(tmp_path):
             outputs=(entry("**/*.dat"),),
         ),
     )
-    pairs = client.resolve_result_files(run, (str(local / "**/*.dat"),))
+    pairs = FileAccess(client.target).resolve_result_files(run, (str(local / "**/*.dat"),))
     assert {pair.local_path for pair in pairs} == {str(local / "result.dat")}
 
 
