@@ -294,8 +294,6 @@ class Run:
         return self._job.add_output_error_listener(callback)
 
     def snapshot_file(self, file, *, destination=None):
-        if self.backend_id is None:
-            raise RuntimeError("Run has not been submitted")
         from kkrunner.client.file_access import FileAccess
         return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)
 

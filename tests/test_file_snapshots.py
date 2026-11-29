@@ -87,8 +87,10 @@ def test_snapshot_validates_declarations_and_submission(tmp_path):
         files=run.files, remote_directory=run.execution.directory.remote,
     )
     manager.store.save(new)
-    with pytest.raises(RuntimeError, match="not been submitted"):
-        snapshot_file(new, "result.dat")
+    (local / "result.dat").write_bytes(b"stale output")
+    for snapshot in (snapshot_file, FileAccess(new.execution.target).snapshot_file):
+        with pytest.raises(RuntimeError, match="not been submitted"):
+            snapshot(new, "result.dat")
 
 
 def test_snapshot_destination_cannot_overwrite_run_files(tmp_path):
@@ -363,3 +365,4 @@ def test_captured_snapshot_without_native_identity(tmp_path):
     reader = RunManager(RunStore(tmp_path / "imported"))
     historical = reader.store.save(historical)
     assert snapshot_file(historical, "result.dat") == b"captured result"
+    assert FileAccess(historical.execution.target).snapshot_file(historical, "result.dat") == b"captured result"

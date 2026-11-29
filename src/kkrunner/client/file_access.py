@@ -58,13 +58,10 @@ class FileAccess:
             files = run.files.fail_pending_artifacts(str(exc)) if session is None else session.files
             return files, exc
 
-    async def _snapshot_file(self, run, file, *, destination=None):
-        """Observe target-side content without affecting normal result downloads."""
-        file, entry, destination = snapshot_request(
-            run.files, run.execution.directory.local, file, destination,
-        )
-        context = FileContext(self.target, run.files.mapping)
-        if run.files.mapping is None:
+    async def _snapshot_file(self, files, file, entry, destination):
+        """Observe the resolved target-side file without affecting result downloads."""
+        context = FileContext(self.target, files.mapping)
+        if files.mapping is None:
             relative_local_path(file, context.local_root)
         root = await context._resolved_remote_root()
         remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
@@ -83,15 +80,18 @@ class FileAccess:
         return await self.target.snapshot_file(normalized, destination=destination)
 
     def snapshot_file(self, run, file, *, destination=None):
-        self._validate_target(run)
-        if self.target.is_local or run.files.shared_filesystem:
-            path, _, destination = snapshot_request(
-                run.files, run.execution.directory.local, file, destination,
-            )
-            return local_snapshot(path, destination=destination)
-        if not self.target.available:
+        execution, files = run.execution, run.files
+        if execution is None or (execution.backend_id is None and files.captured_at is None):
+            raise RuntimeError("Run has not been submitted and has no captured artifacts")
+        if execution.target != self.target:
+            raise ValueError("Run belongs to a different transport")
+        local = self.target.is_local or files.shared_filesystem
+        if not local and not self.target.available:
             raise ValueError("Unsupported transport; only local history is available")
-        return _run_sync(self._snapshot_file(run, file, destination=destination))
+        path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
+        if local:
+            return local_snapshot(path, destination=destination)
+        return _run_sync(self._snapshot_file(files, path, entry, destination))
 
     async def resolve_result_groups_async(self, run, files):
         """Read-only discovery of exact pairs or an I/O failure per declaration."""
