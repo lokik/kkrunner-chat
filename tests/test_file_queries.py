@@ -277,7 +277,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
 
 
 def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
-    from kkrunner import ExecutionSpec, TaskFile
+    from kkrunner import ExecutionSpec, RunState, TaskFile
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.files.versions import file_digest
     from kkrunner.runs.base import RunStatus

@@ -177,7 +177,7 @@ def test_file_operations_follow_record_owner(tmp_path):
     a, b = RunManager(disk), RunManager(memory)
     disk.save(a.new_record(directory=tmp_path, run_id="same"))
     record = b.new_record(directory=tmp_path, run_id="same", files=FileManifest(
-        inputs=(FileEntry(str(path)),), input_versions=(FileVersion.capture(path),),
+        input=FileEntry(str(path)), input_versions=(FileVersion.capture(path),),
     ))
     record = b.transition(record, state=RunState.FAILED)
     assert a.input_file_is_current(record)

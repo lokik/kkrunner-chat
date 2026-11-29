@@ -12,7 +12,7 @@ from kkrunner.client.file_session import FileSession
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
-from kkrunner.runs.conflicts import _manifest_accesses
+from kkrunner.runs.conflicts import FileReference, _manifest_accesses
 from kkrunner.files.availability import capture_result_files
 
 
@@ -60,8 +60,9 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
         ),
     )
     reads, writes = _manifest_accesses(record, remote=False)
-    assert unused in writes
-    assert result in writes
+    assert FileReference(unused) in writes
+    assert FileReference(result) in writes
+    assert not reads
 
 
 def test_uncollected_file_is_cleared_normally_before_launch(tmp_path):

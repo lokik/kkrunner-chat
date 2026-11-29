@@ -57,7 +57,7 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
 
 def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
-        inputs=(FileEntry("/local/in", "/remote/in"),),
+        input=FileEntry("/local/in", "/remote/in"),
         outputs=(FileEntry("/local/data", "/remote/data"),),
         stdout=FileEntry("/local/stdout", "/remote/stdout"),
         stderr=FileEntry("/local/stderr", "/remote/stderr"),
@@ -203,11 +203,11 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
         argv=("unused",),
         directory=str(tmp_path),
         input_file="input.inp",
-        input_files=("input.inp", "other.inp", "other.inp", None, object(), 1),
+        input_files=("input.inp", "other.inp", "other.inp", None),
         output_file="stdout.out",
         error_file="stderr.err",
-        output_files=("stdout.out", "stderr.err", "result.dat", None, object()),
-        cache_files=("restart.pot", None, object()),
+        output_files=("stdout.out", "stderr.err", "result.dat", None),
+        cache_files=("restart.pot", None),
     )
     files = FileManifest.from_spec(spec)
     assert files.input_files == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
@@ -441,8 +441,19 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
         cache_files=(),
     )
     manifest = FileManifest.from_spec(spec)
+    assert manifest.input.local_path == str(primary)
+    assert not manifest.input.optional
     assert [(item.local_path, item.optional) for item in manifest.inputs] == [
-        (str(primary), False),
         (str(auxiliary), True),
     ]
     assert FileManifest(**asdict(manifest)) == manifest
+
+
+@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
+@pytest.mark.parametrize("invalid", [object(), 1])
+def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
+    from kkrunner import ExecutionSpec
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (invalid,)})
+    with pytest.raises(ValueError, match="named file or path"):
+        FileManifest.from_spec(spec)
