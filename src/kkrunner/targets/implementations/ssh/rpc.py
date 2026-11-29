@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 from kkrunner.targets.contracts import Operation
-from .bootstrap import _json_call, _stream_call, _framed_call
+from .bootstrap import _json_call, _framed_call
 from .helpers import ssh_function
 
-def operation_command(operation: Operation, *, python=("python3",), streaming=False,
-                      framed=None):
+def operation_command(operation: Operation, *, python=("python3",), framed=None):
     """Compile the selected source and its invocation protocol into Python argv."""
     import ast
 
@@ -15,7 +14,7 @@ def operation_command(operation: Operation, *, python=("python3",), streaming=Fa
     function = ssh_function(operation)
     entrypoint = function.__name__ if operation.function is not None else operation.method
     definition = function_definition(function, name=entrypoint)
-    bootstrap = _framed_call if framed else _stream_call if streaming else _json_call
+    bootstrap = _framed_call if framed else _json_call
     names = {node.name for node in ast.parse(definition).body}
 
     def unused_name(name):
@@ -35,6 +34,6 @@ def operation_command(operation: Operation, *, python=("python3",), streaming=Fa
         definition + function_definition(bootstrap, name=bootstrap_name)
         + f"{bootstrap_name}({entrypoint}{options})\n"
     )
-    return (*python, "-u", "-c", script) if streaming or framed else (*python, "-c", script)
+    return (*python, "-u", "-c", script) if framed else (*python, "-c", script)
 
 

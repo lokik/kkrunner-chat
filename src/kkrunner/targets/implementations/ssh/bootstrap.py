@@ -33,20 +33,6 @@ def _json_call(function):
 
 
 @portable
-def _stream_call(function):
-    """Target bootstrap leaving standard streams available to the operation."""
-    import asyncio
-    import inspect
-    import json
-    import sys
-
-    payload = json.loads(sys.argv[1])
-    result = function(*payload["args"], **payload["kwargs"])
-    if inspect.isawaitable(result):
-        result = asyncio.run(result)
-
-
-@portable
 def _framed_call(function, protocol_factory, mode):
     """Portable invocation carrying accepted identity, output and backend status."""
     import asyncio

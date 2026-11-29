@@ -130,6 +130,3 @@ class FileContext:
             matches.append(replace(entry, local_path=path,
                                    remote_path=self._map_path(path, remote_root)))
         return tuple(matches)
-
-    async def map_directory(self, directory):
-        return await self.map_path(directory)

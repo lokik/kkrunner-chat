@@ -493,10 +493,6 @@ class FileManifest:
         )
 
     @property
-    def manifests(self):
-        return tuple(dict.fromkeys((*self.input_files, *self.output_files)))
-
-    @property
     def all_versions(self):
         by_path = {str(item.path): item for item in (
             *self.cache_versions, *self.input_versions, *self.output_versions,
