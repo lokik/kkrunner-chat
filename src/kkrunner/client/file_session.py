@@ -18,7 +18,7 @@ from kkrunner.files.manifest import (
 )
 from kkrunner.files.paths import file_path, path_matches, rooted_literal_pattern
 from kkrunner.files.queries import directory_digest, local_file_signature
-from kkrunner.files.streams import close_output_files
+from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
@@ -820,5 +820,5 @@ class FileSession:
         """Release owned streams once, even if cleanup itself raises."""
         streams, self._streams = self._streams, None
         if streams is not None:
-            close_output_files(*streams)
+            _close_distinct(stream for stream in streams if not isinstance(stream, int))
 

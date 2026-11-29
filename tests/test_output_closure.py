@@ -10,7 +10,6 @@ from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
-from kkrunner.files.streams import close_output_files
 from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
 
@@ -47,18 +46,20 @@ def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backen
     assert stdout.close_calls == stderr.close_calls == int(acquire)
 
 
-def test_close_output_files_skips_missing_and_path_declarations():
-    first, second = _TrackedOutput(), _TrackedOutput()
-    close_output_files(None, "out.txt", first, first, second)
-    assert (first.close_calls, second.close_calls) == (1, 1)
-
-
-def test_close_error_still_closes_remaining_handles():
-    first = _TrackedOutput(error=OSError("cannot close output"))
-    second = _TrackedOutput()
+@pytest.mark.parametrize("other", ("handle", "path", "absent"))
+def test_file_session_close_releases_owned_handles_after_error(tmp_path, other):
+    first = _TrackedOutput(str(tmp_path / "out"), error=OSError("cannot close output"))
+    second = _TrackedOutput(str(tmp_path / "err"))
+    stderr = {"handle": second, "path": str(tmp_path / "err"), "absent": None}[other]
+    files = ExecutionClient().file_session(ExecutionSpec(
+        ("true",), directory=tmp_path, output_file=first, error_file=stderr,
+    ))
+    asyncio.run(files.prepare_submission_async())
     with pytest.raises(OSError, match="cannot close output"):
-        close_output_files(first, second)
-    assert first.close_calls == second.close_calls == 1
+        files.close()
+    files.close()
+    assert first.close_calls == 1
+    assert second.close_calls == int(other == "handle")
 
 
 def _managed_job():
