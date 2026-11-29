@@ -7,8 +7,8 @@ ExecutionResources. The root `kkrunner` package exports
 the small, backend-independent API; specialized types live in `kkrunner.runs`,
 `kkrunner.backends`, `kkrunner.client`, `kkrunner.targets` and `kkrunner.files`.
 `RunManager` tracks runs in an explicit RunStore without requiring a project.
-`ProjectRunManager` and ProjectRepository organize runs in projects.
-Both managers use the same lifecycle. Each public class has one name that
+A ProjectRepository organizes runs in projects; project membership is selected
+per run, not by constructing another manager. Each public class has one name that
 describes its role.
 
 Concrete transport implementations live in

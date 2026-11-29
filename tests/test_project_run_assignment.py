@@ -7,8 +7,8 @@ import pytest
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobStatus
 from kkrunner.client import ExecutionClient
-from kkrunner.projects import ProjectRunManager, ProjectRepository
-from kkrunner import ExecutionSpec, RunState
+from kkrunner.projects import ProjectRepository
+from kkrunner import ExecutionSpec, RunManager, RunState
 
 
 class _Runner:
@@ -70,7 +70,7 @@ class _Executor(ExecutionClient):
 def _fixture(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")
     project = projects.create("Project")
-    manager = ProjectRunManager(project_repository=projects).for_project(project)
+    manager = RunManager(project_repository=projects)
     return (manager, projects, project)
 
 
@@ -78,7 +78,7 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path):
     manager, projects, project = _fixture(tmp_path)
     executor = _Executor()
     run = executor.create_run(
-        ExecutionSpec(("unused",), directory=str(tmp_path)), tracked=manager,
+        ExecutionSpec(("unused",), directory=str(tmp_path)), tracked=manager, project_id=project.id,
         process_result=lambda outcome: outcome,
         metadata={"test": {"task": "DOS", "input_definition": "DOS"}},
     )
@@ -89,27 +89,11 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path):
     assert executor.run_id != run.id
     assert observed == [RunState.SUBMITTING]
     stored = manager.store.get(run.id)
+    assert stored.project_id == project.id
     assert stored.metadata["test"]["input_definition"] == "DOS"
     assert stored.execution.backend_id == "native-1"
     assert manager.store.directory == tmp_path / "projects_runs"
     assert not hasattr(projects.project(project.id), "persistent_refs")
-
-
-@pytest.mark.parametrize("explicit", (False, True), ids=("missing", "invalid"))
-def test_project_must_exist_before_backend_is_created(tmp_path, explicit):
-    projects = ProjectRepository(tmp_path / "projects")
-    manager = ProjectRunManager(project_repository=projects)
-    executor = _Executor()
-    errors = (KeyError, ValueError) if explicit else ValueError
-    message = None if explicit else "existing project"
-    with pytest.raises(errors, match=message):
-        selected = manager.for_project("missing") if explicit else manager
-        executor.create_run(
-            ExecutionSpec(("unused",), directory=str(tmp_path)), tracked=selected,
-            process_result=lambda outcome: outcome,
-            metadata={"test": {"task": "DOS"}},
-        )
-    assert not hasattr(executor, "runner")
 
 
 @pytest.mark.parametrize("create_before_delete", [True, False])
@@ -117,12 +101,12 @@ def test_deleted_project_cannot_reserve_a_new_run(tmp_path, create_before_delete
     projects = ProjectRepository(tmp_path / "projects")
     root = projects.create("Root")
     project = projects.create("Child", parent_id=root.id)
-    manager = ProjectRunManager(project_repository=projects, project=project)
+    manager = RunManager(project_repository=projects)
     executor = _Executor()
 
     def create_run():
         return executor.create_run(
-            ExecutionSpec(("unused",), directory=str(tmp_path)), tracked=manager,
+            ExecutionSpec(("unused",), directory=str(tmp_path)), tracked=manager, project_id=project.id,
         )
 
     if create_before_delete:

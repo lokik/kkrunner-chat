@@ -412,10 +412,10 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
 
 
 def test_unbound_project_manager_can_reserve_save_only_files(tmp_path):
-    from kkrunner.projects import ProjectRepository, ProjectRunManager
+    from kkrunner.projects import ProjectRepository
 
     store = RunStore(tmp_path / "runs")
-    manager = ProjectRunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=store))
+    manager = RunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=store))
     spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
     with manager.preprocessing_reservation(spec):
         assert not store.runs()

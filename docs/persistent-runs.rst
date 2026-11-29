@@ -27,8 +27,8 @@ After restarting the client, reopen the same store and call
 ``manager.attach(run_id)`` to continue a nonterminal run.
 
 Projects optionally group these runs by name and working directory.
-:class:`~kkrunner.projects.ProjectRunManager` adds project membership to the same
-lifecycle; persistence does not require a project. See :doc:`projects`.
+A repository-configured :class:`~kkrunner.RunManager` checks project membership
+when a new run is reserved; persistence does not require a project. See :doc:`projects`.
 
 Result processing
 -------------------

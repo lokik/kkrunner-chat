@@ -59,9 +59,14 @@ class RunManager:
         from kkrunner.runs.records import RunStore
         return RunManager(RunStore())
 
-    def __init__(self, store=None, *, conflict_stores=()):
+    def __init__(self, store=None, *, conflict_stores=(), project_repository=None):
+        if project_repository is not None:
+            if store is not None and store.lock_key != project_repository.run_store.lock_key:
+                raise ValueError("Manager and project repository must use the same run store")
+            store = project_repository.run_store
         self.store = store
         self.conflict_stores = tuple(conflict_stores)
+        self.project_repository = project_repository
 
     def _store_for(self, record):
         return store_for(record, self.store)
@@ -464,9 +469,20 @@ class RunManager:
 
         if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
             raise ValueError("Only a new run can be reserved; use attach()")
-        return self._reserve(record, lambda: self.store.save(
-            replace(record, state=state, file_state=file_state, updated_at=_now()),
-        ))
+        def activate():
+            # Project deletion and reassignment use the same submission lock.
+            # Only a new tracked run introduces a project reference.
+            project_id = record.project_id
+            if self.project_repository is not None:
+                if project_id is None:
+                    raise ValueError("A tracked run must belong to an existing project")
+                project_id = self.project_repository.project(project_id).id
+            return self.store.save(
+                replace(record, state=state, file_state=file_state, updated_at=_now(),
+                        project_id=project_id),
+            )
+
+        return self._reserve(record, activate)
 
     async def reserve_async(self, record, *, preprocessing=False, recover_conflicts=False):
         def attempt():

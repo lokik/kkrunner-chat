@@ -114,12 +114,13 @@ default, regardless of the backend.
 Organize calculations into projects:
 
 ```python
-from kkrunner import ProjectRepository, ProjectRunManager, run
+from kkrunner import ProjectRepository, RunManager, run
 
-project_id = ProjectRepository().create("My project").id
-manager = ProjectRunManager(project=project_id)
+projects = ProjectRepository()
+project_id = projects.create("My project").id
+manager = RunManager(project_repository=projects)
 
-run(["echo", "Hello"], tracked=manager, output_file="project.out")
+run(["echo", "Hello"], tracked=manager, project_id=project_id, output_file="project.out")
 ```
 
 Reuse the same project ID for later calculations, including from other

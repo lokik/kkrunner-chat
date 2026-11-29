@@ -16,7 +16,6 @@ import kkrunner.remote
 
 def test_public_managers_have_one_unambiguous_name():
     assert kkrunner.RunManager.__module__ == "kkrunner.runs.manager"
-    assert kkrunner.projects.ProjectRunManager.__module__ == "kkrunner.projects.manager"
     from kkrunner.client.execution_client import ExecutionClient
     from kkrunner.targets.implementations.ssh.target import SshTarget
     from kkrunner.runs.run import Run
@@ -27,7 +26,6 @@ def test_public_managers_have_one_unambiguous_name():
     assert not hasattr(kkrunner, "ExecutionManager")
     assert not hasattr(kkrunner, "RemoteExecutor")
     assert not hasattr(importlib.import_module("kkrunner.runs.manager"), "ExecutionManager")
-    assert not hasattr(importlib.import_module("kkrunner.projects.manager"), "ExecutionManager")
 
 
 def test_run_and_job_ownership_boundaries_are_explicit():
@@ -78,7 +76,7 @@ def test_root_exports_common_execution_entry_points():
         "ProcessingPending",
         "Run", "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec",
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
-        "PsijBackend", "ProjectRepository", "ProjectRunManager",
+        "PsijBackend", "ProjectRepository",
     }
     for name in (
         "LocalExecutor",

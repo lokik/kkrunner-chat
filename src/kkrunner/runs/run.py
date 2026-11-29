@@ -85,7 +85,7 @@ class Run:
     def create(
         cls, spec, *, target=None, backend=None, tracked=False, detached=None, process_result=None,
         callback=None, output_listener=None, owned_resources=None, preprocess=None,
-        metadata=None, processing_required=None, run_id=None,
+        metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Create an unstarted Run using a new execution client."""
         from kkrunner.client.execution_client import ExecutionClient
@@ -95,14 +95,14 @@ class Run:
             tracked=tracked, detached=detached, process_result=process_result,
             callback=callback, output_listener=output_listener, owned_resources=owned_resources,
             preprocess=preprocess, metadata=metadata, processing_required=processing_required,
-            run_id=run_id,
+            run_id=run_id, project_id=project_id,
         )
 
     @classmethod
     def _create(
         cls, client, spec, *, tracked=False, detached=None, process_result=None,
         callback=None, output_listener=None, owned_resources=None, preprocess=None,
-        metadata=None, processing_required=None, run_id=None,
+        metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Assemble a new Run through one path, with optional tracking."""
         from uuid import uuid4
@@ -130,7 +130,7 @@ class Run:
 
         submission_key = None
         if manager is None:
-            if metadata is not None or processing_required is not None or run_id is not None:
+            if metadata is not None or processing_required is not None or run_id is not None or project_id is not None:
                 raise ValueError("Record metadata requires a RunManager")
         else:
             if manager.store is None:
@@ -150,7 +150,7 @@ class Run:
                 directory=spec.directory,
                 target=config,
                 backend=client.backend_config,
-                run_id=run_id,
+                run_id=run_id, project_id=project_id,
                 submission_key=submission_key,
                 detached=detached,
             )

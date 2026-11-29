@@ -2,9 +2,8 @@ Group runs in projects
 ========================
 
 Projects are optional. :class:`~kkrunner.projects.ProjectRepository` stores project names,
-hierarchy and working directories. :class:`~kkrunner.projects.ProjectRunManager`
-associates runs with a selected project and uses the same persistence and
-reservations as :class:`~kkrunner.RunManager`. Project definitions and run
+hierarchy and working directories. A :class:`~kkrunner.RunManager` configured
+with a project repository reserves new runs for their explicit ``project_id``. Project definitions and run
 records have separate stores.
 
 .. testcode::
@@ -12,21 +11,18 @@ records have separate stores.
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, RunStore
+   from kkrunner import ExecutionSpec, RunStore, RunManager
    from kkrunner.backends import SupervisedBackend
    from kkrunner.client import ExecutionClient
-   from kkrunner.projects import ProjectRunManager, ProjectRepository
+   from kkrunner.projects import ProjectRepository
 
    workspace = tempfile.TemporaryDirectory()
    directory = Path(workspace.name)
    projects = ProjectRepository(directory / "projects", run_store=RunStore(directory / "runs"))
    project = projects.create("Example", directory=directory)
-   manager = ProjectRunManager(
-       project_repository=projects,
-       project=project,
-   )
+   manager = RunManager(project_repository=projects)
    run = ExecutionClient(SupervisedBackend).create_run(
-       ExecutionSpec([sys.executable, "-c", "pass"], directory=directory), tracked=manager,
+       ExecutionSpec([sys.executable, "-c", "pass"], directory=directory), tracked=manager, project_id=project.id,
    )
    print(run.run().return_code)
    print(manager.store.get(run.id).project_id == project.id)
@@ -40,8 +36,8 @@ records have separate stores.
 
    workspace.cleanup()
 
-You can also create an unbound manager and call ``manager.for_project(project)``.
-It returns a bound manager without replacing an already bound project's identity.
+Reuse the same manager for every project in the repository. The project is
+chosen per run and its existence is checked under the submission lock.
 Explicitly supplied stores are shared across projects; file reservations still
 prevent conflicting runs in different projects.
 

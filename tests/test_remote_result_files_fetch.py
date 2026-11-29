@@ -392,18 +392,18 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
     remote_pattern = remote / pattern.name
     client = ExecutionClient(target=SshTarget("loopback"))
     if project_scoped:
-        from kkrunner.projects.manager import ProjectRunManager
         from kkrunner.projects.repository import ProjectRepository
 
         projects = ProjectRepository(tmp_path / "projects")
         project = projects.create("Historical results")
-        manager = ProjectRunManager(project_repository=projects)
-        creator = manager.for_project(project)
+        manager = RunManager(project_repository=projects)
+        project_id = project.id
     else:
-        manager = creator = RunManager(RunStore(tmp_path / "runs"))
+        manager = RunManager(RunStore(tmp_path / "runs"))
+        project_id = None
     use_test_client(manager, client)
-    record = creator.store.save(creator.new_record(
-        directory=local, target=client.target, backend=client.backend_config,
+    record = manager.store.save(manager.new_record(
+        directory=local, project_id=project_id, target=client.target, backend=client.backend_config,
         remote_directory=remote,
         files=FileManifest(
             outputs=(FileEntry(str(pattern), str(remote_pattern)),),

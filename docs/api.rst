@@ -117,7 +117,6 @@ Projects
    ProjectRepositoryError
    ProjectConflictError
    ProjectDeleteError
-   ProjectRunManager
    default_projects_directory
 
 Implementation interfaces

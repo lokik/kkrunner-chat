@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.targets import Target, LocalTarget, SshTarget
-    from kkrunner.projects import ProjectRepository, ProjectRunManager
+    from kkrunner.projects import ProjectRepository
     from kkrunner._convenience import run, submit
     from kkrunner.files.task_file import TaskFile
     from kkrunner.runs.base import ExecutionOutcome, ExecutionSpec
@@ -22,7 +22,7 @@ __all__ = [
     "ExecutionOutcome", "ExecutionSpec", "ProcessingPending",
     "Run", "RunManager", "RunState", "RunFileState", "RunStore", "MemoryRunStore", "TaskFile", "__version__",
     "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec", "Target", "LocalTarget", "SshTarget",
-    "DirectBackend", "SupervisedBackend", "PsijBackend", "ProjectRepository", "ProjectRunManager",
+    "DirectBackend", "SupervisedBackend", "PsijBackend", "ProjectRepository",
 ]
 
 
@@ -52,7 +52,7 @@ def __getattr__(name):
     elif name in ("DirectBackend", "SupervisedBackend", "PsijBackend"):
         from . import backends
         value = getattr(backends, name)
-    elif name in ("ProjectRepository", "ProjectRunManager"):
+    elif name == "ProjectRepository":
         from . import projects
         value = getattr(projects, name)
     elif name == "Run":

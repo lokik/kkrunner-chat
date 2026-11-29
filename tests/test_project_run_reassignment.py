@@ -129,9 +129,8 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
 
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient
-    from kkrunner.projects import ProjectRunManager
 
-    manager = ProjectRunManager(project_repository=projects, project=first)
+    manager = RunManager(project_repository=projects)
 
     def preprocess():
         assert run.record.file_state == RunFileState.PREPROCESSING
@@ -139,7 +138,7 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
 
     run = ExecutionClient().create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
-        tracked=manager, preprocess=preprocess,
+        tracked=manager, project_id=first.id, preprocess=preprocess,
     )
     run.run()
     assert run.state == RunState.FINISHED
@@ -191,7 +190,6 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
 
 
 def test_historical_retry_after_project_move_uses_current_membership(tmp_path, monkeypatch):
-    from kkrunner.projects import ProjectRunManager
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import FailurePhase
 
@@ -199,15 +197,14 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     root = projects.create("Root")
     first = projects.create("First", parent_id=root.id)
     second = projects.create("Second", parent_id=root.id)
-    manager = ProjectRunManager(project_repository=projects)
-    bound = manager.for_project(first)
+    manager = RunManager(project_repository=projects)
     output = tmp_path / "stdout"
     output.write_text("answer")
-    record = bound.store.save(bound.new_record(
-        directory=tmp_path, processing_required=True,
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(stdout=FileEntry(local_path=str(output))),
     ))
-    failed = bound.transition(
+    failed = manager.transition(
         record,
         state=RunState.FINISHED,
         return_code=0,
