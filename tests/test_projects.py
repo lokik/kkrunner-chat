@@ -169,14 +169,14 @@ def test_explicit_read_returns_external_project_change(tmp_path):
     assert first.projects()[0].name == "Elsewhere"
 
 
-def test_project_lock_serializes_generation_check_and_write(tmp_path):
+def test_repository_lock_serializes_generation_check_and_write(tmp_path):
     if multiprocessing.get_start_method(allow_none=True) == "spawn":
         pytest.skip("lock timing test relies on inherited process primitives")
     repository = ProjectRepository(tmp_path / "projects")
     project = repository.create("Original")
     started = multiprocessing.Event()
     finished = multiprocessing.Event()
-    with repository._project_lock(project.id):
+    with repository._hierarchy_lock():
         process = multiprocessing.Process(
             target=_save_while_locked, args=(repository.directory, project.id, started, finished)
         )
