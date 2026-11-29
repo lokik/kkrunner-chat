@@ -492,3 +492,23 @@ def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_
     assert manifest.result_files == (replacement, output, cache)
     assert FileManifest().output_files == ()
     assert FileManifest().result_files == ()
+
+
+def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
+    from kkrunner import FileSpec
+
+    cache = FileSpec("cache.bin", optional=True)
+    spec = ExecutionSpec(
+        (value for value in (Path("program"), "argument")),
+        mpi_argv=(value for value in ("parallel", Path("argument"))),
+        input_files=(value for value in (Path("input.dat"), FileSpec("tree", kind="directory"))),
+        output_files=(value for value in (Path("result.dat"),)),
+        cache_files=(value for value in (cache,)),
+        directory=tmp_path,
+    )
+    assert spec.argv == ("program", "argument")
+    assert spec.mpi_argv == ("parallel", "argument")
+    assert spec.input_files == ("input.dat", FileSpec("tree", kind="directory"))
+    assert spec.output_files == ("result.dat",)
+    assert spec.cache_files == (cache,)
+    assert spec.cache_files[0] is cache
