@@ -13,9 +13,9 @@ def _native_facts(status):
     }
 
 
-def record_facts(record):
+def record_facts(record, *, status=None):
     return {
-        **_native_facts(record),
+        **_native_facts(record if status is None else status),
         "file_state": record.file_state.value,
         "file_failure_phase": None if record.file_failure_phase is None else record.file_failure_phase.value,
         "file_error": record.file_message,
@@ -30,20 +30,19 @@ async def status_record(record):
     """
     from kkrunner.backends.contracts import BackendCapability
 
-    facts = record_facts(record)
     if record.state.is_terminal:
-        return facts
+        return record_facts(record)
     execution = record.execution
     if (execution.backend_id is None or not execution.available
             or BackendCapability.STATUS not in execution.backend.supports):
-        return facts
+        return record_facts(record)
     from kkrunner.client.backend_execution import status_or_unknown
 
     status = await status_or_unknown(execution.target.call(
         Operation.for_backend(execution.backend.implementation, "status"),
         execution.backend_id,
     ))
-    return {**facts, **_native_facts(status)}
+    return record_facts(record, status=status)
 
 
 async def follow_record(record, on_output, *, from_start=False):

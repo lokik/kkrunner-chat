@@ -321,7 +321,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
         directory=WorkingDirectory(tmp_path), backend_id="native-id",
     )
     record = SimpleNamespace(
-        state=RunState.QUEUED, return_code=None, message=None, failure_phase=None,
+        state=RunState.UNKNOWN, return_code=None, message="previous observation failed", failure_phase=None,
         file_state=RunFileState.WAITING, file_failure_phase=None, file_message=None,
         execution=execution,
     )
@@ -346,3 +346,8 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     assert facts["file_state"] == "waiting"
     assert facts["return_code"] == (None if unreachable else 0)
     assert facts["error"] == ("Cannot query execution status: host unreachable" if unreachable else None)
+    assert facts["failure_phase"] is None
+    assert facts["file_failure_phase"] is None
+    assert facts["file_error"] is None
+    assert record.state == RunState.UNKNOWN
+    assert record.message == "previous observation failed"
