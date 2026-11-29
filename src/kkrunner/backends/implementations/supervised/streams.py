@@ -89,11 +89,9 @@ class SupervisorStreams:
         self.detached = detached
         self.disconnected = asyncio.Event()
         self.cancelled = asyncio.Event()
-        self._release_backpressure = asyncio.Event()
         self._session_follower = None
         self._initial_task = None
         self._spools = {}
-        self._live_spools = {}
         self._sizes = {kind: 0 for kind in self.paths}
         self._followers = set()
         self._pending_connections = set()
@@ -123,10 +121,6 @@ class SupervisorStreams:
                 raise startup_error from cleanup_error
             raise
 
-    def release_backpressure(self):
-        """Execution no longer depends on the speed of its attached observer."""
-        self._release_backpressure.set()
-
     async def publish(self, kind, data):
         if self._terminal is not None:
             raise RuntimeError("Output published after termination")
@@ -154,41 +148,15 @@ class SupervisorStreams:
             if wire is None:
                 wire = frame(kind, offset, data)
             if not self.detached and follower is self._session_follower and self.paths[kind] is None:
-                # Once execution is ending, retain pending live-only bytes
-                # independently of the observer's reading speed.
+                # An attached live-only stream has no independent lifetime.
+                # Apply ordinary pipe backpressure even after native exit;
+                # a disconnected observer aborts the writer and releases drain().
                 writer = follower.writer
-                if kind in self._live_spools or (
-                    self._release_backpressure.is_set() and writer.transport.get_write_buffer_size() >= _HIGH
-                ):
-                    try:
-                        if kind not in self._live_spools:
-                            self._live_spools[kind] = (tempfile.TemporaryFile(buffering=0), offset)
-                        if self._live_spools[kind][0].write(data) != len(data):
-                            raise OSError("Incomplete observation spool write")
-                    except OSError:
-                        # Failure to retain optional observation data cannot
-                        # change the native execution result.
-                        writer.transport.abort()
-                        continue
-                    follower.replay = True
-                    follower.wake.set()
-                    continue
                 try:
                     writer.write(wire)
                     follower.offsets[kind] += len(data)
-                    if writer.transport.get_write_buffer_size() >= _HIGH and not self._release_backpressure.is_set():
-                        draining = asyncio.create_task(writer.drain())
-                        released = asyncio.create_task(self._release_backpressure.wait())
-                        try:
-                            done, _ = await asyncio.wait(
-                                (draining, released), return_when=asyncio.FIRST_COMPLETED,
-                            )
-                            if draining in done:
-                                draining.result()
-                        finally:
-                            for task in (draining, released):
-                                task.cancel()
-                            await asyncio.gather(draining, released, return_exceptions=True)
+                    if writer.transport.get_write_buffer_size() >= _HIGH:
+                        await writer.drain()
                 except (ConnectionError, OSError):
                     self.disconnected.set()
                     writer.transport.abort()
@@ -289,10 +257,6 @@ class SupervisorStreams:
                     command = line.strip()
                     if command == b"unfollow":
                         follower.enabled = False
-                        if follower is self._session_follower:
-                            for spool, _ in self._live_spools.values():
-                                spool.close()
-                            self._live_spools.clear()
                     elif command == b"follow":
                         if not follower.enabled:
                             # Named files resume at their previous cursor.
@@ -328,13 +292,10 @@ class SupervisorStreams:
                         continue
                     for kind, offset in follower.offsets.items():
                         if offset < self._sizes[kind]:
-                            if kind in self._live_spools:
-                                spool, first = self._live_spools[kind]
-                            elif kind in self._spools:
-                                spool, first = self._spools[kind], 0
-                            else:
+                            spool = self._spools.get(kind)
+                            if spool is None:
                                 raise ConnectionError("Follower output is no longer available")
-                            data = os.pread(spool.fileno(), min(_CHUNK, self._sizes[kind] - offset), offset - first)
+                            data = os.pread(spool.fileno(), min(_CHUNK, self._sizes[kind] - offset), offset)
                             if not data:
                                 raise RuntimeError("Supervisor spool truncated")
                             writer.write(frame(kind, offset, data))
@@ -403,8 +364,6 @@ class SupervisorStreams:
                 self._initial_task.cancel()
             await asyncio.gather(self._initial_task, return_exceptions=True)
         for spool in self._spools.values():
-            spool.close()
-        for spool, _ in self._live_spools.values():
             spool.close()
         if self._socket_dir is not None:
             shutil.rmtree(self._socket_dir, ignore_errors=True)
