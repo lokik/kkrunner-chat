@@ -132,13 +132,9 @@ class RunManager:
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
     async def _recover_submitting_async(self, record):
-        store = self._store_for(record)
-        lock = store.observation_lock(record)
-        if not lock.acquire(blocking=False):
-            return resolve_record(record, store)
-        try:
+        with self._try_file_ownership(record) as (store, owned):
             record = resolve_record(record, store)
-            if not record.execution.available or not self._needs_submission_recovery(record):
+            if not owned or not record.execution.available or not self._needs_submission_recovery(record):
                 return record
             if BackendCapability.RECOVER not in record.execution.backend.supports:
                 return record.update_native(ExecutionStatus(RunState.UNKNOWN, message="The selected backend has no submission recovery"),
@@ -179,21 +175,15 @@ class RunManager:
             await self._acknowledge_receipts_async(attached, submission=True, client=client)
             status, = await client.status_async(attached.execution)
             recovered, acknowledge = await self._record_observation_owned(attached, status)
-        finally:
-            lock.release()
         if acknowledge:
             await self._acknowledge_receipts_async(recovered, result=True, client=client)
         return recovered
 
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
-        store = self._store_for(record)
-        lock = store.observation_lock(record)
-        if not lock.acquire(blocking=False):
-            return resolve_record(record, store)
-        try:
+        with self._try_file_ownership(record) as (store, owned):
             latest = resolve_record(record, store)
-            if latest.file_state != RunFileState.PREPROCESSING:
+            if not owned or latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return latest.update_files(
                 files=latest.files.skip_pending_files(),
@@ -201,8 +191,6 @@ class RunManager:
                 file_failure_phase=FailurePhase.PREPROCESSING,
                 file_message="Client preprocessing was interrupted before submission",
             )
-        finally:
-            lock.release()
 
     @contextmanager
     def preprocessing_reservation(self, spec):
@@ -389,19 +377,27 @@ class RunManager:
             await self.refresh_async(refreshable)
 
     @contextmanager
+    def _try_file_ownership(self, record):
+        """Attempt file ownership without waiting or replacing the snapshot."""
+        store = self._store_for(record)
+        if store is None:
+            raise RuntimeError("No run store is configured")
+        owner = store.observation_lock(record)
+        owned = owner.acquire(blocking=False)
+        try:
+            yield store, owned
+        finally:
+            if owned:
+                owner.release()
+
+    @contextmanager
     def _observation_scope(self, record, status):
         """Claim files only for observations that can change file progress."""
         if status.output_pending or (not status.state.is_terminal and status.file_error is None):
             yield False
             return
-        owner = self._store_for(record).observation_lock(record)
-        if not owner.acquire(blocking=False):
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            owner.release()
+        with self._try_file_ownership(record) as (_, owned):
+            yield owned
 
     def _apply_file_observation(self, current, status):
         if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
@@ -668,20 +664,14 @@ class RunManager:
             if record.state.is_terminal and record.file_state == RunFileState.COLLECTING:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
-                owner = self._store_for(record).observation_lock(record)
-                if not owner.acquire(blocking=False):
-                    current[key] = resolve_record(record, self.store)
-                    continue
-                try:
-                    latest = resolve_record(record, self.store)
+                with self._try_file_ownership(record) as (store, owned):
+                    latest = resolve_record(record, store)
                     acknowledge = False
-                    if latest.file_state == RunFileState.COLLECTING and latest.execution.target.available:
+                    if owned and latest.file_state == RunFileState.COLLECTING and latest.execution.target.available:
                         latest, acknowledge = await self._collect_observed_files_owned(
                             latest, ExecutionStatus.from_record(latest), retrieve_ended=retrieve_ended,
                         )
                     current[key] = latest
-                finally:
-                    owner.release()
                 if acknowledge:
                     await self._acknowledge_receipts_async(latest, result=True)
                 continue
