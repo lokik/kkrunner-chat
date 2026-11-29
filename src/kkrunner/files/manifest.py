@@ -168,7 +168,7 @@ class FileManifest:
         import os
 
         from kkrunner.files.paths import file_path
-        from kkrunner.files.task_file import TaskFile
+        from kkrunner.files.file_spec import FileSpec
 
         directory = os.path.abspath(os.fspath(spec.directory))
 
@@ -176,7 +176,7 @@ class FileManifest:
             path = file_path(value, directory, required=required)
             if path is None:
                 return None
-            if isinstance(value, TaskFile):
+            if isinstance(value, FileSpec):
                 return FileEntry(local_path=path, optional=value.optional,
                                  kind=value.kind, collect=value.collect, write=value.write,
                                  availability_state="pending" if result and value.collect else None)
@@ -208,7 +208,7 @@ class FileManifest:
             inputs[path] = entry
 
         for value in (spec.output_file, spec.error_file):
-            if isinstance(value, TaskFile) and not value.collect:
+            if isinstance(value, FileSpec) and not value.collect:
                 raise ValueError("collect=False is not supported for output streams")
         stdout_entry = declared_entry(spec.output_file)
         stderr_entry = declared_entry(spec.error_file)

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kkrunner import ExecutionSpec, TaskFile
+from kkrunner import ExecutionSpec, FileSpec
 from kkrunner.client.execution_request import execution_request
 from kkrunner.client.file_session import FileSession
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
@@ -21,19 +21,19 @@ def spec_for(tmp_path):
         ["python", "-c", "print('ok')"],
         directory=tmp_path,
         output_files=(
-            TaskFile("unused.dos", collect=False),
-            TaskFile("result.dat", optional=True),
+            FileSpec("unused.dos", collect=False),
+            FileSpec("result.dat", optional=True),
         ),
     )
 
 
-def test_task_file_collect_is_part_of_identity_and_validated():
-    assert TaskFile("a") == "a"
-    assert TaskFile("a", collect=False) != TaskFile("a")
-    assert TaskFile("a", collect=False) != "a"
-    assert len({TaskFile("a", collect=False), TaskFile("a")}) == 2
+def test_file_spec_collect_is_part_of_identity_and_validated():
+    assert FileSpec("a") == "a"
+    assert FileSpec("a", collect=False) != FileSpec("a")
+    assert FileSpec("a", collect=False) != "a"
+    assert len({FileSpec("a", collect=False), FileSpec("a")}) == 2
     with pytest.raises(TypeError, match="collect"):
-        TaskFile("a", collect=0)
+        FileSpec("a", collect=0)
     with pytest.raises(TypeError, match="collect"):
         FileEntry(local_path="/tmp/a", collect=0)
 
@@ -125,17 +125,17 @@ def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
     with pytest.raises(ValueError, match="collect=False"):
         FileManifest.from_spec(ExecutionSpec(
             ["python"], directory=tmp_path,
-            input_files=(TaskFile("input", collect=False),),
+            input_files=(FileSpec("input", collect=False),),
         ))
     with pytest.raises(ValueError, match="collect=False"):
         FileManifest.from_spec(ExecutionSpec(
             ["python"], directory=tmp_path,
-            cache_files=(TaskFile("cache", collect=False),),
+            cache_files=(FileSpec("cache", collect=False),),
         ))
     with pytest.raises(ValueError, match="collect=False"):
         FileManifest.from_spec(ExecutionSpec(
             ["python"], directory=tmp_path,
-            output_file=TaskFile("stdout", collect=False),
+            output_file=FileSpec("stdout", collect=False),
         ))
 
 
@@ -147,7 +147,7 @@ def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded):
     result.write_text("result")
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        output_files=(TaskFile(excluded, collect=False), "*.dat"),
+        output_files=(FileSpec(excluded, collect=False), "*.dat"),
     )
     files = capture_result_files(FileManifest.from_spec(spec))
     assert {version.path for version in files.output_versions} == {result}
@@ -160,7 +160,7 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
     (tmp_path / "scratch.dat").write_text("temporary")
     files = FileManifest.from_spec(ExecutionSpec(
         ("true",), directory=tmp_path,
-        output_files=(TaskFile("scratch.dat", collect=False), "*.dat"),
+        output_files=(FileSpec("scratch.dat", collect=False), "*.dat"),
     ))
     files = capture_result_files(files)
     assert not files.failed_files
@@ -173,7 +173,7 @@ def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded)
     from .test_remote import _text_run, _processed_run
 
     executor, spec, workdir, remote_root = _text_run(
-        tmp_path, declared_output_files=(TaskFile(excluded, collect=False), "*.dat"),
+        tmp_path, declared_output_files=(FileSpec(excluded, collect=False), "*.dat"),
         code="from pathlib import Path; Path('scratch.dat').write_text('temporary'); Path('result.dat').write_text('result')",
     )
     runner = _processed_run(executor, spec)
@@ -192,7 +192,7 @@ def test_remote_output_glob_exclusion_uses_mapped_path(tmp_path):
     (workdir / "alias").symlink_to(workdir, target_is_directory=True)
     executor, spec, workdir, remote_root = _text_run(
         tmp_path, declared_output_files=(
-            TaskFile(workdir / "alias" / "scratch*.dat", collect=False),
+            FileSpec(workdir / "alias" / "scratch*.dat", collect=False),
             "*.dat",
         ),
         code="from pathlib import Path; Path('scratch.dat').write_text('temporary'); Path('result.dat').write_text('result')",
@@ -225,7 +225,7 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
          "Path('cache.dat').write_text('new cache'); "
          "Path('result.dat').write_text('result')"),
         directory=local,
-        input_files=("input.dat", TaskFile("protected", kind="directory")),
+        input_files=("input.dat", FileSpec("protected", kind="directory")),
         cache_files=("cache.dat",),
         output_files=("**/*.dat", "input*.dat"),
         staging=StagingSpec(local_root=local, remote_root=target, output_sync="always"),

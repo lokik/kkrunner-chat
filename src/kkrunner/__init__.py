@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from kkrunner.targets import Target, LocalTarget, SshTarget
     from kkrunner.projects import ProjectRepository
     from kkrunner._convenience import run, submit
-    from kkrunner.files.task_file import TaskFile
+    from kkrunner.files.file_spec import FileSpec
     from kkrunner.runs.base import ExecutionOutcome, ExecutionSpec
     from kkrunner.runs.manager import RunManager
     from kkrunner.runs.processing import ProcessingPending
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ExecutionOutcome", "ExecutionSpec", "ExecutionStatus", "ProcessingPending",
-    "Run", "RunManager", "RunState", "RunFileState", "RunStore", "MemoryRunStore", "TaskFile", "__version__",
+    "Run", "RunManager", "RunState", "RunFileState", "RunStore", "MemoryRunStore", "FileSpec", "__version__",
     "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec", "Target", "LocalTarget", "SshTarget",
     "DirectBackend", "SupervisedBackend", "PsijBackend", "ProjectRepository",
 ]
@@ -29,8 +29,8 @@ __all__ = [
 def __getattr__(name):
     if name == "__version__":
         from ._version import __version__ as value
-    elif name == "TaskFile":
-        from .files.task_file import TaskFile as value
+    elif name == "FileSpec":
+        from .files.file_spec import FileSpec as value
     elif name in (
         "ExecutionOutcome",
         "ExecutionSpec",

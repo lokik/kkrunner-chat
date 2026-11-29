@@ -72,7 +72,7 @@ def test_root_exports_common_execution_entry_points():
         "RunStore",
         "MemoryRunStore",
         "RunState", "RunFileState",
-        "TaskFile",
+        "FileSpec",
         "ProcessingPending",
         "Run", "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec",
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
@@ -93,7 +93,7 @@ def test_root_exports_common_execution_entry_points():
 def test_contract_import_does_not_load_backend_implementations():
     code = """
 import sys
-from kkrunner.files import TaskFile
+from kkrunner.files import FileSpec
 from kkrunner import ExecutionSpec, RunStore, backends
 assert 'DirectBackend' in dir(backends)
 assert all(name not in sys.modules for name in (

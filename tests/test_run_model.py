@@ -341,7 +341,7 @@ def test_manifest_rejects_cache_aliasing_stdout(tmp_path):
 def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
     from kkrunner import ExecutionSpec
 
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     spec = ExecutionSpec(
         argv=("unused",),
@@ -353,8 +353,8 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
         stdin=None,
         output_files=(),
         cache_files=(
-            TaskFile(tmp_path / "optional-cache.pot", optional=True),
-            TaskFile(tmp_path / "required-cache.pot"),
+            FileSpec(tmp_path / "optional-cache.pot", optional=True),
+            FileSpec(tmp_path / "required-cache.pot"),
         ),
     )
     manifest = FileManifest.from_spec(spec)
@@ -365,14 +365,14 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
 @pytest.mark.parametrize("colliding_role", ["stdout", "stderr", "output", "cache"])
 @pytest.mark.parametrize("taskfile", [False, True])
 def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role, taskfile):
-    from kkrunner import ExecutionSpec, TaskFile
+    from kkrunner import ExecutionSpec, FileSpec
 
     spec = ExecutionSpec(
         argv=("unused",),
         directory=str(tmp_path),
         input_file=None,
         input_files=(),
-        stdin=TaskFile("shared.dat", write=True) if taskfile else "shared.dat",
+        stdin=FileSpec("shared.dat", write=True) if taskfile else "shared.dat",
         output_file="shared.dat" if colliding_role == "stdout" else "other.out",
         error_file="shared.dat" if colliding_role == "stderr" else None,
         output_files=("shared.dat",) if colliding_role == "output" else (),
@@ -383,11 +383,11 @@ def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role,
 
 
 def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(tmp_path):
-    from kkrunner import ExecutionSpec, TaskFile
+    from kkrunner import ExecutionSpec, FileSpec
 
     spec = ExecutionSpec(
         ("unused",), directory=tmp_path,
-        stdin=TaskFile("input.dat", write=True),
+        stdin=FileSpec("input.dat", write=True),
         output_file="out", error_file="err",
         output_files=("out", "err", "result"),
     )
@@ -401,14 +401,14 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
 def test_primary_input_rejects_optional_taskfile_declaration(tmp_path, primary_is_taskfile):
     from kkrunner import ExecutionSpec
 
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     primary = tmp_path / "main.inp"
     spec = ExecutionSpec(
         argv=("unused",),
         directory=str(tmp_path),
-        input_file=TaskFile(primary, optional=True) if primary_is_taskfile else primary,
-        input_files=() if primary_is_taskfile else (TaskFile(primary, optional=True),),
+        input_file=FileSpec(primary, optional=True) if primary_is_taskfile else primary,
+        input_files=() if primary_is_taskfile else (FileSpec(primary, optional=True),),
         stdin=None,
         output_file=None,
         error_file=None,
@@ -423,9 +423,9 @@ def test_primary_input_rejects_optional_taskfile_declaration(tmp_path, primary_i
 def test_duplicate_input_declarations_with_conflicting_optionality_fail(tmp_path, optional_first):
     from kkrunner import ExecutionSpec
 
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
-    optional = TaskFile(tmp_path / "auxiliary.dat", optional=True)
+    optional = FileSpec(tmp_path / "auxiliary.dat", optional=True)
     required = tmp_path / "./auxiliary.dat"
     spec = ExecutionSpec(
         argv=("unused",),
@@ -445,7 +445,7 @@ def test_duplicate_input_declarations_with_conflicting_optionality_fail(tmp_path
 def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
     from kkrunner import ExecutionSpec
 
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     primary = tmp_path / "main.inp"
     auxiliary = tmp_path / "auxiliary.dat"
@@ -453,7 +453,7 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
         argv=("unused",),
         directory=str(tmp_path),
         input_file=primary,
-        input_files=(primary, TaskFile(auxiliary, optional=True), TaskFile(auxiliary, optional=True)),
+        input_files=(primary, FileSpec(auxiliary, optional=True), FileSpec(auxiliary, optional=True)),
         stdin=None,
         output_file=None,
         error_file=None,

@@ -68,9 +68,9 @@ class ExecutionResources:
 
 
 def _pathlike(value):
-    from kkrunner.files.task_file import TaskFile
+    from kkrunner.files.file_spec import FileSpec
 
-    if isinstance(value, TaskFile):
+    if isinstance(value, FileSpec):
         return value
     if isinstance(value, os.PathLike):
         return os.fspath(value)

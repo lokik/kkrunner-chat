@@ -237,7 +237,7 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
 
 
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
     from kkrunner.files.queries import directory_digest
 
@@ -248,8 +248,8 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         (tree / "data.dat").write_text(name)
     spec = ExecutionSpec(
         ("true",), directory=local,
-        input_files=(TaskFile("input[1]", kind="directory"),),
-        cache_files=(TaskFile("cache[1]", kind="directory"),),
+        input_files=(FileSpec("input[1]", kind="directory"),),
+        cache_files=(FileSpec("cache[1]", kind="directory"),),
         output_files=("**/*.dat",),
         staging=StagingSpec(local_root=local, remote_root=remote),
     )
@@ -285,7 +285,7 @@ def test_remote_file_session_still_rejects_anonymous_named_file_roles(tmp_path, 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
 def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, kind):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -300,8 +300,8 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     missing = output / name
     spec = ExecutionSpec(
         ("true",), directory=local,
-        input_files=(TaskFile("results/" + name, kind=kind, optional=True),),
-        output_files=(TaskFile("results", kind="directory"),),
+        input_files=(FileSpec("results/" + name, kind=kind, optional=True),),
+        output_files=(FileSpec("results", kind="directory"),),
         staging=StagingSpec(local_root=local, remote_root=remote),
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)

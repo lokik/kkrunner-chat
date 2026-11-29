@@ -176,11 +176,11 @@ def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path):
 
 def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
     """Successful remote SCF need not emit the optional startup DOS."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     workdir = tmp_path / "local" / "calculation"
     executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=(TaskFile(workdir / "*_SCFSTART.dos", optional=True),), code="print('done')"
+        tmp_path, declared_output_files=(FileSpec(workdir / "*_SCFSTART.dos", optional=True),), code="print('done')"
     )
     runner = _processed_run(executor, spec)
     result = runner.run()
@@ -190,14 +190,14 @@ def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
 @pytest.mark.parametrize("optional_first", [True, False])
 def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_path, optional_first):
     """Distinct wildcard requirements must share one concrete-transfer set."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     from .test_remote import _SpyTransport
 
     transport = _SpyTransport()
     workdir = tmp_path / "local" / "calculation"
-    optional = TaskFile(workdir / "part-*.dat", optional=True)
-    required = TaskFile(workdir / "part-a*.dat")
+    optional = FileSpec(workdir / "part-*.dat", optional=True)
+    required = FileSpec(workdir / "part-a*.dat")
     declarations = (optional, required) if optional_first else (required, optional)
     executor, spec, _, remote_root = _text_run(
         tmp_path,
@@ -218,12 +218,12 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_pat
 
 def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
     """Manifest optionality applies equally to explicit filenames and globs."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     workdir = tmp_path / "local" / "calculation"
     optional_file = workdir / "optional-result.dat"
     executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=(TaskFile(optional_file, optional=True),), code="print('done')"
+        tmp_path, declared_output_files=(FileSpec(optional_file, optional=True),), code="print('done')"
     )
     runner = _processed_run(executor, spec)
     result = runner.run()
@@ -235,13 +235,13 @@ def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
 @pytest.mark.parametrize("pattern", [False, True])
 def test_remote_missing_optional_input_is_not_staged(tmp_path, pattern):
     """A declared optional input is not sent when neither side has it."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     workdir = tmp_path / "local" / "calculation"
     pathname = "optional-*.pot" if pattern else "optional.pot"
     missing = workdir / pathname
     executor, spec, _, remote_root = _text_run(
-        tmp_path, declared_input_files=(TaskFile(missing, optional=True),), code="print('ok')"
+        tmp_path, declared_input_files=(FileSpec(missing, optional=True),), code="print('ok')"
     )
     runner = _processed_run(executor, spec)
     assert runner.run().return_code == 0
@@ -250,11 +250,11 @@ def test_remote_missing_optional_input_is_not_staged(tmp_path, pattern):
 
 def test_mandatory_input_alias_cannot_be_made_optional(tmp_path):
     """A required input wins over an optional declaration of the same file."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     workdir = tmp_path / "local" / "calculation"
     missing = workdir / "mandatory.pot"
-    executor, spec, _, _ = _text_run(tmp_path, declared_input_files=(TaskFile(missing, optional=True), missing))
+    executor, spec, _, _ = _text_run(tmp_path, declared_input_files=(FileSpec(missing, optional=True), missing))
     with pytest.raises(ValueError, match="Conflicting optionality"):
         _processed_run(executor, spec).run()
 

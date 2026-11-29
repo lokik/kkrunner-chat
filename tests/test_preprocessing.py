@@ -9,7 +9,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
-from kkrunner import ExecutionSpec, RunManager, RunState, RunStore, TaskFile
+from kkrunner import ExecutionSpec, RunManager, RunState, RunStore, FileSpec
 from kkrunner.client import ExecutionClient
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.runs.base import FailurePhase
@@ -24,7 +24,7 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
     client = ExecutionClient()
     spec = ExecutionSpec(
         (sys.executable, "-c", "from pathlib import Path; print(Path('generated.inp').read_text())"),
-        directory=tmp_path, input_file=TaskFile(input_file, write=True), output_file="out",
+        directory=tmp_path, input_file=FileSpec(input_file, write=True), output_file="out",
     )
     competitor_spec = replace(spec, output_file="other.out", input_file=input_file)
     competitor = client.create_run(competitor_spec, tracked=other)
@@ -52,7 +52,7 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     client = ExecutionClient()
     spec = ExecutionSpec(
         (sys.executable, "-c", "pass"), directory=tmp_path, output_file="out",
-        input_files=(TaskFile("generated.inp", write=True),),
+        input_files=(FileSpec("generated.inp", write=True),),
     )
 
     def preprocess():
@@ -99,7 +99,7 @@ def test_memory_preprocessing_conflicts_with_disk_without_disk_history(tmp_path)
     ephemeral = RunManager(memory, conflict_stores=(disk,))
     disk_manager = RunManager(disk, conflict_stores=(memory,))
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path,
-                         output_file="out", input_files=(TaskFile("input", write=True),))
+                         output_file="out", input_files=(FileSpec("input", write=True),))
     client = ExecutionClient()
     competitor = client.create_run(replace(spec, input_files=()), tracked=disk_manager)
 
@@ -125,7 +125,7 @@ def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
     memory = MemoryRunStore()
     save = RunManager(memory, conflict_stores=(disk,)) if memory_manager else RunManager(disk)
     other = RunManager(RunStore(tmp_path / "independent"))
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     reader = other.new_record(directory=tmp_path, files=FileManifest.from_spec(
         ExecutionSpec(argv=(), directory=tmp_path, input_file="input")))
     with save.preprocessing_reservation(spec):
@@ -151,7 +151,7 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
     manager = RunManager(RunStore(tmp_path / "runs"))
     other = RunManager(RunStore(tmp_path / "runs"))
     run = ExecutionClient().create_run(ExecutionSpec(
-        (sys.executable, "-c", "pass"), directory=tmp_path, input_files=(TaskFile("input", write=True),),
+        (sys.executable, "-c", "pass"), directory=tmp_path, input_files=(FileSpec("input", write=True),),
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
     prepare = run._file_session.prepare_submission_async
 
@@ -169,7 +169,7 @@ def test_save_only_is_not_an_observable_run(tmp_path):
     from kkrunner import MemoryRunStore
     from kkrunner.runs.conflicts import FileReservation
     manager = RunManager(MemoryRunStore())
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
     with manager.preprocessing_reservation(spec):
         active, = manager.conflicts(proposed)
@@ -185,7 +185,7 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
     from kkrunner import MemoryRunStore
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     record = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
     proposed = manager.new_record(directory=tmp_path, files=record.files)
     with store.observation_lock(record):
@@ -209,7 +209,7 @@ def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
     from kkrunner import MemoryRunStore
     store = MemoryRunStore()
     manager = RunManager(store)
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
     for _ in range(10):
         with manager.preprocessing_reservation(spec):
@@ -380,7 +380,7 @@ def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
     with (tmp_path / "input").open("w+") as handle:
         spec = ExecutionSpec(
             argv=(), directory=tmp_path, input_file=handle, stdin=handle,
-            input_files=(TaskFile("input", write=True),),
+            input_files=(FileSpec("input", write=True),),
         )
         manifest = FileManifest.from_spec(spec)
         assert not manifest.inputs
@@ -418,7 +418,7 @@ def test_unbound_project_manager_can_reserve_save_only_files(tmp_path):
 
     store = RunStore(tmp_path / "runs")
     manager = RunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=store))
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     with manager.preprocessing_reservation(spec):
         assert not store.runs()
         (tmp_path / "input").write_text("prepared")
@@ -430,7 +430,7 @@ def test_save_only_without_default_store_respects_conflict_store(tmp_path):
     disk = RunStore(tmp_path / "runs")
     tracked = RunManager(disk)
     save = RunManager(conflict_stores=(disk,))
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     proposed = save.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
     active = tracked.reserve(tracked.new_record(directory=tmp_path, files=proposed.files))
     assert save.conflicts(proposed) == (active,)
@@ -454,7 +454,7 @@ def test_save_only_does_not_recover_conflicting_abandoned_preprocessing(tmp_path
     disk = RunStore(tmp_path / "runs")
     save = RunManager(MemoryRunStore(), conflict_stores=(disk,))
     persistent = RunManager(disk)
-    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(TaskFile("input", write=True),))
+    spec = ExecutionSpec(argv=(), directory=tmp_path, input_files=(FileSpec("input", write=True),))
     abandoned = persistent.reserve(persistent.new_record(
         directory=tmp_path, files=FileManifest.from_spec(spec),
     ), preprocessing=True)
@@ -475,7 +475,7 @@ def test_untracked_preprocessing_does_not_create_run_history(tmp_path):
     output = tmp_path / "out.txt"
     spec = ExecutionSpec(
         (sys.executable, "-c", "from pathlib import Path; print(Path('input.txt').read_text())"),
-        directory=tmp_path, input_files=(TaskFile("input.txt", write=True),), output_file=output,
+        directory=tmp_path, input_files=(FileSpec("input.txt", write=True),), output_file=output,
     )
     run = ExecutionClient().create_run(spec, preprocess=lambda: source.write_text("prepared"))
     assert run.record is None
@@ -491,7 +491,7 @@ def test_save_only_reservation_does_not_synchronize_files(tmp_path, monkeypatch)
     manager = RunManager(MemoryRunStore())
     spec = ExecutionSpec(
         argv=(), directory=tmp_path,
-        input_file=TaskFile("input[1]", write=True),
+        input_file=FileSpec("input[1]", write=True),
         output_file="stdout[1].log",
         output_files=("*.aux",),
     )
@@ -511,7 +511,7 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
     saved = manager.new_record(directory=tmp_path)
     disk.save(saved)
     spec = ExecutionSpec(argv=(), directory=tmp_path,
-                         input_files=(TaskFile("input", write=True),))
+                         input_files=(FileSpec("input", write=True),))
     with RunManager().preprocessing_reservation(spec):
         records = manager.file_reference_records()
         assert records == (saved,)

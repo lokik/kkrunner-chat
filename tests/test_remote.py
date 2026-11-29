@@ -280,11 +280,11 @@ def test_remote_input_file_policies(tmp_path, policy, local_value, remote_value,
 @pytest.mark.parametrize("direction", ("input", "output"))
 @pytest.mark.parametrize("kind", ("file", "directory"))
 def test_remote_never_policy_ignores_missing_declared_file(tmp_path, direction, kind):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     transport = _SpyTransport()
     missing = tmp_path / "local" / "calculation" / "missing.dat"
-    declaration = TaskFile(missing, kind=kind)
+    declaration = FileSpec(missing, kind=kind)
     kwargs = (
         {"declared_input_files": (declaration,), "input_files": "never"}
         if direction == "input"
@@ -324,7 +324,7 @@ def test_remote_input_policy_always_requires_local_file(tmp_path):
 )
 def test_remote_output_file_policies(tmp_path, policy, case, local_value, generated_value):
     """All four policies obey the non-destructive source/target matrix."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     transport = _SpyTransport()
     workdir = tmp_path / "local" / "calculation"
@@ -337,7 +337,7 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
         else f"import pathlib; pathlib.Path('artifact.dat').write_text({generated_value!r}); print('done')"
     )
     executor, spec, _, remote_root = _text_run(
-        tmp_path, transport, declared_output_files=(TaskFile(artifact, optional=True),),
+        tmp_path, transport, declared_output_files=(FileSpec(artifact, optional=True),),
         output_files=policy, code=code,
     )
     runner = _processed_run(executor, spec)
@@ -411,7 +411,7 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path, policy):
 )
 def test_remote_directory_output_policies(tmp_path, policy, local_value, generated_value, expected, transfer, state):
     """Whole output directories follow the same non-destructive policies."""
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     class DirectorySpy(_SpyTransport):
         def __init__(self):
@@ -435,7 +435,7 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
     )
     executor, spec, _, remote_root = _text_run(
         tmp_path, transport, code=code, output_files=policy,
-        declared_output_files=(TaskFile(local, kind="directory", optional=True),),
+        declared_output_files=(FileSpec(local, kind="directory", optional=True),),
     )
     runner = _processed_run(executor, spec)
     assert runner.run().return_code == 0
@@ -697,7 +697,7 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
     ("never", "old", "old", False),
 ])
 def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected, upload):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     class DirectorySpy(_SpyTransport):
         def __init__(self):
@@ -725,7 +725,7 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
             (remote / "obsolete").write_text("obsolete")
     executor, spec, _, remote_root = _text_run(
         tmp_path, transport, input_files=policy,
-        declared_input_files=(TaskFile(local, kind="directory"),),
+        declared_input_files=(FileSpec(local, kind="directory"),),
         code=f"from pathlib import Path; assert Path('tree/value').read_text() == {expected!r}",
     )
     if policy == "never":
@@ -747,7 +747,7 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
     ("always", False, "old", False),
 ])
 def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, transfer):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
 
     class DirectorySpy(_SpyTransport):
         def __init__(self):
@@ -765,7 +765,7 @@ def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, trans
     transport = DirectorySpy()
     executor, spec, _, remote_root = _text_run(
         tmp_path, transport, output_files=policy,
-        declared_cache_files=(TaskFile(local, kind="directory"),),
+        declared_cache_files=(FileSpec(local, kind="directory"),),
         code=("from pathlib import Path; p=Path('cache-tree'); "
               "(p/'value').write_text('new'); (p/'obsolete').unlink()" if modify else "pass"),
     )

@@ -331,15 +331,15 @@ def test_endpoint_requires_declared_kind_not_actual_filesystem_type(tmp_path):
 
 
 def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
-    from kkrunner import TaskFile
+    from kkrunner import FileSpec
     from kkrunner.files.manifest import FileManifest
     from kkrunner import ExecutionSpec
 
     spec = ExecutionSpec(
         ["true"], directory=str(tmp_path),
         output_files=(
-            TaskFile("tau", kind="directory"),
-            TaskFile("filename.dir"),
+            FileSpec("tau", kind="directory"),
+            FileSpec("filename.dir"),
         ),
     )
     manifest = FileManifest.from_spec(spec)
@@ -348,7 +348,7 @@ def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
     assert kinds[str(tmp_path / "filename.dir")] == "file"
     assert FileManifest(outputs=({"remote_path": "/tmp/legacy"},)).outputs[0].kind == "file"
     with pytest.raises(ValueError, match="kind"):
-        TaskFile("invalid", kind="other")
+        FileSpec("invalid", kind="other")
 
 
 def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):

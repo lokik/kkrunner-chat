@@ -295,7 +295,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
 
 
 def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
-    from kkrunner import ExecutionSpec, RunState, TaskFile
+    from kkrunner import ExecutionSpec, RunState, FileSpec
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.files.versions import file_digest
     from kkrunner.execution import ExecutionStatus
@@ -321,7 +321,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
         argv=("unused",), directory=local,
-        cache_files=("*.pot", "*.cache", "exact", "missing", TaskFile("tree", kind="directory")),
+        cache_files=("*.pot", "*.cache", "exact", "missing", FileSpec("tree", kind="directory")),
         staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never", output_sync="never"),
     )
     session = client.file_session(spec)
@@ -353,7 +353,7 @@ def test_final_cache_versions_batch_expansion_and_digest(tmp_path):
 
 
 def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path):
-    from kkrunner import ExecutionSpec, RunState, TaskFile
+    from kkrunner import ExecutionSpec, RunState, FileSpec
     from kkrunner.client import ExecutionClient, StagingSpec
     from kkrunner.execution import ExecutionStatus
 
@@ -384,7 +384,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
 
     spec = ExecutionSpec(
         ("unused",), directory=local,
-        cache_files=("exact", "*.cache", TaskFile("tree", kind="directory")),
+        cache_files=("exact", "*.cache", FileSpec("tree", kind="directory")),
         staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never", output_sync="missing"),
     )
     session = ExecutionClient(target=Observed()).file_session(spec)

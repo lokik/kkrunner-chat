@@ -23,7 +23,7 @@ Common entry points
    RunStore
    MemoryRunStore
    RunState
-   TaskFile
+   FileSpec
    ProcessingPending
 
 Execution and durable records
