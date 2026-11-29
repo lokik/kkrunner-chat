@@ -51,13 +51,17 @@ class DirectBackend(Backend):
         for kind, offset in offsets.items():
             if offset is not None and (type(offset) is not int or offset < 0):
                 raise ValueError(f"Invalid {kind} output offset")
-        def terminal():
-            facts = direct_status(remote_id)
-            if facts["state"] != "running":
-                return facts
+        import asyncio
+
+        async def completion():
+            while True:
+                facts = direct_status(remote_id)
+                if facts["state"] != "running":
+                    return facts
+                await asyncio.sleep(poll_interval)
 
         return await controlled_named_files(
-            paths, sinks, offsets, terminal, poll_interval, output=output, control=control,
+            paths, sinks, offsets, completion(), poll_interval, output=output, control=control,
         )
 
     @classmethod

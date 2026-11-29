@@ -394,22 +394,10 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 
 @portable
 @depends_on(observe_file_subscription)
-async def controlled_named_files(paths, sinks, offsets, terminal, poll_interval, *, output, control):
-    """Observe files on one controlled connection; no backend ownership."""
-    import asyncio
-    import inspect
-
-    async def completion():
-        while True:
-            result = terminal()
-            if inspect.isawaitable(result):
-                result = await result
-            if result is not None:
-                return result
-            await asyncio.sleep(poll_interval)
-
+async def controlled_named_files(paths, sinks, offsets, completion, poll_interval, *, output, control):
+    """Observe files while awaiting the caller's native completion coroutine."""
     facts, drained, error = await observe_file_subscription(
-        completion(), paths, sinks, offsets, control, output=output, poll_interval=poll_interval,
+        completion, paths, sinks, offsets, control, output=output, poll_interval=poll_interval,
     )
     if control is not None:
         facts = dict(facts, output_drained=drained)
@@ -428,9 +416,12 @@ async def replay_named_output(facts, stdout, stderr, *, stdout_path, stderr_path
     This operation reads only the named streams; it never queries a backend.
     Return the caller's already known terminal facts unchanged.
     """
+    async def completion():
+        return facts
+
     return await controlled_named_files(
         {"out": stdout_path, "err": stderr_path},
         {"out": stdout, "err": stderr},
         {"out": stdout_offset, "err": stderr_offset},
-        lambda: facts, poll_interval, output=output, control=control,
+        completion(), poll_interval, output=output, control=control,
     )
