@@ -75,12 +75,7 @@ class SshTarget(Target):
             return await follow_framed_command(process, on_output)
         from .call import SshCall
         call = SshCall(process, on_output, observe_only=True, output=enabled)
-        try:
-            if completion is not None:
-                return await call.wait_with_completion(subscription, completion)
-            return await call.wait_with_output(subscription)
-        finally:
-            await call.close()
+        return await call.observe(subscription, completion)
 
     async def call(self, operation: Operation, *args, **kwargs):
         if self.pool_size and type(self) is SshTarget:

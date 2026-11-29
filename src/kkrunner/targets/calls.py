@@ -81,6 +81,15 @@ class _Call:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def observe(self, subscription, completion=None):
+        """Own one observation's wait and release its invocation resources."""
+        try:
+            if completion is not None:
+                return await self.wait_with_completion(subscription, completion)
+            return await self.wait_with_output(subscription)
+        finally:
+            await self.close()
+
     async def wait_with_completion(self, subscription, completion):
         """Forward client-owned scheduler completion on the existing control channel."""
         import json
