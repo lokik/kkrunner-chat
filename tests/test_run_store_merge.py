@@ -64,6 +64,29 @@ def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expe
     assert manager.transition(running, state=RunState.FINISHED, return_code=0) == refined
 
 
+def test_manifest_merge_preserves_captured_and_resolved_evidence(tmp_path):
+    from dataclasses import replace
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.versions import FileVersion
+
+    source = tmp_path / "input"
+    source.write_text("submitted input")
+    baseline = FileVersion.capture(source)
+    unresolved = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.out")),))
+    current = replace(unresolved, input_versions=(baseline,))
+    resolved = replace(unresolved, remote_patterns_resolved=True,
+                       outputs=(FileEntry(local_path=str(tmp_path / "one.out")),))
+
+    merged = current.merge_result(resolved)
+    assert merged.outputs == resolved.outputs
+    assert merged.input_versions == (baseline,)
+    assert merged.merge_result(unresolved) is merged
+
+    captured = replace(merged, captured_at="2026-01-01T00:00:00+00:00")
+    assert captured.merge_result(resolved) is captured
+    assert captured.merge_result(None) is captured
+
+
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
 

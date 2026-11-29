@@ -174,25 +174,6 @@ class RunManager:
             store=self.store,
         )
 
-    @staticmethod
-    def _merged_result_files(latest, requested):
-        if requested is _UNCHANGED or requested is None:
-            return latest.files
-        if isinstance(requested, dict):
-            requested = FileManifest(**requested)
-        current = latest.files
-        if current.captured_at is not None:
-            # Immutable historical evidence: an old runner must not replace
-            # the captured digests with its uncaptured in-memory manifest.
-            return current
-        if current.remote_patterns_resolved is not None and requested.remote_patterns_resolved is None:
-            # Backend observations may carry the pre-discovery manifest.
-            # They cannot discard an already decided result file set.
-            return current
-        if current.input_versions:
-            return replace(requested, input_versions=current.input_versions)
-        return requested
-
     def transition(
         self, record, *, file_state=None, files=_UNCHANGED,
         file_failure_phase=_UNCHANGED, file_message=_UNCHANGED, **native,
@@ -251,7 +232,9 @@ class RunManager:
             same_file_phase = latest.is_active and latest.file_state == record.file_state
             client = (RunFileState(file_state)
                       if same_file_phase and file_state is not None else latest.file_state)
-            manifest = self._merged_result_files(latest, files) if same_file_phase else latest.files
+            manifest = latest.files
+            if same_file_phase and files is not _UNCHANGED:
+                manifest = manifest.merge_result(files)
             file_failure = file_failure_phase
             file_error = file_message
             if client != latest.file_state:
