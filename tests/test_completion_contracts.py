@@ -33,12 +33,12 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     calls = []
     client = ExecutionClient(SupervisedBackend)
 
-    async def acknowledge(record):
+    async def acknowledge(execution):
         assert manager.store.get(record.id).state == terminal_state
         lock = manager.store.observation_lock(record)
         assert lock.acquire(blocking=False)
         lock.release()
-        calls.append(record.id)
+        calls.append(execution.backend_id)
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     manager.register_client(client)
@@ -53,7 +53,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda run: None))
     (finished,) = manager.refresh((record,))
     assert finished.state == terminal_state
-    assert calls == [record.id]
+    assert calls == ["receipt"]
 
 
 def test_completion_callback_receives_finished_result(tmp_path):
@@ -74,8 +74,8 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     calls = []
     client = ExecutionClient(SupervisedBackend)
 
-    async def acknowledge(record):
-        calls.append(record.id)
+    async def acknowledge(execution):
+        calls.append(execution.backend_id)
         if len(calls) == 1:
             raise error
         return True
@@ -90,7 +90,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     )
     assert record.state == RunState.FINISHED
     assert manager.reconcile_acknowledgements() == (record.id,)
-    assert calls == [record.id, record.id]
+    assert calls == ["receipt", "receipt"]
     assert manager.store.get(record.id) == record
 
 
@@ -122,7 +122,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     acknowledgements = []
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: acknowledgements.append(record.id)))
+    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda execution: acknowledgements.append(execution.backend_id)))
     manager.register_client(client)
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(
@@ -144,7 +144,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     path.write_text("retried output")
     completed = manager.collect_files(failed)
     assert completed.state == RunState.FINISHED
-    assert acknowledgements == [record.id]
+    assert acknowledgements == ["receipt"]
 
 
 @pytest.mark.parametrize("state", [RunState.FINISHED, RunState.FAILED, RunState.CANCELLED])
@@ -495,8 +495,8 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
     manager.register_client(client)
     calls = []
 
-    async def acknowledge(record):
-        calls.append(record.id)
+    async def acknowledge(execution):
+        calls.append(execution.backend_id)
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     stale = manager.store.save(manager.new_record(directory=tmp_path, target=client.target, backend=client.backend_config))
@@ -507,4 +507,4 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
     finished, = manager.refresh((stale,))
     assert finished.file_state == RunFileState.DONE
     assert manager.refresh((stale,)) == (finished,)
-    assert calls == [finished.id]
+    assert calls == ["receipt"]

@@ -962,7 +962,7 @@ class RunManager:
         # operations or retain a second, process-local history of completions.
         try:
             client = self.client_for(record)
-            return await client.acknowledge_async(record)
+            return await client.acknowledge_async(record.execution)
         except (OSError, SubprocessError, RuntimeError, ValueError):
             return False
 

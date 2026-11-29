@@ -25,8 +25,8 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
     if acknowledgements is None:
         acknowledgements = []
         client._test_acknowledgements = acknowledgements
-        async def acknowledge(record):
-            acknowledgements.append(record.id)
+        async def acknowledge(execution):
+            acknowledgements.append(execution.backend_id)
 
         async def acknowledge_submission(record):
             pass
@@ -93,7 +93,7 @@ def test_finalization_is_once_even_when_wait_is_repeated(tmp_path):
     assert run.wait() is result
     assert manager.store.get(run.id) == saved
     assert completed == [result]
-    assert client._test_acknowledgements == [run.id]
+    assert client._test_acknowledgements == [run.backend_id]
 
 
 def test_unknown_observation_does_not_finalize_execution(tmp_path):
@@ -156,7 +156,7 @@ def test_new_observer_can_complete_after_unknown_observation(tmp_path):
 
     assert len(delivered) == 2
     assert manager.store.get(first.id).state == RunState.FINISHED
-    assert client._test_acknowledgements == [first.id]
+    assert client._test_acknowledgements == [first.backend_id]
 
 
 @pytest.mark.parametrize("terminal", [RunState.FINISHED, RunState.CANCELLED])
@@ -227,8 +227,9 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
     run, job, manager, client = _run(tmp_path)
     entered, release = Event(), Event()
 
-    async def acknowledge(record):
-        assert manager.store.get(record.id).file_state == RunFileState.DONE
+    async def acknowledge(execution):
+        assert execution.backend_id == run.backend_id
+        assert manager.store.get(run.id).file_state == RunFileState.DONE
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
 

@@ -106,7 +106,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert files.spec.argv is None
     assert attached.wait().return_code == 0
     assert seen == [("output\n", "out")]
-    executor.acknowledge(_record(tmp_path, handle))
+    executor.acknowledge(_record(tmp_path, handle).execution)
     assert runner.state == RunState.FINISHED
     assert runner.return_code == 0
 
