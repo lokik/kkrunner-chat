@@ -39,11 +39,6 @@ def target_from_dict(value):
         return LocalTarget(**value)
     if kind == "ssh":
         from .implementations.ssh.target import SshTarget
-        # Historical persisted transport declarations used a boolean.
-        if "zstd" in value:
-            value = dict(value)
-            old = value.pop("zstd")
-            value.setdefault("compression", "zstd" if old else None)
         return SshTarget(**value)
     if isinstance(kind, str) and kind:
         from .implementations.unavailable import UnavailableTarget
