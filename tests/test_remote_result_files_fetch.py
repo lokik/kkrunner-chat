@@ -1637,6 +1637,45 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
         assert restored.files.outputs[0].availability_state == "available"
 
 
+def test_historical_retrieval_adds_multiple_missing_declarations(tmp_path):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    paths = [local / name for name in ("restored.dat", "overwritten.dat")]
+    versions = []
+    for path in paths:
+        path.write_text("original")
+        versions.append(FileVersion.capture(path, require_digest=True))
+        path.unlink()
+    (remote / paths[0].name).write_text("original")
+    (remote / paths[1].name).write_text("different")
+    manifest = FileManifest(
+        output_versions=tuple(versions),
+        captured_at="2026-10-13T08:00:00+00:00",
+        remote_patterns_resolved=True,
+        mapping=FileMapping(local, remote),
+    )
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        files=manifest,
+    ))
+    record = manager.transition(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+                                execution=record.execution.submitted("historical"))
+    restored = manager.retrieve_result_files(record)
+    assert restored.files.output_versions == manifest.output_versions
+    assert len(restored.files.outputs) == 2
+    outputs = {entry.local_path: entry for entry in restored.files.outputs}
+    assert outputs[str(paths[0])].availability_state == "available"
+    assert outputs[str(paths[1])].availability_state == "failed"
+    assert outputs[str(paths[1])].availability_message
+    assert paths[0].read_text() == "original"
+    assert not paths[1].exists()
+
+
 
 @pytest.mark.parametrize("role", ("stdin", "stdout", "stderr", "merged"))
 def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):

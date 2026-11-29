@@ -13,7 +13,7 @@ from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.availability import file_is_current
-from kkrunner.files.manifest import ArtifactAvailabilityState
+from kkrunner.files.manifest import ArtifactAvailabilityState, FileEntry
 from kkrunner.files.paths import expand_local_candidates
 from kkrunner.files.versions import file_digest
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
@@ -97,10 +97,13 @@ def _update_artifact_availabilities(record, updates):
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
         known = {entry.local_path for entry in latest.files.artifacts}
         files = latest.files.with_artifact_availabilities(updates)
-        # Captured versions can identify a file without an existing artifact entry.
-        for path, (state, message) in updates.items():
-            if path not in known:
-                files = files.with_file_availability(path, state, message)
+        # Captured versions can identify a file without an existing declaration.
+        missing = tuple(
+            FileEntry(local_path=path, availability_state=state, availability_message=message)
+            for path, (state, message) in updates.items() if path not in known
+        )
+        if missing:
+            files = replace(files, outputs=(*files.outputs, *missing))
         if files == latest.files:
             return latest
         return replace(latest, updated_at=datetime.now(timezone.utc).isoformat(), files=files)
