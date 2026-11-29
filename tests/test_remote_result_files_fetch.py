@@ -1971,7 +1971,8 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
 
 
 @pytest.mark.parametrize("remote_content", ("original", "changed"))
-def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, remote_content):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, remote_content, overlap):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -1981,13 +1982,19 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
     path = local / "result.dat"
     path.write_text("original")
     version = FileVersion.capture(local / "sub" / ".." / path.name, require_digest=True)
+    versions = (version,)
+    if overlap:
+        # The normalized spelling sorts before the non-normalized one.
+        # Its later declaration must not override sorted-path precedence.
+        path.write_text("changed")
+        versions += (FileVersion.capture(path, require_digest=True),)
     path.unlink()
     (remote / path.name).write_text(remote_content)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            output_versions=(version,),
+            output_versions=versions,
             captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(local, remote),
         ),
