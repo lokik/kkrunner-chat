@@ -128,17 +128,6 @@ def test_local_process_backend_selects_one_execution_strategy(tmp_path):
     assert isinstance(ExecutionClient(SupervisedBackend).create_run_parts(spec, submission_key="run-1")[0], Job)
 
 
-def test_remote_process_service_reuses_supervised_backend_operations():
-    from kkrunner.backends import backend_class
-    from kkrunner.backends.implementations.supervised import SupervisedBackend
-    from kkrunner.remote import service
-
-    assert backend_class("kkrunner") is SupervisedBackend
-    assert backend_class("kkrunner") is SupervisedBackend
-    assert service._backend_for_kind("kkrunner") is SupervisedBackend
-    assert service._backend_for_kind("kkrunner") is SupervisedBackend
-
-
 def test_direct_process_import_does_not_load_supervisor():
     code = """
 import sys
@@ -159,9 +148,8 @@ assert 'kkrunner.backends.implementations.psij.executor' not in sys.modules
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
 
 
-def test_psij_agent_import_does_not_load_executor_implementation():
-    # Agent command definitions should load without constructing or importing
-    # the reusable PSI/J executor; it is only needed on actual submission.
+def test_psij_follow_import_does_not_load_executor_implementation():
+    # Importing backend operations does not load the optional PSI/J executor.
     code = """
 import sys
 from kkrunner.backends.implementations.psij import PsijBackend
@@ -240,12 +228,6 @@ def test_all_backends_have_local_packages():
     for name in ("direct", "supervised", "psij"):
         assert (root / "implementations" / name / "backend.py").is_file()
     assert (root / "support").is_dir()
-
-
-def test_agent_and_direct_have_distinct_supported_operations():
-    from kkrunner.backends import available_backend_names, installed_backend_names
-    assert available_backend_names() == {"direct", "kkrunner", "psij"}
-    assert installed_backend_names() == {"kkrunner", "psij"}
 
 
 def test_concrete_implementations_are_separated_from_contracts():

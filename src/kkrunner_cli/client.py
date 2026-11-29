@@ -1,7 +1,6 @@
 """Human-facing client for persisted runs and explicit backend handles.
 
-Only this module understands a local RunStore. The target-side agent has no
-run selection, store, or application-specific parser.
+Run selection and local RunStore access are client-side concerns.
 """
 
 import argparse

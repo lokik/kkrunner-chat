@@ -2,7 +2,7 @@ import hashlib
 import pytest
 
 from kkrunner import RunState
-from kkrunner.remote import service as remote_service
+from kkrunner.backends import SupervisedBackend
 from kkrunner.remote.handles import decode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.psij import backend as scheduler_operations
@@ -10,7 +10,7 @@ from kkrunner.backends.implementations.psij import backend as scheduler_operatio
 
 def test_direct_remote_process_without_pending_identity_returns_none(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    assert remote_service.recover_remote("a" * 32, {"backend": "kkrunner", "directory": "/scratch/case"}) is None
+    assert SupervisedBackend.recover("a" * 32, {"backend": "kkrunner", "directory": "/scratch/case"}) is None
 
 
 def test_psij_recovery_uses_backend_native_identity(monkeypatch):
@@ -28,7 +28,7 @@ def test_psij_recovery_uses_backend_native_identity(monkeypatch):
         }
 
     monkeypatch.setattr(scheduler_operations.slurm, "recover", recover)
-    recovered = remote_service.recover_remote(
+    recovered = scheduler_operations.PsijBackend.recover(
         "client-run",
         {"backend": "psij", "backend_options": {"executor_name": "slurm", "url": None}, "directory": "/scratch/case"},
         submitted_at="2026-10-13T08:00:00+02:00",
@@ -46,7 +46,7 @@ def test_psij_recovery_returns_none_when_backend_has_no_match(monkeypatch):
 
     monkeypatch.setattr(scheduler_operations.slurm, "recover", lambda *args, **kwargs: None)
     assert (
-        remote_service.recover_remote(
+        scheduler_operations.PsijBackend.recover(
             "client-run", {"backend": "psij", "backend_options": {"executor_name": "slurm"}, "directory": "/scratch/case"}
         )
         is None
@@ -63,9 +63,9 @@ def test_ticket_and_outcome_share_configured_state_root(tmp_path, monkeypatch):
     remote_mailbox.publish_submission(key, {"remote_id": "job-12"})
     assert ticket.is_file()
     assert remote_mailbox.recover_submission(key) == {"remote_id": "job-12"}
-    assert remote_service.acknowledge_submission("kkrunner", key) == {"acknowledged": True}
+    assert SupervisedBackend.acknowledge_submission(key) == {"acknowledged": True}
     assert remote_mailbox.recover_submission(key) is None
-    assert remote_service.acknowledge_submission("kkrunner", key) == {"acknowledged": False}
+    assert SupervisedBackend.acknowledge_submission(key) == {"acknowledged": False}
 
 
 def test_ticket_uses_xdg_state_home_without_override(tmp_path, monkeypatch):

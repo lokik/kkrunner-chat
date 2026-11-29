@@ -1,4 +1,4 @@
-"""Stateless agent protocol and stream framing.
+"""Backend handles and stream framing.
 
 Client connections live in kkrunner.client; transport implementations live
 in kkrunner.targets.

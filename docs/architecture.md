@@ -111,11 +111,10 @@ process lifetime beyond client detach.
 Temporary directories must remain available for backend execution and processing;
 clients must not delete them on mere loss of observation.
 
-The installed target-side protocol command is `kkrunner-agent`. It rejects
-incompatible protocol versions. Managed backends require KKRunner and the
-desired executable on the execution host. PSI/J additionally requires its
-scheduler integration. Portable Direct and filesystem operations can be
-delivered to the remote interpreter by SSH.
+Target operations use the same backend methods for local and SSH execution.
+Managed backends require compatible KKRunner and the desired executable on the
+execution host. PSI/J additionally requires its scheduler integration. Portable
+Direct and filesystem operations can be delivered to the remote interpreter by SSH.
 
 Application-specific preparation and historical result loading stay outside the
 runner. Applications retain their own parser and result-format registries and
@@ -286,8 +285,7 @@ the application, not by FileOperations.
 
 ## Portable remote file operations
 
-File metadata and discovery use the portable `query_files()` operation. The
-installed agent also exposes it as `kkrunner-agent query-files`. A
+File metadata and discovery use the portable `query_files()` operation. A
 request contains `paths`, an optional `root`, and an optional `digest` flag.
 Without `root`, paths are literal, including wildcard characters in filenames.
 With `root`, paths are root-confined Python glob patterns (`**` is recursive),
@@ -310,9 +308,8 @@ query all patterns and exact paths together in one request instead of probing
 each match. File queries and execution share the command configured on the SSH
 transport or its `ExecutionClient`, including custom Python environments.
 
-Single-file uploads retain temporary-file staging and atomic replacement. The
-`finalize-upload` operation uses `os.utime(ns=...)` and `os.replace()` to publish
-the temporary file while preserving timestamp precision. Downloads still verify
+Single-file uploads retain temporary-file staging and atomic publication
+through the target's file-transfer implementation. Downloads still verify
 source signatures before and after copying. No GNU `stat`, `sha256sum`, or
 `touch -d` commands are needed. Bulk transfers retain the existing tar pipeline.
 
