@@ -239,16 +239,16 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
         assert peer.collect_files(peer.update(ended, RunStatus(RunState.FINISHED, return_code=0))).file_state == RunFileState.DONE
 
 
-def test_public_artifact_availability_cannot_change_active_collection(tmp_path):
+def test_historical_retrieval_cannot_change_active_collection(tmp_path):
     import pytest
-    from kkrunner.files import FileEntry, FileManifest, ArtifactAvailabilityState
+    from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path))))
     record = manager.transition(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.COLLECTING)
-    with pytest.raises(RuntimeError, match="collection owner"):
-        manager.update_artifact_availability(record, path, ArtifactAvailabilityState.AVAILABLE)
+    with pytest.raises(RuntimeError, match="not finished"):
+        manager.retrieve_result_files(record)
     assert manager.store.get(record.id) == record
 
 
