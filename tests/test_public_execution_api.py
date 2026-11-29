@@ -347,10 +347,9 @@ def test_tracked_async_receipts_use_callers_loop(tmp_path, monkeypatch):
     import asyncio
     import threading
 
-    from kkrunner.client.pool import ClientPool
 
     client = ExecutionClient(SupervisedBackend)
-    manager = RunManager(MemoryRunStore(), client_pool=ClientPool())
+    manager = RunManager(MemoryRunStore())
     run = client.create_run(
         ExecutionSpec((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="out"),
         tracked=manager,
@@ -394,12 +393,13 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
     tmp_path, monkeypatch, stale_submission,
 ):
     import asyncio
-    from kkrunner.client.pool import ClientPool
     from kkrunner.files import FileManifest
 
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = ExecutionClient(backend)
-    manager = RunManager(MemoryRunStore(), client_pool=ClientPool(), submitting_grace=0)
+    manager = RunManager(MemoryRunStore(), submitting_grace=0)
+    from ._helpers import use_test_client
+    use_test_client(manager, client)
     spec = ExecutionSpec(
         (sys.executable, "-c", "print('new')"), directory=tmp_path, output_file="out",
     )

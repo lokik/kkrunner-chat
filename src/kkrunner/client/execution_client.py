@@ -18,7 +18,7 @@ from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
 def normalize_config(target, backend):
-    """Normalize a stored client configuration before reconstruction or pooling."""
+    """Normalize a stored client configuration before reconstruction."""
     from kkrunner.targets import require_persistable_target, target_from_dict
     if isinstance(target, dict):
         target = target_from_dict(target)

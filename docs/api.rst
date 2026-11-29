@@ -2,7 +2,7 @@ API reference
 =============
 
 The root package provides common execution entry points. Execution
-technology lives in :mod:`kkrunner.backends`; local/SSH transport, client pooling
+technology lives in :mod:`kkrunner.backends`; local/SSH transport
 and remote file synchronization belong to :mod:`kkrunner.client`. The remote
 service protocol does not expose a client execution facade.
 
@@ -94,7 +94,7 @@ Backends and their execution contracts
    ObservationUnavailable
    UnsupportedCapability
 
-Clients, targets and pooling
+Clients and targets
 ---------------------------------------
 
 .. currentmodule:: kkrunner.client
@@ -104,8 +104,6 @@ Clients, targets and pooling
 
    ExecutionClient
    StagingSpec
-   ClientPool
-   default_client_pool
    Target
    LocalTarget
    SshTarget

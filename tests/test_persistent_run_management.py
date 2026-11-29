@@ -1,4 +1,6 @@
 """Durable persistent job management after client GUI restart."""
+from ._helpers import use_test_client
+
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -63,7 +65,7 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient("kkrunner")
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = stored(manager, tmp_path)
     operations = []
 

@@ -1,5 +1,7 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
+from ._helpers import use_test_client
+
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -33,7 +35,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None):
 
         client.acknowledge_async = acknowledge
         client.acknowledge_submission_async = acknowledge_submission
-    manager.register_client(client)
+    use_test_client(manager, client)
 
     spec = ExecutionSpec(("true",), directory=str(tmp_path))
     if record is None:

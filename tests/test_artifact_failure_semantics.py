@@ -1,5 +1,7 @@
 """Execution outcome and file availability are independent persisted facts."""
 
+from ._helpers import use_test_client
+
 from unittest.mock import AsyncMock
 
 import pytest
@@ -170,7 +172,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend_config,
@@ -225,7 +227,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend, target=SshTarget("cluster"))
-    manager.register_client(client)
+    use_test_client(manager, client)
     output = tmp_path / "stale.out"
     output.write_text("old output")
     record = manager.store.save(manager.new_record(

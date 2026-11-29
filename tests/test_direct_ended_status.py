@@ -1,5 +1,7 @@
 """Direct execution can recover liveness without claiming an exit code."""
 
+from ._helpers import use_test_client
+
 import subprocess
 import sys
 
@@ -178,7 +180,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     (remote / "result.dat").write_text("partial result")
     endpoint = ExecutionClient(DirectBackend, target=ssh_loopback)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    manager.register_client(endpoint)
+    use_test_client(manager, endpoint)
     manifest = FileManifest(
         stdout=FileEntry(
             local_path=str(local / "out.log"), remote_path=str(remote / "out.log"),

@@ -1,3 +1,5 @@
+from ._helpers import use_test_client
+
 from subprocess import CalledProcessError
 from threading import Event
 import pytest
@@ -8,7 +10,6 @@ from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobStatus
 from kkrunner.client import ExecutionClient
-from kkrunner.client.pool import ClientPool
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
@@ -112,7 +113,7 @@ def _spec(tmp_path, *, dataset="case"):
 
 
 def _manager(tmp_path):
-    return RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
+    return RunManager(RunStore(tmp_path / "runs"))
 
 
 def test_submit_persists_submitting_before_backend_call(tmp_path):
@@ -169,10 +170,17 @@ def test_completion_postprocesses_native_outcomes(tmp_path, return_code, expecte
         assert stored.return_code == return_code
 
 
-def test_refresh_batches_status_queries(tmp_path):
+def test_refresh_batches_status_queries(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
-    manager.register_client(executor)
+    clients = []
+
+    def fresh_client(record):
+        client = _Executor()
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(manager, "client_for", fresh_client)
     records = []
     for index in range(2):
         record = manager.store.save(manager.new_record(
@@ -188,7 +196,8 @@ def test_refresh_batches_status_queries(tmp_path):
     refreshed = manager.refresh((*records, records[0]))
     assert [record.state for record in refreshed] == [RunState.RUNNING] * 3
     assert refreshed[0] == refreshed[2]
-    assert executor.status_calls == [tuple(record.execution for record in records)]
+    assert len(clients) == 1
+    assert clients[0].status_calls == [tuple(record.execution for record in records)]
 
 
 def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
@@ -213,7 +222,7 @@ def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
 def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch, error):
     manager = _manager(tmp_path)
     client = ExecutionClient("psij")
-    manager.register_client(client)
+    use_test_client(manager, client)
     records = []
     for identity in ("first", "unreachable", "last"):
         record = manager.store.save(manager.new_record(
@@ -242,7 +251,7 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
 def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     client = ExecutionClient(SupervisedBackend)
-    manager.register_client(client)
+    use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend_config,
     ))
@@ -264,7 +273,7 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
 def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
     manager = _manager(tmp_path)
     executor = _Executor()
-    manager.register_client(executor)
+    use_test_client(manager, executor)
     record = manager.new_record(
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
     )
@@ -283,7 +292,7 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
 def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     manager = _manager(tmp_path)
     executor = _Executor()
-    manager.register_client(executor)
+    use_test_client(manager, executor)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
     ))
@@ -298,7 +307,7 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
 def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
-    manager.register_client(executor)
+    use_test_client(manager, executor)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=executor.target, backend=executor.backend_config,
         processing_required=True,

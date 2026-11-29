@@ -5,7 +5,6 @@ import pytest
 
 from kkrunner.runs import DuplicateSubmissionError, RunStatus
 from kkrunner.backends.contracts import JobRef, RecoveryResult
-from kkrunner.client.pool import ClientPool
 from kkrunner.client import ExecutionClient
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import JobStatus
@@ -100,7 +99,7 @@ def _run(manager, executor, tmp_path):
 
 def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
     client = ExecutionClient(SupervisedBackend)
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool())
+    manager = RunManager(RunStore(tmp_path / "runs"))
     run = _run(manager, client, tmp_path)
 
     async def no_receipt(name, *args, **kwargs):
@@ -132,7 +131,7 @@ def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
     tmp_path, recovered, grace, expected_state, expected_backend, recovery_calls
 ):
     executor = _RecoveringExecutor(recovered)
-    manager = RunManager(RunStore(tmp_path / "runs"), client_pool=ClientPool(), submitting_grace=grace)
+    manager = RunManager(RunStore(tmp_path / "runs"), submitting_grace=grace)
     uncertain = _run(manager, executor, tmp_path)
     manager.reserve(uncertain.record)
     replacement = _run(manager, executor, tmp_path)

@@ -39,8 +39,8 @@ whose dataclass fields serialize to JSON, including an explicit ``kind`` tag.
 objects or JSON dictionaries. Only local/ssh targets and the backend names
 direct/kkrunner/psij are allowed; records never contain arbitrary Python imports.
 Persistent unsupported custom targets are rejected before a Run is created.
-ClientPool caches clients by transport/backend pair; discarding a client or
-clearing the cache does not close connections. The SSH transport reuses a
+Execution clients are reconstructed from saved configurations as needed.
+The SSH transport reuses a
 bounded pool of persistent SSH/Python sessions for short RPC calls, shared
 by all clients with equal SSH configurations. Each idle session expires at
 its own deadline, managed by one process-wide sleeping timeout thread.
