@@ -218,3 +218,18 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
         assert later.exists()
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("kind", ["staging", "mapping"])
+@pytest.mark.parametrize("field,value,error", [
+    ("shared_filesystem", 1, TypeError),
+    ("filesystem_id", "", ValueError),
+    ("input_sync", "invalid", ValueError),
+    ("output_sync", "invalid", ValueError),
+])
+def test_mapping_policy_rejects_invalid_shared_fields(tmp_path, kind, field, value, error):
+    from kkrunner.files.manifest import FileMapping
+
+    cls = StagingSpec if kind == "staging" else FileMapping
+    with pytest.raises(error):
+        cls(local_root=tmp_path, remote_root="/remote", **{field: value})

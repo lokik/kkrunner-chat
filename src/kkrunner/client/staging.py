@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.files.manifest import FileSyncPolicy, _normalize_mapping_policy
 
 
 @dataclass(frozen=True)
@@ -20,17 +20,8 @@ class StagingSpec:
     shared_filesystem: bool = False
 
     def __post_init__(self):
-        if type(self.shared_filesystem) is not bool:
-            raise TypeError("shared_filesystem must be a bool")
-        if self.filesystem_id is not None and (not isinstance(self.filesystem_id, str) or not self.filesystem_id):
-            raise ValueError("filesystem_id must be a nonempty string or None")
         for name in ("local_root", "remote_root"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, os.fspath(value))
-        for name in ("input_sync", "output_sync"):
-            try:
-                value = FileSyncPolicy(getattr(self, name))
-            except ValueError as exc:
-                raise ValueError(f"Invalid {name} file synchronization policy") from exc
-            object.__setattr__(self, name, (FileSyncPolicy.NEVER if self.shared_filesystem else value).value)
+        _normalize_mapping_policy(self)
