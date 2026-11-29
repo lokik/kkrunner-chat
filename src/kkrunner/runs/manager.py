@@ -229,7 +229,7 @@ class RunManager:
                 # A nonterminal observation is conditional on the native
                 # facts it started from, not on file or project changes.
                 # Terminal evidence can still refine the record at any time.
-                if (self._native_status(latest) != self._native_status(record)
+                if (RunStatus.from_record(latest) != RunStatus.from_record(record)
                         or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
                             and requested in (RunState.NEW, RunState.SUBMITTING))):
                     requested = None
@@ -592,14 +592,6 @@ class RunManager:
             failure_phase=status.failure_phase,
         )
 
-    @staticmethod
-    def _native_status(record):
-        return RunStatus(
-            record.state, backend_id=record.execution.backend_id,
-            return_code=record.return_code, message=record.message,
-            failure_phase=record.failure_phase,
-        )
-
     def _apply_file_observation(self, current, status):
         if ((not status.state.is_terminal and status.file_error is None) or status.output_pending
                 or not current.is_active or not current.state.is_terminal
@@ -650,7 +642,7 @@ class RunManager:
             return current, False
         from kkrunner.client.file_access import FileAccess
         files, error = await FileAccess(current.execution.target).collect_ended_files_async(
-            current, self._native_status(current),
+            current, RunStatus.from_record(current),
             on_resolved=lambda manifest: self._commit(current, files=manifest),
         )
         fields = collection_fields(
@@ -720,7 +712,7 @@ class RunManager:
             if current.file_state != RunFileState.COLLECTING:
                 raise ValueError("Backend output has not been confirmed ready for collection")
             current, acknowledge = await self._record_observation_owned(
-                current, self._native_status(current), retrieve_ended=True,
+                current, RunStatus.from_record(current), retrieve_ended=True,
             )
         if acknowledge:
             await self._acknowledge_result_async(current)
@@ -905,7 +897,7 @@ class RunManager:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
                 if record.execution.target.available:
-                    status = self._native_status(record)
+                    status = RunStatus.from_record(record)
                     current[key] = await self._observe_async(
                         record, status, retrieve_ended=retrieve_ended,
                     )
