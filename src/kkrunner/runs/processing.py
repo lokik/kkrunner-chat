@@ -56,3 +56,18 @@ def captured_outcome(files, status):
         if path is not None and os.path.abspath(path) not in captured_outputs:
             setattr(outcome, name, None)
     return outcome
+
+
+def process_captured_outcome(record, process_result):
+    """Process the claimed manifest and verify its files after the callback.
+
+    The caller owns the file reservation and has already checked the captured
+    artifacts. Other observers may change native facts or project membership,
+    not the captured file manifest.
+    """
+    from kkrunner.files.versions import FileState
+
+    result = process_result(captured_outcome(record.files, record))
+    if any(v.state() is not FileState.CURRENT for v in record.files.output_versions):
+        raise RuntimeError("Historical artifacts changed during postprocessing")
+    return result

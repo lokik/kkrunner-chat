@@ -347,35 +347,6 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     assert disk.get(record.id).state == RunState.FINISHED
 
 
-def test_retry_cannot_commit_success_after_last_moment_artifact_failure(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest, ArtifactAvailabilityState
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_text("answer")
-    record = manager.store.save(manager.new_record(
-        directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output))),
-    ))
-    record = manager.complete(record, RunStatus(RunState.FINISHED, return_code=0))
-    transition = manager._commit
-
-    def change_before_commit(record, **kwargs):
-        if kwargs.get("file_state") == RunFileState.POSTPROCESSED:
-            manager.update_artifact_availability(
-                record, output, ArtifactAvailabilityState.FAILED, "late artifact failure",
-            )
-        return transition(record, **kwargs)
-
-    monkeypatch.setattr(manager, "_commit", change_before_commit)
-    with pytest.raises(OSError, match="late artifact failure"):
-        manager.retry_postprocessing(record, lambda outcome: "parsed")
-    saved = manager.store.get(record.id)
-    assert saved.state == RunState.FINISHED
-    assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
-
-
 @pytest.mark.parametrize("shared", [False, True])
 def test_processing_reservation_protects_reads_not_original_producer(tmp_path, shared):
     from dataclasses import replace

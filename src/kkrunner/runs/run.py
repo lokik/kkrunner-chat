@@ -19,7 +19,10 @@ from kkrunner.runs.base import (
     RunStatus,
     SubmissionNotStarted,
 )
-from kkrunner.runs.processing import ProcessingPending, captured_outcome, collection_failure_phase, collection_fields
+from kkrunner.runs.processing import (
+    ProcessingPending, captured_outcome, collection_failure_phase, collection_fields,
+    process_captured_outcome,
+)
 from kkrunner.runs.stores import resolve_record, store_for
 
 
@@ -381,7 +384,7 @@ class Run:
                 if self.manager is not None:
                     self._record = await self.manager._begin_processing_async(self._record)
                     self._file_state = self._record.file_state
-                    self.result = self.manager._process_outcome(self._record, self._process_result)
+                    self.result = process_captured_outcome(self._record, self._process_result)
                 else:
                     self._file_state = RunFileState.POSTPROCESSING
                     self.result = self._process_result(captured_outcome(self._file_session.files, status))

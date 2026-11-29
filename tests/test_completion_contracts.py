@@ -97,10 +97,9 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     assert manager.store.get(record.id) == record
 
 
-def test_failed_artifact_observation_prevents_processing_success(tmp_path):
-    from kkrunner.files import ArtifactAvailabilityState
-
-    # A callback cannot publish FINISHED after a concurrent artifact failure.
+@pytest.mark.parametrize("change", ["overwrite", "remove"])
+def test_changed_artifact_prevents_processing_success(tmp_path, change):
+    # External filesystem changes can invalidate captured output during parsing.
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     path.write_text("answer")
@@ -116,10 +115,13 @@ def test_failed_artifact_observation_prevents_processing_success(tmp_path):
     )
 
     def process(outcome):
-        manager.update_artifact_availability(record, path, ArtifactAvailabilityState.FAILED, "lost artifact")
+        if change == "overwrite":
+            path.write_text("different contents")
+        else:
+            path.unlink()
         return 42
 
-    with pytest.raises(OSError, match="lost artifact"):
+    with pytest.raises(RuntimeError, match="Historical artifacts changed during postprocessing"):
         manager.retry_postprocessing(record.id, process)
     assert manager.store.get(record.id).state == RunState.FINISHED
     assert manager.store.get(record.id).file_state == RunFileState.FAILED
