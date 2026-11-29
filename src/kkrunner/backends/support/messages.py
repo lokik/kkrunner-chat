@@ -7,7 +7,6 @@ paths and opaque handles, never client file manifests or live I/O objects.
 from __future__ import annotations
 
 import os
-from dataclasses import asdict
 from enum import Enum
 from typing import List, Optional, TypedDict
 
@@ -115,7 +114,7 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
 
     result["argv"] = command(request["argv"])
     result["mpi_argv"] = None if request.get("mpi_argv") is None else command(request["mpi_argv"])
-    result["mpi"] = asdict(MpiSpec(**request.get("mpi", {})))
+    result["mpi"] = MpiSpec(**request.get("mpi", {})).to_dict()
     for name, default in (("mpi_uses_stdin", True), ("detached", True)):
         value = request.get(name, default)
         if type(value) is not bool:

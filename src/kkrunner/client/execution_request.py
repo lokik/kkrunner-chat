@@ -56,18 +56,11 @@ def target_request(spec, directory, files, *, path, staged_paths=None):
         if entry.kind == "directory":
             directories.append(target)
 
-    mpi = spec.mpi
     request = {
         "argv": arguments(spec.argv),
         "mpi_argv": None if spec.mpi_argv is None else arguments(spec.mpi_argv),
         "mpi_uses_stdin": spec.mpi_uses_stdin,
-        "mpi": {
-            "required": mpi.required,
-            "autodetect": mpi.autodetect,
-            "launcher": list(mpi.launcher),
-            "process_count": mpi.process_count,
-            "warning": mpi.warning,
-        },
+        "mpi": spec.mpi.to_dict(),
         "directory": directory,
         "input_file": None if files.input is None else path(files.input),
         "stdin": None if files.stdin is None else path(files.stdin),
