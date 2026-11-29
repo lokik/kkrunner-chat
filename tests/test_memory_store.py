@@ -652,6 +652,8 @@ def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_fil
     try:
         latest = record.update_files(file_state=RunFileState.PREPROCESSING, file_message="newer")
         assert manager.recover_preprocessing(record) == latest
+        with pytest.raises(RuntimeError, match="A live client owns this run"):
+            manager.mark_failed(record)
         assert not store.observation_lock(record).acquire(blocking=False)
     finally:
         owner.release()
