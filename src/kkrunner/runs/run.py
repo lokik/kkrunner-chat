@@ -274,7 +274,7 @@ class Run:
                     and status.file_error is None
                     and self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)
                 )
-                status = replace(self.manager._native_status(self._record),
+                status = replace(RunStatus.from_record(self._record),
                                  output_pending=pending, file_error=status.file_error)
         return status
 
@@ -316,7 +316,7 @@ class Run:
             # Fresh execution still owns its live call and must drain it.
             if (on_submitted is None and record is not None and record.state.is_terminal
                     and record.file_state in (RunFileState.COLLECTING, RunFileState.READY, RunFileState.POSTPROCESSING)):
-                status = self.manager._native_status(record)
+                status = RunStatus.from_record(record)
             else:
                 try:
                     if on_submitted is None:

@@ -102,6 +102,28 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     assert completed.return_code == 7
 
 
+def test_file_failure_preserves_recorded_execution_facts(tmp_path):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    original = _record(manager, tmp_path)
+    waiting = manager.transition(
+        original, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+        execution=original.execution.submitted("native"),
+    )
+    collecting = manager.transition(
+        waiting, state=RunState.FINISHED, return_code=0,
+        message="complete", file_state=RunFileState.COLLECTING,
+    )
+    failed = manager.transition(
+        collecting, file_state=RunFileState.FAILED,
+        file_message="download failed",
+    )
+    assert failed.file_state == RunFileState.FAILED
+    assert RunStatus.from_record(failed) == RunStatus.from_record(collecting)
+    assert RunStatus.from_record(failed) == RunStatus(
+        RunState.FINISHED, backend_id="native", return_code=0, message="complete",
+    )
+
+
 def test_stale_file_phase_cannot_finish_a_newer_phase(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     waiting = manager.transition(_record(manager, tmp_path), state=RunState.RUNNING,

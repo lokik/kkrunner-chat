@@ -169,6 +169,15 @@ class RunStatus:
     file_error: Optional[str] = None
 
     @classmethod
+    def from_record(cls, record):
+        """Project persisted native execution facts, not file lifecycle state."""
+        return cls(
+            record.state, backend_id=record.execution.backend_id,
+            return_code=record.return_code, message=record.message,
+            failure_phase=record.failure_phase,
+        )
+
+    @classmethod
     def from_job_status(cls, status, *, backend_id=None):
         """Add client identity to already-decoded backend facts."""
         return cls(
