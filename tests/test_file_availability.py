@@ -577,23 +577,34 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert files.stdout.availability_state == "available"
 
 
-def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_path):
+def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_path, monkeypatch):
     failed = str(tmp_path / "out-failed.dat")
     exact = str(tmp_path / "out-exact.dat")
     outputs = [str(tmp_path / f"out-{i}.dat") for i in range(3)]
     caches = [str(tmp_path / f"cache-{i}.pot") for i in range(3)]
     from pathlib import Path
 
-    for path in (failed, exact, *outputs, *caches):
+    protected = str(tmp_path / "out-4.dat")
+    for path in (failed, exact, protected, *outputs, *caches):
         Path(path).write_text("data")
     first, second = str(tmp_path / "out-*.dat"), str(tmp_path / "out-[0-9].dat")
     cache_first, cache_second = str(tmp_path / "cache-*.pot"), str(tmp_path / "cache-[0-9].pot")
     manifest = FileManifest(
+        inputs=(FileEntry(protected),),
         stdout=FileEntry(failed, availability_state="failed"),
         outputs=(FileEntry(first), FileEntry(second), FileEntry(exact)),
         caches=(CacheEntry(FileEntry(cache_first)), CacheEntry(FileEntry(cache_second))),
     )
+    checked = []
+    original = FileManifest.output_excluded
+
+    def observe(self, path, *, remote=False):
+        checked.append(path)
+        return original(self, path, remote=remote)
+
+    monkeypatch.setattr(FileManifest, "output_excluded", observe)
     found = discover_local_files(manifest, include_streams=False)
+    assert sorted(checked) == sorted([failed, exact, protected, *outputs])
     assert found.stdout == manifest.stdout
     assert [entry.local_path for entry in found.outputs] == [first, second, exact, *outputs]
     assert all(entry.availability_state == "available" for entry in found.outputs)
