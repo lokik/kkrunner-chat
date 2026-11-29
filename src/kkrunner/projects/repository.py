@@ -128,33 +128,26 @@ def _project_directory(value: str | Path | None) -> str | None:
 
 def validate_hierarchy(projects: tuple[Project, ...]) -> None:
     """Validate parent references and reject hierarchy cycles."""
-    by_id: dict[str, Project] = {}
+    parents: dict[str, str | None] = {}
     for project in projects:
-        if project.id in by_id:
+        if project.id in parents:
             raise ProjectRepositoryError(f"Duplicate project id {project.id!r}")
-        by_id[project.id] = project
+        parents[project.id] = project.parent_id
 
+    for project_id, parent_id in parents.items():
+        if parent_id is not None and parent_id not in parents:
+            raise ProjectRepositoryError(f"Project {project_id!r} references missing parent {parent_id!r}")
+
+    # Each project has at most one parent. Remove links as they are visited;
+    # reaching a removed link is safe unless it belongs to this same chain.
     for project in projects:
-        if project.parent_id is not None and project.parent_id not in by_id:
-            raise ProjectRepositoryError(f"Project {project.id!r} references missing parent {project.parent_id!r}")
-
-    visiting: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(project_id: str) -> None:
-        if project_id in visited:
-            return
-        if project_id in visiting:
+        current = project.id
+        chain = set()
+        while current in parents:
+            chain.add(current)
+            current = parents.pop(current)
+        if current in chain:
             raise ProjectRepositoryError("Project hierarchy contains a cycle")
-        visiting.add(project_id)
-        parent_id = by_id[project_id].parent_id
-        if parent_id is not None:
-            visit(parent_id)
-        visiting.remove(project_id)
-        visited.add(project_id)
-
-    for project_id in by_id:
-        visit(project_id)
 
 
 class ProjectRepository:
