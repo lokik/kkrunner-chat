@@ -285,3 +285,17 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
             "separate": [(b"stdout", "out"), (b"stderr", "err")],
             "uncaptured": [(b"stdout", "out")],
         }[streams]
+
+
+def test_direct_handle_selection_does_not_load_managed_handle_decoder():
+    import subprocess
+    import sys
+
+    code = """
+import sys
+from kkrunner.backends import backend_for_handle
+for handle in ("direct:42:123:00000000-0000-0000-0000-000000000000", "ps:42"):
+    assert backend_for_handle(handle).name == "direct"
+assert "kkrunner.remote.handles" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
