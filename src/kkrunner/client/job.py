@@ -8,15 +8,103 @@ identity, return-code interpretation or backend-mode selection lives here.
 from __future__ import annotations
 
 import asyncio
+import codecs
+import warnings
 from concurrent.futures import Future
 from dataclasses import replace
-from threading import Event, RLock
+from threading import Event, Lock, RLock
 
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.client.contracts import BackendExecution, OutputSubscription
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState, merge_terminal_outcome
-from kkrunner.runs.base import OutputObservers
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
+
+
+class OutputObserverWarning(RuntimeWarning):
+    """An output observer failed while the calculation itself keeps running."""
+
+
+class OutputObservers:
+    """Deliver raw output without allowing observers to affect execution."""
+
+    def __init__(self, listener=None):
+        self._listeners = [] if listener is None else [listener]
+        self._error_listeners = []
+        self._lock = Lock()
+        self._decoders = {}
+
+    @property
+    def has_listeners(self):
+        with self._lock:
+            return bool(self._listeners)
+
+    def add(self, callback):
+        with self._lock:
+            self._listeners.append(callback)
+
+    def remove(self, callback):
+        """Remove a registration, if it is still present."""
+        with self._lock:
+            try:
+                self._listeners.remove(callback)
+            except ValueError:
+                return
+            if not self._listeners:
+                self._decoders.clear()
+
+    def add_error_listener(self, callback):
+        with self._lock:
+            self._error_listeners.append(callback)
+
+    def emit_bytes(self, data, kind):
+        """Preserve UTF-8 characters spanning successive byte chunks."""
+        if not data:
+            return
+        with self._lock:
+            if not self._listeners:
+                return
+            decoder = self._decoders.get(kind)
+            if decoder is None:
+                decoder = self._decoders[kind] = codecs.getincrementaldecoder("utf8")(errors="replace")
+            text = decoder.decode(data)
+        if text:
+            self._emit(text, kind)
+
+    def finish_bytes(self):
+        """Flush incomplete UTF-8 sequences once at the end of observation."""
+        with self._lock:
+            pending = [(kind, decoder.decode(b"", final=True)) for kind, decoder in self._decoders.items()]
+            self._decoders.clear()
+        for kind, text in pending:
+            if text:
+                self._emit(text, kind)
+
+    def _emit(self, text, kind):
+        with self._lock:
+            listeners = tuple(self._listeners)
+        for callback in listeners:
+            try:
+                callback(text, kind)
+            except Exception as exc:
+                self.remove(callback)
+                with self._lock:
+                    handlers = tuple(self._error_listeners)
+                if not handlers:
+                    warnings.warn(
+                        f"Output observer {callback!r} failed: {exc}",
+                        OutputObserverWarning,
+                        stacklevel=4,
+                    )
+                    continue
+                for handler in handlers:
+                    try:
+                        handler(callback, exc)
+                    except Exception as handler_exc:
+                        warnings.warn(
+                            f"Output observer error handler {handler!r} failed: {handler_exc}",
+                            OutputObserverWarning,
+                            stacklevel=4,
+                        )
 
 
 class Job:
