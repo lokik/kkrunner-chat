@@ -180,6 +180,13 @@ class RunRecord:
         validate_update(self, updated)
         return updated
 
+    def update_native(self, status, *, before=None, backend_id=None):
+        """Merge native facts against the snapshot used for observation."""
+        observed = self if before is None else before
+        return self.update(lambda latest: _changed_record(
+            latest, **_native_changes(observed, latest, status, backend_id=backend_id),
+        ))
+
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None, status=None):
         """Publish file progress while the caller owns the file lifecycle."""

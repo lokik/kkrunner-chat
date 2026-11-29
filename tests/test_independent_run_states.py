@@ -16,6 +16,7 @@ from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.execution import FailurePhase
+from kkrunner.runs.records import RunRecord
 
 
 @pytest.mark.parametrize("durable", [False, True])
@@ -208,7 +209,7 @@ def test_confirmed_failed_exit_is_not_overwritten_by_late_cancellation(tmp_path)
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = save_snapshot(record, state=RunState.FAILED, return_code=7)
-    assert manager._record_execution(record, ExecutionStatus(RunState.CANCELLED)) == record
+    assert record.update_native(ExecutionStatus(RunState.CANCELLED)) == record
 
 
 def test_cannot_finalize_files_of_running_execution(tmp_path):
@@ -354,7 +355,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     assert not record.execution.available
     assert record.execution.backend_id is None
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
-    monkeypatch.setattr(manager, "_record_execution",
+    monkeypatch.setattr(RunRecord, "update_native",
                         lambda *a, **k: pytest.fail("No new native observation"))
     # A stale collecting snapshot must not re-publish native facts, even
     # when another owner is currently collecting the results.
@@ -388,7 +389,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     from kkrunner import ProcessingPending
     with pytest.raises(ProcessingPending, match="collect_files"):
         manager.attach(stale)
-    monkeypatch.setattr(manager, "_record_execution",
+    monkeypatch.setattr(RunRecord, "update_native",
                         lambda *a, **k: pytest.fail("No new native observation"))
     saved = manager.collect_files(stale)
     assert saved.file_state == RunFileState.READY

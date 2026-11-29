@@ -286,7 +286,7 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
     stale = manager.reserve(record, preprocessing=True)
     with manager.store.observation_lock(stale):
         submitting = stale.begin_submission()
-    queued = manager._record_execution(submitting, ExecutionStatus(RunState.QUEUED), backend_id="native")
+    queued = submitting.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
 
     refreshed, = manager.refresh((stale,))
     assert refreshed.state == RunState.RUNNING

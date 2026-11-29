@@ -596,3 +596,24 @@ def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
     record = RunRecord.new(directory=tmp_path)
     with pytest.raises(RuntimeError, match="No run store is configured"):
         getattr(manager, operation)(record.id if by_id else record)
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_unbound_native_observation_preserves_stale_snapshot_and_store(tmp_path, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = manager.reserve(RunRecord.new(directory=tmp_path))
+    stale = RunRecord(**record.to_dict())
+    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    updated = manager.update(stale, ExecutionStatus(RunState.QUEUED))
+    assert updated == running
+    assert updated.store is store
+    assert stale.store is None
+    assert store.get(record.id) == running
+
+    local = RunRecord.new(directory=tmp_path)
+    local_running = local.update_native(ExecutionStatus(RunState.RUNNING), backend_id="local")
+    assert local_running.store is None
+    assert local_running.execution.backend_id == "local"
+    assert local_running.state == RunState.RUNNING
+    assert store.runs() == (running,)
