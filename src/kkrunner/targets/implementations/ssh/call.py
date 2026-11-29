@@ -32,9 +32,6 @@ class SshCall(_Call):
             await self.close()
             raise
 
-    async def set_output(self, enabled):
-        await self._send_control(b"follow" if enabled else b"unfollow")
-
     async def close(self):
         writer = self._process.stdin
         if writer is not None and not writer.is_closing():

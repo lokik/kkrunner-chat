@@ -68,14 +68,16 @@ def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type):
 
 
 @portable
-async def portable_controlled_start(request, stdout, stderr, *, started, control):
+async def portable_controlled_start(request, stdout, stderr, *, started, control, output=True):
     import inspect
 
     pending = started({"remote_id": request["id"], "state": "running"})
     if inspect.isawaitable(pending):
         await pending
-    if await control.readline() != b"follow\n":
+    if output or await control.readline() != b"follow\n":
         raise RuntimeError("Expected output subscription")
+    if request.get("roundtrip") and await control.readline() != b"unfollow\n":
+        raise RuntimeError("Expected output unsubscription")
     return {"state": "finished", "return_code": 0}
 
 
@@ -87,12 +89,12 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
     async def verify():
         call = await endpoint_type().open_call(
             Operation.standalone(portable_controlled_start), {"id": "test"},
-            lambda *_: None,
+            lambda *_: None, output=False,
         )
         try:
             await asyncio.wait_for(call.submission(), 5)
             subscription = OutputSubscription(False)
-            waiter = asyncio.create_task(call.wait_with_output(subscription, False))
+            waiter = asyncio.create_task(call.wait_with_output(subscription))
             await asyncio.sleep(0)
             if cancel_waiter:
                 waiter.cancel()
@@ -109,6 +111,27 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
             }
         finally:
             await call.close()
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+def test_explicit_output_control_is_visible_to_subscription_waiter(endpoint_type):
+    from kkrunner.client.contracts import OutputSubscription
+
+    async def verify():
+        call = await endpoint_type().open_call(
+            Operation.standalone(portable_controlled_start),
+            {"id": "test", "roundtrip": True}, lambda *_: None, output=False,
+        )
+        try:
+            await asyncio.wait_for(call.submission(), 5)
+            await call.set_output(True)
+            assert await asyncio.wait_for(
+                call.wait_with_output(OutputSubscription(False)), 5,
+            ) == {"state": "finished", "return_code": 0}
+        finally:
+            await call.close()
+
     asyncio.run(verify())
 
 
