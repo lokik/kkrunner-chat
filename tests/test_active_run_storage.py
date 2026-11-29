@@ -197,3 +197,21 @@ def test_history_orders_combined_active_and_archived_records_within_day(tmp_path
     assert store.runs(active=True) == (early, late)
     assert store.runs(active=True, newest=True, limit=1) == (late,)
     assert store.runs(active=False, newest=True) == (middle, first)
+
+
+def test_unchanged_project_assignment_finishes_interrupted_archiving(tmp_path, monkeypatch):
+    store = RunStore(tmp_path / "runs")
+    running = store.save(_record(store, tmp_path, "running", RunState.RUNNING,
+                                 "2025-01-01T10:00:00+00:00"))
+    with monkeypatch.context() as patch:
+        def interrupt(*args):
+            raise OSError("interrupted archive")
+        patch.setattr(store, "_move_record", interrupt)
+        with pytest.raises(OSError, match="interrupted archive"):
+            store.update(running, lambda current: replace(
+                current, state=RunState.FINISHED, file_state=RunFileState.DONE,
+            ))
+    peer = RunStore(store.directory)
+    finished = peer.get(running.id)
+    assert peer.reassign_project(finished.id, None, expected_project_id=None) == finished
+    assert _records(peer) == {peer.directory / "2025-01-01" / "running.json"}

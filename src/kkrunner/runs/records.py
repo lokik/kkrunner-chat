@@ -310,8 +310,7 @@ class RunStore:
             return os.fspath(value)
         raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
-    def _finish_move(self, record, path):
-        destination = self._path(record)
+    def _finish_move(self, path, destination):
         if path != destination:
             self._move_record(path, destination)
 
@@ -341,7 +340,7 @@ class RunStore:
             sort_keys=True,
             default=self._json_default,
         )
-        self._finish_move(record, path)
+        self._finish_move(path, destination)
         return record
 
     @contextmanager
@@ -377,7 +376,7 @@ class RunStore:
             updated = updater(latest)
             validate_update(latest, updated)
             if updated is latest:
-                self._finish_move(latest, previous_path)
+                self._finish_move(previous_path, self._path(latest))
                 return latest
             return self._write_unlocked(updated, previous_path=previous_path)
 
@@ -399,7 +398,7 @@ class RunStore:
             if current.project_id != expected_project_id:
                 raise ValueError(f"Run {run_id!r} belongs to a different project now")
             if current.project_id == project_id:
-                self._finish_move(current, previous_path)
+                self._finish_move(previous_path, self._path(current))
                 return current
             return self._write_unlocked(replace(current, project_id=project_id),
                                         previous_path=previous_path)
