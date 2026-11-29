@@ -297,7 +297,6 @@ class Backend:
 
     name: str
     default_options: ClassVar[Tuple[Tuple[str, Optional[str]], ...]] = ()
-    resolves_mpi_launcher = False
     execution_mode = "direct"
     _supports: ClassVar[frozenset[BackendCapability]] = frozenset()
     supports: frozenset[BackendCapability]

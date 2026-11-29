@@ -62,25 +62,6 @@ class ProcessIdentity:
     def to_dict(self):
         return asdict(self)
 
-    def to_token(self):
-        """PID:start-time identity, additionally scoped to a Linux boot."""
-        token = f"{self.pid}:{self.start_time:.9f}"
-        return token if self.boot_id is None else f"{token}:{self.boot_id}"
-
-    @classmethod
-    def from_token(cls, value):
-        try:
-            parts = value.split(":")
-            if len(parts) not in (2, 3):
-                raise ValueError("Invalid process identity token")
-            pid, started = parts[:2]
-            return cls(
-                int(pid), float(started), "linux-boot" if psutil.LINUX else "epoch",
-                parts[2] if len(parts) == 3 else None,
-            )
-        except (AttributeError, TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("Invalid process identity token") from exc
-
     @classmethod
     def from_dict(cls, value):
         required = {"pid", "start_time", "time_basis"}

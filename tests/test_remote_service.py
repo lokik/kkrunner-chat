@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import sys
 from types import SimpleNamespace
 
@@ -67,9 +68,11 @@ def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
 def test_remote_status_wire_reply_is_shared_between_process_and_psij(
     monkeypatch, tmp_path, state, return_code, phase, error
 ):
-    _, process_id, _ = _process_handle(tmp_path)
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = str(tmp_path / "socket")
+    process_id = encode_handle(handle)
     _, psij_id = _psij_handle(tmp_path)
-    monkeypatch.setattr(process_operations, "_process_outcome", lambda receipt_id: (state, return_code, phase, error, None))
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(
         psij_slurm,
         "status",
@@ -83,6 +86,12 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
         "error": error,
         "failure_phase": None if phase is None else phase.value,
     }
+    if state.is_terminal:
+        assert remote_mailbox.publish_outcome(handle["receipt_id"], state, return_code, phase, error=error)
+    else:
+        monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
+        if state == RunState.RUNNING:
+            (tmp_path / "active").write_text(json.dumps(expected))
     assert remote_service.status_remote(process_id) == expected
     assert remote_service.status_remote(psij_id) == expected
 

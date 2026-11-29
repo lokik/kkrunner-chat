@@ -41,7 +41,7 @@ def _dependency_order(function):
     return order
 
 
-def function_definition(fn, *, static=False, name=None):
+def function_definition(fn, *, name=None):
     """Assemble a portable dependency graph in one flat namespace."""
     emitted = {}
     definitions = []
@@ -50,11 +50,11 @@ def function_definition(fn, *, static=False, name=None):
         if binding in emitted:
             raise TypeError(f"Conflicting remote dependency name: {binding}")
         emitted[binding] = function
-        definitions.append(_function_definition(function, name=binding))
+        definitions.append(ast.unparse(_function_node(function, name=binding)) + "\n")
     return "".join(definitions)
 
 
-def _function_definition(fn, *, name=None):
+def _function_node(fn, *, name):
     """Extract source, erasing client-side decorators and annotations."""
     source = textwrap.dedent(getattr(fn, "__source__", None) or inspect.getsource(fn))
     node = ast.parse(source).body[0]
@@ -66,9 +66,8 @@ def _function_definition(fn, *, name=None):
                       node.args.vararg, node.args.kwarg):
         if parameter is not None:
             parameter.annotation = None
-    if name is not None:
-        node.name = name
-    return ast.unparse(node) + "\n"
+    node.name = name
+    return node
 
 
 @lru_cache(maxsize=None)
@@ -86,8 +85,7 @@ def portable_bundle(function):
 
     definitions = []
     for fn in _dependency_order(function):
-        source = _function_definition(fn, name=symbol(fn))
-        node = ast.parse(source).body[0]
+        node = _function_node(fn, name=symbol(fn))
         aliases = [
             ast.Assign(
                 targets=[ast.Name(id=dep.__name__, ctx=ast.Store())],

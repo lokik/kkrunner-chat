@@ -9,7 +9,6 @@ from kkrunner.backends.contracts import JobFailurePhase, JobStatus
 from kkrunner.backends.support.messages import (
     status_reply,
 )
-from kkrunner.remote.handles import decode_handle
 from kkrunner.execution import RunState
 from kkrunner.support.growing_file_tail import follow_growing_files, observe_file_subscription
 
@@ -94,10 +93,9 @@ def job_status(handle, *, native=None, attached=False):
     )
 
 
-async def _follow_scheduler(remote_id, streams, paths, offsets, poll_interval, *, output=True, control=None):
+async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, output=True, control=None):
     """Follow scheduler-owned files while PSI/J waits for terminal completion."""
 
-    handle = decode_handle(remote_id)
     job = _attach_job(handle)
 
     loop = asyncio.get_running_loop()

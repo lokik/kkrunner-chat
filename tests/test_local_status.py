@@ -36,7 +36,7 @@ def test_disappeared_local_process_is_unknown(monkeypatch):
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
-    monkeypatch.setattr(process_operations, "_process_outcome", lambda receipt_id: None)
+    monkeypatch.setattr(process_operations.mailbox, "read_outcome", lambda receipt_id: None)
     monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
     (status,) = executor.status(JobAttachment(record.execution, record.files))
     assert status.state == RunState.UNKNOWN

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import os
@@ -45,14 +44,11 @@ from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 
-from .support import _process_outcome
-
 
 class SupervisedBackend(Backend, ManagedOperations):
     """Native target operations, independent of endpoints and transport."""
 
     name = "kkrunner"
-    resolves_mpi_launcher = True
     execution_mode = "managed"
     default_detached = True
     _supports = frozenset({
@@ -104,7 +100,7 @@ class SupervisedBackend(Backend, ManagedOperations):
         handle = decode_handle(remote_id)
         if handle["kind"] != "kkrunner":
             raise ValueError("Not a KKRunner supervisor job reference")
-        outcome = _process_outcome(handle["receipt_id"])
+        outcome = mailbox.read_outcome(handle["receipt_id"])
         if outcome is None:
             active = Path(handle["socket_path"]).with_name("active")
             try:
@@ -115,7 +111,7 @@ class SupervisedBackend(Backend, ManagedOperations):
             if facts is not None and running:
                 return facts
             # Completion may have been published while checking liveness.
-            outcome = _process_outcome(handle["receipt_id"])
+            outcome = mailbox.read_outcome(handle["receipt_id"])
             if outcome is None:
                 if running:
                     return status_reply(RunState.UNKNOWN)
@@ -125,8 +121,7 @@ class SupervisedBackend(Backend, ManagedOperations):
                 # The receipt may already have been acknowledged. Only a
                 # client awaiting publication can interpret its absence.
                 return status_reply(RunState.UNKNOWN, file_error=error)
-        state, return_code, failure_phase, error, file_error = outcome
-        return status_reply(state, return_code, failure_phase=failure_phase, error=error, file_error=file_error)
+        return outcome
 
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
@@ -164,7 +159,7 @@ class SupervisedBackend(Backend, ManagedOperations):
         if handle["kind"] != "kkrunner":
             raise ValueError("Not a KKRunner supervisor job reference")
         # Acknowledgement can race with the worker's retirement after publication.
-        if _process_outcome(handle["receipt_id"]) is None:
+        if mailbox.read_outcome(handle["receipt_id"]) is None:
             return {"acknowledged": False}
         Path(handle["socket_path"]).with_name("active").unlink(missing_ok=True)
         return {"acknowledged": mailbox.acknowledge_outcome(handle["receipt_id"])}

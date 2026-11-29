@@ -8,7 +8,7 @@ import pytest
 
 from kkrunner.backends import backend_class
 from kkrunner.backends.support.class_helper import static_methods
-from kkrunner.targets.implementations.ssh.helpers import class_helper
+from kkrunner.targets.implementations.ssh.helpers import ssh_function
 from kkrunner.client.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
@@ -41,13 +41,13 @@ def test_direct_backend_exposes_its_own_operations():
 @pytest.mark.parametrize("kind", ("kkrunner", "psij"))
 def test_ssh_helper_imports_one_backend_method(kind):
     backend = backend_class(kind)
-    helper = class_helper(backend)
-    assert not hasattr(backend, 'SshHelper')
-    assert set(static_methods(helper)) == set(static_methods(backend))
-    source = helper.submit.__source__
+    operation = Operation.for_backend(backend, "submit")
+    helper = ssh_function(operation)
+    assert ssh_function(operation) is helper
+    source = helper.__source__
     assert f"from {backend.__module__} import {backend.__name__}" in source
     assert f"return {backend.__name__}.submit(*args, **kwargs)" in source
-    assert "def _local_submit" not in source
+    assert source.count("def ") == 1
 
 
 @pytest.mark.parametrize("kind", ("kkrunner", "psij"))

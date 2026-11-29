@@ -176,7 +176,7 @@ class PsijBackend(Backend, ManagedOperations):
         paths = {"out": stdout_path, "err": stderr_path}
         streams = {"out": stdout, "err": stderr}
         return await _follow_scheduler(
-            remote_id, streams, paths, offsets, poll_interval, output=output, control=control,
+            handle, streams, paths, offsets, poll_interval, output=output, control=control,
         )
 
     @staticmethod

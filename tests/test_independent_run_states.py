@@ -170,7 +170,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
         "kind": "kkrunner", "receipt_id": "test", "socket_path": str(tmp_path / "socket"),
         "identity": {},
     })
-    monkeypatch.setattr(backend, "_process_outcome", lambda _: None)
+    monkeypatch.setattr(backend.mailbox, "read_outcome", lambda _: None)
     from types import SimpleNamespace
     monkeypatch.setattr(backend, "ProcessIdentity", SimpleNamespace(
         from_dict=lambda _: SimpleNamespace(is_running=lambda: False),

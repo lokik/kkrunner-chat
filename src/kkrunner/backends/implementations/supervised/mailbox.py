@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from uuid import uuid4
 
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.support.durability import durable_mkdir, durable_write_json, fsync_directory
 
@@ -77,13 +78,11 @@ def publish_outcome(receipt_id, state, return_code, failure_phase=None, *, error
     try:
         durable_write_json(
             temporary,
-            {
-                "state": state.value,
-                "return_code": None if return_code is None else int(return_code),
-                "failure_phase": None if failure_phase is None else FailurePhase(failure_phase).value,
-                "error": error,
-                **({} if file_error is None else {"file_error": file_error}),
-            },
+            status_reply(
+                state, None if return_code is None else int(return_code),
+                failure_phase=None if failure_phase is None else FailurePhase(failure_phase),
+                error=error, file_error=file_error,
+            ),
             separators=(",", ":"),
             mode=0o600,
         )
@@ -108,11 +107,17 @@ def read_outcome(receipt_id):
     except FileNotFoundError:
         return None
     try:
-        if not RunState(result["state"]).is_terminal:
+        state = RunState(result["state"])
+        if not state.is_terminal:
             raise ValueError("Receipt is not terminal")
+        phase = result.get("failure_phase")
+        return status_reply(
+            state, result.get("return_code"),
+            failure_phase=None if phase is None else FailurePhase(phase),
+            error=result.get("error"), file_error=result.get("file_error"),
+        )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("Invalid terminal receipt") from exc
-    return result
 
 
 def acknowledge_outcome(receipt_id):
