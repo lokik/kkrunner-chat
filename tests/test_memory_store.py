@@ -639,3 +639,23 @@ def test_conflicts_exclude_only_the_candidate_store_identity(tmp_path, memory):
     assert unbound.store is None
     without_default = RunManager(conflict_stores=[store, foreign])
     assert {record.key for record in without_default.conflicts(unbound)} == {first.key, second.key}
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_files(tmp_path, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(MemoryRunStore())
+    record = RunManager(store).reserve(RunRecord.new(directory=tmp_path), preprocessing=True)
+    other = manager.store.save(manager.new_record(directory=tmp_path, run_id=record.id))
+    owner = store.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    try:
+        latest = record.update_files(file_state=RunFileState.PREPROCESSING, file_message="newer")
+        assert manager.recover_preprocessing(record) == latest
+        assert not store.observation_lock(record).acquire(blocking=False)
+    finally:
+        owner.release()
+    recovered = manager.recover_preprocessing(record)
+    assert recovered.store is store
+    assert recovered.file_state == RunFileState.FAILED
+    assert manager.store.get(other.id) == other
