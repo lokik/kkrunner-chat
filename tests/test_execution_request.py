@@ -48,10 +48,9 @@ def test_remote_paths_are_never_guessed(tmp_path):
     assert spec.input_file == "input.dat"
 
 
-def test_partial_spec_cannot_submit(tmp_path):
-    spec = ExecutionSpec(None, directory=str(tmp_path))
-    with pytest.raises(ValueError, match="partial"):
-        execution_request(spec)
+def test_execution_spec_requires_command(tmp_path):
+    with pytest.raises(ValueError, match="requires a command"):
+        ExecutionSpec(None, directory=str(tmp_path))
 
 
 def test_remote_directory_requires_explicit_mapping(tmp_path):

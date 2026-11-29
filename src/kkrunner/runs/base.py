@@ -212,13 +212,10 @@ class ExecutionSpec:
     ``stdin`` selects the file connected to the process's standard input.
     Declaring an input file does not add its name to ``argv`` or redirect stdin.
 
-    ``argv=None`` means the original command is unknown, as on reattachment.
-    This is a partial, observation-only specification, not a new launch request.
-    ``argv=()`` remains a known empty command. Other reconstructed fields can
-    also be incomplete; they describe only facts available to the observer.
+    A specification describes a new submission; restored runs do not have one.
     """
 
-    argv: str | os.PathLike | Sequence[str | os.PathLike] | None
+    argv: str | os.PathLike | Sequence[str | os.PathLike]
     input_file: Any = None
     output_file: Any = None
     directory: str = "."
@@ -252,22 +249,12 @@ class ExecutionSpec:
                 name,
                 tuple(_pathlike(value) for value in _sequence(getattr(self, name))),
             )
-        if self.argv is not None:
-            object.__setattr__(self, "argv", tuple(os.fspath(value) for value in _sequence(self.argv)))
+        if self.argv is None:
+            raise ValueError("ExecutionSpec requires a command (argv)")
+        object.__setattr__(self, "argv", tuple(os.fspath(value) for value in _sequence(self.argv)))
         if self.mpi_argv is not None:
             object.__setattr__(
                 self,
                 "mpi_argv",
                 tuple(os.fspath(value) for value in _sequence(self.mpi_argv)),
             )
-
-    @property
-    def is_partial(self) -> bool:
-        """Whether the original command is unknown (usually after reattachment)."""
-        return self.argv is None
-
-    def require_complete(self):
-        """Reject an observation-only specification as a new submission."""
-        if self.is_partial:
-            raise ValueError("Cannot submit a partial ExecutionSpec: original argv is unknown")
-        return self
