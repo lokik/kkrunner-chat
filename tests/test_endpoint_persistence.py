@@ -7,7 +7,6 @@ from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
 from kkrunner.client.contracts import JobAttachment
 from kkrunner.client.job import Job
 from kkrunner.client.pool import ClientPool
-from kkrunner.client.run_parts import RunParts
 from kkrunner.runs.manager import RunManager
 
 
@@ -89,7 +88,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
             status={"state": "running"},
         )
         job = Job(binding, spec)
-        return RunParts(job, files)
+        return job, files
 
     monkeypatch.setattr(ExecutionClient, "open_run_parts_async", fake_open)
     pool = RecordingPool()

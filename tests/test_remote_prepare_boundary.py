@@ -117,7 +117,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
             return ()
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
-    session = client.create_run_parts(spec).files
+    session = client.file_session(spec)
     session.prepare_submission()
     request = session.prepare_job()
     try:
@@ -248,7 +248,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
 def test_prepare_job_requires_explicit_file_staging(tmp_path):
     client = ExecutionClient("direct")
-    session = client.create_run_parts(ExecutionSpec(("ignored",), directory=tmp_path)).files
+    session = client.file_session(ExecutionSpec(("ignored",), directory=tmp_path))
     try:
         with pytest.raises(SubmissionNotStarted, match="Files must be staged"):
             session.prepare_job()

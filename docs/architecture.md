@@ -70,7 +70,7 @@ without exposing a durable record to a backend. An untracked or managed
 client `Run` owns execution completion, transfers and optional result processing.
 An SSH `Job` owns FOLLOW observation, while its separate
 `FileSession` owns staging, output persistence, synchronization and
-verification. The client creates these parts through `RunParts`;
+verification. The client constructs the Job and FileSession directly;
 `RunManager` owns persisted lifecycle transitions and `RunFiles` updates file
 availability in the same store. A terminal backend fact must never
 be published directly as a terminal client Run before these phases settle.
@@ -367,7 +367,7 @@ the handle. Native scheduler IDs remain native backend facts.
 `JobAttachment` and `SubmissionContext` are client snapshots of persisted
 execution and file declarations. Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
-Only a `ExecutionClient` creates or reopens `RunParts` (a Job plus file resources).
+Only an `ExecutionClient` creates or reopens the Job and FileSession pair.
 Backends do not manufacture client Jobs.
 
 `BackendCapability.REATTACH` explicitly describes native reattachment. Manager

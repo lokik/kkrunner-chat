@@ -82,9 +82,9 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
             stdin=stream, input_files=(TaskFile(tau, kind="directory"),),
             output_file=output, cache_files=(cache,),
         )
-        parts = ExecutionClient(DirectBackend).create_run_parts(spec)
-        parts.files.prepare_submission()
-        before = parts.files.files
+        part_files = ExecutionClient(DirectBackend).file_session(spec)
+        part_files.prepare_submission()
+        before = part_files.files
         assert source.read_text() == "launch input"
         assert before.input_version(source).digest == file_digest(source)
     assert before.input_version(tau).is_current()
@@ -94,7 +94,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     (tau / "mesh").write_text("different mesh")
     output.write_text("run output")
     cache.write_text("new cache")
-    result = parts.files.finalize(RunStatus(RunState.FINISHED, return_code=0))
+    result = part_files.finalize(RunStatus(RunState.FINISHED, return_code=0))
     assert result.input_versions == before.input_versions
     assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
     assert result.output_versions[0].is_current()

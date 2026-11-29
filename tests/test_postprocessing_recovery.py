@@ -74,11 +74,11 @@ class _Executor(ExecutionClient):
         pass
 
     def create_run_parts(self, spec, *, submission_key=None, callback=None):
-        parts = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
         self.runner = _RawRunner()
         self.runner.spec = spec
-        parts.job = self.runner
-        return parts
+        part_job = self.runner
+        return part_job, part_files
 
 
 def test_finished_run_is_persisted_before_callback(tmp_path):

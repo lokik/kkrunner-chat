@@ -1246,7 +1246,7 @@ class RunManager:
         from kkrunner.runs.run import Run
         record = resolve_record(run, self.store) if isinstance(run, str) else run
         owner = self._claim_client_files(record)
-        parts = None
+        files = None
         try:
             record = resolve_record(record, self.store)
             if not record.is_active:
@@ -1260,20 +1260,20 @@ class RunManager:
             if record.execution.backend_id is None:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
-            parts = await client.open_run_parts_async(
+            job, files = await client.open_run_parts_async(
                 JobAttachment(record.execution, record.files),
                 output_listener=output_listener,
             )
             self.register_client(client)
             attached = Run(
-                parts, client=client, manager=self, record=record,
+                job, files, client=client, manager=self, record=record,
                 process_result=process_result, callback=callback, owned_resources=owned_resources,
                 observation_lock=owner,
             )
         except BaseException:
             try:
-                if parts is not None:
-                    parts.close()
+                if files is not None:
+                    files.close()
             finally:
                 owner.release()
             raise

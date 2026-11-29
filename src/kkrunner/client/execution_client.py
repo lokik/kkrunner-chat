@@ -12,7 +12,6 @@ from kkrunner.client.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.job import Job
-from kkrunner.client.run_parts import RunParts
 from kkrunner.client.staging import StagingSpec
 from kkrunner.runs.base import RunState, RunStatus
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
@@ -272,7 +271,7 @@ class ExecutionClient:
             self.backend, self.target, local_io=files.local_call_io,
             submission_key=submission_key,
         )
-        return RunParts(Job(execution, spec, callback=callback), files)
+        return Job(execution, spec, callback=callback), files
 
     def snapshot_file(self, run, file, *, destination=None):
         from kkrunner.client.file_access import FileAccess
@@ -324,7 +323,7 @@ class ExecutionClient:
                 self.backend, self.target, ref=JobRef(self.backend.name, execution.backend_id), status=facts,
             )
             job = Job(binding, files.spec, callback=callback, output_listener=output_listener)
-            return RunParts(job, files)
+            return job, files
         except BaseException:
             files.close()
             raise

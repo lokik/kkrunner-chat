@@ -237,12 +237,11 @@ class _Files:
 
 def _run_with_job(job, files=None, **options):
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.run_parts import RunParts
 
     client = ExecutionClient()
     if files is None:
         files = client.file_session(job.spec)
-    return Run(RunParts(job, files), client=client, **options)
+    return Run(job, files, client=client, **options)
 
 
 def test_run_synchronizes_before_postprocessing(tmp_path):

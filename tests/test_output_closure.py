@@ -6,7 +6,6 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, Run, RunState
-from kkrunner.client.run_parts import RunParts
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.contracts import JobStatus
 from kkrunner.client import ExecutionClient
@@ -37,16 +36,16 @@ def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backen
     stdout = _TrackedOutput(str(tmp_path / "stdout.out"))
     stderr = stdout if merged else _TrackedOutput(str(tmp_path / "stderr.err"))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=stdout, error_file=stderr)
-    parts = ExecutionClient(backend).create_run_parts(spec)
+    part_job, part_files = ExecutionClient(backend).create_run_parts(spec)
     # Creating an unstarted session only borrows application streams.
     assert stdout.close_calls == stderr.close_calls == 0
     if acquire:
-        parts.files.prepare_submission()
-        parts.files.prepare_job()
-        parts.files.prepare_job()
+        part_files.prepare_submission()
+        part_files.prepare_job()
+        part_files.prepare_job()
         assert stdout.close_calls == stderr.close_calls == 0
-    parts.close()
-    parts.close()
+    part_files.close()
+    part_files.close()
     assert stdout.close_calls == stderr.close_calls == int(acquire)
 
 
@@ -172,7 +171,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
         return JobStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(job.execution, "observe", finished)
-    run = Run(RunParts(job, files), client=client)
+    run = Run(job, files, client=client)
     with pytest.raises(OSError, match="cannot close output"):
         run.wait()
     assert job.state is RunState.FINISHED
@@ -189,7 +188,7 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
     from kkrunner.client.file_session import FileSession
 
     output = _TrackedOutput(str(tmp_path / "out"))
-    parts = ExecutionClient(backend).create_run_parts(ExecutionSpec(
+    part_job, part_files = ExecutionClient(backend).create_run_parts(ExecutionSpec(
         ("true",), directory=tmp_path, output_file=output, error_file=output,
     ))
 
@@ -198,9 +197,9 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
 
     monkeypatch.setattr(FileSession, "_flush_declared_handles", fail)
     with pytest.raises(SubmissionNotStarted, match="flush failed"):
-        parts.files.prepare_submission()
-    parts.close()
-    parts.close()
+        part_files.prepare_submission()
+    part_files.close()
+    part_files.close()
     assert output.close_calls == 1
 
 

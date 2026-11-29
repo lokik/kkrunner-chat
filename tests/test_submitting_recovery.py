@@ -5,7 +5,6 @@ import pytest
 
 from kkrunner.runs import DuplicateSubmissionError, RunStatus
 from kkrunner.backends.contracts import JobRef, RecoveryResult
-from kkrunner.client.run_parts import RunParts
 from kkrunner.client.pool import ClientPool
 from kkrunner.client import ExecutionClient
 from kkrunner.backends import SupervisedBackend
@@ -74,9 +73,9 @@ class _RecoveringExecutor(ExecutionClient):
     def create_run_parts(self, spec, *, submission_key=None, callback=None):
         runner = _Runner()
         runner.spec = spec
-        parts = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
-        parts.job = runner
-        return parts
+        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+        part_job = runner
+        return part_job, part_files
 
     async def acknowledge_submission_async(self, record):
         pass

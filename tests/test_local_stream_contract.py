@@ -108,14 +108,14 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
         output_files=("missing.output",),
     )
     client = ExecutionClient(DirectBackend)
-    parts = client.create_run_parts(spec)
-    parts.files.prepare_submission()
-    parts.prepare_job()
+    part_job, part_files = client.create_run_parts(spec)
+    part_files.prepare_submission()
+    part_job.configure_submission(part_files.prepare_job(), **part_files.observation())
     try:
-        assert parts.job.run().return_code == 0
-        assert parts.job.state is RunState.FINISHED
+        assert part_job.run().return_code == 0
+        assert part_job.state is RunState.FINISHED
     finally:
-        parts.close()
+        part_files.close()
 
     run = client.create_run(spec, tracked=False)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):

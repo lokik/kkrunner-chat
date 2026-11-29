@@ -61,12 +61,12 @@ class _Executor(ExecutionClient):
         return False
 
     def create_run_parts(self, spec, *, submission_key=None, callback=None):
-        parts = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
+        part_job, part_files = super().create_run_parts(spec, submission_key=submission_key, callback=callback)
         self.run_id = submission_key
         self.runner = _Runner()
         self.runner.spec = spec
-        parts.job = self.runner
-        return parts
+        part_job = self.runner
+        return part_job, part_files
 
 
 def _fixture(tmp_path):
