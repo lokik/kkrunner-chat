@@ -598,10 +598,10 @@ class Run:
                     # an already observed execution state.
                     self._release_resources(preserve=True, suppress_errors=True)
                     if reserved and not self._started:
-                        state = RunState.SUBMITTING if self.backend_id is None else RunState.UNKNOWN
-                        self._record = manager._commit(
-                            self._record, state=state, message=str(exc),
-                            execution=self.execution, failure_phase=None,
+                        backend_id = self.backend_id
+                        state = RunState.SUBMITTING if backend_id is None else RunState.UNKNOWN
+                        self._record = manager._record_execution(
+                            self._record, RunStatus(state, backend_id=backend_id, message=str(exc)),
                         )
 
             finally:
