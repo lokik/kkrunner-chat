@@ -65,6 +65,26 @@ def test_callback_failure_does_not_change_local_execution_state(tmp_path):
     with pytest.raises(ValueError, match="callback failed"):
         runner.run()
     assert runner.state == RunState.FINISHED
+    assert runner.exception is None
+    with pytest.raises(ValueError, match="callback failed"):
+        runner.wait()
+
+
+def test_completion_callback_does_not_replace_processing_failure(tmp_path):
+    def fail(_):
+        raise ValueError("parser failed")
+
+    def callback(_):
+        raise RuntimeError("callback failed")
+
+    runner = ExecutionClient(DirectBackend).create_run(
+        _local_spec(tmp_path), process_result=fail, callback=callback,
+    )
+    with pytest.raises(ValueError, match="parser failed"):
+        runner.run()
+    assert runner.state == RunState.FINISHED
+    assert runner.file_state == RunFileState.FAILED
+    assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
 
 
 class _UnknownRunner:

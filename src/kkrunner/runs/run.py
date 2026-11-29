@@ -71,8 +71,7 @@ class Run:
         self._file_failure_phase = None
         self._file_message = None
         self._exception = None
-        self._callback_exception = None
-        self._pending_exception = None
+        self._result_exception = None
         self._settled = False
         self._started = False
         self._lock = Lock()
@@ -307,7 +306,7 @@ class Run:
                 if record.file_state == RunFileState.FAILED:
                     self._exception = RuntimeError(record.file_message or "Run file processing failed")
                 elif record.file_state == RunFileState.POSTPROCESSED:
-                    self._pending_exception = ProcessingPending("Another observer processed this Run")
+                    self._result_exception = ProcessingPending("Another observer processed this Run")
                 else:
                     self.result = captured_outcome(record.files, record)
                 return
@@ -333,11 +332,11 @@ class Run:
                     self.result = None
                 return
             if status.output_pending:
-                self._pending_exception = ProcessingPending("Backend output is still being published")
+                self._result_exception = ProcessingPending("Backend output is still being published")
                 self.result = None
                 return
             if self.file_state == RunFileState.POSTPROCESSING:
-                self._pending_exception = ProcessingPending("Interrupted processing requires explicit retry")
+                self._result_exception = ProcessingPending("Interrupted processing requires explicit retry")
                 return
 
             required = (self._process_result is not None if self._record is None
@@ -375,7 +374,7 @@ class Run:
                 return
             self._set_file_state(RunFileState.READY, files=self._file_session.files)
             if self._process_result is None:
-                self._pending_exception = ProcessingPending("Postprocessing requires a client callback")
+                self._result_exception = ProcessingPending("Postprocessing requires a client callback")
                 self.result = None
                 return
             try:
@@ -387,7 +386,7 @@ class Run:
                     self._file_state = RunFileState.POSTPROCESSING
                     self.result = self._process_result(captured_outcome(self._file_session.files, status))
             except ProcessingPending as exc:
-                self._pending_exception = exc
+                self._result_exception = exc
                 self.result = None
                 return
             except BaseException as exc:
@@ -449,7 +448,7 @@ class Run:
                 if self.callback is not None:
                     self.callback(self.result)
             except BaseException as exc:
-                self._callback_exception = exc
+                self._result_exception = exc
             finally:
                 self._settled = True
 
@@ -690,10 +689,8 @@ class Run:
     def _result_or_raise(self):
         if self._exception is not None:
             raise self._exception
-        if self._callback_exception is not None:
-            raise self._callback_exception
-        if self._pending_exception is not None:
-            raise self._pending_exception
+        if self._result_exception is not None:
+            raise self._result_exception
         return self.result
 
     def wait(self):
