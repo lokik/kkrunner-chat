@@ -7,7 +7,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.client.run_parts import RunParts
-from kkrunner.backends.contracts import JobRef, JobStatus, SubmissionNotStarted
+from kkrunner.backends.contracts import JobFailurePhase, JobRef, JobStatus, SubmissionNotStarted
 from kkrunner.client import ExecutionClient
 from kkrunner.client.job import Job
 from kkrunner.runs.base import ExecutionResources
@@ -46,8 +46,13 @@ class _ControlledExecution:
         self.entered.set()
         if not await asyncio.to_thread(self.release.wait, 5):
             raise TimeoutError("test did not release submit")
+        if self.fail_submit == "unknown":
+            self.snapshot = JobStatus(RunState.UNKNOWN, message="submit reply lost")
+            raise OSError("submit reply lost")
         if self.fail_submit:
-            raise RuntimeError("submission rejected")
+            self.snapshot = JobStatus(RunState.FAILED, failure_phase=JobFailurePhase.SUBMISSION,
+                                      message="submission rejected")
+            raise SubmissionNotStarted("submission rejected")
         self.ref = JobRef("process", "job-1")
         return JobStatus(RunState.QUEUED)
 
@@ -261,3 +266,30 @@ def test_cancel_during_submission_survives_detaching_observation():
         execution.release.set()
         execution.cancelled.set()
         thread.join(5)
+
+
+def test_cancel_during_uncertain_submission_does_not_claim_success():
+    job, execution = _controlled_job(fail_submit="unknown")
+    errors = []
+
+    def submit():
+        try:
+            job.submit()
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = Thread(target=submit, daemon=True)
+    thread.start()
+    try:
+        assert execution.entered.wait(5)
+        future = job.cancel()
+    finally:
+        execution.release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], OSError)
+    assert job.state == RunState.UNKNOWN
+    with pytest.raises(RuntimeError, match="before cancellation was dispatched"):
+        future.result(timeout=5)
+    assert execution.cancel_calls == 0

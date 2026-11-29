@@ -192,6 +192,8 @@ def test_psij_cancellation_does_not_invent_terminal_state(monkeypatch, tmp_path)
     calls = []
 
     class Job:
+        status = SimpleNamespace(state=SimpleNamespace(name="ACTIVE"), exit_code=None, message=None)
+
         def cancel(self):
             calls.append("cancel")
 
@@ -446,8 +448,8 @@ def test_failed_submission_ticket_cannot_leave_calculation_running(tmp_path, mon
 
     marker = tmp_path / "must-not-run"
     request = {
-        "id": "a" * 32,
-        "executor": "kkrunner",
+        "submission_key": "a" * 32,
+        "backend": "kkrunner",
         "detached": True,
         "directory": str(tmp_path),
         "argv": [
@@ -634,7 +636,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         async def broken_spawn(*args, **kwargs):
             raise FileNotFoundError("calculation executable missing")
 
-        monkeypatch.setattr(remote_process_worker.asyncio, "create_subprocess_exec", broken_spawn)
+        monkeypatch.setattr(remote_process_worker, "_start_process", broken_spawn)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     reader, writer = os.pipe()
     receipt_id = "d" * 32 if launch_failure else "e" * 32
@@ -797,7 +799,7 @@ def test_follow_recovers_only_empty_handshake_with_launch_failure_receipt(
     facts = messages.status_reply(state, 127, failure_phase=phase)
     monkeypatch.setattr(process_operations.SupervisedBackend, "status", staticmethod(lambda handle: facts))
 
-    async def closed_socket(path, offsets, on_chunk):
+    async def closed_socket(path, offsets, on_chunk, *, output=True, **options):
         reader = asyncio.StreamReader()
         reader.feed_data(wire)
         reader.feed_eof()
@@ -825,7 +827,7 @@ def test_malformed_follow_greeting_is_not_hidden_by_launch_failure_receipt(tmp_p
         staticmethod(lambda handle: messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH)),
     )
 
-    async def malformed_socket(*args):
+    async def malformed_socket(*args, **kwargs):
         reader = asyncio.StreamReader()
         reader.feed_data(b"BADMAGIC")
         reader.feed_eof()
@@ -846,7 +848,7 @@ def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, m
         staticmethod(lambda handle: messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH)),
     )
 
-    async def closed_socket(*args):
+    async def closed_socket(*args, **kwargs):
         raise supervisor.SupervisorClosedBeforeFollow(b"", len(supervisor.MAGIC))
 
     monkeypatch.setattr(process_operations, "follow_socket", closed_socket)

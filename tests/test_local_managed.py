@@ -217,11 +217,14 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached = open_job(ExecutionClient(SupervisedBackend), _attachment(_record(tmp_path, runner.backend_id, stdout=False, stderr=False)), start=False)
-    assert attached.backend_id == runner.backend_id
-    assert attached.result.output_file is None
-    assert attached.result.error_file is None
-    assert attached.state == RunState.FINISHED
+    attachment = _attachment(_record(tmp_path, runner.backend_id, stdout=False, stderr=False))
+    parts = ExecutionClient(SupervisedBackend).open_run_parts(attachment)
+    try:
+        assert parts.job.backend_id == runner.backend_id
+        assert parts.files.stream_paths == (None, None)
+        assert parts.job.result.state == RunState.FINISHED
+    finally:
+        parts.close()
 
 
 def test_untracked_supervised_run_retains_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):

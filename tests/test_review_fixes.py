@@ -51,5 +51,8 @@ def test_cancel_during_failed_submit_does_not_reenter_submission_lock():
     assert not submitting.is_alive()
     assert future.result(timeout=3) is None
     assert len(errors) == 1
-    assert isinstance(errors[0], RuntimeError)
+    from kkrunner.backends.contracts import SubmissionNotStarted
+    assert isinstance(errors[0], SubmissionNotStarted)
     assert str(errors[0]) == "submission rejected"
+    assert job.state == RunState.FAILED
+    assert execution.cancel_calls == 0
