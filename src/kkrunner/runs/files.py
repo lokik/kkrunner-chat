@@ -95,13 +95,6 @@ def output_file_is_current(record):
     return file_is_current(files, files.output_file, files.output_versions)
 
 
-def update_artifact_availability(store, record, path, state, message=None):
-    """Persist availability of one artifact without changing the run outcome."""
-    return _update_artifact_availabilities(
-        store, record, ((path, ArtifactAvailabilityState(state), message),),
-    )
-
-
 def _update_artifact_availabilities(store, record, changes):
     if not changes:
         return record

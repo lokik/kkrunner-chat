@@ -99,10 +99,6 @@ class RunManager:
         from kkrunner.client.execution_client import ExecutionClient
         return ExecutionClient.from_config(record.execution.target, record.execution.backend)
 
-    def update_artifact_availability(self, record, path, state, message=None):
-        """Persist artifact availability independently of the run outcome."""
-        return run_files.update_artifact_availability(self._store_for(record), record, path, state, message)
-
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
         return run_coro_sync(self.retrieve_result_files_async(run))
