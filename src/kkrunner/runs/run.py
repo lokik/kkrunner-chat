@@ -660,20 +660,21 @@ class Run:
     def _sync_completion(self):
         """Commit file completion and return the record eligible for receipt cleanup."""
         with self._completion_lock:
-            latest = resolve_record(self._record, self.manager.store)
-            self._record = latest
-            if not latest.is_active:
-                return None
-            if not self._file_state.is_terminal:
+            # File ownership guarantees the local record's file phase and
+            # manifest are current. Terminal persistence merges native facts
+            # with the latest store record in its own atomic update.
+            record = self._record
+            if not record.is_active or not self._file_state.is_terminal:
+                latest = self._record = resolve_record(record, self.manager.store)
                 return latest if latest.file_state == RunFileState.READY else None
             try:
                 cleanup_error = self._persist_completion(
-                    latest, files=self._file_session.files,
+                    record, files=self._file_session.files,
                     file_state=self._file_state, file_failure_phase=self._file_failure_phase,
                     file_message=self._file_message,
                 )
             except BaseException:
-                self._record = resolve_record(latest, self.manager.store)
+                self._record = resolve_record(record, self.manager.store)
                 raise
             if cleanup_error is not None and self._exception is None:
                 self._exception = cleanup_error

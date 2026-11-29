@@ -682,3 +682,32 @@ def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeyp
     assert saved.file_state == (RunFileState.READY if processing_required else RunFileState.DONE)
     assert saved.files.captured_at is not None
     assert output.read_text() == "finished output"
+
+def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp_path, monkeypatch):
+    first = RunManager(RunStore(tmp_path / "records"))
+    peer = RunManager(RunStore(tmp_path / "records"))
+
+    def process(outcome):
+        current = peer.store.get(run.id)
+        observed = peer.update(current, ExecutionStatus(
+            RunState.FINISHED, return_code=0, message="late native diagnostic",
+        ))
+        assert observed.message == "late native diagnostic"
+        assert observed.file_state == RunFileState.POSTPROCESSING
+
+        def unexpected_read(*args):
+            pytest.fail("Owned terminal completion should update the current record directly")
+
+        monkeypatch.setattr(first.store, "get", unexpected_read)
+        return outcome.return_code
+
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        tracked=first, process_result=process,
+    )
+    assert run.run() == 0
+    completed = peer.store.get(run.id)
+    assert completed.file_state == RunFileState.POSTPROCESSED
+    assert completed.state == RunState.FINISHED
+    assert completed.message == "late native diagnostic"
+    assert run.record == completed
