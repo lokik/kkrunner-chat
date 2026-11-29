@@ -522,12 +522,7 @@ class Run:
             # execution. Only the optional durable snapshot differs.
             request = await self._file_session.prepare_submission_async(sync=manager is not None)
             if manager is not None:
-
-                self._record = manager._commit(
-                    self._record,
-                    execution=self.execution,
-                    files=self.files,
-                )
+                self._record = manager._commit(self._record, files=self.files)
 
             if self._job.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
