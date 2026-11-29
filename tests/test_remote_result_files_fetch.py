@@ -1916,3 +1916,70 @@ def test_historical_version_paths_are_literal_without_declarations(tmp_path, rol
     entry, = groups[path]
     assert entry.local_path == str(path)
     assert entry.remote_path == str(remote / path.name)
+
+
+@pytest.mark.parametrize("remote_content", ("input", "output"))
+def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remote_content):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    path = local / "result.dat"
+    path.write_text("input")
+    before = FileVersion.capture(path, require_digest=True)
+    path.write_text("output")
+    after = FileVersion.capture(path, require_digest=True)
+    path.unlink()
+    (remote / path.name).write_text(remote_content)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        files=FileManifest(
+            outputs=(FileEntry(path, remote / path.name),),
+            input_versions=(before,), output_versions=(after,),
+            captured_at="2026-10-13T08:00:00+00:00",
+            mapping=FileMapping(local, remote),
+        ),
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
+    restored = manager.retrieve_result_files(record)
+    if remote_content == "output":
+        assert path.read_text() == "output"
+        assert restored.files.outputs[0].availability_state == "available"
+    else:
+        assert not path.exists()
+        assert restored.files.outputs[0].availability_state == "failed"
+
+
+@pytest.mark.parametrize("remote_content", ("original", "changed"))
+def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, remote_content):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "sub").mkdir(parents=True)
+    remote.mkdir()
+    path = local / "result.dat"
+    path.write_text("original")
+    version = FileVersion.capture(local / "sub" / ".." / path.name, require_digest=True)
+    path.unlink()
+    (remote / path.name).write_text(remote_content)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        files=FileManifest(
+            output_versions=(version,),
+            captured_at="2026-10-13T08:00:00+00:00",
+            mapping=FileMapping(local, remote),
+        ),
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
+    manager.retrieve_result_files(record)
+    if remote_content == "original":
+        assert path.read_text() == "original"
+    else:
+        assert not path.exists()
