@@ -722,7 +722,6 @@ class FileSession:
                 for value in (self.spec.output_file, self.spec.error_file)
             )
         request, manifest = await self._prepare_async(sync=sync)
-        self._remote_directory = request["directory"]
         self._files = manifest
         return request
 

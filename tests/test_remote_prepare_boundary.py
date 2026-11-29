@@ -224,6 +224,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager)
     calls = []
+    reserved_directories = []
     original = FileContext.map_manifest
 
     async def mapped(self, manifest):
@@ -232,8 +233,16 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return result
 
     monkeypatch.setattr(FileContext, "map_manifest", mapped)
+
+    def preprocess():
+        reserved_directories.append(manager.store.get(run.id).execution.directory)
+
+    run._preprocess = preprocess
+
     async def stop(*args, **kwargs):
         record = manager.store.get(run.id)
+        assert record.execution.directory == reserved_directories[0] == run._file_session.working_directory
+        assert record.execution.directory.remote == str(target)
         assert record.files.inputs == calls[0].inputs == run.files.inputs
         assert record.files.stdout == calls[0].stdout == run.files.stdout
         assert len(calls) == 1
