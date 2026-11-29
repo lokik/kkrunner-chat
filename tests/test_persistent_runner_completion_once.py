@@ -167,10 +167,10 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     entered, release = Event(), Event()
     finalize = run._file_session.finalize_async
 
-    async def blocked_finalize(status, *, on_resolved=None):
+    async def blocked_finalize(status, **kwargs):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5), "Finalization was never released"
-        return await finalize(status, on_resolved=on_resolved)
+        return await finalize(status, **kwargs)
 
     monkeypatch.setattr(run._file_session, "finalize_async", blocked_finalize)
     job.finish(terminal)

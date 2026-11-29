@@ -285,7 +285,7 @@ def capture_result_files(result_files, *, require_outputs=True, cache_versions=N
     return snapshot_result_files(result_files, cache_versions=cache_versions)
 
 
-def snapshot_result_files(result_files, *, cache_versions=None):
+def snapshot_result_files(result_files, *, cache_versions=None, sync=True):
     """Capture resolved artifacts without discovering declarations again."""
     if result_files.captured_at is not None or result_files.failed_artifacts:
         return result_files
@@ -296,7 +296,7 @@ def snapshot_result_files(result_files, *, cache_versions=None):
     return replace(
         result_files,
         output_versions=snapshot_file_entries(
-            _capturable_entries(result_files, output_entries), sync=True,
+            _capturable_entries(result_files, output_entries), sync=sync,
             is_pattern=result_files.is_pattern,
         ),
         cache_versions=(snapshot_file_entries(

@@ -255,3 +255,28 @@ def test_private_mode_remains_enforced_with_permissive_umask(tmp_path):
     finally:
         os.umask(previous_umask)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_run_syncs_artifact_provenance_only_for_tracked_history(tmp_path, monkeypatch, tracked):
+    import sys
+
+    from kkrunner import ExecutionSpec
+    from kkrunner.client import ExecutionClient
+
+    source = tmp_path / "input.txt"
+    output = tmp_path / "output.txt"
+    source.write_text("input")
+    synced = []
+    monkeypatch.setattr(run_files_module, "sync_file", lambda path: synced.append(Path(path)))
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
+    run = ExecutionClient().create_run(
+        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
+                      input_files=(source,), output_file=output),
+        tracked=manager,
+    )
+    assert run.run().return_code == 0
+    assert output.read_text() == "output\n"
+    assert synced == ([source, output] if tracked else [])
+    assert len(run.files.input_versions) == 1
+    assert len(run.files.output_versions) == 1

@@ -362,6 +362,7 @@ class Run:
 
                     await self._file_session.finalize_async(
                         status, on_resolved=persist_plan if self.manager is not None else None,
+                        sync=self.manager is not None,
                     )
                 except Exception as exc:
                     error = exc
@@ -529,7 +530,7 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # Stage using the same session operations for tracked/untracked
             # execution. Only the optional durable snapshot differs.
-            await self._file_session.prepare_submission_async()
+            await self._file_session.prepare_submission_async(sync=manager is not None)
             if manager is not None:
 
                 self._record = manager._commit(
