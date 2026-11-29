@@ -265,15 +265,6 @@ class FileSession:
               for remote, before in signatures.items() if remote not in exact),
         )
 
-    async def _sync_output_entry(self, local, remote, required, *, kind="file"):
-        """Synchronize one concrete output and record its availability."""
-        try:
-            available = await self._sync_one_output(local, remote, required, kind=kind)
-        except Exception as exc:
-            self._set_file_availability(local, "failed", str(exc))
-            raise
-        self._set_file_availability(local, "available" if available else "skipped")
-
     def _pattern_declarations(self, kind):
         entries = (
             (cache.file for cache in self._files.caches) if kind == "cache"
@@ -359,159 +350,188 @@ class FileSession:
         if on_resolved is not None:
             on_resolved(self._files)
 
-    async def _sync_patterns(self, declarations, *, kind, required=False, seen_remote):
-        """Transfer only previously discovered concrete members; never expand."""
-        mapping = self._files.mapping
-        remote_root = mapping.remote_root if mapping is not None else await self.context._resolved_remote_root()
-        cache_before = ({cache.file.remote_path: cache.before for cache in self._files.caches
-                         if cache.file.local_path is None} if kind == "cache" else {})
-        entries = (
-            tuple(cache.file for cache in self._files.caches) if kind == "cache"
-            else (self._files.stdout, self._files.stderr, *self._files.outputs)
-        )
-        concrete = {entry.local_path: entry for entry in entries
-                    if entry is not None and entry.local_path is not None}
-        membership = {pattern: members for role, pattern, members in self._files.result_pattern_members
-                      if role == kind}
-        transport = self.context.target
-        policy = self.context.output_files
-        compare = kind == "output" or policy == FileSyncPolicy.NEVER
-        available_paths = {entry.local_path for entry in self._files.result_files
-                           if entry.availability_state == "available"}
-        for declaration in declarations:
-            pattern = declaration.remote_path
-            local_pattern = declaration.local_path
-            mandatory = required and not declaration.optional
-            members = tuple(concrete[path] for path in membership[local_pattern])
-            availability = {}
-            try:
-                candidates = []
-                for entry in members:
-                    remote = entry.remote_path
-                    if remote in seen_remote:
-                        continue
-                    seen_remote.add(remote)
-                    if self._published_locally(entry) or entry.availability_state == "skipped":
-                        continue
-                    if policy == FileSyncPolicy.NEVER and not os.path.exists(entry.local_path):
-                        availability[entry.local_path] = ("skipped", None)
-                        continue
-                    if (kind == "cache" and policy == FileSyncPolicy.MISSING
-                            and local_file_signature(entry.local_path) is not None):
-                        availability[entry.local_path] = ("skipped", None)
-                        continue
-                    availability[entry.local_path] = ("pending", None)
-                    candidates.append(entry)
-                # No root argument: query_files treats these names as literals.
-                if compare:
-                    observed, digest = await self._query_output_candidates(
-                        [(entry.local_path, entry.remote_path) for entry in candidates],
-                    )
-                else:
-                    observed = await transport.query_files(
-                        [entry.remote_path for entry in candidates],
-                    ) if candidates else ()
-                by_path = {item["path"]: item for item in observed}
-                # A required pattern requires a match, not every individual
-                # member. A disappeared member must not publish stale local data.
-                if (mandatory and members and len(candidates) == len(members)
-                        and all(item["status"] == "missing" for item in observed)):
-                    raise FileNotFoundError(f"Declared remote output pattern no longer has any files: {pattern}")
-                downloads = []
-                for entry in candidates:
-                    local, remote = entry.local_path, entry.remote_path
-                    item = by_path[remote]
-                    if compare:
-                        available, transfer = self._output_file_action(
-                            local, remote, mandatory and item["status"] != "missing", item,
-                            compare=digest,
-                        )
-                    else:
-                        signature = ((item["size"], item["mtime_ns"])
-                                     if item["status"] == "ok" and item["type"] == "file" else None)
-                        available = transfer = signature is not None and signature != cache_before.get(remote)
-                    if transfer:
-                        downloads.append((remote, local))
-                    else:
-                        availability[local] = ("available" if available else "skipped", None)
-                if downloads:
-                    await transport.get_files(downloads, source_directory=remote_root,
-                                              destination_directory=self.context.local_root)
-                for _, local in downloads:
-                    availability[local] = ("available", None)
-                available_paths.difference_update(availability)
-                available_paths.update(path for path, (state, _) in availability.items()
-                                       if state == "available")
-                available = any(entry.local_path in available_paths for entry in members)
-                availability[local_pattern] = ("available" if available else "skipped", None)
-                if available:
-                    available_paths.add(local_pattern)
-                else:
-                    available_paths.discard(local_pattern)
-            except Exception as exc:
-                availability[local_pattern] = ("failed", str(exc))
-                raise
-            finally:
-                self._files = self._files.with_file_availabilities(availability)
-
     @staticmethod
     def _published_locally(entry):
-        """A previous collection already published this concrete artifact."""
+        """A previous collection already published this concrete file."""
         return entry.availability_state == "available" and (
             os.path.isdir(entry.local_path) if entry.kind == "directory"
             else os.path.isfile(entry.local_path)
         )
 
-    async def _sync_output_files(self, required):
-        # Primary streams are ordinary output files, not a reconstruction
-        # of the live FOLLOW stream. NEVER disables transfers for all outputs;
-        # existing identical copies (including shared mounts) remain usable.
-        required = required and self.context.output_files != FileSyncPolicy.NEVER
-        manifest = self._files
-        patterns = []
-        seen_remote = set()
-        for entry in (manifest.stdout, manifest.stderr, *manifest.outputs):
-            if (entry is None or not entry.collect or entry.source_pattern is not None
-                    or entry.remote_path is None or entry.local_path is None):
-                continue
-            if manifest.is_pattern(entry):
-                patterns.append(entry)
-                continue
-            if entry.remote_path in seen_remote:
-                continue
-            seen_remote.add(entry.remote_path)
-            # A completed transfer belongs to this run even if its remote
-            # source is no longer available on a later collection attempt.
-            if self._published_locally(entry):
-                continue
-            await self._sync_output_entry(
-                entry.local_path, entry.remote_path, required and not entry.optional,
-                kind=entry.kind,
-            )
+    async def _collect_regular_files(self, entries, *, kind, required, before, changes,
+                                     declaration=None, all_members=True):
+        """Observe, decide and transfer concrete files, independent of declaration syntax.
 
-        if patterns:
-            await self._sync_patterns(
-                patterns, kind="output", required=required, seen_remote=seen_remote,
-            )
-
-    async def _sync_one_output(self, local, remote, required, *, kind="file"):
+        A wildcard group permits individual missing members and batches its
+        downloads. Exact entries use the same policy with their own required
+        flag. The caller owns progress publication, including on failure.
+        """
         policy = self.context.output_files
+        transport = self.context.target
+        candidates = []
+        for entry in entries:
+            local = entry.local_path
+            if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
+                    or kind == "cache" and policy == FileSyncPolicy.MISSING
+                    and local_file_signature(local) is not None):
+                changes[local] = ("skipped", None)
+                continue
+            candidates.append(entry)
+            changes[local] = ("pending", None)
+
+        compare = kind == "output" or policy == FileSyncPolicy.NEVER
+        if compare:
+            observed, digest = await self._query_output_candidates(
+                [(entry.local_path, entry.remote_path) for entry in candidates],
+            )
+        else:
+            observed = await transport.query_files(
+                [entry.remote_path for entry in candidates],
+            ) if candidates else ()
+        by_path = {item["path"]: item for item in observed}
+        if (declaration is not None and required and candidates and all_members
+                and len(candidates) == len(entries)
+                and all(item["status"] == "missing" for item in observed)):
+            raise FileNotFoundError(
+                f"Declared remote output pattern no longer has any files: {declaration.remote_path}"
+            )
+
+        downloads = []
+        for entry in candidates:
+            local, remote = entry.local_path, entry.remote_path
+            item = by_path[remote]
+            if compare:
+                available, transfer = self._output_file_action(
+                    local, remote,
+                    required and (declaration is None or item["status"] != "missing"),
+                    item, compare=digest,
+                )
+            else:
+                signature = ((item["size"], item["mtime_ns"])
+                             if item["status"] == "ok" and item["type"] == "file" else None)
+                available = transfer = signature is not None and signature != before.get(remote)
+            if transfer:
+                downloads.append((remote, local))
+            else:
+                changes[local] = ("available" if available else "skipped", None)
+
+        if downloads:
+            if declaration is None:
+                for remote, local in downloads:
+                    await transport.get_file(remote, local)
+                    changes[local] = ("available", None)
+            else:
+                await transport.get_files(
+                    downloads, source_directory=(self._files.mapping.remote_root
+                        if self._files.mapping is not None else await self.context._resolved_remote_root()),
+                    destination_directory=self.context.local_root,
+                )
+                changes.update((local, ("available", None)) for _, local in downloads)
+
+    async def _collect_directory(self, entry, *, kind, required, before):
+        """Directory-specific observation and transfer under the same role policy."""
+        local, remote = entry.local_path, entry.remote_path
+        policy = self.context.output_files
+        cache = kind == "cache" and policy != FileSyncPolicy.NEVER
         if policy == FileSyncPolicy.NEVER and not os.path.exists(local):
             return False
-        if kind == "directory":
-            entry = (await self.context.target.query_files([remote]))[0]
-            if entry["status"] == "missing":
-                if required:
-                    raise FileNotFoundError(f"Required directory output not created: {remote}")
+        if cache and policy == FileSyncPolicy.MISSING and os.path.isdir(local):
+            return False
+        transport = self.context.target
+        observed = (await transport.query_files([remote]))[0]
+        if observed["status"] == "missing":
+            if required:
+                raise FileNotFoundError(f"Required directory output not created: {remote}")
+            return False
+        if observed["status"] != "ok" or observed["type"] != "directory":
+            raise ValueError(f"Declared directory {kind} is not a directory: {remote}")
+        digest = None
+        if cache:
+            digest = await transport.call(Operation.standalone(directory_digest), remote)
+            if digest is None:
+                raise ValueError(f"Cannot identify cache directory contents: {remote}")
+            if ("directory", digest) == before.get(remote):
                 return False
-            if entry["status"] != "ok" or entry["type"] != "directory":
-                raise ValueError(f"Declared directory output is not a directory: {remote}")
-            return await self._sync_directory_output(local, remote)
-        (entry,), compare = await self._query_output_candidates([(local, remote)])
-        available, transfer = self._output_file_action(local, remote, required, entry, compare=compare)
-        if transfer:
-            await self.context.target.get_file(remote, local)
-        return available
+        return await self._sync_directory_output(local, remote, remote_digest=digest)
+
+    async def _collect_remote_results(self, required):
+        """Collect each concrete result once; declarations only group the work."""
+        required = required and self.context.output_files != FileSyncPolicy.NEVER
+        manifest = self._files
+        before = {cache.file.remote_path: cache.before for cache in manifest.caches
+                  if cache.file.remote_path is not None and cache.file.source_pattern is None}
+        # Pre-run wildcard cache observations may have only a remote path.
+        for kind, entries in (
+            ("output", (manifest.stdout, manifest.stderr, *manifest.outputs)),
+            ("cache", tuple(cache.file for cache in manifest.caches)),
+        ):
+            concrete = {}
+            patterns = []
+            seen = set()
+            for entry in entries:
+                if (entry is None or not entry.collect
+                        or entry.local_path is None or entry.remote_path is None):
+                    continue
+                if manifest.is_pattern(entry):
+                    patterns.append(entry)
+                else:
+                    concrete[entry.local_path] = entry
+            available = {entry.local_path for entry in self._files.result_files
+                         if entry.availability_state == "available"}
+
+            async def collect(entries, *, mandatory, declaration=None):
+                candidates = []
+                for entry in entries:
+                    if entry.remote_path in seen:
+                        continue
+                    seen.add(entry.remote_path)
+                    if self._published_locally(entry) or (
+                        declaration is not None and entry.availability_state == "skipped"
+                    ):
+                        continue
+                    candidates.append(entry)
+                if declaration is None and not candidates:
+                    return
+                changes = {}
+                try:
+                    if candidates and candidates[0].kind == "directory":
+                        entry = candidates[0]
+                        published = await self._collect_directory(
+                            entry, kind=kind, required=mandatory, before=before,
+                        )
+                        changes[entry.local_path] = ("available" if published else "skipped", None)
+                    else:
+                        # Required-pattern disappearance applies only when all
+                        # its members still need work, as on first collection.
+                        await self._collect_regular_files(
+                            candidates, kind=kind, before=before, changes=changes,
+                            required=mandatory, declaration=declaration,
+                            all_members=len(candidates) == len(entries),
+                        )
+                    available.difference_update(changes)
+                    available.update(path for path, (state, _) in changes.items() if state == "available")
+                    if declaration is not None:
+                        changes[declaration.local_path] = (
+                            "available" if any(entry.local_path in available for entry in entries)
+                            else "skipped", None,
+                        )
+                except Exception as exc:
+                    path = declaration.local_path if declaration is not None else entries[0].local_path
+                    changes[path] = ("failed", str(exc))
+                    raise
+                finally:
+                    self._files = self._files.with_file_availabilities(changes)
+
+            # Explicit paths take precedence over wildcard groups.
+            for entry in concrete.values():
+                if entry.source_pattern is None:
+                    await collect((entry,), mandatory=required and kind == "output" and not entry.optional)
+            membership = {pattern: members for role, pattern, members in manifest.result_pattern_members
+                          if role == kind}
+            for declaration in patterns:
+                members = tuple(concrete[path] for path in membership[declaration.local_path])
+                await collect(members, mandatory=required and kind == "output" and not declaration.optional,
+                              declaration=declaration)
 
     async def _query_output_candidates(self, candidates):
         """Hash a batch only when a local comparison can affect its decision."""
@@ -568,56 +588,6 @@ class FileSession:
             return True, True
         # MISSING can preserve a stale copy which must not become an artifact.
         return local_digest is not None and local_digest == remote_digest, False
-
-    async def _sync_cache_entry(self, local, remote, before, *, kind="file"):
-        """Synchronize one concrete cache using its pre-run signature."""
-        policy = self.context.output_files
-        available = False
-        try:
-            if policy == FileSyncPolicy.NEVER:
-                available = await self._sync_one_output(local, remote, False, kind=kind)
-            elif kind == "directory":
-                if not (policy == FileSyncPolicy.MISSING and os.path.isdir(local)):
-                    entry = (await self.context.target.query_files([remote]))[0]
-                    if entry["status"] != "missing":
-                        if entry["status"] != "ok" or entry["type"] != "directory":
-                            raise ValueError(f"Declared directory cache is not a directory: {remote}")
-                        digest = await self.context.target.call(
-                            Operation.standalone(directory_digest), remote,
-                        )
-                        if digest is None:
-                            raise ValueError(f"Cannot identify cache directory contents: {remote}")
-                        if ("directory", digest) != before:
-                            available = await self._sync_directory_output(local, remote, remote_digest=digest)
-            elif not (policy == FileSyncPolicy.MISSING and local_file_signature(local) is not None):
-                after = await self.context.target.file_signature(remote)
-                if after is not None and after != before:
-                    await self.context.target.get_file(remote, local)
-                    available = True
-        except Exception as exc:
-            self._set_file_availability(local, "failed", str(exc))
-            raise
-        self._set_file_availability(local, "available" if available else "skipped")
-
-    async def _sync_cache_files(self):
-        exact = set()
-        patterns = []
-        for cache in self._files.caches:
-            entry = cache.file
-            if entry.remote_path is None or entry.local_path is None or entry.source_pattern is not None:
-                continue
-            if self._files.is_pattern(entry):
-                patterns.append(entry)
-            else:
-                exact.add(entry.remote_path)
-                if self._published_locally(entry):
-                    continue
-                await self._sync_cache_entry(
-                    entry.local_path, entry.remote_path, cache.before, kind=entry.kind,
-                )
-
-        if patterns:
-            await self._sync_patterns(patterns, kind="cache", seen_remote=exact)
 
     async def _prepare_request(self, remote_directory, manifest, *, sync):
         from kkrunner.support.durability import fsync_directory, sync_file_data
@@ -855,8 +825,7 @@ class FileSession:
                 await self._resolve_result_patterns(
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
-                await self._sync_output_files(required=required)
-                await self._sync_cache_files()
+                await self._collect_remote_results(required)
                 # A previously discovered wildcard child may have disappeared
                 # before a retry. Only a synchronization decision can publish it.
                 self._files = self._files.skip_pending_files()
