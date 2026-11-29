@@ -659,14 +659,15 @@ class RunManager:
         """Restore the reservation under the existing file ownership lock."""
         store = self._store_for(current)
 
+        if (current.file_state != RunFileState.FAILED
+                or current.file_failure_phase != FailurePhase.DOWNLOAD
+                or not current.state.is_terminal
+                or current.files.captured_at is not None):
+            raise ValueError("Only failed downloads of ended jobs can be retried")
+        if current.files.remote_patterns_resolved is False:
+            raise ValueError("Remote result pattern discovery failed; there is no download plan to retry")
+
         def reopen(latest):
-            if (latest.file_state != RunFileState.FAILED
-                    or latest.file_failure_phase != FailurePhase.DOWNLOAD
-                    or not latest.state.is_terminal
-                    or latest.files.captured_at is not None):
-                raise ValueError("Only failed downloads of ended jobs can be retried")
-            if latest.files.remote_patterns_resolved is False:
-                raise ValueError("Remote result pattern discovery failed; there is no download plan to retry")
             return replace(latest, file_state=RunFileState.COLLECTING, finished_at=None,
                            file_failure_phase=None, file_message=None,
                            files=latest.files.retry_failed_artifacts(), updated_at=_now())
@@ -718,8 +719,6 @@ class RunManager:
             raise ValueError("Postprocessing requires captured artifacts")
 
         def activate(current):
-            if current.file_state != latest.file_state:
-                raise ProcessingPending("File phase changed before processing claim")
             return replace(current, file_state=RunFileState.POSTPROCESSING,
                            updated_at=_now(), finished_at=None,
                            file_failure_phase=None, file_message=None)
