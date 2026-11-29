@@ -272,6 +272,9 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
     (source_root / name).write_bytes(b"literal")
     (source_root / "result1.dat").write_bytes(b"other")
     declaration = run.files.outputs[0]
+    # A glob match alone cannot establish a literal name containing magic.
+    with pytest.raises(ValueError, match="concrete file"):
+        FileAccess(run.execution.target).snapshot_file(run, name)
     member = FileEntry(local / name, source_root / name if remote else None,
                        source_pattern=declaration.local_path)
     run = manager.store.update(run, lambda latest: replace(
