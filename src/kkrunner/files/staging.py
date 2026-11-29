@@ -47,17 +47,24 @@ staged_local_file = contextmanager(_staged_local_file)
 def publish_directory(staged, destination):
     """Publish a complete staged tree, retaining the old tree until publication."""
     import os
+    import stat
     import tempfile
     from uuid import uuid4
 
     staged, destination = os.fspath(staged), os.fspath(destination)
-    if os.path.islink(staged) or not os.path.isdir(staged):
+    try:
+        staged_mode = os.lstat(staged).st_mode
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ValueError(f"Invalid staged directory: {staged}") from exc
+    if not stat.S_ISDIR(staged_mode):
         raise ValueError(f"Invalid staged directory: {staged}")
-    if os.path.islink(destination) or (os.path.lexists(destination) and not os.path.isdir(destination)):
-        raise ValueError(f"Directory destination is not a regular directory: {destination}")
-    if not os.path.exists(destination):
+    try:
+        destination_mode = os.lstat(destination).st_mode
+    except FileNotFoundError:
         os.replace(staged, destination)
         return
+    if not stat.S_ISDIR(destination_mode):
+        raise ValueError(f"Directory destination is not a regular directory: {destination}")
     backup = os.path.join(os.path.dirname(destination), ".kkrunner-backup-" + uuid4().hex)
     os.replace(destination, backup)
     try:
