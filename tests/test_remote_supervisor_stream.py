@@ -127,9 +127,10 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
                 assert streams._session_follower is not subscriber
 
+                subscriber_task = streams._connections[subscriber.writer]
                 writer.close()
                 await writer.wait_closed()
-                await asyncio.wait_for(subscriber.done.wait(), 2)
+                await asyncio.wait_for(subscriber_task, 2)
                 assert not streams.disconnected.is_set()
 
                 owner_writer.close()
@@ -166,9 +167,10 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 assert await reader.readexactly(8) == b"A2SFOLL1"
                 assert len(streams._followers) == 1
                 follower = next(iter(streams._followers))
+                task = streams._connections[follower.writer]
                 writer.close()
                 await writer.wait_closed()
-                await asyncio.wait_for(follower.done.wait(), 2)
+                await asyncio.wait_for(task, 2)
                 assert not streams._followers
                 assert not streams.disconnected.is_set()
             streams.terminal({"state": "finished", "return_code": 0})
@@ -725,23 +727,33 @@ def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path,
     asyncio.run(check())
 
 
-def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path):
+@pytest.mark.parametrize("initial", [False, True])
+def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path, initial):
+    import socket
+
     async def run():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
         await streams.start()
         pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
-        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+        if initial:
+            client, supervisor = socket.socketpair()
+            await streams.attach_initial(supervisor)
+            reader, writer = await asyncio.open_unix_connection(sock=client)
+        else:
+            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
         try:
-            writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
-            await writer.drain()
+            if not initial:
+                writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+                await writer.drain()
             assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
 
             async def wait_for_pending():
-                while not streams._pending_connections:
+                while len(streams._connections) < 2:
                     await asyncio.sleep(0)
 
             await asyncio.wait_for(wait_for_pending(), 2)
-            assert len(streams._pending_connections) == 1
+            assert len(streams._connections) == 2
+            assert len(streams._followers) == 1
             await streams.publish("out", b"result")
             streams.terminal({"state": "finished", "return_code": 0})
             from kkrunner.backends.implementations.supervised.streams import _HEADER
@@ -757,11 +769,45 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             await asyncio.wait_for(asyncio.gather(streams.finish(), drain()), 2)
             assert await asyncio.wait_for(pending_reader.read(), 2) == b""
             assert not streams._followers
-            assert not streams._pending_connections
+            assert not streams._connections
         finally:
             writer.close()
             pending_writer.close()
             await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monkeypatch):
+    async def run():
+        streams = SupervisorStreams(tmp_path / "out", None)
+        reading = asyncio.Event()
+        original = streams._connect
+
+        async def connect(reader, writer, **kwargs):
+            readline = reader.readline
+
+            async def observed_read():
+                reading.set()
+                return await readline()
+
+            reader.readline = observed_read
+            await original(reader, writer, **kwargs)
+
+        monkeypatch.setattr(streams, "_connect", connect)
+        await streams.start()
+        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+        try:
+            await asyncio.wait_for(reading.wait(), 2)
+            streams.stop_accepting()
+            writer.write(b'{"command":"cancel"}\n')
+            await writer.drain()
+            assert await asyncio.wait_for(reader.read(), 2) == b""
+            assert not streams.cancelled.is_set()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            await streams.finish()
 
     asyncio.run(run())
 
