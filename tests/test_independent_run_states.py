@@ -711,3 +711,47 @@ def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp
     assert completed.state == RunState.FINISHED
     assert completed.message == "late native diagnostic"
     assert run.record == completed
+
+
+def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatch):
+    from kkrunner.backends import SupervisedBackend
+
+    manager = RunManager(RunStore(tmp_path / "records"))
+    client = ExecutionClient(SupervisedBackend)
+    records = []
+    for identity in ("first", "second"):
+        record = manager.reserve(manager.new_record(
+            directory=tmp_path, target=client.target, backend=client.backend_config,
+        ))
+        records.append(save_snapshot(
+            record, state=RunState.RUNNING,
+            execution=record.execution.submitted(identity),
+        ))
+
+    clients, acknowledgements = [], []
+
+    def client_for(record):
+        clients.append(record.id)
+        return client
+
+    async def status(*executions):
+        assert tuple(e.backend_id for e in executions) == ("first", "second")
+        return tuple(ExecutionStatus(RunState.FINISHED, return_code=0) for _ in executions)
+
+    async def acknowledge(execution):
+        record = next(r for r in records if r.execution == execution)
+        assert manager.store.get(record.id).file_state == RunFileState.DONE
+        lock = manager.store.observation_lock(record)
+        assert lock.acquire(blocking=False)
+        lock.release()
+        acknowledgements.append(execution.backend_id)
+        return True
+
+    monkeypatch.setattr(manager, "client_for", client_for)
+    monkeypatch.setattr(client, "status_async", status)
+    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+
+    completed = manager.refresh(records)
+    assert all(r.file_state == RunFileState.DONE for r in completed)
+    assert clients == [records[0].id]
+    assert acknowledgements == ["first", "second"]
