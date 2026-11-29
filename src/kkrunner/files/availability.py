@@ -305,14 +305,16 @@ def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_patter
     return _snapshot_paths(paths, sync=sync)
 
 
-def _snapshot_paths(paths, *, sync):
+def _snapshot_paths(paths, *, sync, previous=None):
     versions = []
     directories = set()
     for path, kind in sorted(paths.items()):
         if sync and kind == "file":
             sync_file_data(path)
             directories.add(os.path.dirname(path))
-        versions.append(FileVersion.capture(path, require_digest=True, kind=kind))
+        version = None if previous is None else previous.get(path)
+        versions.append(version.current(require_digest=True) if version is not None and version.kind == kind
+                        else FileVersion.capture(path, require_digest=True, kind=kind))
     for directory in sorted(directories):
         fsync_directory(directory)
     return tuple(versions)
@@ -340,7 +342,7 @@ def capture_result_files(result_files, *, require_outputs=True):
     return snapshot_result_files(result_files)
 
 
-def snapshot_result_files(result_files, *, sync=True):
+def snapshot_result_files(result_files, *, sync=True, previous=None):
     """Capture resolved files without discovering declarations again."""
     if result_files.captured_at is not None or result_files.failed_files:
         return result_files
@@ -355,6 +357,6 @@ def snapshot_result_files(result_files, *, sync=True):
     }
     return replace(
         result_files,
-        output_versions=_snapshot_paths(paths, sync=sync),
+        output_versions=_snapshot_paths(paths, sync=sync, previous=previous),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )
