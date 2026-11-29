@@ -286,3 +286,21 @@ def test_transport_implementations_have_symmetric_package_exports():
     assert SshCall.__module__ == "kkrunner.targets.implementations.ssh.call"
     assert isinstance(target_from_dict({"kind": "local"}), LocalTarget)
     assert isinstance(target_from_dict({"kind": "ssh", "host": "example"}), SshTarget)
+
+
+def test_local_client_construction_does_not_load_ssh():
+    script = """
+import sys
+from kkrunner import ExecutionClient, LocalTarget
+module = 'kkrunner.targets.implementations.ssh.target'
+client = ExecutionClient()
+assert type(client.target) is LocalTarget
+assert ExecutionClient(target=client.target).target is client.target
+assert module not in sys.modules
+
+remote = ExecutionClient(target="cluster")
+assert module in sys.modules
+from kkrunner import SshTarget
+assert remote.target == SshTarget("cluster")
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
