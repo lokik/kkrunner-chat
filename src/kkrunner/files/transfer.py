@@ -63,29 +63,22 @@ def archive_reader(stream, compression):
 
 
 @portable
-@depends_on(archive_reader)
-def archive_compressions():
-    """Probe the actual tarfile streaming codecs, not the Python version."""
-    import io
-    import tarfile
+def archive_compressions(candidates=("gz", "bz2", "xz", "zstd")):
+    """Find supported standard-library archive codecs without creating archives."""
+    from importlib import import_module
+    from sys import version_info
 
+    modules = {"gz": "gzip", "bz2": "bz2", "xz": "lzma", "zstd": "compression.zstd"}
     supported = []
-    for name in ("gz", "bz2", "xz", "zstd"):
-        mode = "zst" if name == "zstd" else name
-        buffer = io.BytesIO()
-        try:
-            with tarfile.open(fileobj=buffer, mode="w|" + mode) as archive:
-                archive.addfile(tarfile.TarInfo("probe"))
-            buffer.seek(0)
-            with archive_reader(buffer, mode) as stream:
-                with tarfile.open(fileobj=stream, mode="r|") as archive:
-                    if archive.next().name != "probe":
-                        continue
-                    while archive.fileobj.read(tarfile.RECORDSIZE):
-                        pass
-                supported.append(name)
-        except (tarfile.CompressionError, ImportError):
+    for name in candidates:
+        # tarfile's Zstandard streaming modes were added in Python 3.14.
+        if name == "zstd" and version_info < (3, 14):
             continue
+        try:
+            import_module(modules[name])
+        except ImportError:
+            continue
+        supported.append(name)
     return supported
 
 

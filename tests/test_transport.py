@@ -691,39 +691,94 @@ def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expe
     probes = []
     queries = []
 
-    def local_probe():
-        probes.append(True)
-        return local
+    def local_probe(candidates):
+        probes.append(tuple(candidates))
+        return [name for name in candidates if name in local]
 
     monkeypatch.setattr(module, "archive_compressions", local_probe)
 
     class Target(_LoopbackSshTransport):
         async def call(self, operation, *args, **kwargs):
             assert operation.function is local_probe
-            queries.append(operation.function)
-            return remote
+            candidates, = args
+            queries.append(tuple(candidates))
+            return [name for name in candidates if name in remote]
 
     target = Target()
     assert asyncio.run(target._archive_compression()) == expected
     assert asyncio.run(target._archive_compression()) == expected
-    assert len(probes) == len(queries) == 1
+    candidates = ("zstd", "gz")
+    supported = tuple(name for name in candidates if name in local)
+    assert probes == [candidates]
+    assert queries == [supported]
     target.close()
     assert asyncio.run(target._archive_compression()) == expected
-    assert len(probes) == len(queries) == 2
+    assert probes == [candidates, candidates]
+    assert queries == [supported, supported]
 
 
 def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch):
     from kkrunner.targets.implementations.ssh import target as module
 
-    monkeypatch.setattr(module, "archive_compressions", lambda: ["gz", "zstd"])
+    def local_probe(candidates):
+        assert candidates == ("zstd",)
+        return ["zstd"]
+
+    monkeypatch.setattr(module, "archive_compressions", local_probe)
 
     class Target(_LoopbackSshTransport):
         async def call(self, operation, *args, **kwargs):
-            assert operation.function is module.archive_compressions
-            return ["gz"]
+            assert operation.function is local_probe
+            assert args == (["zstd"],)
+            return []
 
     with pytest.raises(ValueError, match="zstd.*not supported"):
         asyncio.run(Target(compression="zstd")._archive_compression())
+
+
+@pytest.mark.parametrize("version,expected,imports", [
+    ((3, 13), ["gz"], ["gzip", "lzma"]),
+    ((3, 14), ["zstd", "gz"], ["compression.zstd", "gzip", "lzma"]),
+])
+def test_archive_compressions_uses_module_availability(monkeypatch, version, expected, imports):
+    import importlib
+    import tarfile
+    from kkrunner.files.transfer import archive_compressions
+
+    observed = []
+
+    def import_module(name):
+        observed.append(name)
+        if name == "lzma":
+            raise ImportError("codec not installed")
+
+    def unexpected_archive(*args, **kwargs):
+        pytest.fail("Codec availability does not require opening an archive")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "version_info", version)
+        patch.setattr(importlib, "import_module", import_module)
+        patch.setattr(tarfile, "open", unexpected_archive)
+        result = archive_compressions(("zstd", "gz", "xz"))
+    assert result == expected
+    assert observed == imports
+
+
+def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
+    from kkrunner.targets.implementations.ssh import target as module
+
+    def local_probe(candidates):
+        assert candidates == ("xz",)
+        return []
+
+    monkeypatch.setattr(module, "archive_compressions", local_probe)
+
+    class Target(_LoopbackSshTransport):
+        async def call(self, operation, *args, **kwargs):
+            pytest.fail("No remote codec can make a locally unsupported codec usable")
+
+    with pytest.raises(ValueError, match="xz.*not supported"):
+        asyncio.run(Target(compression="xz")._archive_compression())
 
 
 @pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd"))
