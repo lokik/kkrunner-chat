@@ -103,9 +103,10 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     monkeypatch.setattr(SshTarget, "home_directory", remote_home)
     directory = tmp_path / "calculation"
     directory.mkdir()
-    assert asyncio.run(context.map_path(directory)) == "/work/calculation"
-    assert asyncio.run(context.unmap_path("/work/calculation")) == directory
-    assert asyncio.run(context._resolved_remote_root()) == "/work"
+    root = asyncio.run(context._resolved_remote_root())
+    assert root == "/work"
+    assert context._map_path(directory, root) == "/work/calculation"
+    assert context._unmap_path("/work/calculation", root) == directory
     assert calls == []
 
 
@@ -187,7 +188,7 @@ def test_unmap_rejects_symlink_parent_outside_local_root(tmp_path):
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     context = FileContext(endpoint.target, StagingSpec(local_root=root, remote_root="/remote"))
     with pytest.raises(ValueError, match="outside mapped root"):
-        asyncio.run(context.unmap_path("/remote/redirect/output.dat"))
+        context._unmap_path("/remote/redirect/output.dat", "/remote")
 
 
 def test_unmap_preserves_internal_symlink_spelling(tmp_path):
@@ -197,4 +198,28 @@ def test_unmap_preserves_internal_symlink_spelling(tmp_path):
     (root / "alias").symlink_to(actual, target_is_directory=True)
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     context = FileContext(endpoint.target, StagingSpec(local_root=root, remote_root="/remote"))
-    assert asyncio.run(context.unmap_path("/remote/alias/output.dat")) == root / "alias" / "output.dat"
+    assert context._unmap_path("/remote/alias/output.dat", "/remote") == root / "alias" / "output.dat"
+
+
+
+def test_local_submission_ignores_remote_mapping(tmp_path):
+    from kkrunner import ExecutionSpec
+    from kkrunner.targets import LocalTarget
+
+    directory = tmp_path / "work"
+    directory.mkdir()
+    spec = ExecutionSpec(
+        ("unused",), directory=directory, output_file="stdout.txt",
+        output_files=("result-*.dat",),
+        staging=StagingSpec(local_root=tmp_path / "unrelated", remote_root="/remote"),
+    )
+    session = ExecutionClient(target=LocalTarget()).file_session(spec)
+    try:
+        request = asyncio.run(session.prepare_submission_async())
+        assert request["directory"] == str(directory)
+        assert request["output_file"] == str(directory / "stdout.txt")
+        assert request["output_files"] == [str(directory / "result-*.dat")]
+        assert session.files.mapping is None
+        assert session.working_directory.remote is None
+    finally:
+        session.close()
