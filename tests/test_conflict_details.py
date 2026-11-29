@@ -336,3 +336,38 @@ remote = manager.new_record(directory=root, target=SshTarget("user@CLUSTER"),
 assert filesystem_namespace(remote) == ("ssh", "cluster")
 """
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_captured_version_aliases_protect_processing_and_cleanup(tmp_path, kind):
+    from dataclasses import replace
+
+    from kkrunner import RunFileState, RunState
+    from kkrunner.files import FileVersion
+    from kkrunner.runs.conflicts import referenced_paths
+
+    actual = tmp_path / "result[1]"
+    if kind == "directory":
+        actual.mkdir()
+        (actual / "data").write_text("result")
+    else:
+        actual.write_text("result")
+    alias = tmp_path / "alias"
+    alias.symlink_to(actual, target_is_directory=kind == "directory")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    processing = replace(
+        manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
+            output_versions=(FileVersion.capture(alias, kind=kind),),
+            captured_at="2026-10-17T12:34:56+00:00",
+        )),
+        state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
+    )
+    path = actual / "data" if kind == "directory" else actual
+    writer = manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path)))
+    assert submission_conflicts(writer, processing)
+    references = referenced_paths(processing)
+    assert references == {
+        FileReference(str(alias), directory=kind == "directory"),
+        FileReference(str(actual), directory=kind == "directory"),
+    }
+    assert any(file_reference_overlaps(str(path), ref) for ref in references)

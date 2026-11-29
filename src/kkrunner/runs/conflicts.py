@@ -127,6 +127,12 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
     return reads, writes
 
 
+def _version_references(files):
+    for version in files.all_versions:
+        for identity in local_path_identities(version.path):
+            yield FileReference(identity, directory=version.kind == "directory")
+
+
 def _reservation_accesses(record, *, remote=None):
     """Reserve the accesses of the current file phase, not historical references."""
     files = record.files
@@ -152,10 +158,7 @@ def _reservation_accesses(record, *, remote=None):
         record, (cache.file for cache in files.caches if not files.is_pattern(cache.file)),
         remote=False,
     )}
-    for version in files.all_versions:
-        path = os.path.join(_location(record).directory.local, os.fspath(version.path))
-        reads.update(FileReference(identity, directory=version.kind == "directory")
-                     for identity in local_path_identities(path))
+    reads.update(_version_references(files))
     return reads, set()
 
 
@@ -181,10 +184,7 @@ def referenced_paths(record, *, remote=None):
         remote = _location(record).directory.remote is not None
     references = {ref for _, ref in _entry_references(record, record.files.entries, remote=remote)}
     if not remote:
-        for version in record.files.all_versions:
-            path = os.path.join(_location(record).directory.local, os.fspath(version.path))
-            references.update(FileReference(identity, directory=version.kind == "directory")
-                              for identity in local_path_identities(path))
+        references.update(_version_references(record.files))
     return references
 
 
