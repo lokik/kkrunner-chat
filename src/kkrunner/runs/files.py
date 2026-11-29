@@ -115,8 +115,6 @@ def snapshot_file(record, file, *, destination=None):
     copy, not a consistent version. Destination copies never replace run
     files or affect persistent artifact metadata.
     """
-    if record.execution.backend_id is None and record.files.captured_at is None:
-        raise RuntimeError(f"Run {record.id} has not been submitted and has no captured artifacts")
     return FileAccess(record.execution.target).snapshot_file(record, file, destination=destination)
 
 
