@@ -77,11 +77,19 @@ class _Execution:
     def _operation(self, name):
         return Operation.for_backend(self.backend.implementation, name)
 
-    def _accept_submission(self, facts):
+    def _accept_submission(self, facts, *, rejection_phase=None, rejected, missing):
+        """Accept native identity, or distinguish confirmed rejection from uncertainty."""
         token = facts.get("remote_id")
         if token:
             self.backend_id = str(token)
-        return decode_job_status(facts)
+        status = decode_job_status(facts)
+        if self.backend_id is not None:
+            return status
+        if status.state == RunState.FAILED and (
+            rejection_phase is None or status.failure_phase == rejection_phase
+        ):
+            raise SubmissionNotStarted(status.message or rejected, status=status)
+        raise ObservationUnavailable(missing)
 
     def configure_detached(self, detached):
         if (detached != self.backend.implementation.default_detached
@@ -206,12 +214,10 @@ class DirectExecution(_Execution):
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
             raise
-        status = self._accept_submission(facts)
-        if self.backend_id is None:
-            if status.state == RunState.FAILED:
-                raise SubmissionNotStarted(status.message or "Backend rejected execution", status=status)
-            raise ObservationUnavailable("Execution call ended without acceptance confirmation")
-        return status
+        return self._accept_submission(
+            facts, rejected="Backend rejected execution",
+            missing="Execution call ended without acceptance confirmation",
+        )
 
     async def observe(self, on_output, *, output_requested=None):
         # Attached Direct uses native session streams, not subscriptions.
@@ -250,12 +256,10 @@ class ManagedExecution(_Execution):
             )
         else:
             facts = await self.target.call(self._operation("submit"), request)
-        status = self._accept_submission(facts)
-        if self.backend_id is None:
-            if status.state == RunState.FAILED and status.failure_phase == FailurePhase.SUBMISSION:
-                raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
-            raise ObservationUnavailable("Backend accepted no execution identity")
-        return status
+        return self._accept_submission(
+            facts, rejection_phase=FailurePhase.SUBMISSION,
+            rejected="Backend rejected submission", missing="Backend accepted no execution identity",
+        )
 
 
 def bind_execution(backend, transport, *, local_io=None, backend_id=None, submission_key=None):
