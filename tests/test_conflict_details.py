@@ -373,3 +373,24 @@ def test_captured_file_references_preserve_literal_aliases_and_latest_kind(tmp_p
         writer = manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path)))
         assert submission_conflicts(record, writer) == expected
         assert submission_conflicts(writer, record) == expected
+
+
+@pytest.mark.parametrize("path, pattern, hidden, prefix, expected", [
+    ("tree/a.dat", "tree/*.dat", False, False, True),
+    ("tree/nested/a.dat", "tree/*.dat", False, False, False),
+    ("tree/.a.dat", "tree/*.dat", False, False, False),
+    ("tree/.a.dat", "tree/*.dat", True, False, True),
+    ("tree/.a.dat", "tree/.*.dat", False, False, True),
+    ("tree", "tree/*/a.dat", False, True, True),
+    ("tree/.hidden", "tree/*/a.dat", False, True, False),
+    ("tree/.hidden", "tree/*/a.dat", True, True, True),
+    ("tree/a.dat/extra", "tree/*.dat", True, True, False),
+    ("tree/a.dat", "tree/**/a.dat", False, False, True),
+    ("tree/x/y/a.dat", "tree/**/a.dat", False, False, True),
+    ("tree/.hidden/a.dat", "tree/**/a.dat", False, False, False),
+    ("tree/x/y", "tree/**/a.dat", False, True, True),
+])
+def test_component_matching_preserves_glob_and_prefix_semantics(path, pattern, hidden, prefix, expected):
+    from kkrunner.files.paths import path_matches
+
+    assert path_matches(path, pattern, include_hidden=hidden, prefix=prefix) is expected

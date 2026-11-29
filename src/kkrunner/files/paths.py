@@ -74,25 +74,30 @@ def path_matches(path, pattern, *, include_hidden=False, prefix=False):
         return path == pattern or (prefix and PurePath(path) in PurePath(pattern).parents)
     components, parts = PurePath(path).parts, PurePath(pattern).parts
 
-    @lru_cache(None)
     def match(i, j):
-        if prefix and i == len(components):
-            return True
-        if j == len(parts):
-            return i == len(components)
-        if parts[j] == "**":
-            return match(i, j + 1) or (
+        while True:
+            if prefix and i == len(components):
+                return True
+            if j == len(parts):
+                return i == len(components)
+            if parts[j] == "**":
+                return match(i, j + 1) or (
+                    i < len(components)
+                    and (include_hidden or not components[i].startswith("."))
+                    and match(i + 1, j)
+                )
+            if not (
                 i < len(components)
-                and (include_hidden or not components[i].startswith("."))
-                and match(i + 1, j)
-            )
-        return (
-            i < len(components)
-            and (include_hidden or not components[i].startswith(".") or parts[j].startswith("."))
-            and fnmatchcase(components[i], parts[j])
-            and match(i + 1, j + 1)
-        )
+                and (include_hidden or not components[i].startswith(".") or parts[j].startswith("."))
+                and fnmatchcase(components[i], parts[j])
+            ):
+                return False
+            i += 1
+            j += 1
 
+    # Only globstar can revisit a matching state.
+    if "**" in parts:
+        match = lru_cache(None)(match)
     return match(0, 0)
 
 
