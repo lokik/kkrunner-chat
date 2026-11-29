@@ -399,10 +399,12 @@ async def controlled_named_files(paths, sinks, offsets, completion, poll_interva
     facts, drained, error = await observe_file_subscription(
         completion, paths, sinks, offsets, control, output=output, poll_interval=poll_interval,
     )
-    if control is not None:
-        facts = dict(facts, output_drained=drained)
-    if error is not None:
-        facts = dict(facts, output_error=error)
+    if control is not None or error is not None:
+        facts = dict(facts)
+        if control is not None:
+            facts["output_drained"] = drained
+        if error is not None:
+            facts["output_error"] = error
     return facts
 
 
