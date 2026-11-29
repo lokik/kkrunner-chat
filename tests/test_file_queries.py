@@ -571,3 +571,22 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     assert [(item.local_path, item.remote_path) for item in concrete] == [
         (str(actual / "one.dat"), "/remote/actual/one.dat"),
     ]
+
+
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+@pytest.mark.parametrize("rooted", [False, True])
+def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
+    first, second = tmp_path / "first.dat", tmp_path / "second.dat"
+    first.write_text("first")
+    second.write_text("second")
+
+    def sources():
+        yield first
+        yield second
+        yield first
+
+    items = asyncio.run(factory().query_files(sources(), root=tmp_path if rooted else None))
+    assert [item["path"] for item in items] == (
+        [str(first), str(second)] if rooted else [str(first), str(second), str(first)]
+    )
+    assert all(item["status"] == "ok" for item in items)
