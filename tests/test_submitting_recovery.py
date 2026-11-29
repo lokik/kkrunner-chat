@@ -57,7 +57,7 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(client, "_invoke", no_receipt)
-    recovery = client.recover_submission(record.execution)
+    recovery = asyncio.run(client.recover_submission_async(record.execution))
     assert recovery is None
 
 
@@ -71,7 +71,7 @@ def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, re
 
     monkeypatch.setattr(client, "_invoke", recover)
     with pytest.raises(RuntimeError, match="no valid remote_id"):
-        client.recover_submission(record.execution)
+        asyncio.run(client.recover_submission_async(record.execution))
 
 
 def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypatch):
@@ -83,7 +83,7 @@ def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypat
 
     monkeypatch.setattr(client, "_invoke", recover)
     with pytest.raises(UnsupportedCapability, match="scheduler cannot recover"):
-        client.recover_submission(record.execution)
+        asyncio.run(client.recover_submission_async(record.execution))
 
 
 @pytest.mark.parametrize(
