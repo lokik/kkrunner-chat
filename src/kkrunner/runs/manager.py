@@ -22,7 +22,7 @@ from kkrunner.files.versions import FileState
 from kkrunner.execution import RunFileState, merge_terminal_outcome
 from kkrunner.runs.base import FailurePhase, RunState, RunStatus
 from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
-from kkrunner.files.availability import capture_result_files, sync_result_files
+from kkrunner.files.availability import capture_result_files
 from kkrunner.runs.files import RunFiles, receipt_ready_to_acknowledge
 from kkrunner.runs.memory_store import MemoryRunStore
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -477,18 +477,12 @@ class RunManager:
 
     @contextmanager
     def preprocessing_reservation(self, spec):
-        """Protect save-only preprocessing without creating a history entry."""
+        """Reserve save-only preprocessing paths; the writer owns file durability."""
         record = RunManager.new_record(
             self, directory=spec.directory, files=FileManifest.from_spec(spec),
         )
-        with self._scoped_reservation(record) as reserved:
+        with self._scoped_reservation(record):
             yield
-            files = reserved.files
-            sync_result_files(
-                (files.stdout, files.stderr, *(entry for entry in files.outputs if entry.collect),
-                 *(entry for entry in files.input_entries if entry.write)),
-                is_pattern=files.is_pattern,
-            )
 
     @contextmanager
     def _scoped_reservation(self, record, *, conflict_stores=()):
