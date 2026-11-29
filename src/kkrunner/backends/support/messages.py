@@ -91,10 +91,6 @@ class SubmissionReply(StatusReply):
 RecoveryReply = Optional[RecoveryReceipt]
 
 
-class AcknowledgeReply(TypedDict):
-    acknowledged: bool
-
-
 def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
     """Validate target-only values and resolve paths relative to its directory.
 

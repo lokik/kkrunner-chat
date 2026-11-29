@@ -55,13 +55,13 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
             assert identity == record.execution.submission_key
             if submission_error:
                 raise OSError("submission ACK failed")
-            return {"acknowledged": False}
+            return False
         assert operation == "acknowledge"
         assert identity == record.execution.backend_id
         if acknowledged:
-            return {"acknowledged": False}
+            return False
         acknowledged.append(record.id)
-        return {"acknowledged": True}
+        return True
 
     monkeypatch.setattr(client, "_invoke", invoke)
 
@@ -144,7 +144,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     async def invoke(operation, identity, *args, **kwargs):
         assert operation == "acknowledge"
         assert identity == "known-native-job"
-        return {"acknowledged": True}
+        return True
 
     monkeypatch.setattr(client, "_invoke", invoke)
     unknown = manager.recover_submitting(record)
@@ -296,7 +296,7 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
         calls.append((operation, key))
         if operation == "recover":
             return {"remote_id": "recovered-job"}
-        return {"acknowledged": True}
+        return True
 
     monkeypatch.setattr(client, "_invoke", invoke)
     assert client.recover_submission(execution).ref.token == "recovered-job"

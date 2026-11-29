@@ -83,9 +83,9 @@ def test_ticket_and_outcome_share_configured_state_root(tmp_path, monkeypatch):
     remote_mailbox.publish_submission(key, {"remote_id": "job-12"})
     assert ticket.is_file()
     assert remote_mailbox.recover_submission(key) == {"remote_id": "job-12"}
-    assert SupervisedBackend.acknowledge_submission(key) == {"acknowledged": True}
+    assert SupervisedBackend.acknowledge_submission(key) is True
     assert remote_mailbox.recover_submission(key) is None
-    assert SupervisedBackend.acknowledge_submission(key) == {"acknowledged": False}
+    assert SupervisedBackend.acknowledge_submission(key) is False
 
 
 def test_ticket_uses_xdg_state_home_without_override(tmp_path, monkeypatch):

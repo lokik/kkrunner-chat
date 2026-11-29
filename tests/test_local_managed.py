@@ -238,7 +238,7 @@ def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
     runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     runner.submit()
     runner.wait()
-    assert SupervisedBackend.acknowledge_submission(RUN_ID)["acknowledged"]
+    assert SupervisedBackend.acknowledge_submission(RUN_ID)
     assert ExecutionClient(SupervisedBackend).status(
         _record(tmp_path, runner.backend_id).execution
     )[0].state == RunState.FINISHED

@@ -613,7 +613,7 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
             await asyncio.wait_for(completed(), 5)
             assert not task.done(), "The supervisor must still be serving the slow observer"
             assert SupervisedBackend.status(remote_id)["state"] == "finished"
-            assert SupervisedBackend.acknowledge(remote_id)["acknowledged"]
+            assert SupervisedBackend.acknowledge(remote_id)
             assert SupervisedBackend.status(remote_id)["state"] == "unknown"
             reader, writer = await asyncio.open_unix_connection(sock=client)
             try:

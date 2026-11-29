@@ -118,7 +118,7 @@ def test_installed_call(endpoint_type):
     async def verify():
         from kkrunner.backends import SupervisedBackend
         operation = Operation.for_backend(SupervisedBackend, "acknowledge_submission")
-        assert await endpoint.call(operation, "missing-submission") == {"acknowledged": False}
+        assert await endpoint.call(operation, "missing-submission") is False
     asyncio.run(verify())
 
 
@@ -177,7 +177,7 @@ def test_class_backend_operation_runs_locally_and_over_ssh(transport_type, tmp_p
 
     async def verify():
         reply = await transport_type().call(operation, "missing-submission")
-        assert reply == {"acknowledged": False}
+        assert reply is False
 
     asyncio.run(verify())
 

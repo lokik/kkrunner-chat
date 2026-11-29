@@ -80,7 +80,7 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
                 return {"state": "cancelled", "return_code": None}
             assert name == "acknowledge"
             assert manager.store.get(record.id).state == RunState.CANCELLED
-            return {"acknowledged": True}
+            return True
 
         monkeypatch.setattr(client, "_invoke", invoke)
         return await manager.cancel_async(record)

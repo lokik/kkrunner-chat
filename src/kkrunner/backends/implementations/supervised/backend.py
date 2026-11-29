@@ -29,7 +29,6 @@ from kkrunner.backends.implementations.supervised.streams import (
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV, _START_FD_ENV
 from kkrunner.backends.support.messages import (
-    AcknowledgeReply,
     ExecutionRequest,
     RecoveryReply,
     RecoveryRequest,
@@ -58,8 +57,8 @@ class SupervisedBackend(Backend):
     })
 
     @staticmethod
-    def acknowledge_submission(run_id: str) -> AcknowledgeReply:
-        return {"acknowledged": mailbox.acknowledge_submission(run_id)}
+    def acknowledge_submission(run_id: str) -> bool:
+        return mailbox.acknowledge_submission(run_id)
 
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
@@ -128,13 +127,13 @@ class SupervisedBackend(Backend):
         return status
 
     @staticmethod
-    def acknowledge(remote_id: str) -> AcknowledgeReply:
+    def acknowledge(remote_id: str) -> bool:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
         # Acknowledgement can race with the worker's retirement after publication.
         if mailbox.read_outcome(handle["receipt_id"]) is None:
-            return {"acknowledged": False}
+            return False
         Path(handle["socket_path"]).with_name("active").unlink(missing_ok=True)
-        return {"acknowledged": mailbox.acknowledge_outcome(handle["receipt_id"])}
+        return mailbox.acknowledge_outcome(handle["receipt_id"])
 
     @staticmethod
     def recover(
