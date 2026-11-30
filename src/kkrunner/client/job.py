@@ -30,7 +30,8 @@ class OutputObservers:
     """Deliver raw output without allowing observers to affect execution."""
 
     def __init__(self, listener=None, *, on_subscription_change=None):
-        self._listeners = [] if listener is None else [listener]
+        # Immutable registration snapshot; only subscription changes copy it.
+        self._listeners = () if listener is None else (listener,)
         self._lock = Lock()
         self._decoders = {}
         self._on_subscription_change = on_subscription_change
@@ -43,7 +44,7 @@ class OutputObservers:
     def add(self, callback):
         with self._lock:
             first = not self._listeners
-            self._listeners.append(callback)
+            self._listeners += (callback,)
         if first and self._on_subscription_change is not None:
             self._on_subscription_change()
 
@@ -51,9 +52,10 @@ class OutputObservers:
         """Remove a registration, if it is still present."""
         with self._lock:
             try:
-                self._listeners.remove(callback)
+                index = self._listeners.index(callback)
             except ValueError:
                 return
+            self._listeners = self._listeners[:index] + self._listeners[index + 1:]
             if self._listeners:
                 return
             self._decoders.clear()
@@ -71,8 +73,9 @@ class OutputObservers:
             if decoder is None:
                 decoder = self._decoders[kind] = codecs.getincrementaldecoder("utf8")(errors="replace")
             text = decoder.decode(data)
+            listeners = self._listeners
         if text:
-            self._emit(text, kind)
+            self._emit(text, kind, listeners)
 
     def finish_bytes(self):
         """Flush incomplete UTF-8 sequences once at the end of observation."""
@@ -81,11 +84,12 @@ class OutputObservers:
             self._decoders.clear()
         for kind, text in pending:
             if text:
-                self._emit(text, kind)
+                # A callback may change the registrations between streams.
+                with self._lock:
+                    listeners = self._listeners
+                self._emit(text, kind, listeners)
 
-    def _emit(self, text, kind):
-        with self._lock:
-            listeners = tuple(self._listeners)
+    def _emit(self, text, kind, listeners):
         for callback in listeners:
             try:
                 callback(text, kind)
