@@ -2420,3 +2420,49 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     assert attempts == [str(remote / pending)] * 2
     assert [entry.availability_state for entry in fields["files"].outputs] == ["skipped", "available"]
     assert not (local / skipped).exists()
+
+
+def test_remote_partial_collection_publishes_entry_progress_without_projections(tmp_path, monkeypatch):
+    from kkrunner.execution import ExecutionStatus
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    (remote / "out").write_text("result")
+    target = SshTarget("loopback")
+    out = FileEntry(local / "out", remote / "out", availability_state="pending")
+    missing = FileEntry(local / "err", remote / "err", availability_state="pending")
+    files = FileManifest(stdout=out, stderr=missing, outputs=(out,),
+                         caches=(out,), mapping=FileMapping(local, remote, output_sync="always"))
+    record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
+    record = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    from dataclasses import replace
+    record = replace(record, file_state=RunFileState.COLLECTING)
+
+    async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
+        for source, destination in pairs:
+            if str(source) == str(remote / "err"):
+                raise OSError("second transfer failed")
+            published[str(destination)] = await LoopbackFileTransfer.get_file(
+                self, source, destination, digest=digest,
+            )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Collection must publish availability and version together")
+
+    monkeypatch.setattr(file_transport, "get_files", download)
+    monkeypatch.setattr(FileManifest, "with_file_availabilities", unexpected)
+    monkeypatch.setattr(FileManifest, "with_output_versions", unexpected)
+    # A missing optional diagnostic is normally skipped before transfer.
+    # Supply the remote file so failure is injected after the first receipt.
+    (remote / "err").write_text("diagnostic")
+    fields, error = asyncio.run(collect_result_files(record))
+    assert isinstance(error, OSError)
+    assert str(error) == "second transfer failed"
+    partial = fields["files"]
+    assert partial.stdout.availability_state == "available"
+    assert partial.stdout.version is partial.outputs[0].version
+    assert partial.stdout.version.is_current()
+    assert partial.stderr.availability_state == "failed"
+    assert partial.stderr.version is None
+    assert partial.caches[0].version is None
