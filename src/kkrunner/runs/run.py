@@ -371,7 +371,6 @@ class Run:
             try:
                 with self._lock:
                     self._record = begin_processing(self._record)
-                self.result = process_captured_outcome(self._record, self._process_result)
             except ProcessingPending as exc:
                 pending = exc
                 self.result = None
@@ -380,7 +379,9 @@ class Run:
                 self.result = None
                 completion = self._failed_files(FailurePhase.POSTPROCESSING, exc)
                 return
-            completion = dict(file_state=RunFileState.POSTPROCESSED)
+            self.result, completion, error = process_captured_outcome(self._record, self._process_result)
+            if error is not None:
+                self._exception = error
         except BaseException as exc:
             if not accepted:
                 raise

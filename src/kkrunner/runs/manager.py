@@ -543,19 +543,12 @@ class RunManager:
             raise TypeError("Postprocessing retry requires a callable result processor")
         with self._history_edit(run, busy_error=ProcessingPending("Another client owns postprocessing")) as record:
             claimed = run_coro_sync(self._claim_processing_retry_async(record))
-            try:
-                result = process_captured_outcome(claimed, process_result)
-            except ProcessingPending:
-                raise
-            except BaseException as exc:
-                claimed.update_files(
-                    file_state=RunFileState.FAILED, file_message=str(exc),
-                    file_failure_phase=FailurePhase.POSTPROCESSING,
-                )
-                raise
+            result, fields, error = process_captured_outcome(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
-            claimed.update_files(file_state=RunFileState.POSTPROCESSED)
+            claimed.update_files(**fields)
+            if error is not None:
+                raise error
             return result
 
     async def _acknowledge_receipts_async(self, record, *, submission=False, result=False, client=None):
