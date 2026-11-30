@@ -66,12 +66,12 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
     openings = []
 
-    async def query(client, *executions):
+    def query(client, *executions):
         execution, = executions
         openings.append((client, execution))
         return (ExecutionStatus(RunState.RUNNING),)
 
-    monkeypatch.setattr(ExecutionClient, "status_async", query)
+    monkeypatch.setattr(ExecutionClient, "status", query)
     restarted = RunManager(store)
     attached = restarted.attach(record.id, process_result=lambda outcome: outcome)
     try:

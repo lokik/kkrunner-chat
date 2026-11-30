@@ -25,7 +25,7 @@ from kkrunner.runs.base import (
     SubmissionNotStarted,
 )
 from kkrunner.runs.files import (
-    acknowledge_receipts, acknowledge_selected_receipts, receipt_acknowledgements,
+    acknowledge_receipts, acknowledge_receipts_async,
 )
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, collection_failure_phase, collect_result_files,
@@ -471,11 +471,7 @@ class Run:
         # already captured files for processing.
         if receipt is not None:
             try:
-                _, result = receipt_acknowledgements(receipt, result=True)
-                if result:
-                    acknowledge_selected_receipts(
-                        receipt, submission=False, result=result, client=self.client,
-                    )
+                acknowledge_receipts(receipt, result=True, client=self.client)
             except BaseException as exc:
                 if self._exception is None:
                     self._exception = exc
@@ -587,7 +583,7 @@ class Run:
 
             async def accepted():
                 if manager is not None:
-                    await acknowledge_receipts(self._record, submission=True, client=self.client)
+                    await acknowledge_receipts_async(self._record, submission=True, client=self.client)
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from contextlib import asynccontextmanager, contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from functools import partial
 from threading import RLock
@@ -21,7 +21,6 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes, validate_record_identity
 from kkrunner.runs.stores import resolve_record, store_for
-from kkrunner.support.async_utils import finish_blocking, run_blocking
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
 # Internal, process-wide reservations are not application run history.
@@ -126,9 +125,9 @@ class RunManager:
     def _needs_submission_recovery(record):
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
-    async def _recover_submitting_async(self, record):
+    def _recover_submitting(self, record):
         """Return the current record and whether submission recovery handled this refresh."""
-        async with self._try_file_ownership_async(record) as (record, owned):
+        with self._try_file_ownership(record) as (record, owned):
             if (not self._needs_submission_recovery(record) or not record.is_active
                     or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
                 return record, False
@@ -139,12 +138,12 @@ class RunManager:
             try:
                 require_submission_recovery(record.execution.backend, record.execution.submission_key)
                 client = self.client_for(record)
-                recovery = await run_blocking(
-                    client.recover_submission, record.execution,
+                recovery = client.recover_submission(
+                    record.execution,
                     submitted_at=record.updated_at,
                 )
             except UnsupportedCapability as exc:
-                return await run_blocking(record.update_native, ExecutionStatus(
+                return record.update_native(ExecutionStatus(
                     RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
                 )), True
             if recovery is None:
@@ -159,19 +158,19 @@ class RunManager:
                 # A valid receipt establishes identity even without a valid
                 # status. Persist it before ACK or any further backend query.
                 if status is None:
-                    recovered = await run_blocking(record.update, lambda latest: _changed_record(
+                    recovered = record.update(lambda latest: _changed_record(
                         latest, execution=latest.execution.submitted(backend_id),
                     ))
                 else:
-                    recovered = await run_blocking(record.update_native, status, backend_id=backend_id)
-                await run_files.acknowledge_receipts(recovered, submission=True, client=client)
+                    recovered = record.update_native(status, backend_id=backend_id)
+                run_files.acknowledge_receipts(recovered, submission=True, client=client)
             if status is None:
-                status, = await client.status_async(recovered.execution)
-                recovered = await run_blocking(recovered.update_native, status)
+                status, = client.status(recovered.execution)
+                recovered = recovered.update_native(status)
             if not self._collection_pending(recovered):
                 return recovered, True
-            recovered = await self._collect_observed_files_owned(recovered)
-        await run_files.acknowledge_receipts(recovered, result=True, client=client)
+            recovered = self._collect_observed_files_owned(recovered)
+        run_files.acknowledge_receipts(recovered, result=True, client=client)
         return recovered, True
 
     def recover_preprocessing(self, record):
@@ -389,22 +388,6 @@ class RunManager:
             if owner is not None:
                 owner.release()
 
-    @asynccontextmanager
-    async def _try_file_ownership_async(self, record, *, read_busy=True, required=False):
-        """Hold a transferable observation lock without blocking the event loop."""
-        (latest, owner), interrupted = await finish_blocking(
-            self._read_file_ownership, record, read_busy=read_busy, required=required,
-        )
-        try:
-            # Even an abandoned acquisition may have obtained ownership.
-            # Its worker must return the actual lock before we unwind.
-            if interrupted is not None:
-                raise interrupted
-            yield latest, owner is not None
-        finally:
-            if owner is not None:
-                await run_blocking(owner.release)
-
     def _apply_file_observation(self, record):
         """Publish available file progress without collecting files."""
         if not record.file_state.is_finalizing:
@@ -427,33 +410,33 @@ class RunManager:
     def _collection_pending(record):
         return record.state.is_terminal and record.file_state.is_finalizing
 
-    async def _collect_observation_async(self, record, *, client=None, retrieve_ended=False, read_busy=True):
+    def _collect_observation(self, record, *, client=None, retrieve_ended=False, read_busy=True):
         """Collect a newly confirmed result and acknowledge it outside ownership."""
         if not record.file_state.is_finalizing:
             return record
-        async with self._try_file_ownership_async(record, read_busy=read_busy) as (latest, owned):
+        with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
             if not owned:
                 return record if latest is None else latest
             if (not self._collection_pending(latest)
                     or (client is None and not latest.execution.target.available
                         and latest.file_failure_phase != FailurePhase.OUTPUT)):
                 return latest
-            current = await self._collect_observed_files_owned(latest, retrieve_ended=retrieve_ended)
-        await run_files.acknowledge_receipts(current, result=True, client=client, client_for=self.client_for)
+            current = self._collect_observed_files_owned(latest, retrieve_ended=retrieve_ended)
+        run_files.acknowledge_receipts(current, result=True, client=client, client_for=self.client_for)
         return current
 
-    async def _collect_observed_files_owned(self, record, *, retrieve_ended=False):
+    def _collect_observed_files_owned(self, record, *, retrieve_ended=False):
         """Collect confirmed terminal output under the caller's file ownership."""
         def publish_progress(**fields):
             nonlocal record
             record = record.update_files(**fields)
 
-        fields, error = await collect_result_files(
-            record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
+        fields, error = run_on_client_loop_sync(
+            collect_result_files, record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
         )
         if fields is None:
             raise error
-        return await run_blocking(self._publish_collection, record, fields)
+        return self._publish_collection(record, fields)
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal facts without querying the backend or processing results."""
@@ -465,14 +448,8 @@ class RunManager:
             current = current.update_native(status)
             if not self._collection_pending(current):
                 return current
-            current = run_on_client_loop_sync(
-                self._collect_observed_files_owned, current, retrieve_ended=True,
-            )
-        _, result = run_files.receipt_acknowledgements(current, result=True)
-        if result:
-            run_files.acknowledge_selected_receipts(
-                current, submission=False, result=result, client_for=self.client_for,
-            )
+            current = self._collect_observed_files_owned(current, retrieve_ended=True)
+        run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
         return current
 
     def _reactivate_file_reservation(self, record, file_state, *, files=None):
@@ -518,14 +495,8 @@ class RunManager:
                 current = self._reopen_download_owned(current)
             if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            current = run_on_client_loop_sync(
-                self._collect_observed_files_owned, current, retrieve_ended=True,
-            )
-        _, result = run_files.receipt_acknowledgements(current, result=True)
-        if result:
-            run_files.acknowledge_selected_receipts(
-                current, submission=False, result=result, client_for=self.client_for,
-            )
+            current = self._collect_observed_files_owned(current, retrieve_ended=True)
+        run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
         return current
 
     def retry_postprocessing(self, run, process_result):
@@ -566,21 +537,70 @@ class RunManager:
         record = resolve_record(run, self.store)
         if not record.execution.available:
             return False
-        submission, result = run_files.receipt_acknowledgements(record, submission=True, result=True)
-        if not (submission or result):
-            return False
-        return run_files.acknowledge_selected_receipts(
-            record, submission=submission, result=result, client_for=self.client_for,
+        return run_files.acknowledge_receipts(
+            record, submission=True, result=True, client_for=self.client_for,
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
-        """Refresh stored history; enter the client loop only for pending work."""
-        keys, current, pending = self._prepare_refresh(records, on_error)
-        if not pending:
-            return tuple(current[key] for key in keys if key in current)
-        return run_on_client_loop_sync(
-            self._refresh_current_async, keys, current, pending, retrieve_ended=retrieve_ended,
-        )
+        """Refresh stored records on the caller thread, collecting confirmed output.
+
+        Explicit records must retain their owning store; omit records to scan
+        this manager's active history.
+        """
+        keys, current = self._refresh_records(records, on_error)
+        groups = {}
+        for key, record in tuple(current.items()):
+            if record.file_state == RunFileState.PREPROCESSING:
+                try:
+                    record = self.recover_preprocessing(record)
+                except FileNotFoundError:
+                    current.pop(key, None)
+                    continue
+                current[key] = record
+                if record.file_state == RunFileState.PREPROCESSING:
+                    continue
+            if record.is_active and record.execution.available and self._needs_submission_recovery(record):
+                record, handled = self._recover_submitting(record)
+                current[key] = record
+                if handled:
+                    continue
+            if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
+                continue
+            if record.state.is_terminal and record.file_state.is_finalizing:
+                # The producer's publication is already confirmed. Only the
+                # filesystem target is needed, not a backend or job identity.
+                current[key] = self._collect_observation(
+                    record, retrieve_ended=retrieve_ended,
+                )
+                continue
+            if not record.execution.available:
+                continue
+            if record.execution.backend_id is None:
+                continue
+            if record.state.is_terminal and not record.is_active:
+                continue
+            config = (record.execution.target, record.execution.backend)
+            groups.setdefault(config, []).append(key)
+
+        for group in groups.values():
+            client = self.client_for(current[group[0]])
+            try:
+                statuses = client.status(
+                    *(current[key].execution for key in group)
+                )
+            except UnsupportedCapability as exc:
+                status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
+                for key in group:
+                    current[key] = current[key].update_native(status)
+                continue
+            if len(statuses) != len(group):
+                raise RuntimeError("Target returned wrong number of run statuses")
+            for key, status in zip(group, statuses):
+                current[key] = self._collect_observation(
+                    current[key].update_native(status), client=client,
+                    retrieve_ended=retrieve_ended, read_busy=False,
+                )
+        return tuple(current[key] for key in keys if key in current)
 
     def _refresh_records(self, records, on_error):
         if records is None:
@@ -611,90 +631,6 @@ class RunManager:
                         and not (record.execution.available and self._needs_submission_recovery(record)))):
                 current[key] = resolve_record(record, record.store)
         return keys, current
-
-    def _prepare_refresh(self, records, on_error):
-        """Read history and recover local preprocessing before scheduling native I/O."""
-        keys, current = self._refresh_records(records, on_error)
-        pending = []
-        for key, record in tuple(current.items()):
-            if record.file_state == RunFileState.PREPROCESSING:
-                try:
-                    record = self.recover_preprocessing(record)
-                except FileNotFoundError:
-                    current.pop(key, None)
-                    continue
-                current[key] = record
-                if record.file_state == RunFileState.PREPROCESSING:
-                    continue
-            if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    and (not record.state.is_terminal or record.is_active)
-                    and (
-                        self._collection_pending(record)
-                        or (record.execution.available and (
-                            record.execution.backend_id is not None
-                            or (record.is_active and self._needs_submission_recovery(record))
-                        ))
-                    )):
-                pending.append(key)
-        return keys, current, pending
-
-    async def refresh_async(self, records=None, *, on_error=None, retrieve_ended=False):
-        """Refresh stored records, optionally collecting ended jobs' files.
-
-        Explicit records must retain their owning store; omit records to scan
-        this manager's active history.
-        """
-        keys, current, pending = await run_blocking(self._prepare_refresh, records, on_error)
-        return await self._refresh_current_async(
-            keys, current, pending, retrieve_ended=retrieve_ended,
-        )
-
-    async def _refresh_current_async(self, keys, current, pending, *, retrieve_ended):
-        groups = {}
-        for key in pending:
-            record = current[key]
-            if record.is_active and record.execution.available and self._needs_submission_recovery(record):
-                record, handled = await self._recover_submitting_async(record)
-                current[key] = record
-                if handled:
-                    continue
-            if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
-                continue
-            if record.state.is_terminal and record.file_state.is_finalizing:
-                # The producer's publication is already confirmed. Only the
-                # filesystem target is needed, not a backend or job identity.
-                current[key] = await self._collect_observation_async(
-                    record, retrieve_ended=retrieve_ended,
-                )
-                continue
-            if not record.execution.available:
-                continue
-            if record.execution.backend_id is None:
-                continue
-            if record.state.is_terminal and not record.is_active:
-                continue
-            config = (record.execution.target, record.execution.backend)
-            groups.setdefault(config, []).append(key)
-
-        for group in groups.values():
-            client = self.client_for(current[group[0]])
-            try:
-                statuses = await client.status_async(
-                    *(current[key].execution for key in group)
-                )
-            except UnsupportedCapability as exc:
-                status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
-                for key in group:
-                    current[key] = await run_blocking(current[key].update_native, status)
-                continue
-            if len(statuses) != len(group):
-                raise RuntimeError("Target returned wrong number of run statuses")
-            for key, status in zip(group, statuses):
-                current[key] = await self._collect_observation_async(
-                    await run_blocking(current[key].update_native, status), client=client,
-                    retrieve_ended=retrieve_ended, read_busy=False,
-                )
-        return tuple(current[key] for key in keys if key in current)
 
     def mark_failed(self, run, *, message=None):
         """Explicitly override an unowned record, without asserting process termination."""

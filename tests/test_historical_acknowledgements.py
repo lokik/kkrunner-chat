@@ -10,7 +10,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -107,11 +107,11 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     monkeypatch.setattr(client, "acknowledge_submission", lambda execution: acknowledged.append(execution.submission_key))
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda execution: pytest.fail("Refresh must not ACK active submission")))
 
-    async def status(*runs):
+    def status(*runs):
         queries.extend(run.backend_id for run in runs)
         return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
 
-    monkeypatch.setattr(client, "status_async", status)
+    monkeypatch.setattr(client, "status", status)
     assert manager.refresh()[0].state == RunState.RUNNING
     assert manager.refresh()[0].state == RunState.RUNNING
     assert queries == ["active-job", "active-job"]
@@ -187,16 +187,16 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     monkeypatch.setattr(client, "recover_submission", lambda *a, **k: {"remote_id": "recovered-job"})
     acknowledged = []
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert execution.backend_id == "recovered-job"
         assert manager.store.get(record.id).execution == execution
         acknowledged.append(execution.submission_key)
 
-    async def status(*runs):
+    def status(*runs):
         raise OSError("disconnected before status")
 
-    monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
-    monkeypatch.setattr(client, "status_async", status)
+    monkeypatch.setattr(client, "acknowledge_submission", acknowledge)
+    monkeypatch.setattr(client, "status", status)
     with pytest.raises(OSError, match="disconnected before status"):
         manager.refresh((record,))
     assert acknowledged == [record.execution.submission_key]
@@ -224,14 +224,14 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
     fast_client, fast = running("fast")
     entered, release, fast_ack = Event(), Event(), Event()
 
-    async def acknowledge_slow(execution):
+    def acknowledge_slow(execution):
         assert execution.backend_id == slow.execution.backend_id
         assert manager.store.get(slow.id).state == RunState.FINISHED
         entered.set()
         assert release.wait(5), "Slow ACK was not released"
 
-    monkeypatch.setattr(slow_client, "acknowledge_async", acknowledge_slow)
-    monkeypatch.setattr(fast_client, "acknowledge_async", AsyncMock(side_effect=lambda record: fast_ack.set()))
+    monkeypatch.setattr(slow_client, "acknowledge", acknowledge_slow)
+    monkeypatch.setattr(fast_client, "acknowledge", Mock(side_effect=lambda record: fast_ack.set()))
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(manager.complete, slow, ExecutionStatus(RunState.FINISHED, return_code=0))
         try:
@@ -363,19 +363,16 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
         clients.append(record.id)
         return client
 
-    def recover(target, operation, identity, *args, **kwargs):
-        assert operation.method == "recover"
-        assert identity == record.execution.submission_key
-        return {"remote_id": "recovered-job", "status": {"state": "finished", "return_code": 0}}
-
-    async def invoke(operation, identity, *args, **kwargs):
-        assert operation in ("acknowledge_submission", "acknowledge")
-        acknowledgements.append((operation, identity))
+    def invoke(target, operation, identity, *args, **kwargs):
+        if operation.method == "recover":
+            assert identity == record.execution.submission_key
+            return {"remote_id": "recovered-job", "status": {"state": "finished", "return_code": 0}}
+        assert operation.method in ("acknowledge_submission", "acknowledge")
+        acknowledgements.append((operation.method, identity))
         return True
 
     monkeypatch.setattr(manager, "client_for", client_for)
-    monkeypatch.setattr(type(client.target), "call", recover)
-    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.FINISHED
     assert recovered.file_state == RunFileState.DONE

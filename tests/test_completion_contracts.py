@@ -4,7 +4,7 @@ from ._helpers import use_test_client
 
 from subprocess import CalledProcessError
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -40,14 +40,14 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
     calls = []
     client = ExecutionClient(SupervisedBackend)
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert manager.store.get(record.id).state == terminal_state
         lock = manager.store.observation_lock(record)
         assert lock.acquire(blocking=False)
         lock.release()
         calls.append(execution.backend_id)
 
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
@@ -56,8 +56,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
         record, state=RunState.RUNNING, execution=record.execution.submitted("receipt"),
     )
     status = ExecutionStatus(terminal_state, return_code=0)
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (status,)))
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)))
     (finished,) = manager.refresh((record,))
     assert finished.state == terminal_state
     assert calls == ["receipt"]
@@ -1039,7 +1038,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     ))
     record = save_snapshot(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("receipt"))
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (ExecutionStatus(RunState.RUNNING),)))
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (ExecutionStatus(RunState.RUNNING),)))
     attempts = []
 
     def acknowledge(execution):
@@ -1064,15 +1063,15 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
     use_test_client(manager, client)
     calls = []
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         calls.append(execution.backend_id)
 
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
     stale = manager.store.save(manager.new_record(directory=tmp_path, target=client.target, backend=client.backend))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                execution=stale.execution.submitted("receipt"))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(status,)))
+    monkeypatch.setattr(client, "status", Mock(return_value=(status,)))
     finished, = manager.refresh((stale,))
     assert finished.file_state == RunFileState.DONE
     assert manager.refresh((stale,)) == (finished,)
@@ -1376,8 +1375,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
         owner.release()
         notified.append(result)
 
-    monkeypatch.setattr(run_module, "receipt_acknowledgements", lambda *args, **kwargs: (False, True))
-    monkeypatch.setattr(run_module, "acknowledge_selected_receipts", acknowledge)
+    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
     run.callback = notify
     run._settle(receipt, pending=pending)
 
@@ -1466,8 +1464,7 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
         acknowledged.append(args)
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(run_module, "receipt_acknowledgements", lambda *args, **kwargs: (False, True))
-    monkeypatch.setattr(run_module, "acknowledge_selected_receipts", acknowledge)
+    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
     with pytest.raises(OSError) as caught:
         run.run()
     assert caught.value is failure
