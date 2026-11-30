@@ -184,8 +184,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
         submission_key="a" * 32,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
-    monkeypatch.setattr(client, "recover_submission_async", AsyncMock(return_value=dict(remote_id="recovered-job", directory=str(tmp_path),
-                                output_file=None, error_file=None)))
+    monkeypatch.setattr(client, "recover_submission", lambda *a, **k: {"remote_id": "recovered-job"})
     acknowledged = []
 
     async def acknowledge(execution):
@@ -264,7 +263,7 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
 
     monkeypatch.setattr(client, "_invoke", invoke)
     with pytest.raises(ValueError, match="different transport or backend"):
-        asyncio.run(client.recover_submission_async(record.execution))
+        client.recover_submission(record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
         asyncio.run(client.acknowledge_submission_async(record.execution))
     with pytest.raises(ValueError, match="different transport or backend"):
@@ -285,17 +284,18 @@ def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, mon
     async def home(self):
         pytest.fail("Recovery must not resolve the already saved directory")
 
-    async def invoke(operation, key, request, *, submitted_at):
-        assert operation == "recover"
+    def invoke(self, operation, key, options, *, submitted_at):
+        assert self == target
+        assert operation.method == "recover"
         assert key == "submission"
-        assert request["directory"] == "/remote/home/work"
+        assert options == dict(client.backend.options)
         return {"remote_id": "native-job"}
 
     monkeypatch.setattr(SshTarget, "home_directory", home)
-    monkeypatch.setattr(client, "_invoke", invoke)
-    result = asyncio.run(client.recover_submission_async(record.execution))
-    assert result["remote_id"] == "native-job"
-    assert result["directory"] == "/remote/home/work"
+    monkeypatch.setattr(SshTarget, "call", invoke)
+    result = client.recover_submission(record.execution)
+    assert result == {"remote_id": "native-job"}
+    assert record.execution.directory.remote == "/remote/home/work"
 
 
 def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monkeypatch):
@@ -307,19 +307,22 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
     ).execution
     calls = []
 
-    async def invoke(operation, key, *args, **kwargs):
-        calls.append((operation, key))
-        if operation == "recover":
+    from kkrunner.backends.contracts import UnsupportedCapability
+
+    def invoke(target, operation, key, *args, **kwargs):
+        calls.append((operation.method, key))
+        if operation.method == "recover":
             return {"remote_id": "recovered-job"}
         return True
 
-    monkeypatch.setattr(client, "_invoke", invoke)
-    assert asyncio.run(client.recover_submission_async(execution))["remote_id"] == "recovered-job"
-    assert asyncio.run(client.acknowledge_submission_async(execution.submitted("recovered-job")))
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    assert client.recover_submission(execution)["remote_id"] == "recovered-job"
+    assert client.acknowledge_submission(execution.submitted("recovered-job"))
     from dataclasses import replace
     missing = replace(execution, submission_key=None)
-    assert asyncio.run(client.recover_submission_async(missing)) is None
-    assert not asyncio.run(client.acknowledge_submission_async(missing))
+    with pytest.raises(UnsupportedCapability, match="No saved submission key"):
+        client.recover_submission(missing)
+    assert not client.acknowledge_submission(missing)
     assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]
 
 
@@ -360,17 +363,18 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
         clients.append(record.id)
         return client
 
+    def recover(target, operation, identity, *args, **kwargs):
+        assert operation.method == "recover"
+        assert identity == record.execution.submission_key
+        return {"remote_id": "recovered-job", "status": {"state": "finished", "return_code": 0}}
+
     async def invoke(operation, identity, *args, **kwargs):
-        if operation == "recover":
-            return {"remote_id": "recovered-job", "directory": str(tmp_path)}
-        if operation == "status":
-            assert identity == ["recovered-job"]
-            return [{"state": "finished", "return_code": 0}]
         assert operation in ("acknowledge_submission", "acknowledge")
         acknowledgements.append((operation, identity))
         return True
 
     monkeypatch.setattr(manager, "client_for", client_for)
+    monkeypatch.setattr(type(client.target), "call", recover)
     monkeypatch.setattr(client, "_invoke", invoke)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.FINISHED

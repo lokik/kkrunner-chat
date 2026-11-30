@@ -221,15 +221,16 @@ class ExecutionClient:
         self._validate_execution(execution)
         return await run_on_client_loop(cancel_native_async, self.backend, self.target, execution.backend_id)
 
-    async def recover_submission_async(self, execution, *, submitted_at=None):
+    def recover_submission(self, execution, *, submitted_at=None):
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""
         from kkrunner.backends.contracts import UnsupportedCapability
 
         self._validate_execution(execution)
         require_submission_recovery(self.backend, execution.submission_key)
         try:
-            state = await self._invoke(
-                "recover", execution.submission_key, dict(self.backend.options),
+            state = self.target.call(
+                Operation.for_backend(self.backend.implementation, "recover"),
+                execution.submission_key, dict(self.backend.options),
                 submitted_at=submitted_at,
             )
         except NotImplementedError as exc:
