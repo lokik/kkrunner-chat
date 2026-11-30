@@ -189,7 +189,7 @@ class FileMapping:
         local = Path(self.local_root or Path.home()).expanduser().resolve()
         return replace(self, local_root=os.fspath(local))
 
-    async def resolve(self, target):
+    def resolve(self, target):
         """Resolve the target root using the already frozen local root."""
         root = self.remote_root if self.remote_root is not None else "~"
         if posixpath.isabs(root):
@@ -197,7 +197,9 @@ class FileMapping:
         else:
             if root != "~" and not root.startswith("~/"):
                 root = "~/" + root
-            root = await target.resolve_path(root)
+            from kkrunner.support.client_loop import run_on_client_loop_sync
+
+            root = run_on_client_loop_sync(target.resolve_path, root)
         if not posixpath.isabs(root):
             raise ValueError(f"Resolved remote root must be absolute: {root}")
         return replace(self, remote_root=posixpath.normpath(root))
