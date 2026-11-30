@@ -778,15 +778,17 @@ class FileSession:
         return files, stdin
 
     async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
-        """Collect uncaptured files after the caller has accepted producer output."""
+        """Collect uncaptured files after producer output is accepted and streams are closed."""
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
         if (not status.state.is_terminal or status.output_pending or status.file_error is not None
                 or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
             raise RuntimeError("File finalization requires confirmed uncaptured producer output")
 
+        if self._streams and any(stream is not None for stream in self._streams):
+            raise RuntimeError("File collection requires closed output handles")
+
         try:
-            self.close()
             required = status.state == RunState.FINISHED and status.return_code == 0
             local = self.files_are_local
             if local:

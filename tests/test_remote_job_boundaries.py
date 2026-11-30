@@ -216,15 +216,12 @@ class _Files:
     async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
-        try:
-            if self.error is not None:
-                self.files = self.files.fail_pending_files(str(self.error))
-                raise self.error
-            from kkrunner.files.availability import snapshot_result_files
-            self.files = snapshot_result_files(self.files.skip_pending_files(), sync=sync,
-                                               digest_regular_files=digest_regular_files)
-        finally:
-            self.close()
+        if self.error is not None:
+            self.files = self.files.fail_pending_files(str(self.error))
+            raise self.error
+        from kkrunner.files.availability import snapshot_result_files
+        self.files = snapshot_result_files(self.files.skip_pending_files(), sync=sync,
+                                           digest_regular_files=digest_regular_files)
 
     def close(self):
         self.events.append("close")
@@ -298,7 +295,7 @@ def test_run_synchronizes_before_postprocessing(tmp_path):
     assert run.state == RunState.FINISHED
     # Owned streams must be flushed/closed before postprocessing sees files.
     assert events.index("stage") < events.index("close") < events.index("submit")
-    assert events.index("observe") < events.index("sync") < events.index("close", events.index("sync")) < events.index("process")
+    assert events.index("observe") < events.index("close", events.index("observe")) < events.index("sync") < events.index("process")
     assert events.count("observe") == 1
     assert events.count("close") == 2  # Before remote launch and during collection.
     assert "wait" not in events
@@ -316,7 +313,8 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path):
     assert run.file_failure_phase == FailurePhase.DOWNLOAD
     assert run.files.stdout.availability_state == "failed"
     assert run.files.stdout.availability_message == "download unavailable"
-    assert events[-1] == "close"
+    assert events[-1] == "sync"
+    assert events.count("close") == 2
 
 def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted
