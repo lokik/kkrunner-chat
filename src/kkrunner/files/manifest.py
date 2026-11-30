@@ -244,9 +244,10 @@ class FileMapping:
             inputs = tuple(map(mapped, inputs))
         files = replace(
             manifest, mapping=self, input=mapped(manifest.input), stdin=mapped(manifest.stdin),
-            inputs=inputs, stdout=mapped(manifest.stdout), stderr=mapped(manifest.stderr),
+            inputs=inputs,
             outputs=replace(manifest.outputs, entries=tuple(map(mapped, manifest.outputs.entries)),
-                            caches=tuple(map(mapped, manifest.outputs.caches))),
+                            caches=tuple(map(mapped, manifest.outputs.caches)),
+                            stdout=mapped(manifest.stdout), stderr=mapped(manifest.stderr)),
             failed_declarations=tuple(map(mapped, manifest.failed_declarations)),
         )
         return files, replace(directory, remote=mapped_path(directory.local))
@@ -306,10 +307,21 @@ class OutputDeclarations:
 
     entries: tuple[FileEntry, ...] = ()
     caches: tuple[FileEntry, ...] = ()
+    stdout: Optional[FileEntry] = None
+    stderr: Optional[FileEntry] = None
 
     def __post_init__(self):
         object.__setattr__(self, "entries", _file_entries(self.entries))
         object.__setattr__(self, "caches", _file_entries(self.caches))
+        for name in ("stdout", "stderr"):
+            entry = getattr(self, name)
+            if isinstance(entry, dict):
+                entry = FileEntry(**entry)
+                object.__setattr__(self, name, entry)
+            if entry is not None and not isinstance(entry, FileEntry):
+                raise TypeError(f"OutputDeclarations.{name} must be a FileEntry or None")
+            if entry is not None and entry.kind != "file":
+                raise ValueError(f"{name} must identify a literal file")
 
     def __iter__(self):
         return iter(self.entries)
@@ -342,8 +354,6 @@ class FileManifest:
     # are replaced by InputFiles, including when no input member exists.
     inputs: tuple[FileEntry, ...] | InputFiles = ()
     outputs: OutputDeclarations | OutputFiles = OutputDeclarations()
-    stdout: Optional[FileEntry] = None
-    stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
     input_sync: str = FileSyncPolicy.CHANGED.value
     output_sync: str = FileSyncPolicy.CHANGED.value
@@ -453,9 +463,9 @@ class FileManifest:
         return cls(
             input=None if primary is None else inputs.pop(primary._local_identity()),
             inputs=tuple(inputs.values()),
-            outputs=OutputDeclarations(tuple(outputs.values()), tuple(caches.values())),
+            outputs=OutputDeclarations(tuple(outputs.values()), tuple(caches.values()),
+                                       stdout=stdout, stderr=stderr),
             stdin=stdin,
-            stdout=stdout, stderr=stderr,
             input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
 
@@ -475,7 +485,7 @@ class FileManifest:
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
             raise ValueError("Failed declarations require failed collectable expansions")
-        for name in ("input", "stdout", "stderr", "stdin"):
+        for name in ("input", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):
                 object.__setattr__(self, name, FileEntry(**item))
@@ -530,7 +540,9 @@ class FileManifest:
         """Commit concrete output and cache membership before collection."""
         if isinstance(self.outputs, OutputFiles):
             return self
-        return replace(self, outputs=OutputFiles(self.outputs.entries, self.outputs.caches))
+        outputs = self.outputs
+        return replace(self, outputs=OutputFiles(outputs.entries, outputs.caches,
+                                                 stdout=outputs.stdout, stderr=outputs.stderr))
 
     @property
     def caches(self):
@@ -540,6 +552,14 @@ class FileManifest:
     def captured_at(self):
         """Publication timestamp belongs to the materialized output set."""
         return self.outputs.captured_at if isinstance(self.outputs, OutputFiles) else None
+
+    @property
+    def stdout(self):
+        return self.outputs.stdout
+
+    @property
+    def stderr(self):
+        return self.outputs.stderr
 
     @property
     def stream_entries(self):
@@ -656,11 +676,11 @@ class FileManifest:
         stdout, stderr = mapped(self.stdout, "output"), mapped(self.stderr, "output")
         entries = mapped_collection(self.outputs.entries, "output")
         caches = mapped_collection(self.outputs.caches, "cache")
-        outputs = (self.outputs if entries is self.outputs.entries and caches is self.outputs.caches
-                   else replace(self.outputs, entries=entries, caches=caches))
-        if stdout is self.stdout and stderr is self.stderr and outputs is self.outputs:
+        if (entries is self.outputs.entries and caches is self.outputs.caches
+                and stdout is self.stdout and stderr is self.stderr):
             return self
-        return replace(self, stdout=stdout, stderr=stderr, outputs=outputs)
+        return replace(self, outputs=replace(self.outputs, entries=entries, caches=caches,
+                                             stdout=stdout, stderr=stderr))
 
     def publish_results(self, *, availability=None, versions=None):
         """Publish concrete local result facts together.

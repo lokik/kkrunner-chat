@@ -1,6 +1,7 @@
 """Process backend status and recoverable submission identity."""
 
 from kkrunner import RunFileState
+from kkrunner.files import OutputDeclarations
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.backends.config import BackendConfig
 from types import SimpleNamespace
@@ -62,7 +63,7 @@ def test_local_status_projection_and_identity_recovery_are_independent(
 ):
     output = tmp_path / "run.out"
     output.write_bytes(b"partial output")
-    files = FileManifest(stdout=FileEntry(local_path=str(output), availability_state="pending"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output), availability_state="pending")))
     facts = {
         "state": state.value,
         "return_code": 0 if state == RunState.FINISHED else 7,

@@ -193,7 +193,7 @@ def test_snapshot_destination_cannot_overwrite_declared_directory_contents(tmp_p
     from kkrunner.files.snapshots import check_destination
     source = tmp_path / "output.dat"
     tree = tmp_path / "TAUDIR"
-    manifest = FileManifest(stdout=FileEntry(str(source)), inputs=(
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(source))), inputs=(
         FileEntry(str(tree), kind="directory"),))
     for destination in (tree / "file.dat", tree / ".hidden" / "file.dat"):
         with pytest.raises(ValueError, match="overlaps"):
@@ -350,7 +350,7 @@ def test_named_stream_snapshot_is_literal(tmp_path, remote):
     name = "stdout[1].log"
     stream = FileEntry(local / name, source_root / name if remote else None)
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, stdout=stream),
+        latest, files=replace(latest.files, outputs=replace(latest.files.outputs, stdout=stream)),
     ))
     (source_root / name).write_bytes(b"stream")
     (source_root / "stdout1.log").write_bytes(b"unrelated")
@@ -367,7 +367,7 @@ def test_remote_snapshot_with_literal_mapped_root(tmp_path):
     new_source = new_root / source_root.name
     stream = FileEntry(local / "stdout[1].log", new_source / "stdout[1].log")
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, stdout=stream,
+        latest, files=replace(latest.files, outputs=replace(latest.files.outputs, stdout=stream),
                               mapping=FileMapping(local.parent, new_root)),
     ))
     (new_source / "stdout[1].log").write_bytes(b"literal")
@@ -382,8 +382,7 @@ def test_snapshot_destination_uses_literal_file_and_directory_identity(tmp_path)
     stream = tmp_path / "stream[1].log"
     tree = tmp_path / "tree[1]"
     manifest = FileManifest(
-        stdout=FileEntry(stream),
-        outputs=OutputDeclarations((FileEntry(source),), caches=(FileEntry(tree, kind="directory"),)),
+        outputs=OutputDeclarations((FileEntry(source),), caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
     )
     for forbidden in (stream, tree, tree / ".hidden" / "data"):
         with pytest.raises(ValueError, match="overlaps"):
@@ -448,9 +447,8 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     cached = FileEntry(tmp_path / "cached.dat")
     cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
     ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern", collect=False)
-    manifest = FileManifest(
-        stdout=stream, outputs=OutputDeclarations((pattern, exact, skipped, ignored_pattern), caches=(cache_pattern, cached,
-                FileEntry(remote_path="/remote/only"))),
+    manifest = FileManifest( outputs=OutputDeclarations((pattern, exact, skipped, ignored_pattern), caches=(cache_pattern, cached,
+                FileEntry(remote_path="/remote/only")), stdout=stream),
     )
     assert matching_file(manifest, stream.local_path) is stream
     assert matching_file(manifest, exact.local_path) is exact

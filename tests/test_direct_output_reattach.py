@@ -1,6 +1,7 @@
 """Direct attachments follow saved output without re-submitting a computation."""
 
 from tests._helpers import open_native_run_parts
+from kkrunner.files import OutputDeclarations
 
 import asyncio
 import subprocess
@@ -41,7 +42,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         LocalTarget(), WorkingDirectory(str(tmp_path)),
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
-    files = FileManifest(stdout=FileEntry(local_path=str(output)))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))
     run = asyncio.run(open_native_run_parts(endpoint, execution, files))
     assert run.backend_id == "legacy-opaque-id"
     assert not hasattr(run, "_file_session")

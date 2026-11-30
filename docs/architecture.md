@@ -248,8 +248,10 @@ Collected members are literal paths; uncollected expressions remain only as
 footprint entries. Availability and captured versions can change without
 reopening discovery. The capture timestamp belongs to OutputFiles; an
 unresolved output declaration cannot represent a captured result.
-OutputDeclarations and OutputFiles own their cache entries directly, with no
-separate cache collection on FileManifest. Cache declarations and observations use one collection:
+OutputDeclarations and OutputFiles own their named stdout/stderr roles and cache
+entries directly. FileManifest has no separate stream or cache fields. Streams
+remain literal named files, including when both roles identify the same path.
+Cache declarations and observations use one collection:
 exact paths own their pre-launch baselines immediately; remote-only observations
 are bound to expanded cache members at discovery, or retained for cleanup.
 Named primary input and stdin roles remain available for outcome interpretation

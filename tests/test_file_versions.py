@@ -272,7 +272,7 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, require_digest=True)
-    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version)))
     if changed:
         path.write_bytes(b"replaced after publication")
         with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
@@ -330,8 +330,8 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
                  "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
                  "/remote/tree": ("directory",)}
     caches = tuple(replace(entry, remote_baseline=baselines.get(entry.remote_path)) for entry in caches)
-    files = FileManifest(stdout=FileEntry(output, availability_state="available", version=version),
-                         outputs=OutputDeclarations(caches=caches))
+    files = FileManifest(
+                         outputs=OutputDeclarations(caches=caches, stdout=FileEntry(output, availability_state="available", version=version)))
     if failure == "transfer":
         files = files.publish_results(availability={
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
@@ -366,7 +366,7 @@ def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeyp
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, digest=False)
-    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version)))
 
     def unexpected_digest(*args, **kwargs):
         pytest.fail("A metadata-only receipt cannot be verified using a new digest")
@@ -413,7 +413,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     path.write_text("result")
     version = FileVersion.capture(path)
     entry = FileEntry(path, availability_state="available")
-    files = FileManifest(stdout=entry, stderr=entry)
+    files = FileManifest(outputs=OutputDeclarations(stdout=entry, stderr=entry))
     captured = files.publish_results(versions={str(path): version})
     assert captured.stdout.version is captured.stderr.version is version
     assert captured.output_versions == (version,)
@@ -449,8 +449,7 @@ def test_final_version_index_reads_concrete_entries_without_projections(tmp_path
     after = entry(shared, "after")
     result = entry(output, "result")
     files = FileManifest(
-        inputs=InputFiles((first, later_input, before)),
-        stdout=stream, outputs=OutputDeclarations((result, after)),
+        inputs=InputFiles((first, later_input, before)), outputs=OutputDeclarations((result, after), stdout=stream),
     )
 
     def unexpected(self):
@@ -473,8 +472,7 @@ def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeyp
     path = tmp_path / "out"
     path.write_text("published")
     version = FileVersion.capture(path, digest=digest)
-    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version),
-                         stderr=FileEntry(path, availability_state="available"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version), stderr=FileEntry(path, availability_state="available")))
 
     def unexpected(*args, **kwargs):
         pytest.fail("Final capture must reuse the entry's publication evidence")
@@ -525,7 +523,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     output = FileEntry(path, availability_state="available", version=version)
     cache = FileEntry(tmp_path / "cache", availability_state="available")
     scratch = FileEntry(tmp_path / "scratch", collect=False)
-    files = FileManifest(stdout=output, outputs=OutputDeclarations((output, scratch), caches=(cache,)),)
+    files = FileManifest( outputs=OutputDeclarations((output, scratch), caches=(cache,), stdout=output),)
 
     def unexpected(*args):
         pytest.fail("Publication must not compare content identities")

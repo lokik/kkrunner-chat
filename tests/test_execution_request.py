@@ -525,9 +525,8 @@ def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_
     cache = FileEntry(tmp_path / "cache")
     replacement = FileEntry(stream.local_path, availability_state="available")
     manifest = FileManifest(
-        stdout=stream, stderr=stream,
         outputs=OutputDeclarations((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
-                 FileEntry(remote_path="/remote/only")), caches=(cache,)),
+                 FileEntry(remote_path="/remote/only")), caches=(cache,), stdout=stream, stderr=stream),
     )
     assert manifest.output_files == (stream.local_path, output.local_path)
     assert manifest.result_files == (replacement, output, cache)

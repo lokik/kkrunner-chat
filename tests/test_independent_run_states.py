@@ -310,7 +310,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "out")))))
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "out"))))))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if observe == "update":
@@ -359,8 +359,7 @@ def test_processing_does_not_read_skipped_artifacts_from_old_run(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         files=FileManifest(
-            stdout=FileEntry(local_path=str(output), availability_state="skipped"),
-            stderr=FileEntry(local_path=str(error), availability_state="skipped"),
+            outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")),
         )))
     record = save_snapshot(
         record,
@@ -385,7 +384,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
-        files=FileManifest(stdout=FileEntry(local_path=str(output)))))
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
@@ -415,7 +414,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     manager = RunManager(MemoryRunStore())
     stale = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
-        files=FileManifest(stdout=FileEntry(local_path=str(output)))))
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
@@ -508,7 +507,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     output.write_text("finished")
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(output))))
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(output)))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(availability, "capture_result_files",
@@ -628,7 +627,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
         directory=tmp_path, remote_directory="/work" if remote else None,
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(
-            stdout=FileEntry(output, "/work/out" if remote else None),
+            outputs=OutputDeclarations(stdout=FileEntry(output, "/work/out" if remote else None)),
             mapping=FileMapping(tmp_path, "/work") if remote else None,
         ),
     ))
@@ -663,7 +662,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     output = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path, files=FileManifest(
-            stdout=FileEntry(output, availability_state="pending"),
+            outputs=OutputDeclarations(stdout=FileEntry(output, availability_state="pending")),
         ),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
@@ -752,7 +751,7 @@ def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeyp
     output = tmp_path / "out"
     output.write_text("finished output")
     manager = RunManager(MemoryRunStore())
-    manifest = FileManifest(stdout=FileEntry(local_path=str(output)))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=processing_required,
         backend=BackendConfig("not-installed"), files=manifest,
@@ -947,7 +946,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     from kkrunner.runs.records import RunRecord
 
     path = tmp_path / "out"
-    files = FileManifest(stdout=FileEntry(path, availability_state="pending"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="pending")))
     record = RunRecord.new(directory=tmp_path, files=files)
     if decision == "captured":
         files = snapshot_result_files(files.skip_pending_files())
@@ -980,7 +979,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
 
     record = RunRecord.new(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(tmp_path / "out", availability_state="pending")),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", availability_state="pending"))),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
 
     fields, error = collect_result_files(record, close_error=OSError("close failed"))
@@ -1195,7 +1194,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     from kkrunner.runs.processing import collect_result_files
 
     path = tmp_path / "out"
-    files = FileManifest(stdout=FileEntry(path, availability_state="pending"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="pending")))
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ).update_files(file_state=RunFileState.COLLECTING)

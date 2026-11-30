@@ -159,7 +159,7 @@ def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, o
     second_path = first_path if overlap else str(tmp_path / "two.out")
     first = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(local_path=first_path)),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=first_path))),
         metadata={"test": {"task": "DOS", "dataset": "one"}},
         processing_required=True,
     )
@@ -167,7 +167,7 @@ def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, o
         directory=tmp_path,
         files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=second_path),)))
         if overlap
-        else FileManifest(stdout=FileEntry(local_path=second_path)),
+        else FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=second_path))),
         metadata={"test": {"task": str("BSF" if overlap else "DOS").upper(), "dataset": "two" if overlap else "one"}},
         processing_required=True,
     )
@@ -199,7 +199,7 @@ def test_declared_read_write_conflicts_respect_access_and_absolute_paths(
     first_files = FileManifest(outputs=OutputDeclarations((entry,))) if first_access == "output" else FileManifest(inputs=(entry,))
     second_files = FileManifest(
         inputs=(FileEntry(local_path=str(shared)),),
-        stdout=FileEntry(local_path=str(tmp_path / "other.out")) if same_directory else None,
+        outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "other.out")) if same_directory else None),
     )
     first = manager.new_record(
         directory=first_directory,
@@ -242,7 +242,7 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
                              kind="file" if second_is_stdout else "pattern")
     second = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=second_entry) if second_is_stdout else FileManifest(outputs=OutputDeclarations((second_entry,))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=second_entry)) if second_is_stdout else FileManifest(outputs=OutputDeclarations((second_entry,))),
         metadata={"test": {"task": "BSF"}},
         processing_required=True,
     )
@@ -262,7 +262,7 @@ def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
         directory=tmp_path / "one",
         remote_directory="/jobs/shared",
         target=transport,
-        files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "one/result.txt"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "one/result.txt")))),
     )
     second = manager.new_record(
         directory=tmp_path / "two",

@@ -748,10 +748,10 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
     output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
     cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
-    files = FileManifest(stdout=stream, stderr=stream, outputs=OutputDeclarations((
+    files = FileManifest( outputs=OutputDeclarations((
         output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern", collect=False),
         FileEntry(local / "unmapped-*.dat", kind="pattern"),
-    ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat"))),
+    ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
         mapping=FileMapping(local, remote))
     session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(local, remote))
     assert tuple(session._remote_result_entries()) == (

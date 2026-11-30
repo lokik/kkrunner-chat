@@ -1,6 +1,7 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
 from kkrunner import FilePlan
+from kkrunner.files import OutputDeclarations
 from ._helpers import discover_and_collect
 
 import asyncio
@@ -190,7 +191,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     manager.register_client(client)
     output = tmp_path / "result.out"
     files = FileManifest(
-        stdout=FileEntry(str(output), "/work/result.out"),
+        outputs=OutputDeclarations(stdout=FileEntry(str(output), "/work/result.out")),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     )
     record = manager.store.save(manager.new_record(
@@ -246,7 +247,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
     output = tmp_path / "result.out"
     output.write_text("shared result")
     files = capture_result_files(FileManifest(
-        stdout=FileEntry(str(output), "/work/result.out"),
+        outputs=OutputDeclarations(stdout=FileEntry(str(output), "/work/result.out")),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     ))
     manager = RunManager(RunStore(tmp_path / "runs"))

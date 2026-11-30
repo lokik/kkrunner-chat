@@ -24,9 +24,9 @@ def _record(tmp_path, *, local=False):
         target=LocalTarget() if local else SshTarget("cluster"),
         directory=tmp_path,
         files=FileManifest(
-            stdout=FileEntry(local_path=str(tmp_path / "run.out"),
+            outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "run.out"),
                              remote_path=None if local else "/remote/run.out",
-                             availability_state="pending"),
+                             availability_state="pending")),
             mapping=None if local else FileMapping(str(tmp_path), "/remote"),
         ),
         metadata={"test": {"task": "DOS"}},
@@ -153,12 +153,11 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(
-            stdout=FileEntry(local_path=str(output), availability_state="available"),
             outputs=OutputDeclarations((
                 FileEntry(
                     local_path=str(other), availability_state="failed", availability_message="temporary transport error"
                 ),
-            )),
+            ), stdout=FileEntry(local_path=str(output), availability_state="available")),
         ),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
@@ -205,7 +204,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend,
-        files=FileManifest(stdout=FileEntry(local_path=str(path), availability_state="pending"))))
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(path), availability_state="pending")))))
     record = save_snapshot(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda tokens: [{
@@ -261,7 +260,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     record = manager.store.save(manager.new_record(
         directory=tmp_path, remote_directory="/remote",
         target=client.target, backend=client.backend,
-        files=FileManifest(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending"))),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("launch-failed"))
@@ -302,8 +301,8 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
         str(tmp_path), "/work", shared_filesystem=mode == "shared",
     )
     files = FileManifest(
-        stdout=FileEntry(str(tmp_path / "stdout"), availability_state="failed",
-                         availability_message="output unavailable"),
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "stdout"), availability_state="failed",
+                         availability_message="output unavailable")),
         mapping=mapping,
     )
     record = manager.store.save(manager.new_record(

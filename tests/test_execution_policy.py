@@ -1,4 +1,5 @@
 from kkrunner import FilePlan
+from kkrunner.files import OutputDeclarations
 import asyncio
 import sys
 
@@ -157,7 +158,7 @@ def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "out"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "out")))),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )

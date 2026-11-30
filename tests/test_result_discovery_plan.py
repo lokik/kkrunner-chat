@@ -67,7 +67,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
     done = FileEntry(local / "done", target / "done", availability_state="available")
     remote_only = FileEntry(remote_path=target / "cache")
-    files = FileManifest(stdout=stream, outputs=OutputDeclarations((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern)),)
+    files = FileManifest( outputs=OutputDeclarations((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
 
     exact, expansions, requests = result_discovery_plan(files, remote=remote, include_streams=False)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])

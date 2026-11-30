@@ -1,4 +1,5 @@
 import pytest
+from kkrunner.files import OutputDeclarations
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
@@ -39,7 +40,7 @@ class _RecoveringExecutor(ExecutionClient):
 def _record(manager, client, tmp_path):
     return manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
-        files=FileManifest(stdout=FileEntry(str(tmp_path / "shared.out"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "shared.out")))),
         submission_key="submission-key",
     )
 
@@ -227,8 +228,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_client(manager, client)
     files = FileManifest(
-        stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"),
-        stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err"),
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
         mapping=FileMapping(str(tmp_path), "/scratch/case"),
     )
     record = manager.reserve(manager.new_record(

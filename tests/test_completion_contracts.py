@@ -415,7 +415,7 @@ def test_changed_artifact_prevents_processing_success(tmp_path, change):
     path = tmp_path / "out"
     path.write_text("answer")
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, processing_required=True, files=FileManifest(stdout=FileEntry(str(path)))
+        directory=tmp_path, processing_required=True, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path))))
     ))
     record = save_snapshot(
         record,
@@ -497,7 +497,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
         directory=tmp_path,
         target=client.target, backend=client.backend,
         remote_directory="/remote",
-        files=FileManifest(stdout=FileEntry(str(path), "/remote/out", "failed", "download interrupted")),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path), "/remote/out", "failed", "download interrupted"))),
     ))
     failed = save_snapshot(
         record,
@@ -750,7 +750,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
     other = RunManager(memory, conflict_stores=(disk,))
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = FileManifest(stdout=FileEntry(str(path)))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path))))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest,
                                 processing_required=operation == "processing"))
     failed = save_snapshot(
@@ -802,7 +802,7 @@ def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
     run._record = record
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = FileManifest(stdout=FileEntry(str(path)))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path))))
 
     def fail(*args, **kwargs):
         raise OSError("history unavailable")
@@ -874,7 +874,7 @@ def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tm
     run._record = record
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = FileManifest(stdout=FileEntry(str(path)))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path))))
     calls = []
     from kkrunner.runs import records
 
@@ -946,7 +946,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record, preprocessing=True)
     run._record = record
-    files = FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="skipped"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"), availability_state="skipped")))
     files = capture_result_files(files)
     from dataclasses import replace
     observed = replace(record, state=RunState.FINISHED, return_code=0,
@@ -984,7 +984,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     entry = FileEntry(str(path), str(source))
     manifest = FileManifest(
         inputs=(entry,) if historical_input else (),
-        stdout=None if historical_input else entry,
+        outputs=OutputDeclarations(stdout=None if historical_input else entry),
         mapping=FileMapping(str(local), str(remote)),
     )
     historical = manager.store.save(manager.new_record(
@@ -1093,7 +1093,7 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
     output = tmp_path / "out"
     output.write_text("result")
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, files=FileManifest(stdout=FileEntry(output)),
+        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(output))),
     ))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
 
@@ -1124,10 +1124,8 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
         return FileEntry(path, version=FileVersion.capture(path) if path.name in captured else None)
 
     files = FileManifest(
-        stdout=None if layout == "none" else stream(stdout),
-        stderr=None if layout == "none" else stream(stdout if layout == "merged" else stderr),
         outputs=OutputFiles((FileEntry(other, version=FileVersion.capture(other)),),
-                            captured_at="2026-11-29T21:00:00+00:00"),
+                            captured_at="2026-11-29T21:00:00+00:00", stdout=None if layout == "none" else stream(stdout), stderr=None if layout == "none" else stream(stdout if layout == "merged" else stderr)),
     )
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.output_file == (str(stdout) if layout != "none" and "stdout" in captured else None)
@@ -1355,7 +1353,7 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
 
     record = RunRecord.new(
         directory=tmp_path, processing_required=processing_required,
-        files=FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="pending")),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"), availability_state="pending"))),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     captured = capture_result_files(record.files.skip_pending_files())
     fields = collection_fields(record, files=captured, file_state=RunFileState.COLLECTING)
