@@ -871,7 +871,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            inputs=(FileEntry(str(source), str(remote / source.name)),),
+            inputs=() if captured else (FileEntry(str(source), str(remote / source.name)),),
             input_members=(FileEntry(str(source), str(remote / source.name), version=version),) if captured else None,
             captured_at="2026-10-13T08:00:00+00:00" if captured else None,
             mapping=FileMapping(str(local), str(remote)),
@@ -1018,7 +1018,6 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            inputs=(FileEntry(str(local / "input-*.dat"), str(remote / "input-*.dat"), kind="pattern"),),
             input_members=(FileEntry(original, remote / original.name, version=version),),
             outputs=(FileEntry(str(local / "output.dat"), str(remote / "output.dat")),),
             mapping=FileMapping(str(local), str(remote)),

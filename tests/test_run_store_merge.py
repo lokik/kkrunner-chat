@@ -76,14 +76,16 @@ def test_manifest_merge_preserves_captured_evidence(tmp_path):
     source = tmp_path / "input"
     source.write_text("submitted input")
     baseline = FileVersion.capture(source)
-    unresolved = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.out"), kind="pattern"),))
-    current = replace(unresolved, input_members=(FileEntry(source, version=baseline),))
+    unresolved = FileManifest(inputs=(FileEntry(tmp_path / "in*", kind="pattern"),),
+                              outputs=(FileEntry(local_path=str(tmp_path / "*.out"), kind="pattern"),))
+    current = replace(unresolved, inputs=(), input_members=(FileEntry(source, version=baseline),))
     resolved = replace(unresolved,
                        outputs=(FileEntry(local_path=str(tmp_path / "one.out")),))
 
     merged = current.merge_result(resolved)
     assert merged.outputs == resolved.outputs
     assert merged.input_versions == (baseline,)
+    assert merged.inputs == ()
 
     captured = replace(merged, captured_at="2026-01-01T00:00:00+00:00")
     assert captured.merge_result(resolved) is captured

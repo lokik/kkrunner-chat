@@ -462,7 +462,6 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
 
     # JSON-style declarations and mutable collections still normalize.
     manifest = FileManifest(
-        inputs=[{"local_path": str(tmp_path / "input")}],
         input_members=[{"local_path": str(tmp_path / "input"),
                         "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
         outputs=({"local_path": str(tmp_path / "output"),
@@ -470,7 +469,7 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
         caches=[{"local_path": str(tmp_path / "cache")}],
     )
     updated = replace(manifest, captured_at="2026-01-01T00:00:00+00:00")
-    for name, cls in (("inputs", FileEntry), ("outputs", FileEntry),
+    for name, cls in (("input_members", FileEntry), ("outputs", FileEntry),
                       ("caches", FileEntry)):
         entries = getattr(manifest, name)
         assert type(entries) is tuple
@@ -747,7 +746,7 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     assert input_targets == {str(path)}
     entry, = session.files.input_members
-    assert session.files.inputs == session.files.__class__.from_spec(spec).inputs
+    assert not session.files.inputs
     assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
@@ -807,7 +806,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     session = ExecutionClient().file_session(spec)
     request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     member, = session.files.input_members
-    assert tuple(entry.local_path for entry in session.files.inputs) == (str(tmp_path / "part-*.dat"),)
+    assert not session.files.inputs
     assert member.local_path == str(first)
     assert not session.files.is_pattern(member)
     assert request["protected_files"] == [str(first)]
@@ -959,3 +958,25 @@ def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
     output, = found.outputs
     assert output.local_path == str(member)
     assert output.availability_state == "available"
+
+
+def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
+    from dataclasses import replace
+    from kkrunner import FileSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.targets import LocalTarget
+
+    spec = ExecutionSpec(("unused",), directory=tmp_path,
+                         input_files=(FileSpec("missing", optional=True),))
+    session = ExecutionClient(target=LocalTarget()).file_session(spec)
+    declared = session.files
+    assert declared.inputs
+    assert declared.input_members is None
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert session.files.inputs == session.files.input_members == ()
+    assert session.files.input_entries == ()
+    with pytest.raises(ValueError, match="cannot retain"):
+        replace(declared, input_members=())
+    # A stale pre-launch manifest cannot bring the declarations back.
+    merged = session.files.merge_result(declared)
+    assert merged.inputs == merged.input_members == ()
