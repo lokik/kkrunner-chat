@@ -78,6 +78,8 @@ class CacheEntry:
 
     A regular cache uses metadata change detection, not content identity.
     A directory cache needs a tree digest to observe changed descendants.
+    The baseline is discarded after successful result capture; the file
+    declaration and concrete namespace remain available to history.
     """
 
     file: FileEntry

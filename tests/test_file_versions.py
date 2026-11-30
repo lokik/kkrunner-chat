@@ -396,3 +396,46 @@ def test_result_merge_never_compares_committed_input_versions(tmp_path, monkeypa
     merged = saved.merge_result(requested)
     assert merged.input_versions is saved.input_versions
     assert FileManifest().merge_result(requested) is requested
+
+
+@pytest.mark.parametrize("failure", ["none", "transfer", "capture"])
+def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure):
+    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest
+    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.files.versions import FileVersionCaptureError
+
+    output = tmp_path / "out"
+    output.write_bytes(b"published")
+    version = FileVersion.capture(output, require_digest=True)
+    caches = (
+        CacheEntry(FileEntry(tmp_path / "cache.dat", "/remote/cache.dat",
+                             availability_state="available"), before=(1, 2, 3, 4, 5, 6)),
+        CacheEntry(FileEntry(remote_path="/remote/old-cache.dat"), before=(2, 3, 4, 5, 6, 7)),
+        CacheEntry(FileEntry(tmp_path / "tree", "/remote/tree", kind="directory",
+                             availability_state="skipped"), before=("directory", "old-digest")),
+        CacheEntry(FileEntry(tmp_path / "new-cache.dat", "/remote/new-cache.dat",
+                             availability_state="available")),
+    )
+    files = FileManifest(stdout=FileEntry(output, availability_state="available"),
+                         output_versions=(version,), caches=caches)
+    if failure == "transfer":
+        files = files.with_file_availabilities({
+            str(tmp_path / "cache.dat"): ("failed", "download failed"),
+        })
+        assert snapshot_result_files(files, sync=False) is files
+    elif failure == "capture":
+        output.write_bytes(b"changed")
+        with pytest.raises(FileVersionCaptureError, match="Published output changed"):
+            snapshot_result_files(files, sync=False)
+    else:
+        completed = snapshot_result_files(files, sync=False)
+        assert completed.captured_at is not None
+        assert completed.output_versions == (version,)
+        assert completed.cache_entries == files.cache_entries
+        assert completed.result_files == files.result_files
+        assert completed.concrete_entries == files.concrete_entries
+        assert all(cache.before is None for cache in completed.caches)
+        assert snapshot_result_files(completed, sync=False) is completed
+
+    assert files.captured_at is None
+    assert tuple(cache.before for cache in files.caches) == tuple(cache.before for cache in caches)
