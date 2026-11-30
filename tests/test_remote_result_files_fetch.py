@@ -56,10 +56,10 @@ def _batch_download(download):
     from kkrunner.files.transfer import relative_file_pairs, transfer_path
 
     async def get_files(self, files, source_directory, destination_directory, *,
-                        published=None, digest=True, conditions=None, failures=None):
+                        results=None, digest=True, conditions=None, best_effort=False):
         source_root = Path(source_directory).resolve()
         destination_root = Path(destination_directory).resolve()
-        result = {}
+        result = {} if results is None else results
         for source, name in relative_file_pairs(files, source_root, destination_root):
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, name, source=False)
@@ -71,13 +71,11 @@ def _batch_download(download):
             try:
                 version = await download(self, source, destination, digest=digest, **options)
             except (OSError, SubprocessError, RuntimeError) as exc:
-                if failures is None:
+                if not best_effort:
                     raise
-                failures[str(destination)] = str(exc)
+                result[str(destination)] = str(exc)
             else:
                 result[str(destination)] = version
-                if published is not None:
-                    published[str(destination)] = version
         return result
     return get_files
 
@@ -391,7 +389,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         assert str(destination) == str(path)
         downloading.set()
         assert release.wait(5), "transfer was not released"
-        await LoopbackFileTransfer.get_file(self, source_path, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source_path, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
 
@@ -510,7 +508,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
         assert Path(destination).parent == local
         assert not Path(destination).exists()
         assert next(iter(kwargs["conditions"].values()))[0] is False
-        await original(self, source, destination, **kwargs)
+        return await original(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     restored = manager.retrieve_result_files(record)
@@ -1432,8 +1430,8 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     calls = []
     fail_second = True
 
-    async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
-        received = {} if published is None else published
+    async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+        received = {} if results is None else results
         for source, destination in pairs:
             calls.append(str(source))
             if fail_second and str(source) == str(remote / "second-1.dat"):
@@ -1645,8 +1643,8 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         assert root is None, "A persisted plan is not rediscovered"
         return await local_query_files(self, sources, digest=digest)
 
-    async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
-        received = {} if published is None else published
+    async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+        received = {} if results is None else results
         for source, destination in pairs:
             received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
         return received
@@ -2250,8 +2248,8 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
         calls.append(str(source))
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    async def download_batch(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
-        received = {} if published is None else published
+    async def download_batch(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+        received = {} if results is None else results
         for source, destination in pairs:
             received[str(destination)] = await download(self, source, destination, digest=digest)
         return received
@@ -2436,11 +2434,11 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     from dataclasses import replace
     record = replace(record, file_state=RunFileState.COLLECTING)
 
-    async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
+    async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
         for source, destination in pairs:
             if str(source) == str(remote / "err"):
                 raise OSError("second transfer failed")
-            published[str(destination)] = await LoopbackFileTransfer.get_file(
+            results[str(destination)] = await LoopbackFileTransfer.get_file(
                 self, source, destination, digest=digest,
             )
 

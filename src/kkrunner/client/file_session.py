@@ -428,7 +428,7 @@ class FileSession:
             await file_transport.get_files(
                 transport, [(remote, destinations[local]) for remote, local in downloads],
                 source_directory=root, destination_directory=self.context.local_root,
-                published=received, digest=kind == "output" and digest_regular_files,
+                results=received, digest=kind == "output" and digest_regular_files,
             )
         finally:
             # Even a failed batch may have published verified files.

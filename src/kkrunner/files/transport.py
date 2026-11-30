@@ -46,7 +46,7 @@ async def archive_compression(target):
 
 
 async def _transfer_files(target, files, source_directory, destination_directory, *, upload,
-                          conditions=None, failures=None, published=None, digest=True):
+                          conditions=None, results=None, best_effort=False, digest=True):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
@@ -78,8 +78,10 @@ async def _transfer_files(target, files, source_directory, destination_directory
         if condition[1] is not None and name not in hashed:
             raise ValueError("Expected digest requires content hashing")
         publication[name] = condition
+    if results is None:
+        results = {}
     if not pairs:
-        return {}
+        return results
     selection = True if hashed == expected else sorted(hashed)
     compression = await archive_compression(target)
     if upload:
@@ -102,7 +104,7 @@ async def _transfer_files(target, files, source_directory, destination_directory
 
     receipts = {}
     completed = {}
-    rejected = None if failures is None else {}
+    rejected = {} if best_effort else None
 
     def receive(*, stream):
         # Keep ownership even if the RPC fails after the callback returns.
@@ -115,20 +117,21 @@ async def _transfer_files(target, files, source_directory, destination_directory
             files=pairs, allow_member_errors=rejected is not None, stream_to=receive,
         )
         publish_archive(receipts, conditions=publication, published=completed, failures=rejected)
-        if failures is not None:
-            failures.update((os.fspath(destination_root / name), message)
-                            for name, message in rejected.items())
+    except BaseException:
+        # A failed RPC cannot report individual archive rejections as final.
+        rejected = None
+        raise
     finally:
         # Only an RPC failure can leave stages here; publication consumes them.
         discard_archive(receipts)
-        versions = {}
-        for name, (fingerprint, digest) in completed.items():
+        for name in names:
             path = destination_root / name
-            versions[os.fspath(path)] = FileVersion(path, fingerprint, digest)
-        if published is not None:
-            published.update(versions)
-    return {os.fspath(destination_root / name): versions[os.fspath(destination_root / name)]
-            for name in names if name in completed}
+            if name in completed:
+                fingerprint, digest = completed[name]
+                results[os.fspath(path)] = FileVersion(path, fingerprint, digest)
+            elif rejected is not None and name in rejected:
+                results[os.fspath(path)] = rejected[name]
+    return results
 
 
 async def put_files(target, files, source_directory, destination_directory, *, digest=True):
@@ -137,20 +140,20 @@ async def put_files(target, files, source_directory, destination_directory, *, d
                                  upload=True, digest=digest)
 
 
-async def get_files(target, files, source_directory, destination_directory, *, published=None, digest=True,
-                    conditions=None, failures=None):
-    """Publish exact files and return destination-keyed FileVersions.
+async def get_files(target, files, source_directory, destination_directory, *, results=None, digest=True,
+                    conditions=None, best_effort=False):
+    """Return one absolute-destination map of FileVersions or error messages.
 
-    If supplied, published receives each verified local publication, even
-    when a later publication fails. An invalid archive publishes nothing.
-    With digest=False, receipts contain only metadata identity. Conditions
-    map exact destination paths to (overwrite, expected digest). Supplying
-    failures collects independent member errors by absolute destination;
-    transport or invalid-archive failures still raise for the entire batch.
+    An optional results mapping is populated and returned, preserving
+    committed publications even when a later publication raises. Best-effort
+    transfers record independent member errors as strings in the same map.
+    Invalid archives and transport failures still raise for the entire batch.
+    With digest=False, versions contain only metadata identity. Conditions
+    map exact destination paths to (overwrite, expected digest).
     """
     return await _transfer_files(target, files, source_directory, destination_directory,
-                                 upload=False, published=published, digest=digest,
-                                 conditions=conditions, failures=failures)
+                                 upload=False, results=results, digest=digest,
+                                 conditions=conditions, best_effort=best_effort)
 
 
 async def query_target_files(target, sources, *, root=None, digest=False):
