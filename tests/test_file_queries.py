@@ -142,6 +142,28 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
         assert error.value.errno == errno.EAGAIN
 
 
+def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "[literal]*"
+    missing = tmp_path / "missing"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    paths = (str(first), str(missing), str(second), str(first), str(missing))
+    digest = queries.file_digest
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(queries, "file_digest", observe)
+    results = queries.query_files(iter(paths), digest=True)
+    assert [item["path"] for item in results] == list(paths)
+    assert calls == [str(first), str(second)]
+    assert results[0] == results[3] and results[0] is not results[3]
+    assert results[1] == results[4] == {"path": str(missing), "status": "missing"}
+    assert results[2]["digest"] == digest(second)
+
+
 def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
     regular = tmp_path / "file"
     regular.write_bytes(b"contents")
