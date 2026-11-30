@@ -224,7 +224,7 @@ class ExecutionClient:
             raise UnsupportedCapability("The selected backend has no submission recovery")
         self._validate_execution(execution)
         if execution.submission_key is None:
-            return None
+            raise UnsupportedCapability("No saved submission key")
         # Submission already persisted the resolved target working directory.
         directory = execution.directory.target
         try:
