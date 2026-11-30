@@ -10,6 +10,7 @@ import pytest
 from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.runs.base import ExecutionSpec
+from kkrunner.runs.model import WorkingDirectory
 
 
 def mapped_request(spec, *, staged_paths=None):
@@ -24,10 +25,10 @@ def mapped_request(spec, *, staged_paths=None):
     ))
 
     async def resolve():
-        files = await context.map_manifest(FileManifest.from_spec(spec))
-        directory = context._map_path(spec.directory, files.mapping.remote_root)
-        return target_request(spec, directory, files, path=lambda entry: entry.remote_path,
-                              staged_paths=staged_paths)
+        files, directory = await context.map_footprint(
+            FileManifest.from_spec(spec), WorkingDirectory(spec.directory),
+        )
+        return target_request(spec, directory, files, staged_paths=staged_paths)
 
     return asyncio.run(resolve())
 
@@ -535,12 +536,42 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
         spec = ExecutionSpec(("true",), directory=tmp_path, **{field: io.BytesIO()})
         files = FileManifest.from_spec(spec)
         with pytest.raises(ValueError, match="A named file or path is required"):
-            local_request(spec, str(tmp_path), files)
-        local_request(spec, str(tmp_path), files, allow_live_streams=True)
+            local_request(spec, WorkingDirectory(tmp_path), files)
+        local_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
         with pytest.raises(ValueError, match="Remote execution requires named files"):
             FileSession(FileContext(SshTarget("cluster"), None), spec, allow_live_streams=True)
 
     spec = ExecutionSpec(("true",), directory=tmp_path, input_file=io.BytesIO())
     files = FileManifest.from_spec(spec)
     with pytest.raises(ValueError, match="A named file or path is required"):
-        local_request(spec, str(tmp_path), files, allow_live_streams=True)
+        local_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
+
+
+def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.client.staging import StagingSpec
+    from kkrunner.targets import SshTarget
+
+    work = tmp_path / "work"
+    work.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(tmp_path)
+    spec = ExecutionSpec(
+        ("program", "input.dat", "unmapped.dat"), directory="work",
+        mpi_argv=("parallel", "input.dat"), input_file="input.dat",
+    )
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=tmp_path, remote_root="/remote",
+    ))
+    session = FileSession(context, spec)
+    directory, files = asyncio.run(session.submission_footprint_async())
+    monkeypatch.chdir(other)
+    request = target_request(spec, directory, files, staged_paths={
+        "/remote/work/input.dat": str(work / "input.dat"),
+    })
+    assert request["directory"] == "/remote/work"
+    assert request["argv"] == ["program", "/remote/work/input.dat", "unmapped.dat"]
+    assert request["mpi_argv"] == ["parallel", "/remote/work/input.dat"]
+    assert request["input_file"] == "/remote/work/input.dat"
