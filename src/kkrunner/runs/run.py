@@ -241,14 +241,21 @@ class Run:
         return self._record.file_message
 
     def _set_file_state(self, file_state, *, files=None, file_failure_phase=None, file_message=None):
-        """Publish classified file progress against the current RunRecord."""
+        """Commit file facts; reconcile an uncertain write before returning or raising."""
         with self._lock:
-            self._record = self._record.update_files(
-                files=files, file_state=file_state,
-                file_failure_phase=file_failure_phase, file_message=file_message,
-            )
-            if self._exception is None and self._record.file_state == RunFileState.FAILED:
-                self._exception = OSError(self._record.file_message or "Run file processing failed")
+            try:
+                self._record = self._record.update_files(
+                    files=files, file_state=file_state,
+                    file_failure_phase=file_failure_phase, file_message=file_message,
+                )
+            except BaseException:
+                if self._record.store is not None:
+                    try:
+                        self._record = resolve_record(self._record, self._record.store)
+                    except BaseException:
+                        pass  # Keep the original publication failure.
+                raise
+            return self._record
 
     def _record_native(self, status, *, before=None, backend_id=None):
         with self._lock:
@@ -407,7 +414,9 @@ class Run:
         """Consume and publish the collection result while still owning the files."""
         state = fields["file_state"]
         if state == RunFileState.FAILED:
-            self._exception = error if error is not None else OSError(fields["file_message"])
+            self._exception = error if error is not None else OSError(
+                fields["file_message"] or "Run file processing failed",
+            )
         elif state == RunFileState.DONE:
             try:
                 self.result = captured_outcome(fields["files"], self._record)
@@ -442,19 +451,11 @@ class Run:
         if not self._record.is_active:
             return None
         try:
-            self._set_file_state(**fields)
+            return self._set_file_state(**fields)
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
-            # Reconcile the uncertain write at its own operation boundary.
-            if self._record.store is not None:
-                try:
-                    with self._lock:
-                        self._record = resolve_record(self._record, self._record.store)
-                except BaseException:
-                    pass  # Keep the original publication failure.
             return None
-        return self._record
 
     async def _settle_async(self, receipt, *, pending=None):
         if self._observation_lock is not None:

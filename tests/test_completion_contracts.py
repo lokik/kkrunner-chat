@@ -701,6 +701,46 @@ def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
     assert path.read_text() == "answer"
 
 
+def test_file_state_publication_does_not_create_application_exception(tmp_path, monkeypatch):
+    from kkrunner.execution import FailurePhase
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    run._record = manager.reserve(run.record, preprocessing=True)
+    with manager.store.observation_lock(run.record):
+        committed = run._set_file_state(
+            RunFileState.FAILED, file_failure_phase=FailurePhase.PREPROCESSING,
+            file_message="recorded failure",
+        )
+    assert committed is run.record
+    assert committed == manager.store.get(run.id)
+    assert committed.file_state == RunFileState.FAILED
+    assert run.exception is None
+
+
+def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch):
+    from kkrunner.runs.records import RunRecord
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    record = manager.reserve(run.record, preprocessing=True)
+    run._record = save_snapshot(record, state=RunState.FINISHED,
+                                file_state=RunFileState.DISCOVERING)
+    original = RunRecord.update_files
+    failure = OSError("progress write uncertain")
+
+    def publish(record, **fields):
+        original(record, **fields)
+        raise failure
+
+    monkeypatch.setattr(RunRecord, "update_files", publish)
+    with manager.store.observation_lock(record):
+        with pytest.raises(OSError) as caught:
+            run._set_file_state(RunFileState.COLLECTING)
+        assert caught.value is failure
+        assert run.record == manager.store.get(run.id)
+        assert run.file_state == RunFileState.COLLECTING
+        assert run.exception is None
+
+
 @pytest.mark.parametrize("tracked", [False, True])
 def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tmp_path, monkeypatch, tracked):
     from kkrunner import ExecutionSpec
@@ -776,7 +816,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
         assert fields["files"].outputs[2].availability_state == "skipped"
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     with manager.store.observation_lock(record):
-        run._set_file_state(**fields)
+        run._complete_collection(fields, None)
     saved = manager.store.get(record.id)
     assert saved.file_state is RunFileState.FAILED
     assert saved.file_failure_phase is FailurePhase.FILES
@@ -1192,12 +1232,15 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     acknowledged, notified = [], []
 
     if publish_error:
-        def publish(**fields):
+        from kkrunner.runs.records import RunRecord
+        original = RunRecord.update_files
+
+        def publish(record, **fields):
             # The store may have committed even though the caller sees an error.
-            run.record.update_files(**fields)
+            original(record, **fields)
             raise failure
 
-        monkeypatch.setattr(run, "_set_file_state", publish)
+        monkeypatch.setattr(RunRecord, "update_files", publish)
         receipt = run._complete_collection(dict(files=captured, file_state=RunFileState.DONE), None)
         assert receipt is None
         assert run.record == manager.store.get(run.id)
