@@ -318,7 +318,7 @@ def test_target_follow_reads_scheduler_files_only_on_request(monkeypatch, tmp_pa
     if not output:
         def unexpected(*args, **kwargs):
             pytest.fail("A status-only wait must not open a file tail")
-        monkeypatch.setattr("kkrunner.backends.implementations.psij.backend.follow_growing_files", unexpected)
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", unexpected)
     async def observe():
         return await PsijBackend.follow(
             handle(executor_name="pbs"), out, err, stdout_path=str(stdout),
@@ -348,7 +348,8 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
         stdout = tmp_path / "stdout"
         stdout.write_bytes(b"first\n")
         control = asyncio.StreamReader()
-        original = operations.follow_growing_files
+        from kkrunner.support.growing_file_tail import follow_growing_files
+        original = follow_growing_files
 
         def attach(identity):
             attachments.append(identity)
@@ -368,7 +369,7 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
                 return count
 
         monkeypatch.setattr(operations, "_attach_job", attach)
-        monkeypatch.setattr(operations, "follow_growing_files", tail)
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
         out = Sink()
         task = asyncio.create_task(PsijBackend.follow(
             handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(stdout),
@@ -406,7 +407,8 @@ def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypa
         received = asyncio.Event()
         attempts = []
         attachments = []
-        original = operations.follow_growing_files
+        from kkrunner.support.growing_file_tail import follow_growing_files
+        original = follow_growing_files
         path = tmp_path / "out"
         path.write_bytes(b"output")
 
@@ -428,7 +430,7 @@ def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypa
                 return count
 
         monkeypatch.setattr(operations, "_attach_job", attach)
-        monkeypatch.setattr(operations, "follow_growing_files", tail)
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
         control = asyncio.StreamReader()
         out = Sink()
         task = asyncio.create_task(PsijBackend.follow(

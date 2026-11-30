@@ -76,3 +76,58 @@ def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
         }
 
     asyncio.run(exercise())
+
+
+def test_portable_output_notifications_wake_without_polling(tmp_path):
+    import subprocess
+    from kkrunner.support.growing_file_tail import output_notifications
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+
+    # Execute the actual bundled watcher without imports from KKRunner.
+    entrypoint, definitions = portable_bundle(output_notifications)
+    script = "\n".join(source for _, source in definitions) + f"""
+import asyncio
+from pathlib import Path
+import sys
+
+async def check():
+    path = Path(sys.argv[1])
+    with {entrypoint}({{"out": path}}) as changed:
+        if changed is None:
+            print("unavailable")
+            return
+        path.write_bytes(b"output")
+        await asyncio.wait_for(changed.wait(), 2)
+        print("notified")
+
+asyncio.run(check())
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(tmp_path / "out")],
+        capture_output=True, text=True, check=True, timeout=5,
+    )
+    if result.stdout.strip() == "unavailable":
+        pytest.skip("Filesystem notifications unavailable")
+    assert result.stdout.strip() == "notified"
+
+
+def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path):
+    from kkrunner.support.growing_file_tail import replay_named_output
+
+    monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
+    target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
+    path = tmp_path / "out"
+    path.write_bytes(b"saved output")
+
+    async def exercise():
+        chunks = []
+        facts = {"state": "finished", "return_code": 0}
+        result = await target.follow(
+            Operation.standalone(replay_named_output), facts,
+            lambda data, kind: chunks.append((kind, data)),
+            stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=0,
+        )
+        assert result == facts
+        assert chunks == [("out", b"saved output")]
+
+    asyncio.run(exercise())
