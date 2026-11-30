@@ -335,7 +335,7 @@ class Job:
                     or self.backend_id is None or (not starting and self._observer is None)):
                 return
             if not self.state.is_terminal:
-                task = asyncio.create_task(self.execution.cancel(self.backend_id))
+                task = asyncio.create_task(self._cancel_and_publish(self.backend_id))
                 self._cancel_task = task
                 task.add_done_callback(lambda task: self._cancel_completed(task, future))
                 return
@@ -346,17 +346,18 @@ class Job:
         # when this callback runs. A caller may immediately submit another.
         try:
             result = task.result()
-            self._confirm_cancellation(result)
         except BaseException as exc:
             future.set_exception(exc)
         else:
             future.set_result(result)
 
-    def _confirm_cancellation(self, status):
+    async def _cancel_and_publish(self, backend_id):
+        status = await self.execution.cancel(backend_id)
         # A cancel request can discover that execution has already ended.
         # Acceptance of the request alone is not proof of termination.
         if status is not None and (status.state.is_terminal or status.file_error is not None):
             self._run._record_native(status)
+        return status
 
     def cancel(self):
         """Cancel in the active caller loop, or synchronously when idle."""
@@ -390,18 +391,17 @@ class Job:
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
             self._cancel_task = future  # dispatched outside the observation loop
+            backend_id = self.backend_id
 
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             try:
-                status = _run_sync(self.execution.cancel(self.backend_id))
-                self._confirm_cancellation(status)
-                future.set_result(status)
+                future.set_result(_run_sync(self._cancel_and_publish(backend_id)))
             except BaseException as exc:
                 future.set_exception(exc)
         else:
-            task = loop.create_task(self.execution.cancel(self.backend_id))
+            task = loop.create_task(self._cancel_and_publish(backend_id))
             task.add_done_callback(lambda task: self._cancel_completed(task, future))
         return future
 
