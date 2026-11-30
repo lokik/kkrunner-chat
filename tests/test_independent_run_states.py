@@ -446,8 +446,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
 
     async def finalize(session, status, **kwargs):
         # A collection policy can skip an output even when a local path exists.
-        assert session is run._file_session
-        session.close()
+        assert run._file_session is None
         session._files = capture_result_files(
             session.files.with_file_availabilities({str(output): ("skipped", None)}), require_outputs=False,
         )
@@ -1233,7 +1232,17 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         run.submit()
         assert run._file_session is None
 
+    closed = []
+    close = FileSession.close
+
+    def counted_close(session):
+        closed.append(session)
+        return close(session)
+
+    monkeypatch.setattr(FileSession, "close", counted_close)
+
     async def interrupted(session, status, **kwargs):
+        assert run._file_session is None
         assert status.state is RunState.FINISHED
         session._files = session.files.with_file_availabilities({str(output): ("available", None)})
         raise asyncio.CancelledError("collection interrupted")
@@ -1255,5 +1264,21 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     assert run.file_failure_phase is FailurePhase.FILES
     assert run.files.stdout.availability_state == "available"
     assert run._file_session is None
+    assert len(closed) == int(not detached)
     if tracked:
         assert manager.store.get(run.id).files == run.files
+
+
+def test_collection_consumes_supplied_session_on_invalid_record(tmp_path):
+    from kkrunner.runs.processing import collect_result_files
+
+    closed = []
+
+    class Session:
+        def close(self):
+            closed.append(True)
+
+    record = RunRecord.new(directory=tmp_path)
+    with pytest.raises(ValueError, match="confirmed terminal output"):
+        asyncio.run(collect_result_files(record, session=Session()))
+    assert closed == [True]
