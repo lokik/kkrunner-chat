@@ -657,3 +657,32 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     monkeypatch.setattr(run._job.execution, "cancel", cancel)
     run.cancel().result()
     assert observed == ["recovered"]
+
+
+@pytest.mark.parametrize("evidence, expected", [
+    ("uncaptured", True), ("uncaptured_missing", False), ("captured_without_input", False),
+    ("captured_current", True), ("captured_changed", False), ("unrelated_version", False),
+])
+def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence, expected):
+    from kkrunner.files import FileVersion
+    from kkrunner.runs.processing import captured_outcome
+
+    source = tmp_path / "input.dat"
+    source.write_bytes(b"input")
+    versions = ()
+    captured = None if evidence.startswith("uncaptured") else "2026-11-30T00:00:00+00:00"
+    if evidence in ("captured_current", "captured_changed"):
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        versions = (FileVersion.capture(sub / ".." / source.name, require_digest=True),)
+    elif evidence == "unrelated_version":
+        other = tmp_path / "other.dat"
+        other.write_bytes(b"input")
+        versions = (FileVersion.capture(other, require_digest=True),)
+    if evidence == "captured_changed":
+        source.write_bytes(b"changed input")
+    elif evidence == "uncaptured_missing":
+        source.unlink()
+    files = FileManifest(input=FileEntry(source), input_versions=versions, captured_at=captured)
+    outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert outcome.input_file == (str(source) if expected else None)

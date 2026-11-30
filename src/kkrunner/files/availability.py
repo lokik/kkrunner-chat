@@ -293,19 +293,6 @@ def snapshot_paths(paths, *, sync, previous=None):
     return tuple(versions)
 
 
-def file_is_current(result_files, path, versions):
-    """Check a local file against captured versions, or existence before capture."""
-    if result_files is None or path is None:
-        return False
-    path = os.path.abspath(path)
-    if result_files.captured_at is None and not versions:
-        return os.path.isfile(path)
-    for version in versions:
-        if os.path.abspath(os.fspath(version.path)) == path:
-            return version.is_current()
-    return False
-
-
 def capture_result_files(result_files, *, require_outputs=True):
     """Discover and capture existing local files for an explicit import."""
     if result_files is None or result_files.captured_at is not None:
