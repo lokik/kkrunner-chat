@@ -767,6 +767,7 @@ class FileSession:
                         remote_to_local=manifest.mapping.map_remote,
                         require_outputs=required and self.output_policy != FileSyncPolicy.NEVER,
                     )
+                self._files = self._files.freeze_outputs()
             if failures := self._files.failed_files:
                 raise FileNotFoundError(failures[0].availability_message or "File discovery failed")
         except Exception as exc:
@@ -780,8 +781,11 @@ class FileSession:
         if not self.files_are_local and (
                 self._files.initial_caches or any(
                     entry.kind in ("pattern", "tree")
-                    for _, entries in self._remote_result_entries() for entry in entries)):
+                    for entry in self._files.caches
+                    if entry.collect and entry.local_path is not None and entry.remote_path is not None)):
             raise ValueError("File collection requires a concrete result manifest")
+        # No discovery or transfer is allowed to change output membership here.
+        self._files = self._files.freeze_outputs()
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
             if not self.files_are_local:

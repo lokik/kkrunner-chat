@@ -254,7 +254,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             return entry if before is None else replace(entry, remote_baseline=before.remote_baseline)
 
         caches = (*map(with_baseline, caches), *initial.values())
-    return replace(files, outputs=tuple(resolved_entries("output", files.outputs)),
+    return replace(files, outputs=type(files.outputs)(tuple(resolved_entries("output", files.outputs))),
                    caches=caches, initial_caches=() if remote else files.initial_caches,
                    failed_declarations=(*files.failed_declarations, *diagnostics))
 
@@ -289,7 +289,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
     exact, patterns, requests = result_discovery_plan(files, include_streams=include_streams)
     if not requests:
-        return files
+        return files.freeze_outputs()
     discovered = dict(zip(requests, discover_members(requests)))
 
     # Explicit paths retain their existing priority over expanded members.
@@ -299,10 +299,12 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         )
         for role, entry, request in exact
     })
-    return record_result_patterns(
-        files, ((role, entry, discovered[request]) for role, entry, request in patterns),
-        require_outputs=require_outputs,
-    ) if patterns else files
+    if patterns:
+        files = record_result_patterns(
+            files, ((role, entry, discovered[request]) for role, entry, request in patterns),
+            require_outputs=require_outputs,
+        )
+    return files.freeze_outputs()
 
 
 def local_manifest(files, status):
@@ -386,6 +388,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
     """Capture resolved files without discovering declarations again."""
     if result_files.captured_at is not None or result_files.failed_files:
         return result_files
+    result_files = result_files.freeze_outputs()
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
     paths = set()

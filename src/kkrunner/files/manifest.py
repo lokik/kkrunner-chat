@@ -256,6 +256,13 @@ class FileMapping:
         return local
 
 
+def _file_entries(entries):
+    if type(entries) is tuple and all(isinstance(entry, FileEntry) for entry in entries):
+        return entries
+    return tuple(entry if isinstance(entry, FileEntry) else FileEntry(**entry)
+                 for entry in entries)
+
+
 @dataclass(frozen=True)
 class InputFiles:
     """The concrete input set selected once during preprocessing."""
@@ -263,11 +270,7 @@ class InputFiles:
     entries: tuple[FileEntry, ...] = ()
 
     def __post_init__(self):
-        if type(self.entries) is not tuple or any(not isinstance(entry, FileEntry) for entry in self.entries):
-            object.__setattr__(self, "entries", tuple(
-                entry if isinstance(entry, FileEntry) else FileEntry(**entry)
-                for entry in self.entries
-            ))
+        object.__setattr__(self, "entries", _file_entries(self.entries))
         if any(entry.kind not in ("file", "directory") for entry in self.entries):
             raise ValueError("Materialized inputs require literal file or directory entries")
 
@@ -286,13 +289,39 @@ class InputFiles:
 
 
 @dataclass(frozen=True)
+class OutputFiles:
+    """Frozen output membership; uncollected entries retain only their footprint.
+
+    Collected members are literal files or directories, independent of whether
+    their bytes have been published locally yet.
+    """
+
+    entries: tuple[FileEntry, ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "entries", _file_entries(self.entries))
+        if any(entry.collect and entry.kind not in ("file", "directory")
+               for entry in self.entries):
+            raise ValueError("File collection requires a concrete result manifest")
+
+    def __iter__(self):
+        return iter(self.entries)
+
+    def __len__(self):
+        return len(self.entries)
+
+    def __getitem__(self, index):
+        return self.entries[index]
+
+
+@dataclass(frozen=True)
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
     # One active input representation. The pre-launch auxiliary declarations
     # are replaced by InputFiles, including when no input member exists.
     inputs: tuple[FileEntry, ...] | InputFiles = ()
-    outputs: tuple[FileEntry, ...] = ()
+    outputs: tuple[FileEntry, ...] | OutputFiles = ()
     caches: tuple[FileEntry, ...] = ()
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
@@ -417,25 +446,17 @@ class FileManifest:
         )
 
     def __post_init__(self):
-        if isinstance(self.inputs, dict):
-            object.__setattr__(self, "inputs", InputFiles(**self.inputs))
-        elif not isinstance(self.inputs, InputFiles):
-            if type(self.inputs) is not tuple or any(not isinstance(entry, FileEntry) for entry in self.inputs):
-                object.__setattr__(self, "inputs", tuple(
-                    entry if isinstance(entry, FileEntry) else FileEntry(**entry)
-                    for entry in self.inputs
-                ))
-        for name, cls in (
-            ("outputs", FileEntry), ("caches", FileEntry),
-            ("initial_caches", FileEntry), ("failed_declarations", FileEntry),
-        ):
-            items = getattr(self, name)
-            if type(items) is tuple and all(isinstance(item, cls) for item in items):
-                continue
-            object.__setattr__(
-                self, name,
-                tuple(item if isinstance(item, cls) else cls(**item) for item in items),
-            )
+        for name, cls in (("inputs", InputFiles), ("outputs", OutputFiles)):
+            entries = getattr(self, name)
+            normalized = (cls(**entries) if isinstance(entries, dict) else
+                          entries if isinstance(entries, cls) else _file_entries(entries))
+            if normalized is not entries:
+                object.__setattr__(self, name, normalized)
+        for name in ("caches", "initial_caches", "failed_declarations"):
+            entries = getattr(self, name)
+            normalized = _file_entries(entries)
+            if normalized is not entries:
+                object.__setattr__(self, name, normalized)
         if any(entry.local_path is not None or entry.remote_path is None
                or entry.kind not in ("file", "directory") or entry.remote_baseline is None
                for entry in self.initial_caches):
@@ -494,6 +515,12 @@ class FileManifest:
                        for identity, pattern, directory in other for candidate in candidates)
 
         return excluded
+
+    def freeze_outputs(self):
+        """Replace resolved output declarations with their immutable membership."""
+        if isinstance(self.outputs, OutputFiles):
+            return self
+        return replace(self, outputs=OutputFiles(self.outputs))
 
     @property
     def stream_entries(self):
@@ -590,7 +617,7 @@ class FileManifest:
         outputs, caches = tuple(selected(failed.outputs)), tuple(selected(failed.caches))
         if not diagnostics:
             return failed
-        return replace(failed, outputs=outputs, caches=caches,
+        return replace(failed, outputs=type(failed.outputs)(outputs), caches=caches,
                        failed_declarations=(*failed.failed_declarations, *diagnostics))
 
     def map_entries(self, transform, *, results_only=False, mapping=None):
@@ -607,7 +634,8 @@ class FileManifest:
 
         changes = dict(
             stdout=mapped(self.stdout, "output"), stderr=mapped(self.stderr, "output"),
-            outputs=tuple(mapped(x, "output") if not results_only or x.collect else x for x in self.outputs),
+            outputs=type(self.outputs)(tuple(
+                mapped(x, "output") if not results_only or x.collect else x for x in self.outputs)),
             caches=tuple(mapped(x, "cache") for x in self.caches),
         )
         if not results_only:

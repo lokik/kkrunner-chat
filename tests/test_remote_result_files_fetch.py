@@ -1692,7 +1692,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=(
         FileEntry(concrete, remote / concrete.name, "pending"),
-    ))
+    )).freeze_outputs()
     stale = record
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
