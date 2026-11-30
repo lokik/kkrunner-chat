@@ -3,11 +3,10 @@
 import asyncio
 import os
 import posixpath
-from pathlib import Path
 from subprocess import SubprocessError
 
 from kkrunner.client.file_context import FileContext
-from kkrunner.files.paths import directory_entry_path, relative_local_path, rooted_literal_pattern
+from kkrunner.files.paths import directory_entry_path, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.queries import remote_file_cleanup
@@ -34,14 +33,9 @@ class FileAccess:
         normalized = posixpath.normpath(remote)
         if not posixpath.isabs(normalized):
             raise ValueError(f"Remote snapshot path must be absolute: {remote}")
-        # The rooted query owns both lexical and resolved containment checks,
-        # without requiring a stable file.
-        observed = await self.target.query_files([rooted_literal_pattern(normalized, root)], root=root)
-        if not observed or observed[0]["status"] == "missing":
-            raise FileNotFoundError(normalized)
-        if observed[0]["type"] != "file":
-            raise ValueError(f"Snapshot source is not a regular file: {normalized}")
-        return await self.target.snapshot_file(normalized, destination=destination)
+        return await self.target.snapshot_file(
+            normalized, destination=destination, source_directory=root,
+        )
 
     def snapshot_file(self, run, file, *, destination=None):
         execution, files = run.execution, run.files
@@ -54,7 +48,8 @@ class FileAccess:
         path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
         if local:
             if files.mapping is not None:
-                relative_local_path(path, Path(files.mapping.local_root).expanduser().resolve())
+                root = FileContext(self.target, files.mapping).local_root
+                path = root / relative_local_path(path, root)
             return local_snapshot(path, destination=destination)
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 

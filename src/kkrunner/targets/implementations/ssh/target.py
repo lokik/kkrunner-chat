@@ -23,7 +23,7 @@ from kkrunner.files.queries import (
     checked_files,
     query_files,
 )
-from kkrunner.files.snapshots import snapshot_destination
+from kkrunner.files.snapshots import open_snapshot, snapshot_destination
 from kkrunner.files.versions import FileVersion
 
 from kkrunner.files.staging import staged_directory, staged_local_file
@@ -273,17 +273,22 @@ class SshTarget(Target):
                 raise OSError("Invalid directory transfer receipt")
         return digest
 
-    async def snapshot_file(self, source, *, destination=None):
-        if destination is None:
-            with _transport_errors(f"read {source}"):
-                return (await self.run(("cat", "--", os.fspath(source)))).stdout
-        with snapshot_destination(destination) as out:
-            command = self._command(("cat", "--", os.fspath(source)))
+    async def snapshot_file(self, source, *, destination=None, source_directory=None):
+        entrypoint, definitions = portable_bundle(open_snapshot)
+        root = None if source_directory is None else os.fsdecode(source_directory)
+        script = "".join(code for _, code in definitions) + (
+            f"\nimport shutil, sys\nwith {entrypoint}(sys.argv[1], {root!r}) as source:\n"
+            "    shutil.copyfileobj(source, sys.stdout.buffer)\n"
+        )
+        command = self._command((*self.python_command, "-c", script, os.fsdecode(source)))
+        scope = nullcontext(asyncio.subprocess.PIPE) if destination is None else snapshot_destination(destination)
+        with scope as out, _transport_errors(f"snapshot {source}"):
             process = await asyncio.create_subprocess_exec(
                 *command, stdout=out, stderr=asyncio.subprocess.PIPE,
             )
-            with _transport_errors(f"snapshot {source}"):
-                await _completed_process(process, command)
+            result = await _completed_process(process, command)
+            if destination is None:
+                return result.stdout
         return Path(destination)
 
     async def query_files(self, sources, *, root=None, digest=False):
