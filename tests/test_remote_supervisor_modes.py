@@ -679,7 +679,7 @@ def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, 
             native = await _wait_for_pending_exit(path)
             assert native["state"] == "finished"
             assert native["return_code"] == 0
-            assert SupervisedBackend.status(remote_id) == native
+            assert SupervisedBackend.status([remote_id])[0] == native
             assert mailbox.read_outcome(spec["receipt_id"]) is None
             assert not task.done()
             reader, writer = await asyncio.open_unix_connection(sock=client)
@@ -800,7 +800,7 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
 
             async def finishing():
                 while True:
-                    facts = SupervisedBackend.status(remote_id)
+                    facts = SupervisedBackend.status([remote_id])[0]
                     if facts["state"] == expected_state:
                         return facts
                     await asyncio.sleep(.01)
@@ -813,7 +813,7 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
             assert mailbox.read_outcome(spec["receipt_id"]) is None
             release.touch()
             assert await asyncio.wait_for(task, 5) == exit_code
-            receipt = SupervisedBackend.status(remote_id)
+            receipt = SupervisedBackend.status([remote_id])[0]
             assert receipt == {key: value for key, value in facts.items() if key != "output_pending"}
         finally:
             release.touch()
@@ -856,9 +856,9 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
 
             await asyncio.wait_for(completed(), 5)
             assert not task.done(), "The supervisor must still be serving the slow observer"
-            assert SupervisedBackend.status(remote_id)["state"] == "finished"
+            assert SupervisedBackend.status([remote_id])[0]["state"] == "finished"
             assert SupervisedBackend.acknowledge(remote_id)
-            assert SupervisedBackend.status(remote_id)["state"] == "unknown"
+            assert SupervisedBackend.status([remote_id])[0]["state"] == "unknown"
             reader, writer = await asyncio.open_unix_connection(sock=client)
             try:
                 async def drain():

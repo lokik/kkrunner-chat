@@ -106,7 +106,7 @@ def test_package_layout_and_ssh_operation_are_class_based():
         backend_type = backend_class(kind)
         assert backend_type.__module__.endswith(".backend")
         assert any(isinstance(value, staticmethod) for value in vars(backend_type).values())
-        method = {"direct": "stream", "slurm": "status_many"}.get(kind, "follow")
+        method = {"direct": "stream", "slurm": "status"}.get(kind, "follow")
         operation = Operation.for_backend(backend_type, method)
         command = operation_command(operation, framed={"direct": "execute", "slurm": None}.get(kind, "follow"))
         assert "-c" in command

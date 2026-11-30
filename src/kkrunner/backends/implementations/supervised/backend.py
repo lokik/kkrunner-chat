@@ -96,13 +96,8 @@ class SupervisedBackend(Backend):
             )
 
     @staticmethod
-    def status(remote_id: str) -> StatusReply:
-        handle = decode_handle(remote_id, expected_kind="kkrunner")
-        return _status(handle)
-
-    @staticmethod
-    def status_many(remote_ids):
-        return collect_statuses(SupervisedBackend.status, remote_ids)
+    def status(remote_ids):
+        return collect_statuses(_status_for_identity, remote_ids)
 
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
@@ -206,6 +201,10 @@ class SupervisedBackend(Backend):
                 stdout_offset=offsets["out"], stderr_offset=offsets.get("err"),
                 poll_interval=poll_interval, output=output, control=control,
             )
+
+
+def _status_for_identity(remote_id):
+    return _status(decode_handle(remote_id, expected_kind="kkrunner"))
 
 
 def _status(handle) -> StatusReply:

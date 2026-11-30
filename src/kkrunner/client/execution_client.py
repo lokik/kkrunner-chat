@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from subprocess import SubprocessError
+from functools import partial
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, decode_job_status
-from kkrunner.client.backend_execution import bind_execution, cancel_native
+from kkrunner.client.backend_execution import bind_execution, cancel_native, query_status_replies
 from kkrunner.targets.contracts import Operation
-from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.staging import StagingSpec
@@ -186,14 +185,7 @@ class ExecutionClient:
 
         identities = [execution.backend_id for execution in executions]
         unique = list(dict.fromkeys(identities))
-        if not unique:
-            return ()
-        try:
-            replies = await self._invoke("status_many", unique)
-        except (OSError, SubprocessError) as exc:
-            return (ExecutionStatus(RunState.UNKNOWN, message=f"Cannot query execution status: {exc}"),) * len(identities)
-        if len(replies) != len(unique):
-            raise ValueError("Backend status batch cardinality mismatch")
+        replies = await query_status_replies(partial(self._invoke, "status"), unique)
         observed = dict(zip(unique, map(decode_job_status, replies)))
         return tuple(observed[identity] for identity in identities)
 

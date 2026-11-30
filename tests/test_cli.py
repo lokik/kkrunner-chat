@@ -57,7 +57,7 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
         assert identity == "native-job"
         return {"state": "running", "return_code": None}
 
-    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(status))
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda identities: [status(i) for i in identities]))
     client.main(["--store", "/runs", "status", "run-abc"])
     assert json.loads(capsys.readouterr().out) == {
         "state": "running", "file_state": "waiting", "return_code": None,
@@ -155,6 +155,8 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
         async def call(self, operation, identity):
             assert operation.backend is backend
             seen.append((operation.method, identity))
+            if operation.method == "status":
+                return [{"state": "running"} for _ in identity]
             return {"state": "running"}
 
         async def follow(self, operation, identity, callback, **options):
@@ -180,7 +182,7 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
         })
         assert result == {"state": "finished"}
     else:
-        assert seen[1] == (action, handle)
+        assert seen[1] == (action, [handle] if action == "status" else handle)
         assert result == {"state": "running"}
 
 
@@ -364,12 +366,12 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     )
     calls = []
 
-    async def call(target, operation, identity):
+    async def call(target, operation, identities):
         assert operation == Operation.for_backend(SupervisedBackend, "status")
-        calls.append(identity)
+        calls.extend(identities)
         if unreachable:
             raise OSError("host unreachable")
-        return {"state": "finished", "return_code": 0}
+        return [{"state": "finished", "return_code": 0} for _ in identities]
 
     def unexpected(*args, **kwargs):
         pytest.fail("Native status needs no client or backend instance")
@@ -388,3 +390,19 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     assert facts["file_error"] is None
     assert record.state == RunState.UNKNOWN
     assert record.message == "previous observation failed"
+
+
+def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch, capsys):
+    from kkrunner.targets import LocalTarget
+    from kkrunner_cli.client import main
+
+    async def call(target, operation, identities):
+        assert operation.method == "status"
+        assert identities == ["direct:42:123:00000000-0000-0000-0000-000000000000"]
+        raise OSError("disconnected")
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    result = main(["status", "--remote-id", "direct:42:123:00000000-0000-0000-0000-000000000000"])
+    assert result["state"] == "unknown"
+    assert result["error"] == "Cannot query execution status: disconnected"
+    assert json.loads(capsys.readouterr().out) == result

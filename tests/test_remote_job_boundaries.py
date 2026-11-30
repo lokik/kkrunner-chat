@@ -901,9 +901,9 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 # Observation is not a new submission.
                 return {"state": "finished", "return_code": 0, "remote_id": "other"}
 
-            async def call(self, operation, token):
-                calls.append((operation.method, token))
-                return {"state": "finished", "return_code": 0}
+            async def call(self, operation, tokens):
+                calls.append((operation.method, tokens))
+                return [{"state": "finished", "return_code": 0} for _ in tokens]
 
         execution = bind_execution(configured_backend(backend_name), Transport())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
@@ -913,7 +913,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
         assert status.state == RunState.FINISHED
         assert not hasattr(execution, "backend_id")
         await execution.status("accepted")
-        assert calls == [("status", "accepted")]
+        assert calls == [("status", ["accepted"])]
 
     asyncio.run(scenario())
 

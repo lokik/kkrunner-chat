@@ -11,7 +11,7 @@ from kkrunner.targets.implementations.ssh.helpers import ssh_function
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
-MANAGED_OPERATIONS = {"submit", "status", "status_many", "cancel", "recover", "follow"}
+MANAGED_OPERATIONS = {"submit", "status", "cancel", "recover", "follow"}
 SUPERVISED_OPERATIONS = {"submit_and_follow", "acknowledge", "acknowledge_submission"}
 
 
@@ -37,7 +37,7 @@ def test_direct_backend_exposes_its_own_operations():
     backend = backend_class("direct")
     assert {name for name, member in vars(backend).items()
             if isinstance(member, staticmethod) and not name.startswith("_")} == {
-        "prepare_mpi", "prepare_target_outputs", "status", "status_many", "cancel", "stream", "follow",
+        "prepare_mpi", "prepare_target_outputs", "status", "cancel", "stream", "follow",
     }
 
 
@@ -66,7 +66,7 @@ def test_operation_command_dispatches_static_method(kind):
 @pytest.mark.parametrize("kind", ("direct", "kkrunner", "psij", "slurm"))
 def test_backend_operation_reference_is_well_formed(kind):
     backend = backend_class(kind)
-    method = "status_many" if kind == "slurm" else "follow"
+    method = "status" if kind == "slurm" else "follow"
     operation = Operation.for_backend(backend, method)
     assert operation.backend is backend
     assert operation.method == method

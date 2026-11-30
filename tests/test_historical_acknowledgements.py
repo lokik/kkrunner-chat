@@ -354,7 +354,8 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
         if operation == "recover":
             return {"remote_id": "recovered-job", "directory": str(tmp_path)}
         if operation == "status":
-            return {"state": "finished", "return_code": 0}
+            assert identity == ["recovered-job"]
+            return [{"state": "finished", "return_code": 0}]
         assert operation in ("acknowledge_submission", "acknowledge")
         acknowledgements.append((operation, identity))
         return True

@@ -157,11 +157,20 @@ def status_reply(
 
 
 @portable
-@depends_on(status_reply)
+def validate_status_ids(remote_ids):
+    if not isinstance(remote_ids, (list, tuple)) or any(
+        not isinstance(identity, str) or not identity for identity in remote_ids
+    ):
+        raise ValueError("Status requires a list of nonempty native identities")
+
+
+@portable
+@depends_on(status_reply, validate_status_ids)
 def collect_statuses(observe, remote_ids):
     """Observe independent identities on one target; preserve per-job I/O failures."""
     from subprocess import SubprocessError
 
+    validate_status_ids(remote_ids)
     replies = []
     for identity in remote_ids:
         try:

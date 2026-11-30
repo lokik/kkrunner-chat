@@ -16,17 +16,25 @@ from kkrunner.backends.contracts import (
     BackendCapability, ObservationUnavailable,
     SubmissionNotStarted, UnsupportedCapability, decode_job_status,
 )
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
-async def status_or_unknown(reply):
-    """Decode a native status reply, treating transport failure as unknown."""
+async def query_status_replies(call, identities):
+    """Invoke the native batch contract; a transport failure is not a job failure."""
+    if not identities:
+        return []
     try:
-        facts = await reply
+        replies = await call(identities)
     except (OSError, SubprocessError) as exc:
-        return ExecutionStatus(RunState.UNKNOWN, message=f"Cannot query execution status: {exc}")
-    return decode_job_status(facts)
+        reply = status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
+        return [reply] * len(identities)
+    if not isinstance(replies, (list, tuple)) or len(replies) != len(identities):
+        raise ValueError("Backend status batch cardinality mismatch")
+    if any(not isinstance(reply, dict) or "state" not in reply for reply in replies):
+        raise ValueError("Invalid backend status reply")
+    return replies
 
 
 async def cancel_native(backend, target, backend_id):
@@ -165,7 +173,10 @@ class ExecutionBinding:
         """Query native facts only when independently observable."""
         if backend_id is None:
             return None
-        return decode_job_status(await self.target.call(self._operation("status"), backend_id))
+        reply, = await query_status_replies(
+            partial(self.target.call, self._operation("status")), [backend_id],
+        )
+        return decode_job_status(reply)
 
     async def close(self):
         call, self._call = self._call, None

@@ -165,7 +165,7 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
 
     async def call(self, operation, identities):
         calls.append((operation.method, identities))
-        assert operation.method == "status_many"
+        assert operation.method == "status"
         assert identities == ["first", "second"]
         return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
 
@@ -175,7 +175,7 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
         RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.UNKNOWN,
     ]
     assert facts[0] is facts[2] and facts[1] is facts[3]
-    assert calls == [("status_many", ["first", "second"])]
+    assert calls == [("status", ["first", "second"])]
     assert client.status() == ()
     with pytest.raises(ValueError, match="lacks a backend identity"):
         client.status(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))
@@ -192,7 +192,7 @@ def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
                                backend_id="one", backend=client.backend)
 
     async def call(self, operation, identities):
-        assert operation.method == "status_many"
+        assert operation.method == "status"
         assert identities == ["one"]
         if failure == "transport":
             raise OSError("unavailable")
@@ -227,8 +227,9 @@ def test_managed_batch_preserves_independent_observation_failures(monkeypatch, k
             raise ValueError("invalid identity")
         return {"state": "running"}
 
-    monkeypatch.setattr(backend, "status", staticmethod(observe))
-    facts = backend.status_many(["first", "missing", "scheduler", "last"])
+    from importlib import import_module
+    monkeypatch.setattr(import_module(backend.__module__), "_status_for_identity", observe)
+    facts = backend.status(["first", "missing", "scheduler", "last"])
     assert calls == ["first", "missing", "scheduler", "last"]
     assert [reply["state"] for reply in facts] == ["running", "unknown", "unknown", "running"]
     from kkrunner.backends.support.messages import status_reply
@@ -237,7 +238,7 @@ def test_managed_batch_preserves_independent_observation_failures(monkeypatch, k
         RunState.UNKNOWN, error=f"Cannot query execution status: {CalledProcessError(1, ['scheduler'])}",
     )
     with pytest.raises(ValueError, match="invalid identity"):
-        backend.status_many(["invalid"])
+        backend.status(["invalid"])
 
 
 def test_direct_batch_runs_in_isolated_python(tmp_path):
@@ -249,11 +250,11 @@ def test_direct_batch_runs_in_isolated_python(tmp_path):
     from kkrunner.targets.rpc import operation_payload, operation_result
 
     identities = ["opaque-first", "opaque-last"]
-    command = operation_command(Operation.for_backend(DirectBackend, "status_many"),
+    command = operation_command(Operation.for_backend(DirectBackend, "status"),
                                 python=(sys.executable, "-I", "-S"))
     result = subprocess.run(command, input=operation_payload((identities,), {}),
                             text=True, capture_output=True, check=True, cwd=tmp_path)
-    assert operation_result(result.stdout) == [DirectBackend.status(identity) for identity in identities]
+    assert operation_result(result.stdout) == DirectBackend.status(identities)
 
 
 def test_portable_batch_isolates_failed_observation():
@@ -281,3 +282,67 @@ def observe(identity):
         status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing"),
         {"state": "running"},
     ]
+
+
+@pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
+def test_status_requires_a_batch_even_for_one_identity(kind):
+    from kkrunner.backends import backend_class
+
+    backend = backend_class(kind)
+    assert backend.status([]) == []
+    for invalid in ("one", [None], [""]):
+        with pytest.raises(ValueError, match="list of nonempty native identities"):
+            backend.status(invalid)
+
+
+@pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
+@pytest.mark.parametrize("failure", ["transport", "invalid", "cardinality", "missing_state", "bad_state"])
+def test_status_query_contract_is_shared_by_client_binding_and_attach(monkeypatch, tmp_path, kind, failure):
+    import asyncio
+    from kkrunner.client import ExecutionClient
+    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.targets import LocalTarget
+
+    client = ExecutionClient(kind)
+    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
+                                  backend_id="opaque", backend=client.backend)
+
+    async def call(target, operation, identities):
+        assert operation.method == "status"
+        assert identities == ["opaque"]
+        if failure == "transport":
+            raise OSError("disconnected")
+        if failure == "invalid":
+            raise ValueError("invalid native identity")
+        if failure == "missing_state":
+            return [{}]
+        if failure == "bad_state":
+            return [{"state": "not-a-state"}]
+        return []
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    binding = bind_execution(client.backend, client.target)
+
+    async def check():
+        if failure == "transport":
+            first, second = await client.status_async(execution, execution)
+            assert first is second
+            assert first.state == RunState.UNKNOWN
+            assert first.message == "Cannot query execution status: disconnected"
+            assert await binding.status("opaque") == first
+            _, initial = await client.open_execution_async(execution)
+            assert initial == first
+        else:
+            message = {
+                "invalid": "invalid native identity", "cardinality": "cardinality",
+                "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
+            }[failure]
+            with pytest.raises(ValueError, match=message):
+                await client.status_async(execution)
+            with pytest.raises(ValueError, match=message):
+                await binding.status("opaque")
+            with pytest.raises(ValueError, match=message):
+                await client.open_execution_async(execution)
+
+    asyncio.run(check())

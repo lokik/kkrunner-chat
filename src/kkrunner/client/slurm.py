@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
+from functools import partial
 from threading import Condition, Thread
 from time import monotonic
 
+from kkrunner.backends.contracts import decode_job_status
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.client.contracts import OutputSubscription
+from kkrunner.client.backend_execution import query_status_replies
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle
 from kkrunner.support.growing_file_tail import controlled_named_files
@@ -58,16 +61,23 @@ class _Waiters:
                             _condition.wait_for(lambda: not self.pending, timeout=_POLL_INTERVAL)
                             continue
                 try:
-                    replies = asyncio.run(self.target.call(
-                        Operation.for_backend(SlurmBackend, "status_many"), ids,
+                    replies = asyncio.run(query_status_replies(
+                        partial(self.target.call, Operation.for_backend(SlurmBackend, "status")), ids,
                     ))
-                    if len(replies) != len(ids):
-                        raise ValueError("Slurm status batch cardinality mismatch")
                     replies = dict(zip(ids, replies))
-                    observed = {key: RunState(reply["state"]) for key, reply in replies.items()}
+                    observed = {key: decode_job_status(reply).state for key, reply in replies.items()}
                 except Exception as exc:
-                    observed = dict.fromkeys(ids, RunState.UNKNOWN)
-                    replies = {key: status_reply(RunState.UNKNOWN, error=str(exc)) for key in ids}
+                    # Transport errors already became UNKNOWN in the shared
+                    # query. Invalid replies must fail the whole observation,
+                    # not be mistaken for temporarily unavailable job status.
+                    with _condition:
+                        for future, (identity, _, _) in list(self.pending.items()):
+                            if identity in ids:
+                                self.pending.pop(future)
+                                if future.set_running_or_notify_cancel():
+                                    future.set_exception(exc)
+                    observed = {}
+                    continue
                 last_query = monotonic()
                 queued_delay = (
                     min(queued_delay * 2, max_delay)

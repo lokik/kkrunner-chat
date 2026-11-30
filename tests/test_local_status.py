@@ -71,9 +71,9 @@ def test_local_status_projection_and_identity_recovery_are_independent(
     }
     backend_id = "opaque-backend-reference"
     monkeypatch.setattr(
-        SupervisedBackend,
-        "status",
-        staticmethod(lambda identity: facts if identity == backend_id else pytest.fail("Unexpected backend identity")),
+        process_operations,
+        "_status_for_identity",
+        lambda identity: facts if identity == backend_id else pytest.fail("Unexpected backend identity"),
     )
     endpoint = ExecutionClient(SupervisedBackend)
     queried = endpoint.status(
@@ -111,7 +111,7 @@ def test_local_status_projection_and_identity_recovery_are_independent(
 
 def test_local_status_without_manifest_keeps_backend_facts(monkeypatch, tmp_path):
     facts = {"state": "finished", "return_code": 0, "error": None, "failure_phase": None}
-    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda backend_id: facts))
+    monkeypatch.setattr(process_operations, "_status_for_identity", lambda backend_id: facts)
     execution = ExecutionMetadata(
         LocalTarget(), WorkingDirectory(str(tmp_path)), "opaque", backend=BackendConfig("kkrunner"),
     )

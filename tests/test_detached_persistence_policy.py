@@ -504,7 +504,7 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
             assert result.return_code == reply.return_code
         finally:
             if (sys.platform.startswith("linux") and run.backend_id is not None
-                    and DirectBackend.status(run.backend_id)["state"] == "running"):
+                    and DirectBackend.status([run.backend_id])[0]["state"] == "running"):
                 await asyncio.to_thread(DirectBackend.cancel, run.backend_id)
             run.close()
 

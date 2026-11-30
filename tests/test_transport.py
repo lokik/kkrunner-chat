@@ -1137,7 +1137,7 @@ def test_installed_backend_calls_propagate_native_errors_through_ssh(method, arg
     # The latter must be awaited by the remote JSON bootstrap rather than
     # serialized as a coroutine.
     with pytest.raises(ValueError, match="Invalid remote execution id"):
-        asyncio.run(_LoopbackSshTransport().call(operation, "!", *arguments))
+        asyncio.run(_LoopbackSshTransport().call(operation, ["!"] if method == "status" else "!", *arguments))
 
 
 def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_path):
