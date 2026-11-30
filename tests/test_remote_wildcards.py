@@ -576,9 +576,9 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     calls = []
 
     if local_copy in ("present", "both-present"):
-        first.write_text("local")
+        first.write_text("x")
     if local_copy == "both-present":
-        second.write_text("local")
+        second.write_text("x")
 
     class Observed(_SpyTransport):
         async def query_files(self, sources, *, root=None, digest=False):
@@ -586,9 +586,9 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
             if root is None and set(sources) and set(sources) <= paths:
                 calls.append((set(sources), digest))
                 if local_copy in ("during-query", "during-recheck") and not digest and first_remote in sources:
-                    first.write_text("local")
+                    first.write_text("x")
                 if local_copy == "during-recheck" and digest and first_remote in sources:
-                    second.write_text("local")
+                    second.write_text("x")
             return result
 
     client, spec, _, _ = _text_run(
@@ -600,15 +600,15 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     assert runner.run().return_code == 0
     assert calls == {
         "absent": [(paths, False)],
-        "present": [(paths, {first_remote: None})],
-        "both-present": [(paths, True)],
+        "present": [(paths, {first_remote: 1})],
+        "both-present": [(paths, {first_remote: 1, second_remote: 1})],
         "during-query": [(paths, False), ({first_remote}, True)],
         "during-recheck": [(paths, False), ({first_remote}, True), ({second_remote}, True)],
     }[local_copy]
     preserved = local_copy != "absent" and policy == FileSyncPolicy.MISSING
-    assert first.read_text() == ("local" if preserved else "a")
+    assert first.read_text() == ("x" if preserved else "a")
     second_preserved = local_copy in ("both-present", "during-recheck") and policy == FileSyncPolicy.MISSING
-    assert second.read_text() == ("local" if second_preserved else "b")
+    assert second.read_text() == ("x" if second_preserved else "b")
     entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
     assert entries[str(first)] == ("skipped" if preserved else "available")
     assert entries[str(second)] == ("skipped" if second_preserved else "available")

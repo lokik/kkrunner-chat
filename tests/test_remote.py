@@ -330,6 +330,7 @@ def test_remote_input_policy_always_requires_local_file(tmp_path):
     [
         ("same", "same", "same"),
         ("different", "local", "remote"),
+        ("different-same-size", "local", "other"),
         ("missing-on-server", "local", None),
         ("missing-locally", None, "remote"),
     ],
@@ -339,11 +340,14 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
     from kkrunner import FileSpec
 
     queries = []
+    hashed = []
 
     class Observed(_SpyTransport):
         async def query_files(self, sources, *, root=None, digest=False):
             queries.append((tuple(sources), digest))
-            return await super().query_files(sources, root=root, digest=digest)
+            result = await super().query_files(sources, root=root, digest=digest)
+            hashed.extend(item["path"] for item in result if "digest" in item)
+            return result
 
     transport = Observed()
     workdir = tmp_path / "local" / "calculation"
@@ -387,7 +391,13 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
     if policy == FileSyncPolicy.NEVER and local_value is None:
         assert not output_queries
     else:
-        assert output_queries == [policy != FileSyncPolicy.ALWAYS and local_value is not None]
+        expected_digest = ({str(remote_artifact): len(local_value)}
+                           if policy != FileSyncPolicy.ALWAYS and local_value is not None else False)
+        assert output_queries == [expected_digest]
+    assert (str(remote_artifact) in hashed) == (
+        policy != FileSyncPolicy.ALWAYS and local_value is not None and generated_value is not None
+        and len(local_value) == len(generated_value)
+    )
 
     state = (
         "available" if generated_value is not None
@@ -1294,19 +1304,24 @@ def test_staged_input_and_cache_directories_share_one_digest_batch(tmp_path, pol
         session.close()
 
 
-def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_path):
+@pytest.mark.parametrize("initial", [None, "different length"])
+@pytest.mark.parametrize("copy", ["local!", "external local copy"])
+def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_path, initial, copy):
     workdir = tmp_path / "local" / "calculation"
     artifact = workdir / "result.dat"
     remote_artifact = tmp_path / "remote" / "calculation" / artifact.name
     observed = []
+    if initial is not None:
+        workdir.mkdir(parents=True)
+        artifact.write_text(initial)
 
     class Observed(_SpyTransport):
         async def query_files(self, sources, *, root=None, digest=False):
             result = await super().query_files(sources, root=root, digest=digest)
             if str(remote_artifact) in sources:
                 observed.append(digest)
-                if not digest:
-                    artifact.write_text("external local copy")
+                if len(observed) == 1:
+                    artifact.write_text(copy)
             return result
 
     transport = Observed()
@@ -1317,8 +1332,9 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
     )
     runner = _processed_run(executor, spec)
     assert runner.run().return_code == 0
-    assert observed == [False, True]
-    assert artifact.read_text() == "external local copy"
+    first = False if initial is None else {str(remote_artifact): len(initial)}
+    assert observed == ([first, True] if len(copy) == len("remote") else [first])
+    assert artifact.read_text() == copy
     assert all(destination != artifact for _, destination in transport.downloads)
     entry = next(entry for entry in runner.files.outputs if entry.local_path == str(artifact))
     assert entry.availability_state == "skipped"

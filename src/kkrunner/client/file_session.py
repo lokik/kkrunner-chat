@@ -426,7 +426,7 @@ class FileSession:
 
         compare = kind == "output" or policy == FileSyncPolicy.NEVER
         if compare:
-            observed, compared = await self._query_output_candidates(
+            observed, local_info = await self._query_output_candidates(
                 [(entry.local_path, entry.remote_path) for entry in candidates],
             )
         else:
@@ -458,7 +458,7 @@ class FileSession:
                 transfer, version = self._output_file_action(
                     local, remote,
                     required and (declaration is None or item["status"] != "missing"),
-                    item, compare=remote in compared,
+                    item, info=local_info.get(remote),
                 )
                 available = transfer or version is not None
                 if version is not None:
@@ -629,62 +629,72 @@ class FileSession:
                                   output_versions=tuple(versions.values()))
 
     async def _query_output_candidates(self, candidates):
-        """Hash only concrete outputs which may retain an existing local copy."""
+        """Hash only outputs that can match a local copy."""
         policy = self.context.output_files
         if not candidates:
-            return (), set()
+            return (), {}
+
+        def local_stat(path):
+            try:
+                return os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+
         paths = [remote for _, remote in candidates]
-        compared = {
-            remote for local, remote in candidates
-            if policy == FileSyncPolicy.NEVER or (
-                policy != FileSyncPolicy.ALWAYS and os.path.lexists(local)
-            )
-        }
+        digest = {}
+        if policy != FileSyncPolicy.ALWAYS:
+            for local, remote in candidates:
+                info = local_stat(local)
+                if info is not None:
+                    digest[remote] = info.st_size if stat.S_ISREG(info.st_mode) else None
+
         transport = self.context.target
-        digest = compared == set(paths)
-        if compared and not digest:
-            digest = dict.fromkeys(path for path in paths if path in compared)
         observed = {item["path"]: item for item in
-                    await transport.query_files(paths, digest=digest)}
-        if policy not in (FileSyncPolicy.ALWAYS, FileSyncPolicy.NEVER):
-            # A local copy can appear while the query is in flight.
-            # Re-observe just those newly comparable regular files.
+                    await transport.query_files(paths, digest=digest or False)}
+        local_info = {}
+        if policy != FileSyncPolicy.ALWAYS:
             while True:
-                appeared = [
-                    remote for local, remote in candidates
-                    if remote not in compared and observed[remote]["status"] == "ok"
-                    and observed[remote]["type"] == "file" and os.path.lexists(local)
+                # A local copy can appear or change size during a query.
+                # Refresh the local observation and hash only new matches.
+                local_info = {
+                    remote: local_stat(local) for local, remote in candidates
+                    if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
+                }
+                needed = [
+                    remote for remote, info in local_info.items()
+                    if info is not None and "digest" not in observed[remote]
+                    and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["size"])
                 ]
-                if not appeared:
+                if not needed:
                     break
                 observed.update((item["path"], item) for item in
-                                await transport.query_files(appeared, digest=True))
-                compared.update(appeared)
-        return tuple(observed[path] for path in paths), compared
+                                await transport.query_files(needed, digest=True))
+        return tuple(observed[path] for path in paths), local_info
 
-    def _output_file_action(self, local, remote, required, entry, *, compare=True):
+    def _output_file_action(self, local, remote, required, entry, *, info):
         """Return whether to transfer and the identity of a matching retained file."""
         if entry["status"] != "ok" or entry["type"] != "file":
             if required:
                 raise FileNotFoundError(f"Declared remote output file was not created: {remote}")
             return False, None
         policy = self.context.output_files
-        if policy == FileSyncPolicy.ALWAYS or not compare:
+        if policy == FileSyncPolicy.ALWAYS:
             return True, None
+        if info is None:
+            return policy != FileSyncPolicy.NEVER, None
+        if stat.S_ISREG(info.st_mode) and info.st_size != entry["size"]:
+            # Different lengths prove different contents. CHANGED
+            # replaces the file; MISSING and NEVER must not publish it.
+            return policy == FileSyncPolicy.CHANGED, None
         remote_digest = entry["digest"]
         try:
-            info = os.stat(local)
-            if stat.S_ISREG(info.st_mode) and info.st_size != entry["size"]:
-                # Different lengths prove different contents. CHANGED
-                # replaces the file; MISSING and NEVER must not publish it.
-                return policy == FileSyncPolicy.CHANGED, None
             version = FileVersion.capture(local, require_digest=True)
         except FileNotFoundError:
             version = None
         local_digest = None if version is None else version.digest
         if policy.should_transfer(remote_digest, local_digest):
             return True, None
-        # MISSING can preserve a stale copy which must not become an artifact.
+        # MISSING can preserve a stale copy which must not become an output.
         return False, version if local_digest == remote_digest else None
 
     @staticmethod
