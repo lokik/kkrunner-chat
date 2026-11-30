@@ -257,7 +257,7 @@ async def follow_growing_files(paths, on_chunk, completion, *, offsets=None, pol
 @portable
 @depends_on(follow_growing_files, close_output_sources)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
-                                    output, poll_interval, reader=None, cancel=None):
+                                    output, poll_interval, cancel=None):
     """Wait for native completion independently of an optional file reader.
 
     The reader is created only for an active subscription. It is stopped
@@ -273,9 +273,6 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     """
     import asyncio
     import inspect
-
-    if reader is None:
-        reader = follow_growing_files
 
     if completion is None:
         if control is None:
@@ -301,7 +298,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
             return
         stop = asyncio.get_running_loop().create_future()
         drained = False
-        tail = asyncio.create_task(reader(
+        tail = asyncio.create_task(follow_growing_files(
             paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
             stop=stop, sources=sources,
         ))
@@ -370,13 +367,12 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 @portable
 @depends_on(observe_file_subscription)
 async def controlled_named_files(completion, stdout, stderr, *, stdout_path, stderr_path,
-                                 stdout_offset, stderr_offset, poll_interval, output, control,
-                                 reader=None):
+                                 stdout_offset, stderr_offset, poll_interval, output, control):
     """Observe files while awaiting native or client-managed completion."""
     facts, drained, error = await observe_file_subscription(
         completion, {"out": stdout_path, "err": stderr_path},
         {"out": stdout, "err": stderr}, {"out": stdout_offset, "err": stderr_offset},
-        control, output=output, poll_interval=poll_interval, reader=reader,
+        control, output=output, poll_interval=poll_interval,
     )
     if control is not None or error is not None:
         facts = dict(facts)

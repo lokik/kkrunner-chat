@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from contextlib import nullcontext
 from threading import Event
 
 import pytest
@@ -19,6 +20,13 @@ def sources():
         yield opened
     finally:
         close_output_sources(opened)
+
+
+@pytest.fixture(params=[False, True], ids=["polling", "notifications"])
+def notification_mode(request, monkeypatch):
+    if not request.param:
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.output_notifications",
+                            lambda paths: nullcontext())
 
 
 async def _follow_with_mock_scheduler(paths, on_chunk, wait, *, terminal=None, poll_interval=1.0):
@@ -526,10 +534,9 @@ def test_control_eof_ends_observation_without_requesting_native_cancellation():
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("installed_reader", [False, True])
-def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_reader):
+def test_file_subscription_does_not_read_without_subscriber(tmp_path, notification_mode, monkeypatch):
     import io
-    from kkrunner.support.growing_file_tail import follow_file_output, observe_file_subscription
+    from kkrunner.support.growing_file_tail import observe_file_subscription
 
     async def check():
         path = tmp_path / "out"
@@ -544,14 +551,14 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_
             await completed.wait()
             return 0
 
-        selected = follow_growing_files if installed_reader else follow_file_output
-
         async def reader(*args, **kwargs):
             starts.append(True)
             try:
-                return await selected(*args, **kwargs)
+                return await follow_growing_files(*args, **kwargs)
             finally:
                 stopped.set()
+
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", reader)
 
         class Sink(io.BytesIO):
             def write(self, data):
@@ -562,7 +569,7 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_
         sink = Sink()
         task = asyncio.create_task(observe_file_subscription(
             completion(), {"out": path}, {"out": sink}, {"out": 0}, control,
-            output=False, poll_interval=.02, reader=reader,
+            output=False, poll_interval=.02,
         ))
         try:
             await asyncio.sleep(.05)
@@ -591,11 +598,10 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("installed_reader", [False, True])
 @pytest.mark.parametrize("pause", [False, True])
-def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed_reader, pause):
+def test_subscription_drains_original_inode_after_path_reuse(tmp_path, notification_mode, pause, monkeypatch):
     import io
-    from kkrunner.support.growing_file_tail import follow_file_output, observe_file_subscription
+    from kkrunner.support.growing_file_tail import observe_file_subscription
 
     async def check():
         path = tmp_path / "out"
@@ -606,16 +612,17 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed
         first_chunk = asyncio.Event()
         release = asyncio.Event()
         stopped = asyncio.Event()
-        selected = follow_growing_files if installed_reader else follow_file_output
         async def completion():
             await completed.wait()
             return 0
 
         async def reader(*args, **kwargs):
             try:
-                return await selected(*args, **kwargs)
+                return await follow_growing_files(*args, **kwargs)
             finally:
                 stopped.set()
+
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", reader)
 
         class Sink(io.BytesIO):
             async def write(self, data):
@@ -628,7 +635,7 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed
         sink = Sink()
         task = asyncio.create_task(observe_file_subscription(
             completion(), {"out": path}, {"out": sink}, {"out": 0}, control,
-            output=True, poll_interval=.02, reader=reader,
+            output=True, poll_interval=.02,
         ))
         try:
             await asyncio.wait_for(first_chunk.wait(), 2)
@@ -950,10 +957,9 @@ def test_named_file_observation_projects_both_streams_and_offsets(tmp_path):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("installed_reader", [False, True])
-def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path, installed_reader):
+def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path, notification_mode):
     import io
-    from kkrunner.support.growing_file_tail import controlled_named_files, follow_file_output
+    from kkrunner.support.growing_file_tail import controlled_named_files
 
     path = tmp_path / "out"
     original = b"x" * (65536 * 2)
@@ -973,7 +979,6 @@ def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path
         reply = await asyncio.wait_for(controlled_named_files(
             completed, sink, None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=None, output=True, control=None, poll_interval=.02,
-            reader=follow_growing_files if installed_reader else follow_file_output,
         ), 2)
         assert reply == facts
         assert sink.getvalue() == original
