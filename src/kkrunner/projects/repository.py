@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Iterator, Iterable, Mapping
 from uuid import UUID, uuid4
@@ -248,9 +248,8 @@ class ProjectRepository:
                             f"Project {child.id!r} references missing parent {parent_id!r}"
                         ) from exc
             updated = replace(project, generation=current.generation + 1)
-            if (updated.name, updated.parent_id, updated.directory) == (
-                current.name, current.parent_id, current.directory,
-            ):
+            if all(getattr(updated, item.name) == getattr(current, item.name)
+                   for item in fields(Project) if item.name != "generation"):
                 return current
             self._write(updated)
             return updated
