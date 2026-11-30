@@ -413,9 +413,12 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         is_local = False
         supports_file_transfer = True
 
-        async def query_files(self, sources, *, root=None, digest=False):
-            calls.append((tuple(sources), root))
-            return await super().query_files(sources, root=root, digest=digest)
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is queries.query_files:
+                calls.append((tuple(args[0]), kwargs["root"]))
+                assert kwargs["grouped"] is False
+                assert kwargs["digest"] is False
+            return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
