@@ -763,3 +763,34 @@ def test_forget_uses_store_deletion_without_preliminary_resolution(store, tmp_pa
     assert owner.acquire(blocking=False)
     owner.release()
     assert store.runs() == ()
+
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_error(tmp_path, monkeypatch, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = manager.reserve(manager.new_record(directory=tmp_path))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert record.file_state == RunFileState.COLLECTING
+    lock = store.observation_lock(record)
+
+    def unexpected(*args):
+        pytest.fail("Busy finalization must not read history again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get", unexpected)
+        with lock:
+            with manager._observation_scope(record) as current:
+                assert current is None
+
+    def missing(*args):
+        assert not lock.acquire(blocking=False)
+        raise FileNotFoundError(record.id)
+
+    monkeypatch.setattr(store, "get", missing)
+    with pytest.raises(FileNotFoundError):
+        with manager._try_file_ownership(record):
+            pytest.fail("Missing record reached caller")
+    assert lock.acquire(blocking=False)
+    lock.release()
