@@ -378,3 +378,40 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     assert run.file_state is RunFileState.FAILED
     assert run.file_failure_phase is (FailurePhase.FILES if shared else FailurePhase.DOWNLOAD)
     assert run.files.stdout.availability_message == "existing file failure"
+
+
+def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    root = tmp_path / "root"
+    root.symlink_to(first, target_is_directory=True)
+    spec = ExecutionSpec(
+        ("ignored",), directory=root, output_file="out",
+        staging=StagingSpec(local_root=root, remote_root="/remote"),
+    )
+    client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
+    run = client.create_run(spec)
+    root.unlink()
+    root.symlink_to(second, target_is_directory=True)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A changed mapping must not reach remote execution or staging")
+
+    monkeypatch.setattr(SshTarget, "run", unexpected)
+    monkeypatch.setattr(run._binding, "submit", unexpected)
+    with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
+        run.submit()
+    assert run.spec is spec
+    assert run._staging_context is None
+
+
+def test_close_discards_only_unused_submission_context(tmp_path):
+    run = ExecutionClient().create_run(ExecutionSpec(("true",), directory=tmp_path))
+    spec = run.spec
+    run.close()
+    run.close()
+    assert run.spec is spec
+    assert run.state is RunState.NEW
+    with pytest.raises(RuntimeError, match="no submission context"):
+        run.run()
