@@ -401,14 +401,8 @@ class FileSession:
             else os.path.isfile(entry.local_path)
         )
 
-    async def _collect_regular_files(self, entries, *, kind, required, before, changes,
-                                     declaration, member_count, versions):
-        """Observe, decide and transfer concrete files, independent of declaration syntax.
-
-        A wildcard group permits individual missing members and batches its
-        downloads. Exact entries use the same policy with their own required
-        flag. The caller owns progress publication, including on failure.
-        """
+    async def _observe_regular_results(self, entries, *, kind, changes):
+        """Observe concrete candidates without interpreting their declarations."""
         policy = self.context.output_files
         transport = self.context.target
         candidates = []
@@ -431,13 +425,15 @@ class FileSession:
             observed = await transport.query_files(
                 [entry.remote_path for entry in candidates],
             ) if candidates else ()
-        by_path = {item["path"]: item for item in observed}
-        if (declaration is not None and required and candidates
-                and len(candidates) == member_count
-                and all(item["status"] == "missing" for item in observed)):
-            raise FileNotFoundError(
-                f"Declared remote output pattern no longer has any files: {declaration.remote_path}"
-            )
+            local_info = {}
+        return candidates, {item["path"]: item for item in observed}, local_info
+
+    async def _collect_regular_files(self, candidates, observed, local_info, *,
+                                     kind, before, changes, versions, batch):
+        """Synchronize observed regular files without interpreting declarations."""
+        policy = self.context.output_files
+        transport = self.context.target
+        compare = kind == "output" or policy == FileSyncPolicy.NEVER
 
         def record_version(local, version):
             if kind != "output":
@@ -451,12 +447,10 @@ class FileSession:
         downloads = []
         for entry in candidates:
             local, remote = entry.local_path, entry.remote_path
-            item = by_path[remote]
+            item = observed[remote]
             if compare:
                 transfer, version = self._output_file_action(
-                    local, remote,
-                    required and (declaration is None or item["status"] != "missing"),
-                    item, info=local_info.get(remote),
+                    local, item, info=local_info.get(remote),
                 )
                 available = transfer or version is not None
                 if version is not None:
@@ -472,7 +466,7 @@ class FileSession:
 
         if downloads:
             root = self._files.mapping.remote_root if self._files.mapping is not None else None
-            if declaration is None:
+            if not batch:
                 for remote, local in downloads:
                     version = await transport.get_file(remote, local, source_directory=root)
                     record_version(local, version)
@@ -539,6 +533,7 @@ class FileSession:
         try:
             for kind, groups in self._result_collection_plan():
                 seen = set()
+                unavailable = {}
                 for entry, pattern_members in groups:
                     declaration = entry if pattern_members is not None else None
                     members = (entry,) if declaration is None else pattern_members
@@ -556,7 +551,8 @@ class FileSession:
                     if declaration is None and not candidates:
                         continue
                     try:
-                        if declaration is not None and declaration.kind == "directory":
+                        tree = declaration is not None and declaration.kind == "directory"
+                        if tree:
                             dirs = [member for member in candidates if member.kind == "directory"]
                             paths = [member.local_path for member in dirs]
                             ensure_directories(paths, root=self.context.local_root, create=False)
@@ -566,21 +562,39 @@ class FileSession:
                                      or before.get(member.remote_path) != ("directory",)],
                                     root=self.context.local_root,
                                 )
-                            regular = [member for member in candidates if member.kind == "file"]
-                            await self._collect_regular_files(
-                                regular, kind=kind, before=before, changes=progress,
-                                required=False, declaration=declaration,
-                                member_count=len(regular), versions=versions,
-                            )
+                            candidates = [member for member in candidates if member.kind == "file"]
+
+                        candidates, observed, local_info = await self._observe_regular_results(
+                            candidates, kind=kind, changes=progress,
+                        )
+                        # A member can belong to several declarations. Keep
+                        # its unavailable observation even if an earlier,
+                        # optional declaration already processed the path.
+                        unavailable.update(
+                            (path, item["status"]) for path, item in observed.items()
+                            if item["status"] != "ok" or item["type"] != "file"
+                        )
+                        if mandatory and not tree:
+                            if declaration is not None and members and all(
+                                    unavailable.get(member.remote_path) == "missing"
+                                    for member in members):
+                                raise FileNotFoundError(
+                                    f"Declared remote output pattern no longer has any files: {entry.remote_path}"
+                                )
+                            for member in members:
+                                state = unavailable.get(member.remote_path)
+                                if state is not None and (declaration is None or state != "missing"):
+                                    raise FileNotFoundError(
+                                        f"Declared remote output file was not created: {member.remote_path}"
+                                    )
+                        await self._collect_regular_files(
+                            candidates, observed, local_info, kind=kind, before=before,
+                            changes=progress, versions=versions, batch=declaration is not None,
+                        )
+                        if tree:
                             for path, present in ensure_directories(
                                     paths, root=self.context.local_root, create=False).items():
                                 progress[path] = ("available" if present else "skipped", None)
-                        else:
-                            await self._collect_regular_files(
-                                candidates, kind=kind, before=before, changes=progress,
-                                required=mandatory, declaration=declaration,
-                                member_count=len(members), versions=versions,
-                            )
                         if declaration is not None:
                             if declaration.kind == "directory":
                                 if not members:
@@ -591,6 +605,12 @@ class FileSession:
                                     else "skipped", None,
                                 )
                     except Exception as exc:
+                        # Missing members already visited through an optional
+                        # declaration must be reopened with the failed group.
+                        if mandatory and not tree:
+                            for member in members:
+                                if member.remote_path in unavailable:
+                                    progress[member.local_path] = ("failed", str(exc))
                         progress[entry.local_path] = ("failed", str(exc))
                         raise
         finally:
@@ -642,11 +662,9 @@ class FileSession:
                                 await transport.query_files(needed, digest=True))
         return tuple(observed[path] for path in paths), local_info
 
-    def _output_file_action(self, local, remote, required, entry, *, info):
+    def _output_file_action(self, local, entry, *, info):
         """Return whether to transfer and the identity of a matching retained file."""
         if entry["status"] != "ok" or entry["type"] != "file":
-            if required:
-                raise FileNotFoundError(f"Declared remote output file was not created: {remote}")
             return False, None
         policy = self.context.output_files
         if policy == FileSyncPolicy.ALWAYS:

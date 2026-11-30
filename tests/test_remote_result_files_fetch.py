@@ -2190,7 +2190,8 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
 
 
 @pytest.mark.parametrize("published", [False, True])
-def test_required_frozen_pattern_disappearance_respects_published_members(tmp_path, published):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_required_frozen_pattern_disappearance_respects_published_members(tmp_path, published, overlap):
     from kkrunner.client.file_context import FileContext
     from kkrunner.execution import ExecutionStatus
 
@@ -2203,8 +2204,14 @@ def test_required_frozen_pattern_disappearance_respects_published_members(tmp_pa
     if published:
         first.write_text("published result")
         versions = (FileVersion.capture(first, require_digest=True),)
+    optional = local / "*.dat"
+    preceding = (FileEntry(optional, remote / optional.name, optional=True,
+                           availability_state="pending"),) if overlap else ()
+    members = (str(first), str(second))
+    membership = (("output", str(optional), members),) if overlap else ()
     files = FileManifest(
         outputs=(
+            *preceding,
             FileEntry(pattern, remote / pattern.name, availability_state="pending"),
             FileEntry(first, remote / first.name, source_pattern=pattern,
                       availability_state="available" if published else "pending"),
@@ -2212,7 +2219,7 @@ def test_required_frozen_pattern_disappearance_respects_published_members(tmp_pa
         ),
         mapping=FileMapping(local, remote, output_sync="always"),
         remote_patterns_resolved=True,
-        result_pattern_members=(("output", str(pattern), (str(first), str(second))),),
+        result_pattern_members=(*membership, ("output", str(pattern), members)),
         output_versions=versions,
     )
     session = FileSession(FileContext(SshTarget("loopback"), files.mapping), None,
@@ -2221,11 +2228,19 @@ def test_required_frozen_pattern_disappearance_respects_published_members(tmp_pa
     if published:
         result = asyncio.run(session.finalize_async(status, sync=False))
         assert result.captured_at is not None
-        assert result.outputs[0].availability_state == "available"
-        assert result.outputs[2].availability_state == "skipped"
+        states = {entry.local_path: entry.availability_state for entry in result.outputs}
+        assert states[str(pattern)] == "available"
+        assert states[str(second)] == "skipped"
+        if overlap:
+            assert states[str(optional)] == "available"
         assert result.output_versions == versions
     else:
         with pytest.raises(FileNotFoundError, match="no longer has any files"):
             asyncio.run(session.finalize_async(status, sync=False))
         assert session.files.captured_at is None
-        assert session.files.outputs[0].availability_state == "failed"
+        states = {entry.local_path: entry.availability_state for entry in session.files.outputs}
+        assert states[str(pattern)] == "failed"
+        assert states[str(first)] == states[str(second)] == "failed"
+        session._files = session.files.retry_failed_files()
+        with pytest.raises(FileNotFoundError, match="no longer has any files"):
+            asyncio.run(session.finalize_async(status, sync=False))
