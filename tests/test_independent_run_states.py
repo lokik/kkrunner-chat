@@ -975,3 +975,33 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
         assert after.file_state == before.file_state
         assert after.is_active
         assert manager.store.get(before.id) == after
+
+
+
+@pytest.mark.parametrize("durable", [False, True])
+def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monkeypatch, durable):
+    import asyncio
+    from kkrunner.targets import SshTarget
+    from kkrunner.client.file_session import FileSession
+
+    store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
+    manager = RunManager(store)
+    record = manager.reserve(manager.new_record(
+        directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work",
+    ))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert record.file_state == RunFileState.COLLECTING
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unchanged collection must not open a session or update history")
+
+    monkeypatch.setattr(store, "update", unexpected)
+    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    with manager._history_edit(record) as current:
+        assert manager._apply_file_observation(current) is current
+        result, acknowledge = asyncio.run(manager._collect_observed_files_owned(
+            current, retrieve_ended=False,
+        ))
+        assert result is current
+        assert not acknowledge
+    assert store.get(record.id) == record
