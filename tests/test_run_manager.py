@@ -63,10 +63,10 @@ class _RawRunner:
             self.failure_message = f"process exited with {return_code}"
         self._done.set()
 
-    async def cancel(self, backend_id, *, detached):
+    def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()
-        return self.status(backend_id)
+        return self.status(backend_id), None
 
 class _Executor(ExecutionClient):
     def __init__(self):

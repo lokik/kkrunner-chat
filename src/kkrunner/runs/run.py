@@ -1025,11 +1025,9 @@ class Run:
                 if not before.state.is_terminal:
                     if before.execution.backend_id is None:
                         raise RuntimeError("No execution reference available for cancellation")
-                    completed, interrupted = wait_on_client_loop(
-                        self._binding.cancel, before.execution.backend_id,
-                        detached=before.detached, cancel_on_interrupt=False,
+                    status, interrupted = self._binding.cancel(
+                        before.execution.backend_id, detached=before.detached,
                     )
-                    status = completed.result()
                     if status is not None:
                         try:
                             self._publish_cancellation(status, before)

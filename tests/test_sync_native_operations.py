@@ -47,3 +47,29 @@ def test_local_cancel_uses_caller_thread(monkeypatch, backend):
     monkeypatch.setattr(backend, "cancel", staticmethod(cancel))
     monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
     assert client.cancel(execution).state is RunState.CANCELLED
+
+
+@pytest.mark.parametrize("backend", [DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend])
+def test_idle_run_cancel_does_not_enter_client_loop(monkeypatch, backend):
+    from kkrunner.client.backend_execution import ExecutionBinding
+    from kkrunner.execution import ExecutionStatus
+    from tests._helpers import native_run
+
+    client = ExecutionClient(backend)
+    binding = ExecutionBinding(client.backend, client.target)
+    run = native_run(binding, client=client, backend_id="job",
+                     initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    caller = get_ident()
+
+    def cancel(identity):
+        assert get_ident() == caller and identity == "job"
+        return {"state": "cancelled"}
+
+    def unexpected_loop(*args, **kwargs):
+        pytest.fail("Independent Run cancellation must not start a client loop")
+
+    monkeypatch.setattr(backend, "cancel", staticmethod(cancel))
+    monkeypatch.setattr("kkrunner.client.backend_execution.wait_on_client_loop", unexpected_loop)
+    monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", unexpected_loop)
+    assert run.cancel().state is RunState.CANCELLED
+    assert run.state is RunState.CANCELLED

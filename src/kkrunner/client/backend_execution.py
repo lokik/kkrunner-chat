@@ -17,7 +17,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
-from kkrunner.support.client_loop import run_on_client_loop_sync
+from kkrunner.support.client_loop import run_on_client_loop_sync, wait_on_client_loop
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
@@ -78,16 +78,6 @@ def cancel_native(backend, target, backend_id):
     operation = _cancellation_operation(backend, backend_id)
     try:
         facts = target.call(operation, backend_id)
-    except NotImplementedError as exc:
-        raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
-    return decode_job_status(facts)
-
-
-async def cancel_native_async(backend, target, backend_id):
-    """Cancel by native identity without creating an observation binding."""
-    operation = _cancellation_operation(backend, backend_id)
-    try:
-        facts = await target.call_async(operation, backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)
@@ -228,11 +218,22 @@ class ExecutionBinding:
         if call is not None:
             await call.close()
 
-    async def cancel(self, backend_id, *, detached):
-        """Use the process-owning Direct call, otherwise the native identity."""
+    def cancel(self, backend_id, *, detached):
+        """Return native cancellation facts and any deferred caller interruption."""
         call = self._call
         if call is None or call.observe_only:
-            return await cancel_native_async(self.backend, self.target, backend_id)
+            return cancel_native(self.backend, self.target, backend_id), None
+        completed, interrupted = wait_on_client_loop(
+            self._cancel_live, call, detached=detached, cancel_on_interrupt=False,
+        )
+        try:
+            return completed.result(), interrupted
+        except BaseException as exc:
+            if interrupted is not None:
+                raise interrupted from exc
+            raise
+
+    async def _cancel_live(self, call, *, detached):
         if not detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after

@@ -51,9 +51,9 @@ class _RawRunner:
     async def observe(self, backend_id, on_output, **options):
         return self.status(backend_id), None
 
-    async def cancel(self, backend_id):
+    def cancel(self, backend_id):
         self.state = RunState.CANCELLED
-        return self.status(backend_id)
+        return self.status(backend_id), None
 
     async def close(self):
         pass
