@@ -1908,12 +1908,12 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
         # Mapping performs local filesystem validation, not async target I/O.
         with pytest.raises(RuntimeError, match="no running event loop"):
             asyncio.get_running_loop()
-        calls.append(tuple(paths))
+        calls.append(dict(paths))
         return original(self, run, paths)
 
     monkeypatch.setattr(FileAccess, "resolve_result_files", resolve)
     restored = manager.retrieve_result_files(record)
-    assert calls == [(str(output),)]
+    assert calls == [{str(output): str(remote / output.name)}]
     assert output.read_text() == "historical"
     assert restored.files.stdout.availability_state == "available"
 
@@ -2048,12 +2048,14 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
     path.write_text("output")
     after = FileVersion.capture(path, require_digest=True)
     path.unlink()
-    (remote / path.name).write_text(remote_content)
+    (remote / path.name).write_text("input")
+    final_source = remote / "captured-output.dat"
+    final_source.write_text(remote_content)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(path, remote / path.name, version=after),),
+            outputs=OutputFiles((FileEntry(path, final_source, version=after),),
                                 captured_at="2026-10-13T08:00:00+00:00"),
             inputs=InputFiles((FileEntry(path, remote / path.name, version=before),)),
             mapping=FileMapping(local, remote),
@@ -2093,12 +2095,13 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
         path.write_text("changed")
         versions += (FileVersion.capture(path, require_digest=True),)
     path.unlink()
-    (remote / path.name).write_text(remote_content)
+    source = remote / "captured-result.dat"
+    source.write_text(remote_content)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
+            outputs=OutputFiles(tuple(FileEntry(v.path, source, version=v) for v in versions),
                                 captured_at="2026-10-13T08:00:00+00:00"),
             mapping=FileMapping(local, remote),
         ),
@@ -2310,7 +2313,8 @@ def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkey
     from kkrunner.runs.files import _missing_result_files
 
     pattern = FileEntry(str(tmp_path / "*.dat"), kind="pattern")
-    files = FileManifest(**{"inputs" if role == "input" else "outputs": (pattern,)})
+    files = (FileManifest(inputs=(pattern,)) if role == "input" else
+             FileManifest(outputs=OutputDeclarations((pattern,))))
 
     def unexpected(*args, **kwargs):
         pytest.fail("Historical retrieval must not inspect an unresolved pattern")
