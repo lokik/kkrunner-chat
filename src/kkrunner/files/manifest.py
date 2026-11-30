@@ -695,6 +695,8 @@ class FileManifest:
             lambda item, role: replace(item, availability_state="failed", availability_message=message)
             if item.availability_state in (None, "pending") else item,
         )
+        if isinstance(failed.outputs, OutputFiles):
+            return failed
         diagnostics = []
         def selected(entries):
             for entry in entries:
@@ -715,12 +717,16 @@ class FileManifest:
         return replace(failed, outputs=replace(failed.outputs, entries=outputs, caches=caches),
                        failed_declarations=(*failed.failed_declarations, *diagnostics))
 
-    def _map_results(self, transform):
-        """Update only collected local results, preserving untouched identities."""
+    def _map_results(self, transform, *, captured_at=None):
+        """Update collected results and, at capture, retire all cache baselines."""
         def mapped(entry, role):
-            if entry is None or not entry.collect or entry.local_path is None:
-                return entry
-            return transform(entry, role)
+            if entry is None:
+                return None
+            if entry.collect and entry.local_path is not None:
+                entry = transform(entry, role)
+            if captured_at is not None and role == "cache" and entry.remote_baseline is not None:
+                entry = replace(entry, remote_baseline=None)
+            return entry
 
         def mapped_collection(entries, role):
             transformed = tuple(mapped(entry, role) for entry in entries)
@@ -729,20 +735,25 @@ class FileManifest:
         stdout, stderr = mapped(self.stdout, "output"), mapped(self.stderr, "output")
         entries = mapped_collection(self.outputs.entries, "output")
         caches = mapped_collection(self.outputs.caches, "cache")
-        if (entries is self.outputs.entries and caches is self.outputs.caches
-                and stdout is self.stdout and stderr is self.stderr):
+        changes = dict(entries=entries, caches=caches, stdout=stdout, stderr=stderr)
+        if captured_at is not None:
+            changes["captured_at"] = captured_at
+        elif (entries is self.outputs.entries and caches is self.outputs.caches
+              and stdout is self.stdout and stderr is self.stderr):
             return self
-        return replace(self, outputs=replace(self.outputs, entries=entries, caches=caches,
-                                             stdout=stdout, stderr=stderr))
+        return replace(self, outputs=replace(self.outputs, **changes))
 
-    def publish_results(self, *, availability=None, versions=None):
+    def publish_results(self, *, availability=None, versions=None, captured_at=None):
         """Publish concrete local result facts together.
 
         Availability changes address exact paths; supplied versions, keyed by
         absolute path, replace the complete output identity set (omitting
         versions leaves it untouched).
-        Cache entries never acquire output content identities.
+        Cache entries never acquire output content identities. Final capture
+        publishes its timestamp and retires all cache baselines in this update.
         """
+        if captured_at is not None and (versions is None or not isinstance(self.outputs, OutputFiles)):
+            raise ValueError("Final capture requires materialized outputs and versions")
         if not availability and versions is None:
             return self
         availability = availability or {}
@@ -764,7 +775,7 @@ class FileManifest:
                 return entry
             return replace(entry, availability_state=state, availability_message=message, version=version)
 
-        manifest = self._map_results(publish)
+        manifest = self._map_results(publish, captured_at=captured_at)
         if versions is not None and matched != versions.keys():
             raise ValueError("An output version requires a concrete collected file")
         return manifest
