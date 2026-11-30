@@ -58,12 +58,12 @@ class FileAccess:
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 
     async def resolve_result_files_async(self, run, files):
-        """Resolve one FileEntry, None, or an I/O failure per requested path."""
+        """Return the source root and one entry, None or I/O error per path."""
         self._validate_target(run)
         results = {}
         context = FileContext(self.target, run.files.mapping)
         if not context.transfers_files:
-            return results  # No independent target copy exists.
+            return None, results  # No independent target copy exists.
         remote_root = await context._resolved_remote_root()
         declared = {
             entry.local_path: entry for entry in run.files.entries
@@ -123,16 +123,17 @@ class FileAccess:
                                            remote_path=observed)
             except (OSError, SubprocessError) as exc:
                 results[value] = exc
-        return results
+        return remote_root, results
 
-    async def download_result_file(self, entry, *, expected_digest=None):
+    async def download_result_file(self, entry, *, source_directory, expected_digest=None):
         """Restore one file, verifying its recorded digest before publication."""
         target = entry.local_path
         if os.path.lexists(target):
             raise FileExistsError(f"Historical file was not retrieved: {target} already exists")
 
         await self.target.get_file(
-            entry.remote_path, target, expected_digest=expected_digest, overwrite=False,
+            entry.remote_path, target, source_directory=source_directory,
+            expected_digest=expected_digest, overwrite=False,
         )
 
     async def _remote_cleanup(self, run, paths, *, expected=None):

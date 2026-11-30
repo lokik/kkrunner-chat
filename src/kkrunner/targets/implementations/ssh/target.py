@@ -194,7 +194,7 @@ class SshTarget(Target):
         digest, = receipts.values()
         return digest
 
-    async def get_file(self, source, destination, *, expected_digest=None, overwrite=True):
+    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True):
         """Return the version of the published file, optionally verifying identity.
 
         Historical retrieval verifies the received bytes before the final
@@ -204,11 +204,20 @@ class SshTarget(Target):
         destination = Path(destination)
         # Exact absolute names have no caller-supplied source root. The
         # directory of an explicit symlink is not a confinement boundary.
-        root = PurePosixPath(source.anchor) if source.is_absolute() else source.parent
+        if source_directory is None:
+            root = PurePosixPath(source.anchor) if source.is_absolute() else source.parent
+            member = source.relative_to(root)
+        else:
+            root = PurePosixPath(posixpath.normpath(os.fspath(source_directory)))
+            if not root.is_absolute():
+                raise ValueError("A confined source directory must be absolute")
+            member = source.relative_to(root) if source.is_absolute() else source
+            if not member.parts or ".." in member.parts:
+                raise ValueError(f"File is outside transfer directory: {source}")
 
         async def receive(path):
             receipts = await self.get_files(
-                [(source.relative_to(root), path.name)],
+                [(member, path.name)],
                 source_directory=root, destination_directory=path.parent,
             )
             version, = receipts.values()

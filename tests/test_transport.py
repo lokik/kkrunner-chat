@@ -1345,6 +1345,20 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     with pytest.raises(OSError):
         asyncio.run(transport.get_files(("alias",), source_dir, tmp_path / "batch"))
     assert not (tmp_path / "batch" / "alias").exists()
+    confined = tmp_path / "confined"
+    with pytest.raises(OSError):
+        asyncio.run(transport.get_file(source, confined, source_directory=source_dir,
+                                       overwrite=False))
+    assert not confined.exists()
+
+    inside = source_dir / "inside[*].dat"
+    inside.write_bytes(b"inside")
+    source.unlink()
+    source.symlink_to(inside)
+    version = asyncio.run(transport.get_file(source, confined, source_directory=source_dir,
+                                             overwrite=False))
+    assert version.is_current()
+    assert confined.read_bytes() == b"inside"
 
 
 def test_ssh_archive_pipeline_returns_receipt_after_consumer_eof():

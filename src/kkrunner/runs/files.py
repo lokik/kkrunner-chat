@@ -120,10 +120,10 @@ async def retrieve_result_files(record, *, reserve):
     transfers = {}
     updates = {}
     try:
-        resolved = await access.resolve_result_files_async(record, missing)
+        source_directory, resolved = await access.resolve_result_files_async(record, missing)
     except (OSError, SubprocessError) as exc:
         # A context-level failure affects every requested path.
-        resolved = dict.fromkeys(missing, exc)
+        source_directory, resolved = None, dict.fromkeys(missing, exc)
     for path in missing:
         entry = resolved.get(path)
         if isinstance(entry, (OSError, SubprocessError)) or entry is None:
@@ -151,7 +151,9 @@ async def retrieve_result_files(record, *, reserve):
     with scope:
         for entry, expected_digest, aliases in transfers.values():
             try:
-                await access.download_result_file(entry, expected_digest=expected_digest)
+                await access.download_result_file(
+                    entry, source_directory=source_directory, expected_digest=expected_digest,
+                )
             except (OSError, SubprocessError, RuntimeError) as exc:
                 outcome = (FileAvailabilityState.FAILED.value, str(exc))
             else:
