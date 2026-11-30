@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from kkrunner import ExecutionSpec, RunState, RunStore
+from kkrunner import ExecutionSpec, RunFileState, RunState, RunStore
 from kkrunner.backends import PsijBackend, SlurmBackend
 from kkrunner.client import slurm as slurm_wait
 from kkrunner.client import ExecutionClient
@@ -24,13 +24,14 @@ def run_backend(backend):
             ), tracked=manager,
         )
         outcome = run.run()
-        assert outcome.return_code == 0, (
-            f"Run: {run.state.value}, Job: {run.record.observed_status()!r}, "
-            f"message: {run.failure_message!r}, "
-            f"output error: {run._output_error!r}, "
-            f"record: {manager.store.get(run.id)!r}"
-        )
-        assert manager.store.get(run.id).state == RunState.FINISHED
+        record = manager.store.get(run.id)
+        assert run.state == record.state == RunState.FINISHED, record
+        assert record.file_state == RunFileState.DONE, record
+        # PSI/J's attached native status may omit the exit code even on
+        # COMPLETED. Do not invent a code, or accept a known nonzero code.
+        expected_codes = (0, None) if backend is PsijBackend else (0,)
+        assert outcome.return_code == record.return_code, record
+        assert outcome.return_code in expected_codes, record
         assert (directory / "result.txt").read_text() == "42"
         assert (directory / "stdout.txt").read_text().strip() == "done"
     print(f"Standalone KKRunner -> {backend.name} passed")
