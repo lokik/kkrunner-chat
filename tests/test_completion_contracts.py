@@ -94,15 +94,18 @@ def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, m
 
     monkeypatch.setattr(run._binding, "submit", submit)
     monkeypatch.setattr(run._binding, "observe", observe)
-    blocking = run_module.run_blocking
+    def unexpected():
+        pytest.fail("An untracked run must not claim or release file ownership")
 
-    async def checked(function, *args, **kwargs):
-        assert function not in (run._claim_observation, run._release_observation)
-        if function is run_module._close_distinct:
-            assert args[0]
-        return await blocking(function, *args, **kwargs)
+    close_distinct = run_module._close_distinct
 
-    monkeypatch.setattr(run_module, "run_blocking", checked)
+    def close(handles):
+        assert handles
+        return close_distinct(handles)
+
+    monkeypatch.setattr(run, "_claim_observation", unexpected)
+    monkeypatch.setattr(run, "_release_observation", unexpected)
+    monkeypatch.setattr(run_module, "_close_distinct", close)
     run.submit()
     assert run.wait().return_code == 0
     assert run.file_state == RunFileState.DONE

@@ -3,7 +3,6 @@
 from kkrunner import FilePlan
 import asyncio
 import sys
-from contextvars import ContextVar
 from threading import Event
 
 import pytest
@@ -11,33 +10,6 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
-from kkrunner.support.async_utils import run_blocking
-
-
-def test_blocking_worker_retains_context_and_drains_repeated_cancellation():
-    value = ContextVar("value")
-    entered, release = Event(), Event()
-
-    def work():
-        assert value.get() == "request"
-        entered.set()
-        assert release.wait(5)
-
-    async def scenario():
-        value.set("request")
-        task = asyncio.create_task(run_blocking(work))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            for _ in range(2):
-                task.cancel()
-                await asyncio.sleep(0)
-                assert not task.done()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("stage", ["preprocess", "validate", "submitted", "process", "complete"])
@@ -486,7 +458,7 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
             asyncio.run(scenario())
         finally:
             release.set()
-        cancellation.result(timeout=5).result(timeout=5)
+        assert cancellation.result(timeout=5) is None
     assert run.state == RunState.CANCELLED
     assert run.record == manager.store.get(run.id)
     assert not run.record.is_active
