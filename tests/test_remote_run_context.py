@@ -255,3 +255,41 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         assert footprint is session.working_directory
     finally:
         session.close()
+
+
+def test_file_context_does_not_reresolve_mapping_root_per_path(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=root, remote_root="/remote",
+    ))
+    resolved = []
+    original = Path.resolve
+
+    def observe(path, *args, **kwargs):
+        resolved.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", observe)
+    for name in ("one", "two"):
+        assert context._map_path(root / name, "/remote") == "/remote/" + name
+        assert context._unmap_path("/remote/" + name, "/remote") == root / name
+    assert resolved == [root / "one", root / "one", root / "two", root / "two"]
+
+
+def test_file_context_rejects_retargeted_canonical_root(tmp_path):
+    root, outside = tmp_path / "workspace", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=root, remote_root="/remote",
+    ))
+    root.rmdir()
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside mapped root"):
+        context._map_path(root / "file", "/remote")
+    for remote in ("/remote/file", "/remote"):
+        with pytest.raises(ValueError, match="outside mapped root"):
+            context._unmap_path(remote, "/remote")

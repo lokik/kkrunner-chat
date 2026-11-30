@@ -71,8 +71,6 @@ class FileContext:
         relative = posixpath.relpath(path, remote_root)
         if relative == ".." or relative.startswith("../"):
             raise ValueError(f"Remote path {path} is outside mapped root {remote_root}")
-        if relative == ".":
-            return self.local_root
         local = self.local_root.joinpath(*PurePosixPath(relative).parts)
         relative_local_path(local, self.local_root)
         return local
