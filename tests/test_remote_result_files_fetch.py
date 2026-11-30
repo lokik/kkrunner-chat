@@ -1176,7 +1176,8 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     assert files.output_versions[0].is_current()
 
 
-def test_ended_file_collection_reports_session_setup_failure(tmp_path):
+@pytest.mark.parametrize("missing", ["working directory", "file mapping"])
+def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypatch, missing):
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
@@ -1185,17 +1186,24 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path):
     target = SshTarget("loopback")
     record = RunManager().new_record(
         directory=local, target=target,
+        remote_directory=remote if missing == "file mapping" else None,
         files=FileManifest(
             stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
-            mapping=FileMapping(local, remote),
+            mapping=FileMapping(local, remote) if missing == "working directory" else None,
         ),
     )
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("An incomplete committed mapping must not contact the target")
+
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
     fields, error = asyncio.run(collect_result_files(
         record.update_native(ExecutionStatus(RunState.CANCELLED)),
     ))
     files = fields["files"]
     assert isinstance(error, ValueError)
-    assert "working directory" in str(error)
+    assert missing in str(error)
     assert files.stdout.availability_state == "failed"
     assert files.stdout.availability_message == str(error)
     assert not (local / "stdout").exists()
