@@ -250,8 +250,9 @@ def test_remote_executor_uses_remote_only_input(tmp_path):
     assert result.output == b"remote\n"
     assert not remote_only.exists()
     assert all((dst != remote_file for _, dst in transport.uploads))
-    # One metadata observation for staging, one digest for provenance.
-    assert observations == [False, True]
+    # The remote-only input needs a digest in the staging observation itself.
+    assert len(observations) == 1
+    assert observations[0][str(remote_file)] is None
 
 
 @pytest.mark.parametrize(
@@ -813,6 +814,7 @@ def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, trans
 @pytest.mark.parametrize("policy", (FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING, FileSyncPolicy.CHANGED))
 def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_path, monkeypatch, policy):
     from kkrunner.client import file_session
+    from kkrunner.files import queries
     from kkrunner.files.versions import file_digest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -853,7 +855,14 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         local_hashes.append(Path(path).name)
         return file_digest(path, **kwargs)
 
+    remote_hashes = []
+
+    def observe_remote_hash(path):
+        remote_hashes.append(Path(path).name)
+        return file_digest(path)
+
     monkeypatch.setattr(file_session, "file_digest", observe_hash)
+    monkeypatch.setattr(queries, "file_digest", observe_remote_hash)
     session = client.file_session(spec)
     try:
         asyncio.run(session.prepare_submission_async())
@@ -861,6 +870,11 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert set(local_hashes) == ({names[0]} if policy == FileSyncPolicy.CHANGED else set())
         assert len(local_hashes) == len(set(local_hashes))
         assert set(target.uploads) == expected_uploads
+        assert remote_hashes == {
+            FileSyncPolicy.ALWAYS: [],
+            FileSyncPolicy.MISSING: list(names[:2]),
+            FileSyncPolicy.CHANGED: [names[0]],
+        }[policy]
         hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
         if policy == FileSyncPolicy.ALWAYS:
             assert not target.queries
@@ -890,15 +904,18 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
     source.write_text("different size")
     target.write_text("same")
     hashes = []
+    observations = []
 
     class Target(_OperationLoopbackTransport):
         async def query_files(self, sources, *, root=None, digest=False):
             result = await super().query_files(sources, root=root, digest=digest)
             if str(target) in sources:
-                if change == "disappear":
-                    source.unlink()
-                else:
-                    source.write_text("same")
+                observations.append(digest)
+                if len(observations) == 1:
+                    if change == "disappear":
+                        source.unlink()
+                    else:
+                        source.write_text("same")
             return result
 
     def observe_hash(path, **kwargs):
@@ -914,6 +931,7 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
         asyncio.run(session.prepare_submission_async(sync=False))
         assert target.read_text() == "same"
         assert hashes == ([source] if change == "equal-size" else [])
+        assert observations == [{str(target): len("different size")}, True]
         assert session.files.input_version(source).digest == file_digest(target)
     finally:
         session.close()

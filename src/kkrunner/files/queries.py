@@ -53,6 +53,10 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     Rooted callers may reject regular-file aliases using the same resolved
     path as the containment check. SSH can execute this function and its
     dependencies on a target without kkrunner.
+
+    A digest mapping selects concrete paths to hash: None means unconditional,
+    an integer means only when the observed file size matches that value.
+    Paths absent from the mapping are metadata-only.
     """
     import errno
     import glob
@@ -114,7 +118,11 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
             item = {"path": path, "status": "ok", "size": info.st_size,
                     "mtime_ns": info.st_mtime_ns, "type": kind,
                     "fingerprint": list(stat_identity(info))}
-            if digest and kind == "file":
+            needs_digest = (
+                path in digest and (digest[path] is None or digest[path] == info.st_size)
+                if isinstance(digest, dict) else digest
+            )
+            if needs_digest and kind == "file":
                 item["digest"] = file_digest(path)
                 if stat_identity(os.stat(path)) != stat_identity(info):
                     raise OSError(errno.EAGAIN, "File changed while observing contents", path)

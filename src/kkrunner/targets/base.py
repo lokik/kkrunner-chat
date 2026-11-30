@@ -112,6 +112,8 @@ class Target:
         """Query literal paths or root-confined patterns; raise OSError for I/O errors.
 
         Missing paths are explicit observations, not exceptions.
+        digest is a boolean or a mapping of exact path strings to expected
+        sizes (None requests an unconditional digest for that path).
         """
         raise NotImplementedError
 

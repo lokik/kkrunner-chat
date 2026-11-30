@@ -186,6 +186,7 @@ class FileSession:
         transport = self.context.target
         local_values = {}
         queries = {False: [], True: []}
+        conditional = {}
         for target, item in group.items():
             entry, required, is_input = item.entry, item.required, item.is_input
             value = local_file_signature(entry.local_path)
@@ -195,14 +196,21 @@ class FileSession:
                     continue
                 if required:
                     raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-            # A retained input needs its digest anyway. Cache-only entries
-            # need it only for content-based transfer decisions.
-            queries[is_input or (policy == FileSyncPolicy.CHANGED and value is not None)].append(target)
+            # CHANGED can decide from unequal lengths without reading the
+            # old remote bytes. A remote-only input still needs provenance.
+            if policy == FileSyncPolicy.CHANGED:
+                queries[False].append(target)
+                if value is not None or is_input:
+                    conditional[target] = None if value is None else value[0]
+            else:
+                queries[is_input].append(target)
 
         remote_files = {}
         for digest, paths in queries.items():
             if paths:
-                observed = await transport.query_files(paths, digest=digest)
+                observed = await transport.query_files(
+                    paths, digest=conditional if policy == FileSyncPolicy.CHANGED else digest,
+                )
                 remote_files.update(
                     (item["path"], item) for item in observed
                     if item["status"] == "ok" and item["type"] == "file"
@@ -214,17 +222,22 @@ class FileSession:
             source = entry.local_path
             local_value = local_values[target]
             remote = remote_files.get(target)
-            remote_value = None if remote is None else remote.get("digest", True)
-            if policy == FileSyncPolicy.CHANGED and local_value is not None and remote_value is not None:
+            if policy == FileSyncPolicy.CHANGED and local_value is not None and remote is not None:
                 if local_value[0] != remote["size"]:
-                    # Refresh a size mismatch after the remote observation.
-                    # A disappeared source still permits retaining the remote
-                    # input, and a now equal size requires content comparison.
+                    # A local rewrite during the query can invalidate the size
+                    # decision. Only this race needs a second remote observation.
                     local_value = local_file_signature(source)
                 if local_value is not None and local_value[0] == remote["size"]:
-                    local_value = file_digest(source, missing_ok=True)
-                # Otherwise the unequal size already proves distinct contents;
-                # the signature cannot compare equal to a remote digest.
+                    if "digest" not in remote:
+                        observed, = await transport.query_files([target], digest=True)
+                        remote = (observed if observed["status"] == "ok"
+                                  and observed["type"] == "file" else None)
+                    if remote is not None and local_value[0] == remote["size"]:
+                        local_value = file_digest(source, missing_ok=True)
+                # Otherwise unequal sizes already prove distinct contents.
+                # If the local file disappeared, final input capture obtains
+                # any still-needed digest of the retained remote file.
+            remote_value = None if remote is None else remote.get("digest", True)
             if local_value is None and remote_value is None:
                 if required:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
