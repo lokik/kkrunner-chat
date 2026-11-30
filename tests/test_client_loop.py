@@ -86,14 +86,14 @@ def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, mo
     )) for n in range(3)]
     loops = []
 
-    for run in runs:
-        original = run._binding._open_submission
+    target_type = type(client.target)
+    original = target_type.open_call
 
-        async def submit(*args, original=original, **kwargs):
-            loops.append(asyncio.get_running_loop())
-            return await original(*args, **kwargs)
+    async def open_call(self, *args, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        return await original(self, *args, **kwargs)
 
-        monkeypatch.setattr(run._binding, "_open_submission", submit)
+    monkeypatch.setattr(target_type, "open_call", open_call)
 
     async def scenario():
         caller = asyncio.get_running_loop()
@@ -115,7 +115,7 @@ def test_nested_synchronous_client_loop_call_is_rejected():
         return None
 
     async def work():
-        with pytest.raises(RuntimeError, match="Use the async API"):
+        with pytest.raises(RuntimeError, match="Blocking KKRunner operations cannot run on the client loop"):
             run_on_client_loop_sync(inner)
 
     run_on_client_loop_sync(work)
@@ -183,6 +183,9 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     client = ExecutionClient(DirectBackend)
     live = ExecutionBinding(client.backend, client.target)
     independent = ExecutionBinding(client.backend, client.target)
+    from types import SimpleNamespace
+
+    execution = SimpleNamespace(target=client.target, backend=client.backend, backend_id="job")
     loops, calls = [], []
     entered, release = Event(), Event()
     caller = get_ident()
@@ -215,7 +218,7 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
         pending = pool.submit(live.cancel, "live", detached=False)
         try:
             assert entered.wait(5)
-            assert independent.status("job").state is RunState.FINISHED
+            assert client.status(execution)[0].state is RunState.FINISHED
             status, error, interrupted = independent.cancel("job", detached=True)
             assert status.state is RunState.CANCELLED
             assert error is interrupted is None
