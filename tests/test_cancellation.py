@@ -525,18 +525,21 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
             pool.submit(run.add_output_listener, listener).result(timeout=5)
         return OutputSubscription(enabled)
 
+    from kkrunner.support import client_loop
+
     original = execution.submit
 
     def submit(*args, **kwargs):
-        seen.append(run._output_requested.enabled)
-        run.remove_output_listener(listener)
-        assert not run._output_requested.enabled
-        run.add_output_listener(listener)
-        assert run._output_requested.enabled
+        with monkeypatch.context() as patch:
+            patch.setattr(client_loop, "_client_loop",
+                          lambda: pytest.fail("No subscription waiter exists"))
+            seen.append(run._output_requested.enabled)
+            run.remove_output_listener(listener)
+            assert not run._output_requested.enabled
+            run.add_output_listener(listener)
+            assert run._output_requested.enabled
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(run_module, "schedule_on_client_loop",
-                        lambda *a, **k: pytest.fail("No subscription waiter exists"))
     monkeypatch.setattr(run_module, "OutputSubscription", subscription)
     monkeypatch.setattr(execution, "submit", submit)
     execution.release.set()
@@ -988,3 +991,40 @@ def test_cancellation_rejected_on_shared_client_loop():
     assert execution.cancel_calls == 0
 
 
+
+
+
+def test_native_observer_retires_before_terminal_publication(monkeypatch):
+    job, execution, _ = _controlled_job(already_running=True)
+    execution.cancelled.set()
+    publish = job._record_received
+    seen = []
+
+    def record(status, **facts):
+        assert job._observer is None
+        job.stop_observation()
+        seen.append(status.state)
+        return publish(status, **facts)
+
+    monkeypatch.setattr(job, "_record_received", record)
+    drive_native(job)
+    assert seen == [RunState.CANCELLED]
+    assert job.state == RunState.CANCELLED
+    assert job._observer is None
+
+
+def test_stop_racing_native_observer_registration_does_not_follow(monkeypatch):
+    from kkrunner.runs import run as run_module
+
+    job, execution, _ = _controlled_job(already_running=True)
+    wait_for_native = run_module.wait_on_client_loop
+
+    def dispatch(*args, **kwargs):
+        job.stop_observation()
+        return wait_for_native(*args, **kwargs)
+
+    monkeypatch.setattr(run_module, "wait_on_client_loop", dispatch)
+    drive_native(job)
+    assert execution.observation_calls == 0
+    assert job.state == RunState.UNKNOWN
+    assert job._observer is None
