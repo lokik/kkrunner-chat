@@ -27,7 +27,7 @@ def test_direct_cancel_before_submit_is_final(tmp_path):
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=str(tmp_path))
     job = create_job_parts(ExecutionClient(DirectBackend), spec)[0]
     job.cancel()
-    assert job.state is RunState.CANCELLED
+    assert job._run.state is RunState.CANCELLED
     assert job._run.record.observed_status().return_code is None
     with pytest.raises(RuntimeError, match="cancelled"):
         drive_native(job)
@@ -42,5 +42,5 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
     job = part_job
     with pytest.raises(SubmissionNotStarted):
         drive_native(job, request=request)
-    assert job.state is RunState.FAILED
+    assert job._run.state is RunState.FAILED
     assert job._run.record.observed_status().failure_phase is FailurePhase.LAUNCH

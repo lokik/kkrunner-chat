@@ -174,7 +174,6 @@ def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_pa
         transport, "follow_error", subprocess.CalledProcessError(17, ("ssh",)),
     )
     assert run.wait().return_code == 0
-    assert run._job.state == RunState.FINISHED
     assert isinstance(run._job.output_error, subprocess.CalledProcessError)
     assert destination.read_bytes() == b"streamed\n"
     assert run.state == RunState.FINISHED

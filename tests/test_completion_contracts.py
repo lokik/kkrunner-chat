@@ -146,12 +146,9 @@ def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monk
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    def unexpected():
-        pytest.fail("A committed RunRecord does not require a Job status projection")
-
     monkeypatch.setattr(run._job.execution, "submit", submit)
     monkeypatch.setattr(run._job.execution, "observe", observe)
-    monkeypatch.setattr(run._job, "status", unexpected)
+    assert not hasattr(run._job, "status")
     result = run.run()
     assert result.state is RunState.FINISHED
     assert result.return_code == run.record.return_code == 0
@@ -386,7 +383,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
 
     async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
         observed.append(manager.store.get(run.id))
-        assert job.state == run.state == run.record.state == RunState.FINISHED
+        assert run.state == run.record.state == RunState.FINISHED
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job.execution, "submit", submit)

@@ -73,8 +73,8 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     request = _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
         drive_native(job, request=request, submit_only=True)
-    assert job.state == RunState.SUBMITTING
-    assert job.backend_id is None
+    assert job._run.state == RunState.SUBMITTING
+    assert job._run.backend_id is None
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, request=request, submit_only=True)
     with pytest.raises(RuntimeError, match="prepared"):
@@ -97,14 +97,14 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
         task = asyncio.create_task(job.execute(request=request, submit_only=True, follow_options=native_observation(job)))
         await entered.wait()
         try:
-            assert job.state == job._run.record.observed_status().state == RunState.SUBMITTING
+            assert job._run.state == job._run.record.observed_status().state == RunState.SUBMITTING
             assert job._run.record.observed_status().return_code is None
-            assert job.backend_id is None
+            assert job._run.backend_id is None
         finally:
             release.set()
             await task
-        assert job.state == job._run.record.observed_status().state == RunState.QUEUED
-        assert job.backend_id == "opaque-job"
+        assert job._run.state == job._run.record.observed_status().state == RunState.QUEUED
+        assert job._run.backend_id == "opaque-job"
 
     asyncio.run(exercise())
 
@@ -117,7 +117,7 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     result = drive_native(job)
     assert result is job._run.record
     assert result.return_code == 0
-    assert job.backend_id == "opaque-job"
+    assert job._run.backend_id == "opaque-job"
     # The committed record is passive; Run.refresh() invokes the backend.
     status = job._run.record.observed_status()
     assert status.state is RunState.FINISHED
@@ -169,7 +169,7 @@ def test_pre_submit_configuration_failure_does_not_publish_submission(tmp_path):
     job = native_job(execution)
     with pytest.raises(TypeError):
         job.configure_observation(stream_offsets=None, stream_paths=(None, None))
-    assert job.state == RunState.NEW
+    assert job._run.state == RunState.NEW
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, submit_only=True)
     assert execution.submit_calls == 0
@@ -323,7 +323,6 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path):
     run = _run_with_job(job, files)
     with pytest.raises(OSError, match="download unavailable"):
         run.run()
-    assert run._job.state == RunState.FINISHED
     assert run.state == RunState.FINISHED
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.DOWNLOAD
@@ -369,7 +368,6 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
     job.delivery_error = delivery_error
     run = _run_with_job(job)
     run.wait()
-    assert run._job.state is backend_state
     assert run.state is expected_state
     assert run.failure_phase is expected_phase
     if backend_state is RunState.FINISHED:
@@ -449,8 +447,8 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
             job.stop_observation()
             job.stop_observation()
         assert future.result(timeout=5).return_code is None
-    assert job.state == RunState.UNKNOWN
-    assert job.backend_id == "opaque"
+    assert job._run.state == RunState.UNKNOWN
+    assert job._run.backend_id == "opaque"
     assert started.is_set() == stopped.is_set() == (when == "observing")
 
 
@@ -489,7 +487,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
         query.join(5)
     assert not query.is_alive()
     assert refreshed == [ExecutionStatus(RunState.FAILED, return_code=7)]
-    assert job.state == RunState.FAILED
+    assert job._run.state == RunState.FAILED
 
 
 @pytest.mark.parametrize("delivered", [0, 2, 6])
@@ -578,8 +576,8 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
     async def follow(backend_id, on_output, **options):
         assert backend_id == "existing"
         # After entering FOLLOW, the fallback must obtain identity from its
-        # own observation baseline rather than rereading the Job property.
-        monkeypatch.setattr(type(job), "backend_id", property(
+        # own observation baseline rather than rereading the Run property.
+        monkeypatch.setattr(type(job._run), "backend_id", property(
             lambda _: pytest.fail("Fallback must use the queried record's identity"),
         ))
         raise OSError("follow connection lost")
@@ -776,7 +774,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     assert before.output_pending
     assert before.file_error is None
     assert job._run.record.observed_status() == observed
-    assert job.state == observed.state
+    assert job._run.state == observed.state
 
 
 def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
@@ -789,7 +787,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
     execution.status = status
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
     assert _refresh(job).return_code == 7
-    assert job.state == RunState.FAILED
+    assert job._run.state == RunState.FAILED
 
 
 def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
@@ -842,7 +840,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
         release.set()
         query.join(5)
     assert not query.is_alive()
-    assert job.state == RunState.RUNNING
+    assert job._run.state == RunState.RUNNING
 
 
 def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
@@ -860,7 +858,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
     job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
     job.stop_observation()
     drive_native(job)
-    assert job.state == RunState.UNKNOWN
+    assert job._run.state == RunState.UNKNOWN
     assert _refresh(job).state == RunState.UNKNOWN
 
 
@@ -909,6 +907,6 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
     request = _configure(job, tmp_path)
     with pytest.raises(ObservationUnavailable):
         drive_native(job, request=request, submit_only=True)
-    assert job.backend_id == job._run.record.execution.backend_id == "accepted"
-    assert job.state == RunState.UNKNOWN
+    assert job._run.backend_id == job._run.record.execution.backend_id == "accepted"
+    assert job._run.state == RunState.UNKNOWN
     assert not hasattr(execution, "backend_id")

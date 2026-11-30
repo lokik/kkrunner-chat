@@ -235,7 +235,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
                 expected = state
                 assert run.refresh() == expected
                 assert run.record.state == expected
-                assert run.state == job.state == expected
+                assert run.state == expected
                 assert run.record.is_active
                 assert run.record.file_state == (RunFileState.COLLECTING if state.is_terminal else RunFileState.WAITING)
         finally:
@@ -287,7 +287,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
         finally:
             job.finish(RunState.UNKNOWN, "old observer disconnected")
         future.result(timeout=5)
-    assert run.state == job.state == RunState.QUEUED
+    assert run.state == RunState.QUEUED
     assert run.failure_message == job._run.record.observed_status().message == "requeued"
     assert manager.store.get(run.id).state == RunState.QUEUED
 
@@ -295,7 +295,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
 def test_live_native_exit_is_immediately_visible_in_record(tmp_path):
     run, job, manager, _ = _run(tmp_path)
     job.finish(RunState.FINISHED)
-    assert run.state == run.record.state == job.state == RunState.FINISHED
+    assert run.state == run.record.state == RunState.FINISHED
     assert run.return_code == run.record.return_code == 0
     assert manager.store.get(run.id).return_code == 0
     assert run.file_state == RunFileState.COLLECTING
