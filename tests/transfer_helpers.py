@@ -8,11 +8,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from kkrunner.targets import LocalTarget
+from kkrunner.targets.contracts import Operation
 from kkrunner.files.queries import file_digest, local_file_signature
 from kkrunner.files.fingerprints import file_fingerprint
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.staging import staged_local_file
 from kkrunner.files.transfer import relative_file_pairs, transfer_path
+from kkrunner.files.queries import checked_files, query_files
 
 
 class LoopbackFileTransfer(LocalTarget):
@@ -95,3 +97,8 @@ class LoopbackFileTransfer(LocalTarget):
         return await self._transfer_files(files, source_directory, destination_directory,
                                           partial(self.get_file, digest=digest), published=published)
 
+
+async def local_query_files(target, sources, *, root=None, digest=False):
+    return checked_files(await LocalTarget().call(
+        Operation.standalone(query_files), sources, root=root, digest=digest,
+    ))

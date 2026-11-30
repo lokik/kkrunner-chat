@@ -3,6 +3,8 @@ import asyncio
 import pytest
 
 from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.files import transport as file_transport
+from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 
 from .test_remote import _processed_run, _text_run
@@ -128,11 +130,15 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
     transfers = []
 
     class Target(_OperationLoopbackTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            root = kwargs.get("root")
             sources = tuple(sources)
             if root is None:
                 calls.append(sources)
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
         async def get_files(self, files, source_directory, destination_directory, **kwargs):
             files = tuple(files)
@@ -642,8 +648,13 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
         second.write_text("x")
 
     class Observed(_SpyTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
-            result = await super().query_files(sources, root=root, digest=digest)
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            root = kwargs.get("root")
+            digest = kwargs.get("digest", False)
+            result = await super().call(operation, *args, **kwargs)
             selected = set(sources) & paths
             if root is None and selected:
                 calls.append((selected, {path: size for path, size in digest.items() if path in paths}
@@ -841,7 +852,7 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
     async def unexpected(*args, **kwargs):
         pytest.fail("The complete frozen plan must be validated before filesystem I/O")
 
-    monkeypatch.setattr(type(target), "query_files", unexpected)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
     monkeypatch.setattr(type(target), "get_file", unexpected)
     monkeypatch.setattr(type(target), "get_files", unexpected)
     session = FileSession(

@@ -13,6 +13,7 @@ from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from kkrunner.client.execution_request import target_request
+from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import (
     CacheEntry,
     FileEntry,
@@ -243,7 +244,7 @@ class FileSession:
                 digest = len(conditional) == len(paths)
                 if conditional and not digest:
                     digest = conditional
-            observed = await transport.query_files(paths, digest=digest)
+            observed = await file_transport.query_target_files(transport, paths, digest=digest)
             remote_files = {
                 item["path"]: item for item in observed
                 if item["status"] == "ok" and item["type"] == "file"
@@ -269,7 +270,7 @@ class FileSession:
                     local_value = local_file_signature(source)
                 if local_value is not None and local_value[0] == remote["size"]:
                     if "digest" not in remote:
-                        observed, = await transport.query_files([target], digest=True)
+                        observed, = await file_transport.query_target_files(transport, [target], digest=True)
                         remote = (observed if observed["status"] == "ok"
                                   and observed["type"] == "file" else None)
                     if remote is not None and local_value[0] == remote["size"]:
@@ -430,8 +431,8 @@ class FileSession:
                 [(entry.local_path, entry.remote_path) for entry in candidates],
             )
         else:
-            observed = await transport.query_files(
-                [entry.remote_path for entry in candidates],
+            observed = await file_transport.query_target_files(
+                transport,                 [entry.remote_path for entry in candidates],
             ) if candidates else ()
             local_info = {}
         return {item["path"]: item for item in observed}, local_info
@@ -665,7 +666,7 @@ class FileSession:
 
         transport = self.context.target
         observed = {item["path"]: item for item in
-                    await transport.query_files(paths, digest=digest or False)}
+                    await file_transport.query_target_files(transport, paths, digest=digest or False)}
         local_info = {}
         if policy != FileSyncPolicy.ALWAYS:
             while True:
@@ -683,7 +684,7 @@ class FileSession:
                 if not needed:
                     break
                 observed.update((item["path"], item) for item in
-                                await transport.query_files(needed, digest=True))
+                                await file_transport.query_target_files(transport, needed, digest=True))
         return tuple(observed[path] for path in paths), local_info
 
     def _output_file_action(self, local, entry, *, info):
@@ -732,7 +733,7 @@ class FileSession:
         if capture_caches:
             exact, signatures = await self._cache_observations(manifest, plan, files)
         elif files:
-            observed = await self.context.target.query_files(files, digest=True)
+            observed = await file_transport.query_target_files(self.context.target, files, digest=True)
             for item in observed:
                 if "digest" in item:
                     inputs[item["path"]].digest = item["digest"]
