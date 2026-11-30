@@ -151,7 +151,7 @@ def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
     record = save_snapshot(record, state=RunState.RUNNING)
     from kkrunner.execution import ExecutionStatus
-    pending = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
+    pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None))
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
     assert pending.return_code is None
@@ -167,7 +167,7 @@ def test_liveness_observation_preserves_known_exit_outcome(tmp_path, code, expec
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
     record = save_snapshot(record, state=expected, file_state=RunFileState.DISCOVERING, return_code=code)
-    observed = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
+    observed = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None))
     assert observed.return_code == code
     assert observed.state == expected
 
@@ -283,8 +283,8 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
         pytest.fail("Updating status must not use a client or inspect result files")
 
     monkeypatch.setattr(manager, "client_for", unexpected)
-    monkeypatch.setattr("kkrunner.runs.manager.capture_result_files", unexpected)
-    updated = manager.update(record, ExecutionStatus(RunState.FINISHED))
+    monkeypatch.setattr("kkrunner.client.file_session.FileSession.discover_async", unexpected)
+    updated = record.update_native(ExecutionStatus(RunState.FINISHED))
     assert updated.state == RunState.FINISHED
     assert updated.file_state == RunFileState.DISCOVERING
     assert updated.files == record.files

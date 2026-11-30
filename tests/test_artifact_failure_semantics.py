@@ -274,7 +274,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
                         AsyncMock(side_effect=AssertionError("No execution files to discover")))
     monkeypatch.setattr(FileSession, "finalize_async",
                         AsyncMock(side_effect=AssertionError("No execution files to retrieve")))
-    saved = manager.update(record, status) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
+    saved = manager._apply_file_observation(record.update_native(status)) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
     assert saved.state == RunState.FAILED
     assert saved.failure_phase == FailurePhase.LAUNCH
     assert saved.files.stdout.availability_state == "skipped"

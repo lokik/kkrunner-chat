@@ -222,7 +222,7 @@ def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe)
         files=capture_result_files(stale.files),
     )
     if observe == "update":
-        result = manager.update(stale, ExecutionStatus(RunState.FAILED, return_code=1))
+        result = stale.update_native(ExecutionStatus(RunState.FAILED, return_code=1))
     else:
         (result,) = manager.refresh((stale,))
     assert result == current
@@ -242,7 +242,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
     )
     status, = executor.status(record.execution)
 
-    updated = manager.update(record, status)
+    updated = record.update_native(status)
     assert updated.state == state
     assert updated.file_state == RunFileState.DISCOVERING
     assert updated.files.captured_at is None

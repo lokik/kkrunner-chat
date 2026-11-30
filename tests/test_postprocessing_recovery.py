@@ -170,7 +170,7 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     def concurrent_change(outcome):
         current = manager.store.get(failed.id)
         if during_retry == "refreshed":
-            manager.update(current, ExecutionStatus(RunState.FAILED, return_code=7))
+            current.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
         else:
             with pytest.raises(RuntimeError, match="live client"):
                 manager.mark_failed(current)

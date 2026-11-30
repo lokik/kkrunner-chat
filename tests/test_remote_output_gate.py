@@ -283,7 +283,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     monkeypatch.setattr(availability, "local_manifest", unexpected)
     status = ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost")
     if observer == "historical":
-        result = manager.update(record, status)
+        result = manager._apply_file_observation(record.update_native(status))
     else:
         result = native_run(execution, session, client=client, manager=manager, record=record,
                      backend_id="opaque-handle" if record is None else None,

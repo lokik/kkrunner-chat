@@ -118,11 +118,11 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     assert calls[0][1]["mode"] == 384
 
     # Status polling that changes nothing must not rewrite durable history.
-    assert manager.update(record, ExecutionStatus(RunState.NEW)) == record
+    assert record.update_native(ExecutionStatus(RunState.NEW)) == record
     assert len(calls) == 1
-    running = manager.update(record, ExecutionStatus(RunState.RUNNING))
+    running = record.update_native(ExecutionStatus(RunState.RUNNING))
     assert len(calls) == 2
-    assert manager.update(running, ExecutionStatus(RunState.RUNNING)) == running
+    assert running.update_native(ExecutionStatus(RunState.RUNNING)) == running
     assert len(calls) == 2
     assert store.get(record.id) == running
 

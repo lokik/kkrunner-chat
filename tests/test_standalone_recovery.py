@@ -323,7 +323,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    pending = manager.update(record, status)
+    pending = record.update_native(status)
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
     assert pending.files.captured_at is None

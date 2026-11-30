@@ -260,3 +260,36 @@ def test_explicit_history_edits_require_ownership_and_forget_does_not_preread(
     assert reads == [record.id]
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_history_cancel_publishes_file_failure_only_without_live_owner(tmp_path, monkeypatch, owned):
+    from kkrunner.client import backend_execution
+    from kkrunner.execution import FailurePhase
+
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("native-job"))
+
+    async def cancel(*args, **kwargs):
+        return ExecutionStatus(RunState.CANCELLED, return_code=-15, file_error="publication failed")
+
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    owner = store.observation_lock(record)
+    if owned:
+        assert owner.acquire(blocking=False)
+    try:
+        cancelled = manager.cancel(record.id)
+        assert cancelled.state == RunState.CANCELLED
+        assert cancelled.return_code == -15
+        assert cancelled.file_failure_phase == FailurePhase.OUTPUT
+        assert cancelled.file_message == "publication failed"
+        assert cancelled.file_state == (RunFileState.DISCOVERING if owned else RunFileState.FAILED)
+        assert store.get(record.id) == cancelled
+    finally:
+        if owned:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
