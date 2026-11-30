@@ -99,7 +99,6 @@ class Job:
         self._run = run
         self._lock = run._lock
         self._loop = None
-        self._request = None
         self._cancel_future = None
         self._cancel_task = None
         self._observer = None
@@ -180,12 +179,6 @@ class Job:
             raise RuntimeError("Cannot reconfigure a running observer")
         self.execution.configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
-    def configure_submission(self, request, **observation):
-        if self.state != RunState.NEW or self._request is not None or self.backend_id is not None:
-            raise RuntimeError("Job submission is already configured")
-        self.configure_observation(**observation)
-        self._request = request
-
     def _observed_output(self, data, kind):
         if not self._observation_stopped.is_set():
             try:
@@ -194,7 +187,7 @@ class Job:
                 # A failed last callback is removed by OutputObservers.
                 self._update_output_subscription()
 
-    async def _monitor(self, on_submitted=None, *, submit_only=False):
+    async def _monitor(self, request, on_submitted=None, *, submit_only=False):
         with self._lock:
             # Standalone submission does not subscribe, even if listeners
             # have been registered for a later explicit wait().
@@ -203,8 +196,7 @@ class Job:
             )
         before = self._run.record
         try:
-            if self._request is not None:
-                request, self._request = self._request, None
+            if request is not None:
                 try:
                     identity, status = await self.execution.submit(
                         dict(request, submission_key=before.execution.submission_key),
@@ -290,24 +282,27 @@ class Job:
                     if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
                         self._cancel_task = None
 
-    async def execute(self, *, on_submitted=None, submit_only=False):
-        """Drive one native submission and/or observation in the caller's loop."""
+    async def execute(self, *, request=None, on_submitted=None, submit_only=False):
+        """Submit a prepared request or observe an existing native identity."""
         if submit_only and not self.execution.can_stop_observation:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
         with self._lock:
             if self._loop is not None:
                 raise RuntimeError("Job already has an active caller")
-            if submit_only or self._request is not None or self.backend_id is None:
+            if submit_only or request is not None or self.backend_id is None:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Job was cancelled before submission")
-                if (self.state != RunState.SUBMITTING or self._request is None
+                if (self.state != RunState.NEW or request is None
                         or self.backend_id is not None):
                     raise RuntimeError("Job is not prepared for submission")
+                # Publish SUBMITTING and register its active caller atomically.
+                # A cancelled or uncertain submission cannot be replayed.
+                self._run._commit_submission()
             self._loop = asyncio.get_running_loop()
         completed = False
         try:
-            await self._monitor(on_submitted, submit_only=submit_only)
+            await self._monitor(request, on_submitted, submit_only=submit_only)
             completed = True
         finally:
             if not submit_only or not completed:
@@ -385,10 +380,6 @@ class Job:
                 self._schedule(self._ensure_cancel_task)
                 return future
             if self.backend_id is None:
-                # The Run has committed SUBMITTING but its caller may not have
-                # entered the native loop yet. Dispatch once identity is known.
-                if self.state == RunState.SUBMITTING and self._request is not None:
-                    return future
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
             self._cancel_task = future  # dispatched outside the observation loop

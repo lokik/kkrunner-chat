@@ -41,6 +41,6 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
     prepare_native_submission(part_job, request, **part_files.observation())
     job = part_job
     with pytest.raises(SubmissionNotStarted):
-        drive_native(job)
+        drive_native(job, request=request)
     assert job.state is RunState.FAILED
     assert job.status().failure_phase is FailurePhase.LAUNCH

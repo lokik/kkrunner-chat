@@ -20,10 +20,10 @@ def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
         return {"remote_id": "native", "state": "running"}
 
     monkeypatch.setattr(SshTarget, "call", call)
-    prepare_native_submission(
+    request = prepare_native_submission(
         job, {"directory": "/scratch/work", "submission_key": "stale"},
         stream_offsets={}, stream_paths=(None, None),
     )
-    assert drive_native(job, submit_only=True).state == RunState.RUNNING
+    assert drive_native(job, request=request, submit_only=True).state == RunState.RUNNING
     assert requests[0]["submission_key"] == job._run.record.execution.submission_key == "kkrunner-run-id"
     assert not hasattr(job.execution, "_submission_key")

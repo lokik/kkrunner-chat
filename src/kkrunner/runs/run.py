@@ -239,6 +239,11 @@ class Run:
         with self._lock:
             self._record = self._record.update_files(file_state=state, files=files)
 
+    def _commit_submission(self):
+        """Publish the native submission boundary under the shared Run/Job lock."""
+        with self._lock:
+            self._record = self._record.begin_submission()
+
     def _record_native(self, status, *, before=None, backend_id=None):
         with self._lock:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
@@ -268,19 +273,20 @@ class Run:
                 and self._job.has_output_listeners and record.execution.available
                 and record.execution.backend_id is not None)
 
-    async def _finish_async(self, *, on_submitted=None):
+    async def _finish_async(self, *, request=None, on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
-        accepted = on_submitted is None
+        accepted = request is None
 
         async def mark_accepted():
             nonlocal accepted
             accepted = True
-            await on_submitted()
+            if on_submitted is not None:
+                await on_submitted()
 
         try:
             record = self._record
-            if on_submitted is None and not record.is_active:
+            if request is None and not record.is_active:
                 if record.file_state == RunFileState.FAILED:
                     self._exception = RuntimeError(record.file_message or "Run file processing failed")
                 elif record.file_state == RunFileState.POSTPROCESSED:
@@ -290,12 +296,12 @@ class Run:
                 return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
-            if on_submitted is None and not self._needs_native_observation(record):
+            if request is None and not self._needs_native_observation(record):
                 status = record.observed_status()
             else:
                 try:
                     status = await self._job.execute(
-                        on_submitted=mark_accepted if on_submitted is not None else None,
+                        request=request, on_submitted=mark_accepted if request is not None else None,
                     )
                 except BaseException as exc:
                     if not accepted:
@@ -463,7 +469,6 @@ class Run:
  
     async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         manager = self.manager
-        submitted = False
         try:
             if manager is not None:
                 directory, files = await self._file_session.submission_footprint_async()
@@ -509,7 +514,7 @@ class Run:
                 if not self._file_session.is_local:
                     # Release client handles before the remote producer starts.
                     self._file_session.close()
-                self._job.configure_submission(request, **self._file_session.observation())
+                self._job.configure_observation(**self._file_session.observation())
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
@@ -518,12 +523,6 @@ class Run:
                 validate_inputs(self.files)
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before submission")
-
-            with self._lock:
-                if self.state == RunState.CANCELLED:
-                    raise asyncio.CancelledError("Run was cancelled before submission")
-                self._record = self._record.begin_submission()
-                submitted = True
 
             async def accepted():
                 if manager is not None:
@@ -537,15 +536,20 @@ class Run:
                         logging.getLogger(__name__).exception("Submission observer failed")
 
             if observe:
-                await self._finish_async(on_submitted=accepted)
+                await self._finish_async(request=request, on_submitted=accepted)
             else:
-                await self._job.execute(on_submitted=accepted, submit_only=True)
+                await self._job.execute(request=request, on_submitted=accepted, submit_only=True)
                 self._file_session.close()
                 self._release_observation()
         except BaseException as exc:
             # A preflight error is provably before Job.submit(). Once the
             # boundary has been crossed, only SubmissionNotStarted proves
             # that nothing launched. Every other failure is uncertain.
+            # The committed record is the authority for crossing the boundary.
+            record = self._record
+            submitted = (record.state != RunState.NEW
+                         and not (record.state == RunState.CANCELLED
+                                  and record.execution.backend_id is None))
             definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
             self._close_files_after_failed_submission()
             cancelled = definitely_absent and self.state == RunState.CANCELLED

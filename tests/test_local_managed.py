@@ -71,18 +71,19 @@ def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, ba
     part_job, part_files = create_job_parts(client, spec, submission_key=submission_key)
     request = asyncio.run(part_files.prepare_submission_async())
     prepare_native_submission(part_job, request, **part_files.observation())
-    return part_job, part_files
+    return part_job, part_files, request
 
 
 def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
-    return _managed_parts(spec, submission_key=submission_key,
-                          backend=backend, backend_options=backend_options)[0]
+    job, _, request = _managed_parts(spec, submission_key=submission_key,
+                                    backend=backend, backend_options=backend_options)
+    return job, request
 
 
 def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     executor = ExecutionClient(SupervisedBackend)
-    runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    drive_native(runner, submit_only=True)
+    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
+    drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
     assert decode_handle(handle)["kind"] == "kkrunner"
     assert recover_submission(RUN_ID)["remote_id"] == handle
@@ -119,27 +120,27 @@ def test_project_file_objects_are_not_serialized(tmp_path):
     spec = _spec(tmp_path)
     with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
         spec = replace(spec, output_files=(extra,), cache_files=(cache,))
-        runner = _managed_job(spec, submission_key=RUN_ID)
-        drive_native(runner, submit_only=True)
+        runner, request = _managed_job(spec, submission_key=RUN_ID)
+        drive_native(runner, request=request, submit_only=True)
         assert drive_native(runner).return_code == 0
 
 
 def test_process_failure_preserves_execution_phase(tmp_path):
-    runner = _managed_job(
+    runner, request = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
     )
-    drive_native(runner, submit_only=True)
+    drive_native(runner, request=request, submit_only=True)
     assert drive_native(runner).return_code == 7
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.EXECUTION
 
 
 def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
-    runner = _managed_job(
+    runner, request = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")),
         submission_key=RUN_ID,
     )
-    drive_native(runner, submit_only=True)
+    drive_native(runner, request=request, submit_only=True)
     started = time.monotonic()
     runner.cancel()
     assert time.monotonic() - started < 2
@@ -180,9 +181,9 @@ def test_wildcards_track_concrete_file_availability(tmp_path):
 def test_missing_executable_does_not_modify_existing_stdout(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"previous")
-    runner = _managed_job(_spec(tmp_path, (str(tmp_path / "missing-program"),)), submission_key=RUN_ID)
+    runner, request = _managed_job(_spec(tmp_path, (str(tmp_path / "missing-program"),)), submission_key=RUN_ID)
     with pytest.raises(SubmissionNotStarted, match="Executable not found"):
-        drive_native(runner, submit_only=True)
+        drive_native(runner, request=request, submit_only=True)
     # Failed pre-launch validation does not initiate a calculation or touch files.
     assert out.read_bytes() == b"previous"
 
@@ -190,10 +191,10 @@ def test_missing_executable_does_not_modify_existing_stdout(tmp_path):
 def test_failed_execution_replaces_stale_stdout(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"previous")
-    runner = _managed_job(
+    runner, request = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
     )
-    drive_native(runner, submit_only=True)
+    drive_native(runner, request=request, submit_only=True)
     drive_native(runner)
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.EXECUTION
@@ -208,10 +209,10 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     spec = _spec(tmp_path, (sys.executable, "-c",
                 "from pathlib import Path; Path('started').touch(); print('output')"),
                 out=None, err=None)
-    runner = _managed_job(spec, submission_key=RUN_ID)
+    runner, request = _managed_job(spec, submission_key=RUN_ID)
     seen = []
     runner.add_output_listener(lambda text, kind: seen.append((text, kind)))
-    assert drive_native(runner).return_code == 0
+    assert drive_native(runner, request=request).return_code == 0
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
@@ -239,8 +240,8 @@ def test_untracked_supervised_run_retains_backend_outcome_without_submission_tic
 
 
 def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
-    runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    drive_native(runner, submit_only=True)
+    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
+    drive_native(runner, request=request, submit_only=True)
     drive_native(runner)
     assert SupervisedBackend.acknowledge_submission(RUN_ID)
     assert ExecutionClient(SupervisedBackend).status(
@@ -257,9 +258,9 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
         raise OSError("cannot spawn supervisor")
 
     monkeypatch.setattr(process_operations.subprocess, "Popen", failed_launch)
-    runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
+    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     with pytest.raises(SubmissionNotStarted, match="cannot spawn supervisor"):
-        drive_native(runner, submit_only=True)
+        drive_native(runner, request=request, submit_only=True)
     assert runner.backend_id is None
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.SUBMISSION
@@ -316,8 +317,7 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
         input_files=(None, inp, "b.inp"),
         cache_files=(None, cache),
     )
-    part_job, part_files = _managed_parts(spec, submission_key=RUN_ID)
-    request = part_job._request
+    part_job, part_files, request = _managed_parts(spec, submission_key=RUN_ID)
     assert request["output_files"] == [output.name, str(tmp_path / "a.dat")]
     assert request["protected_files"] == [inp.name, str(tmp_path / "b.inp"), cache.name]
     assert request["protected_patterns"] == []
@@ -351,8 +351,7 @@ def test_local_project_request_uses_common_command_fields(tmp_path):
     spec = replace(
         _spec(tmp_path), mpi_argv=("mpi-program", "input.inp"), mpi_uses_stdin=False, mpi=MpiSpec.from_value(3)
     )
-    part_job, part_files = _managed_parts(spec, submission_key=RUN_ID)
-    request = part_job._request
+    part_job, part_files, request = _managed_parts(spec, submission_key=RUN_ID)
     for key, value in execution_request(spec).items():
         assert request[key] == __import__("json").loads(__import__("json").dumps(value))
     assert request["mpi_uses_stdin"] is False
@@ -518,10 +517,10 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
 def test_initial_supervised_named_streams_are_not_delivered_twice(tmp_path):
     spec = _spec(tmp_path, (sys.executable, "-c",
                            "import sys; print('out'); print('err', file=sys.stderr)"))
-    runner = _managed_job(spec)
+    runner, request = _managed_job(spec)
     seen = {"out": [], "err": []}
     runner.add_output_listener(lambda text, kind: seen[kind].append(text))
-    assert drive_native(runner).return_code == 0
+    assert drive_native(runner, request=request).return_code == 0
     assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {"out": "out\n", "err": "err\n"}
     assert (tmp_path / "out.txt").read_text() == "out\n"
     assert (tmp_path / "err.txt").read_text() == "err\n"
