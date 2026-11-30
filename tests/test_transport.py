@@ -1800,7 +1800,7 @@ def test_get_files_batches_independently_verified_destinations(tmp_path):
 
 
 @pytest.mark.parametrize("compression", ["", "gz"])
-@pytest.mark.parametrize("error_at", ["mkdir", "metadata"])
+@pytest.mark.parametrize("error_at", ["mkdir", "write", "metadata"])
 @pytest.mark.parametrize("best_effort", [False, True])
 def test_local_staging_failure_is_independent_only_in_best_effort_mode(
         tmp_path, monkeypatch, compression, error_at, best_effort):
@@ -1814,6 +1814,21 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
     (source / "good").write_text("good")
     if error_at == "mkdir":
         (destination / "blocked").write_text("not a directory")
+    elif error_at == "write":
+        from contextlib import contextmanager
+
+        open_file = Path.open
+
+        class FailingWriter:
+            def write(self, data):
+                raise OSError("cannot write staged file")
+
+        @contextmanager
+        def fail_write(path, mode="r", *args, **kwargs):
+            with open_file(path, mode, *args, **kwargs) as output:
+                yield FailingWriter() if mode == "xb" and path.name.startswith(".bad.") else output
+
+        monkeypatch.setattr(Path, "open", fail_write)
     else:
         chmod = os.chmod
 
@@ -1865,3 +1880,28 @@ def test_local_staging_failure_does_not_hide_invalid_archive(tmp_path):
                         names=["blocked/bad", "good"], failures=failures)
     assert not failures
     assert list(destination.iterdir()) == [destination / "blocked"]
+
+
+def test_archive_read_error_is_not_a_member_staging_failure(tmp_path):
+    from io import BytesIO
+    from kkrunner.files.transfer import send_archive, receive_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "file").write_bytes(b"x" * (2 * 1024 * 1024))
+    archive = BytesIO()
+    send_archive(source, stream=archive, files=["file"])
+
+    class BrokenStream(BytesIO):
+        def read(self, size=-1):
+            if self.tell() >= 10240:
+                raise OSError("archive stream broken")
+            return super().read(size)
+
+    failures = {}
+    with pytest.raises(OSError, match="archive stream broken"):
+        receive_archive(destination, stream=BrokenStream(archive.getvalue()),
+                        names=["file"], failures=failures)
+    assert not failures
+    assert not list(destination.iterdir())
