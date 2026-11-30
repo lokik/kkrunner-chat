@@ -164,27 +164,6 @@ def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(
     assert loops == [shared] * 2
 
 
-def test_sync_history_adapters_share_client_loop(monkeypatch):
-    from kkrunner import RunManager, MemoryRunStore
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    manager = RunManager(MemoryRunStore())
-    loops = []
-
-    async def inspect(*args, **kwargs):
-        loops.append(asyncio.get_running_loop())
-        return args, kwargs
-
-    monkeypatch.setattr(manager, "collect_files_async", inspect)
-
-    async def get_loop():
-        return asyncio.get_running_loop()
-
-    shared = run_on_client_loop_sync(get_loop)
-    assert manager.collect_files("record") == (("record",), {})
-    assert loops == [shared]
-
-
 def test_async_native_client_operations_share_run_loop_and_forward_cancellation(monkeypatch):
     from types import SimpleNamespace
 

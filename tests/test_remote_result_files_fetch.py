@@ -1601,7 +1601,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     (remote / "bad-new.dat").write_text("new")
     failed = replace(record.update_native(status), **fields)
     with pytest.raises(ValueError, match="discovery failed"):
-        asyncio.run(RunManager()._reopen_download_owned_async(failed))
+        RunManager()._reopen_download_owned(failed)
     assert failed.files == files
     assert len(queries) == 2
     assert not tuple(local.iterdir())
