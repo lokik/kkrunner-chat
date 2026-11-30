@@ -22,13 +22,6 @@ class SshCall(_Call):
         writer.write(command + b"\n")
         await writer.drain()
 
-    async def cancel(self):
-        try:
-            await super().cancel()
-        except (OSError, ConnectionError):
-            await self.close()
-            raise
-
     async def close(self):
         writer = self._process.stdin
         if writer is not None and not writer.is_closing():

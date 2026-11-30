@@ -14,7 +14,6 @@ from kkrunner.client import LocalTarget, ExecutionClient, SshTarget, StagingSpec
 from kkrunner.files.queries import query_files
 from kkrunner.files.transfer import send_archive, receive_and_publish_archive
 from kkrunner.backends import DirectBackend
-from kkrunner.backends.contracts import BackendCapability
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
@@ -88,8 +87,8 @@ def test_direct_ssh_persistence_is_separate_from_job_mechanism(tmp_path):
     part_job, part_files = create_native_run_parts(backend, spec, submission_key="client-submission-key")
     from kkrunner.runs.run import Run
     assert type(part_job) is Run
-    assert BackendCapability.REATTACH in backend.backend.supports
-    assert BackendCapability.RECOVER not in backend.backend.supports
+    assert backend.backend.reattach_unavailable_reason("opaque", stream_paths=("stdout",)) is None
+    assert not hasattr(backend.backend.implementation, "recover")
 
 
 def test_direct_ssh_cancellation_stops_remote_process(tmp_path):

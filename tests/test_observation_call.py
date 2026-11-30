@@ -61,10 +61,8 @@ def test_cancel_control_respects_call_ownership(transport, observe_only, write_f
             await call.cancel()
             call._send_control.assert_awaited_once_with(b"cancel")
 
-        if transport == "ssh" and write_fails and not observe_only:
-            call.close.assert_awaited_once_with()
-        else:
-            call.close.assert_not_awaited()
+        # A failed control write does not own the invocation's lifetime.
+        call.close.assert_not_awaited()
 
     asyncio.run(exercise())
 
