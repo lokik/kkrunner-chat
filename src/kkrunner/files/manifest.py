@@ -423,10 +423,14 @@ class FileManifest:
     @property
     def availability_state(self):
         """Derived summary for callers; never stored independently."""
-        statuses = {entry.availability_state for entry in self.result_files}
+        if self.failed_declarations:
+            return "failed"
+        statuses = {entry.availability_state
+                    for _, entries in self.result_entry_groups() for entry in entries
+                    if entry.local_path is not None}
         if not statuses and self.captured_at is not None:
             return "skipped"
-        if self.failed_files:
+        if "failed" in statuses:
             return "failed"
         if not statuses or None in statuses or "pending" in statuses:
             return "pending"
@@ -436,7 +440,11 @@ class FileManifest:
 
     @property
     def availability_message(self):
-        return next((entry.availability_message for entry in self.failed_files), None)
+        return next((entry.availability_message for entry in chain(
+            (entry for _, entries in self.result_entry_groups() for entry in entries
+             if entry.local_path is not None and entry.availability_state == "failed"),
+            self.failed_declarations,
+        )), None)
 
     def merge_result(self, requested: FileManifest):
         """Accept a newer manifest without discarding captured evidence."""
