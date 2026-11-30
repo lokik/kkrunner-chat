@@ -50,10 +50,10 @@ def test_uncollected_output_reserves_target_not_local_path(tmp_path):
     )
     assert not submission_conflicts(remote, local)
     assert conflicting_files(remote, local) == ()
-    same_target = replace(remote, id="other")
+    same_target = replace(remote, id=remote.id[:9] + "other")
     assert submission_conflicts(remote, same_target)
     # A local calculation still produces its uncollected file.
-    assert submission_conflicts(local, replace(local, id="other-local"))
+    assert submission_conflicts(local, replace(local, id=local.id[:9] + "other-local"))
 
 
 def test_explicit_local_write_is_reserved_even_without_transfer(tmp_path):
@@ -90,7 +90,7 @@ def test_shared_filesystem_reserves_local_producer_paths(tmp_path):
     assert submission_conflicts(remote, local)
     assert any(item.first_access == "write" and item.namespace == "local"
                for item in conflicting_files(remote, local))
-    other_mount = replace(remote, id="other", execution=replace(
+    other_mount = replace(remote, id=remote.id[:9] + "other", execution=replace(
         remote.execution, target=SshTarget("second")))
     assert submission_conflicts(remote, other_mount)
 

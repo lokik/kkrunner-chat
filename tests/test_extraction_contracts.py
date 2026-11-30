@@ -6,6 +6,8 @@ from threading import Event, Thread
 
 import pytest
 
+from ._helpers import dated_id
+
 from kkrunner.runs import CorruptRunRecord
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
@@ -175,8 +177,8 @@ def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkey
         [sys.executable, "-c", "print('written')"], directory=tmp_path,
         output_file=tmp_path / "same-output",
     )
-    first = client.create_run(spec, tracked=manager, run_id="same-id")
-    second = client.create_run(spec, tracked=manager, run_id="same-id")
+    first = client.create_run(spec, tracked=manager, run_id=dated_id("same-id"))
+    second = client.create_run(spec, tracked=manager, run_id=dated_id("same-id"))
     first.submit()
     try:
         with pytest.raises((RuntimeError, ValueError)):

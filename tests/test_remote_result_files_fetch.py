@@ -134,7 +134,7 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     local_first.write_text("keep-local")
     executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
-        id="historical",
+        id="20261013-historical",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
@@ -192,7 +192,7 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     existing.write_text("keep")
     executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
-        id="wildcard-fetch",
+        id="20261013-wildcard-fetch",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
@@ -235,7 +235,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     remote_path = remote_dir / name
     executor = FileAccess(SshTarget("loopback"))
     run = RunRecord(
-        id="escaped-result",
+        id="20261013-escaped-result",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
@@ -282,7 +282,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
         captured_at="2026-10-13T08:00:00+00:00",
     )
     record = RunRecord(
-        id="missing-auxiliary", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="20261013-missing-auxiliary", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(
@@ -786,7 +786,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
     (remote / destination.name).write_text("result")
     access = FileAccess(SshTarget("loopback"))
     run = RunRecord(
-        id="verified-fetch", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="20261013-verified-fetch", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(access.target, WorkingDirectory(str(local), str(remote)), "job"),
@@ -981,7 +981,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
     def entry(name, **kwargs):
         return FileEntry(str(local / name), str(remote / name), **kwargs)
     run = RunRecord(
-        id="protected-glob", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="20261013-protected-glob", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(client.target, WorkingDirectory(str(local), str(remote)), "job"),
@@ -1970,7 +1970,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
         (remote / name).write_text(name)
     target = SshTarget("loopback")
     record = RunRecord(
-        id="batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="20261013-batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
@@ -2009,7 +2009,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
     (remote / "file1.dat").write_text("unrelated")
     target = SshTarget("loopback")
     record = RunRecord(
-        id="literal-version", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="20261013-literal-version", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
@@ -2587,7 +2587,7 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
     expression = FileEntry(path, remote / "*.dat", kind="pattern")
     target = SshTarget("loopback")
     record = RunRecord(
-        id="literal-mapping", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        id="20261013-literal-mapping", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),

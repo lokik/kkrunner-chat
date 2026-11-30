@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from ._helpers import save_snapshot
+from ._helpers import dated_id, save_snapshot
 
 import kkrunner
 from kkrunner import (
@@ -170,10 +170,11 @@ def test_factory_output_listener(tmp_path):
 
 
 def test_untracked_record_metadata_does_not_require_tracking():
-    run = Run.create("program", tracked=False, run_id="standalone",
+    identity = dated_id("standalone")
+    run = Run.create("program", tracked=False, run_id=identity,
                      metadata={"test": {"name": "example"}})
     try:
-        assert run.id == "standalone"
+        assert run.id == identity
         assert run.record.metadata["test"]["name"] == "example"
         assert run.record.store is None
         assert run.manager is None

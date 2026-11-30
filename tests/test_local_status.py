@@ -25,7 +25,7 @@ def test_disappeared_local_process_is_unknown(monkeypatch):
         "socket_path": "/missing/socket",
     })
     record = RunRecord(
-        id="run",
+        id="20261013-run",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",

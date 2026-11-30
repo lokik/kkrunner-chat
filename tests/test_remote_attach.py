@@ -36,7 +36,7 @@ def _launch(local_root, remote_root):
 
 def _record(runner):
     return RunRecord(
-        id=runner.backend_id,
+        id="20261013-attached",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
@@ -183,7 +183,7 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
 def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
     executor = _executor()
     run = RunRecord(
-        id="wrong-backend",
+        id="20261013-wrong-backend",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
@@ -212,7 +212,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
     local_output.write_bytes(b"partial")
     endpoint = _executor()
     run = RunRecord(
-        id="partial",
+        id="20261013-partial",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",

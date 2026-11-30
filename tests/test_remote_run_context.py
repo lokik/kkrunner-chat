@@ -63,7 +63,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
     )
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     run = RunRecord(
-        id="test-manifest",
+        id="20261013-test-manifest",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
@@ -148,7 +148,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
     stderr = local / "stderr.txt"
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     run = RunRecord(
-        id="stream-open-failure",
+        id="20261013-stream-open-failure",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
