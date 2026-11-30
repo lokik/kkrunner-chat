@@ -4,7 +4,7 @@ Processing is coordinated by Run and durably claimed by RunManager.
 """
 
 
-from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
+from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.support.async_utils import run_blocking
 
@@ -48,7 +48,8 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
     elif files.captured_at is None:
         state = file_state
     else:
-        state = RunFileState.READY if record.processing_required else RunFileState.DONE
+        state = (RunFileState.READY if record.processing_required and record.state != RunState.CANCELLED
+                 else RunFileState.DONE)
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
@@ -125,6 +126,8 @@ class ProcessingPending(RuntimeError):
 
 def check_processing(record, *, retry=False):
     """Validate the phase before claiming or using captured results."""
+    if record.state == RunState.CANCELLED:
+        raise ValueError("Cancelled calculations cannot be postprocessed")
     if not record.processing_required or not record.state.is_terminal:
         raise ValueError("Processing requires an ended calculation and a declared processor")
     if retry:
