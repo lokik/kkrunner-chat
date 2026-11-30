@@ -90,7 +90,7 @@ def test_terminal_frame_rejects_invalid_outcomes(payload):
     from kkrunner.remote.stream import _HEADER
 
     async def check():
-        source = _reader_with(STREAM_MAGIC + _HEADER.pack(b"T", len(payload)) + payload)
+        source = _reader_with(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
         with pytest.raises(StreamProtocolError, match="terminal frame|status frame JSON"):
             await read_stream_frames(source).__anext__()
     asyncio.run(check())
@@ -101,7 +101,7 @@ def test_invalid_terminal_frame_terminates_observer_and_preserves_error():
 
     async def check():
         payload = b"null"
-        process = _FinishedCommand(STREAM_MAGIC + _HEADER.pack(b"T", len(payload)) + payload)
+        process = _FinishedCommand(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
         with pytest.raises(StreamProtocolError, match="Invalid terminal frame outcome"):
             await follow_framed_command(process, lambda *_: None)
         assert process.terminated is False or process.returncode == 0
@@ -114,7 +114,7 @@ def test_terminal_frame_accepts_every_run_state(state):
 
     async def check():
         payload = ('{"state":"' + state.value + '"}').encode()
-        source = _reader_with(STREAM_MAGIC + _HEADER.pack(b"T", len(payload)) + payload)
+        source = _reader_with(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
         assert await read_stream_frames(source).__anext__() == ("terminal", {"state": state.value})
     asyncio.run(check())
 
@@ -127,7 +127,7 @@ def test_frame_header_distinguishes_clean_eof_from_truncation():
         assert [frame async for frame in read_stream_frames(_reader_with(complete))] == [
             ("out", b"data"),
         ]
-        header = _HEADER.pack(b"O", 4)
+        header = _HEADER.pack(b"O", 0, 4)
         for size in range(1, len(header)):
             with pytest.raises(StreamProtocolError, match="middle of a frame"):
                 await _consume_frames(complete + header[:size])
@@ -426,3 +426,26 @@ def test_framed_start_callback_is_single_use(accept_start, count):
 
     asyncio.run(check())
     assert seen == ([started] if accept_start else [])
+
+
+@pytest.mark.parametrize("kind,offset", [("out", 12), ("terminal", 0), ("started", 0)])
+def test_shared_frame_decoder_accepts_portable_encoder(kind, offset):
+    from kkrunner.remote.stream import read_frames
+
+    payload = b"data" if kind == "out" else {"state": "running" if kind == "started" else "finished"}
+
+    async def check():
+        source = _reader_with(STREAM_MAGIC + _PROTOCOL.encode(kind, payload, offset=offset))
+        assert [item async for item in read_frames(source)] == [(kind, offset, payload)]
+
+    asyncio.run(check())
+
+
+def test_ssh_invocation_rejects_source_offsets():
+    async def check():
+        with pytest.raises(StreamProtocolError, match="Unexpected remote stream offset"):
+            await read_stream_frames(_reader_with(
+                STREAM_MAGIC + _PROTOCOL.encode("out", b"data", offset=4),
+            )).__anext__()
+
+    asyncio.run(check())
