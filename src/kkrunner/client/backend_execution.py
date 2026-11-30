@@ -177,7 +177,8 @@ class ExecutionBinding:
                 raise ValueError("Session-bound execution requires empty output streams")
             use_stdin = True
             if request.get("mpi_argv") is not None:
-                prepared = await self.target.call(self._operation("prepare_mpi"), request)
+                from kkrunner.backends.support.process import prepare_mpi
+                prepared = await self.target.call(Operation.standalone(prepare_mpi), request)
                 if prepared["warning"] is not None:
                     warnings.warn(prepared["warning"], MpiNotFoundWarning, stacklevel=2)
                 request = prepared["request"]
