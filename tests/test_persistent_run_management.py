@@ -69,7 +69,7 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
     assert asyncio.run(exercise()).state == RunState.CANCELLED
     assert manager.store.get(record.id).state == RunState.CANCELLED
     assert operations == ["cancel"]
-    assert manager.store.get(record.id).file_state == RunFileState.COLLECTING
+    assert manager.store.get(record.id).file_state == RunFileState.DISCOVERING
 
 
 def test_cancellation_connection_error_preserves_unknown(tmp_path, monkeypatch):
@@ -84,7 +84,7 @@ def test_cancellation_connection_error_preserves_unknown(tmp_path, monkeypatch):
 
 
 
-@pytest.mark.parametrize("file_state", [RunFileState.WAITING, RunFileState.COLLECTING, RunFileState.POSTPROCESSING])
+@pytest.mark.parametrize("file_state", [RunFileState.WAITING, RunFileState.DISCOVERING, RunFileState.COLLECTING, RunFileState.POSTPROCESSING])
 def test_cancel_after_native_exit_does_not_contact_backend(tmp_path, monkeypatch, file_state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path, state=RunState.FINISHED)

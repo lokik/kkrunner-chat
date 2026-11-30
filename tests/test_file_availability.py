@@ -329,10 +329,9 @@ def test_captured_pattern_members_are_literal_names(tmp_path):
     # already discovered name, but is not part of the discovered result.
     unrelated = tmp_path / "result1.dat"
     unrelated.write_text("unrelated")
-    for manifest in (discovered, replace(discovered, remote_patterns_resolved=True)):
-        captured = capture_result_files(manifest)
-        assert tuple(version.path for version in captured.output_versions) == (literal,)
-        assert captured.output_versions[0].is_current()
+    captured = capture_result_files(discovered)
+    assert tuple(version.path for version in captured.output_versions) == (literal,)
+    assert captured.output_versions[0].is_current()
 
 
 
@@ -760,14 +759,15 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
 @pytest.mark.parametrize("message", [None, "first failure"])
 @pytest.mark.parametrize("transfers", [False, True])
 def test_collection_reports_first_failed_file(tmp_path, message, transfers):
-    from kkrunner.execution import FailurePhase, RunFileState
+    from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
     from kkrunner.runs.processing import collection_fields
 
     files = FileManifest(outputs=(
         FileEntry(tmp_path / "first", availability_state="failed", availability_message=message),
         FileEntry(tmp_path / "second", availability_state="failed", availability_message="later failure"),
     ))
-    fields = collection_fields(files, processing_required=False, failure_phase=None,
+    fields = collection_fields(files, status=ExecutionStatus(RunState.FINISHED),
+                               file_state=RunFileState.COLLECTING, processing_required=False,
                                transfers_files=transfers)
     assert fields["files"] is files
     assert fields["file_state"] == RunFileState.FAILED
@@ -794,7 +794,7 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
             FileEntry(skipped, availability_state="skipped"),
             FileEntry(uncollected, collect=False),
         ),
-        remote_patterns_resolved=True,
+
     )
     captured = snapshot_result_files(manifest, sync=False)
     assert tuple(version.path for version in captured.output_versions) == (result, stream)
@@ -982,34 +982,41 @@ def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path)
 
 
 def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import FileSession
-    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
     from kkrunner.files import availability
     from kkrunner.runs import RunRecord
+    from kkrunner.runs.processing import collect_result_files
 
-    pattern = tmp_path / "part-*.dat"
     first = tmp_path / "part-first.dat"
     first.write_text("first")
     record = RunRecord.new(
-        directory=tmp_path, files=FileManifest(outputs=(FileEntry(pattern),)),
-    )
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+        directory=tmp_path, files=FileManifest(outputs=(FileEntry(tmp_path / "part-*.dat"),)),
+    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert record.file_state == RunFileState.DISCOVERING
     saved = []
     original = availability.snapshot_result_files
 
+    def publish(**fields):
+        saved.append(record.update_files(**fields))
+
     def interrupt(files, **kwargs):
-        assert saved == [files]
+        assert len(saved) == 1
+        assert saved[0].files == files
+        assert saved[0].file_state == RunFileState.COLLECTING
         assert files.captured_at is None
         raise OSError("capture interrupted")
 
     monkeypatch.setattr(availability, "snapshot_result_files", interrupt)
-    session = FileSession.from_attachment(record.execution.target, record.execution, record.files)
-    with pytest.raises(OSError, match="capture interrupted"):
-        asyncio.run(session.finalize_async(status, on_resolved=saved.append, sync=False))
+    fields, error = asyncio.run(collect_result_files(record, publish_progress=publish))
+    assert isinstance(error, OSError)
+    assert fields["file_failure_phase"] == FailurePhase.FILES
 
     (tmp_path / "part-later.dat").write_text("later")
     monkeypatch.setattr(availability, "snapshot_result_files", original)
-    session = FileSession.from_attachment(record.execution.target, record.execution, saved[0])
-    captured = asyncio.run(session.finalize_async(status, on_resolved=saved.append, sync=False))
+    monkeypatch.setattr(availability, "local_manifest",
+                        lambda *a: pytest.fail("A committed plan must not be rediscovered"))
+    fields, error = asyncio.run(collect_result_files(saved[0], publish_progress=publish))
+    assert error is None
     assert len(saved) == 1
-    assert {version.path for version in captured.output_versions} == {first}
+    assert fields["file_state"] == RunFileState.DONE
+    assert {version.path for version in fields["files"].output_versions} == {first}

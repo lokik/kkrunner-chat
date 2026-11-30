@@ -141,13 +141,13 @@ def test_manager_refresh_owns_remote_transfer_boundary(tmp_path):
     manager, record = _record(tmp_path, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FINISHED
-    assert refreshed.file_state == RunFileState.COLLECTING
+    assert refreshed.file_state == RunFileState.DISCOVERING
     assert refreshed.return_code == 0
     assert refreshed in manager.store.runs(active=True)
 
 
 @pytest.mark.parametrize("phase,expected_state", (
-    (FailurePhase.EXECUTION, RunFileState.COLLECTING),
+    (FailurePhase.EXECUTION, RunFileState.DISCOVERING),
     (FailurePhase.PREPROCESSING, RunFileState.DONE),
     (FailurePhase.SUBMISSION, RunFileState.DONE),
     (FailurePhase.LAUNCH, RunFileState.DONE),
@@ -166,13 +166,13 @@ def test_cancelled_remote_job_keeps_transfer_reservation(tmp_path):
     manager, record = _record(tmp_path, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.CANCELLED
-    assert refreshed.file_state == RunFileState.COLLECTING
+    assert refreshed.file_state == RunFileState.DISCOVERING
     assert refreshed in manager.store.runs(active=True)
 
 
 @pytest.mark.parametrize("transfer_error", [None, OSError("remote stream unavailable")])
 def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkeypatch, transfer_error):
-    from kkrunner.client.file_access import FileAccess
+    from kkrunner.client.file_session import FileSession
 
     executor = _Executor(RunState.FINISHED, remote=True, backend=DirectBackend)
     manager, record = _record(tmp_path, executor)
@@ -182,21 +182,23 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
         return ExecutionStatus(RunState.CANCELLED)
     monkeypatch.setattr(executor, "cancel_async", cancel)
 
-    async def collect(access, current, status, *, on_resolved=None):
-        assert access.target == record.execution.target
-        assert current.id == record.id
+    async def collect(session, status, **kwargs):
+        assert session.context.target == record.execution.target
         assert status.state == RunState.CANCELLED
-        assert manager.store.get(record.id).state == RunState.CANCELLED
+        current = manager.store.get(record.id)
+        assert current.state == RunState.CANCELLED
+        assert current.file_state == RunFileState.COLLECTING
         calls.append(current.id)
-        from kkrunner.files.availability import capture_result_files
-        files = current.files if transfer_error is not None else capture_result_files(current.files, require_outputs=False)
-        return files, transfer_error
+        if transfer_error is not None:
+            raise transfer_error
+        from kkrunner.files.availability import snapshot_result_files
+        session._files = snapshot_result_files(session.files.skip_pending_files())
 
-    monkeypatch.setattr(FileAccess, "collect_ended_files_async", collect)
+    monkeypatch.setattr(FileSession, "finalize_async", collect)
     cancelled = manager.cancel(record.id)
     assert calls == []
     assert cancelled.state == RunState.CANCELLED
-    assert cancelled.file_state == RunFileState.COLLECTING
+    assert cancelled.file_state == RunFileState.DISCOVERING
     collected = manager.collect_files(cancelled)
     assert collected.state == RunState.CANCELLED
     if transfer_error is not None:
@@ -243,7 +245,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
 
     updated = manager.update(record, status)
     assert updated.state == state
-    assert updated.file_state == RunFileState.COLLECTING
+    assert updated.file_state == RunFileState.DISCOVERING
     assert updated.files.captured_at is None
     assert updated in manager.store.runs(active=True)
 
@@ -258,7 +260,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
 def test_lost_supervisor_cannot_retract_confirmed_native_exit(tmp_path):
     executor = _Executor(RunState.UNKNOWN)
     manager, record = _record(tmp_path, executor, state=RunState.FINISHED)
-    record = save_snapshot(record, file_state=RunFileState.COLLECTING)
+    record = save_snapshot(record, file_state=RunFileState.DISCOVERING)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FINISHED
     assert refreshed.file_state == RunFileState.READY
@@ -305,7 +307,7 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
                 assert time.monotonic() < deadline, "Native process exit was not observable"
                 time.sleep(.01)
             assert run.state.is_terminal
-            assert run.file_state in (RunFileState.WAITING, RunFileState.COLLECTING)
+            assert run.file_state in (RunFileState.WAITING, RunFileState.DISCOVERING)
             assert run.record.is_active
             if tracked:
                 assert run.record.state.is_terminal

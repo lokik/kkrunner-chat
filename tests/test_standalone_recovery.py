@@ -259,7 +259,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     pending = manager.update(record, status)
     assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.COLLECTING
+    assert pending.file_state == RunFileState.DISCOVERING
     assert pending.files.captured_at is None
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (status,)))
     (completed,) = manager.refresh((pending,))
@@ -359,7 +359,6 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
         stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"),
         outputs=(FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
                            availability_message="interrupted"),),
-        remote_patterns_resolved=True,
     )
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     ended = record.update_native(ExecutionStatus(RunState.FINISHED))
@@ -384,7 +383,6 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     assert reopened.files.stdout == files.stdout
     assert reopened.files.outputs[0].availability_state == "pending"
     assert reopened.files.outputs[0].availability_message is None
-    assert reopened.files.remote_patterns_resolved is True
     assert manager.store.get(failed.id) == reopened
 
 

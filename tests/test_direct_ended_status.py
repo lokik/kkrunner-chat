@@ -153,7 +153,7 @@ def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     from kkrunner.execution import ExecutionStatus
     pending = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.COLLECTING
+    assert pending.file_state == RunFileState.DISCOVERING
     assert pending.return_code is None
     finished = manager.complete(pending, ExecutionStatus(RunState.FINISHED))
     assert finished.state == RunState.FINISHED
@@ -166,7 +166,7 @@ def test_liveness_observation_preserves_known_exit_outcome(tmp_path, code, expec
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
-    record = save_snapshot(record, state=expected, file_state=RunFileState.COLLECTING, return_code=code)
+    record = save_snapshot(record, state=expected, file_state=RunFileState.DISCOVERING, return_code=code)
     observed = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert observed.return_code == code
     assert observed.state == expected
@@ -205,7 +205,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     process.wait(timeout=5)
     pending = manager.refresh((record,))[0]
     assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.COLLECTING
+    assert pending.file_state == RunFileState.DISCOVERING
     assert not (local / "out.log").exists()
     assert not (local / "result.dat").exists()
     finished = manager.refresh((pending,), retrieve_ended=True)[0]
@@ -286,7 +286,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     monkeypatch.setattr("kkrunner.runs.manager.capture_result_files", unexpected)
     updated = manager.update(record, ExecutionStatus(RunState.FINISHED))
     assert updated.state == RunState.FINISHED
-    assert updated.file_state == RunFileState.COLLECTING
+    assert updated.file_state == RunFileState.DISCOVERING
     assert updated.files == record.files
     assert manager.store.get(record.id) == updated
     assert not local.exists()

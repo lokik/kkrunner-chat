@@ -53,8 +53,9 @@ class RunFileState(str, Enum):
     NEW = "new"
     PREPROCESSING = "preprocessing"
     WAITING = "waiting"
-    # The producer's final publication decision is known; client finalization
-    # (including failure classification) still owns the file reservation.
+    # The producer has published its final output decision. Resolve the file set.
+    DISCOVERING = "discovering"
+    # The selected file set has been committed; no more expansion is permitted.
     COLLECTING = "collecting"
     READY = "ready"
     POSTPROCESSING = "postprocessing"
@@ -66,6 +67,10 @@ class RunFileState(str, Enum):
     def is_terminal(self):
         return self in (self.POSTPROCESSED, self.DONE, self.FAILED)
 
+    @property
+    def is_finalizing(self):
+        return self in (self.DISCOVERING, self.COLLECTING)
+
 
 class FailurePhase(str, Enum):
     """Diagnostic phase of native execution or client file failure."""
@@ -76,6 +81,7 @@ class FailurePhase(str, Enum):
     EXECUTION = "execution"
     FILES = "files"
     OUTPUT = "output"
+    DISCOVERY = "discovery"
     DOWNLOAD = "download"
     POSTPROCESSING = "postprocessing"
 

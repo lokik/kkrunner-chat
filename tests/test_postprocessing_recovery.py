@@ -349,7 +349,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
                       source_pattern=str(original_root / "part-*.dat")),
         ),
         mapping=FileMapping(original_root, "/work", shared_filesystem=shared),
-        remote_patterns_resolved=True,
+
     )
     record = manager.store.save(manager.new_record(
         directory=original_root, remote_directory="/work", target=target,

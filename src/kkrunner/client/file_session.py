@@ -348,11 +348,6 @@ class FileSession:
 
     async def _resolve_result_patterns(self, required):
         """Freeze concrete remote results before any download."""
-        state = self._files.remote_patterns_resolved
-        if state is False:
-            raise OSError(self._files.availability_message or "Remote pattern discovery failed")
-        if state is True:
-            return  # The concrete plan was already frozen.
         manifest = self._files
         patterns = [(kind, entry, syntax) for kind, entries in self._remote_result_entries()
                     for entry in entries
@@ -384,10 +379,9 @@ class FileSession:
             )
         except Exception as exc:
             # Do not publish a partial expansion or perform any transfers.
-            self._files = replace(self._files.fail_pending_files(str(exc)),
-                                  remote_patterns_resolved=False)
+            self._files = self._files.fail_pending_files(str(exc))
             raise
-        self._files = replace(manifest, remote_patterns_resolved=True)
+        self._files = manifest
 
     @staticmethod
     def _published_locally(entry):
@@ -770,42 +764,44 @@ class FileSession:
             stdin = None  # Disabled or opened by the backend from its pathname.
         return files, stdin
 
-    async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
-        """Collect uncaptured files after producer output is accepted and streams are closed."""
+    def _check_finalization(self, status):
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
         if (not status.state.is_terminal or status.output_pending or status.file_error is not None
                 or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
             raise RuntimeError("File finalization requires confirmed uncaptured producer output")
-
         if self._streams and any(stream is not None for stream in self._streams):
             raise RuntimeError("File collection requires closed output handles")
 
+    async def discover_async(self, status):
+        """Resolve the result set before the owner commits its collection phase."""
+        self._check_finalization(status)
+        required = status.state == RunState.FINISHED and status.return_code == 0
+        try:
+            if self.files_are_local:
+                from kkrunner.files.availability import local_manifest
+                self._files = local_manifest(self._files, status)
+            else:
+                await self._resolve_result_patterns(
+                    required and self.context.output_files != FileSyncPolicy.NEVER,
+                )
+            if failures := self._files.failed_files:
+                raise FileNotFoundError(failures[0].availability_message or "File discovery failed")
+        except Exception as exc:
+            self._files = self._files.fail_pending_files(str(exc))
+            raise
+        return self._files
+
+    async def finalize_async(self, status, *, sync=True, digest_regular_files=True):
+        """Collect the previously selected files; never expand declarations."""
+        self._check_finalization(status)
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
-            local = self.files_are_local
-            before = self._files
-            try:
-                if local:
-                    from kkrunner.files.availability import local_manifest
-                    self._files = local_manifest(self._files, status)
-                else:
-                    await self._resolve_result_patterns(
-                        required and self.context.output_files != FileSyncPolicy.NEVER,
-                    )
-            finally:
-                # A discovery decision must be committed before any subsequent
-                # transfer or version capture. Both filesystem modes have the
-                # same boundary, including failed remote discovery.
-                if on_resolved is not None and self._files != before:
-                    on_resolved(self._files)
-            if not local:
+            if not self.files_are_local:
                 await self._collect_remote_results(required, digest_regular_files=digest_regular_files)
-                # Only a synchronization decision can publish a concrete result.
                 self._files = self._files.skip_pending_files()
-            failures = self._files.failed_files
-            if failures:
-                error = FileNotFoundError if local else OSError
+            if failures := self._files.failed_files:
+                error = FileNotFoundError if self.files_are_local else OSError
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 

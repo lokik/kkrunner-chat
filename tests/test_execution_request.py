@@ -474,7 +474,7 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
         input_versions=[{"path": str(tmp_path / "input"), "fingerprint": None}],
         output_versions=({"path": str(tmp_path / "output"), "fingerprint": None},),
     )
-    updated = replace(manifest, remote_patterns_resolved=True)
+    updated = replace(manifest, captured_at="2026-01-01T00:00:00+00:00")
     for name, cls in (("inputs", FileEntry), ("outputs", FileEntry),
                       ("caches", FileEntry), ("input_versions", FileVersion),
                       ("output_versions", FileVersion)):

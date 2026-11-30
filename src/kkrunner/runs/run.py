@@ -271,7 +271,7 @@ class Run:
             return True
         # A caller explicitly subscribing to output may still need stream replay
         # even though publication has been confirmed. Collection needs no query.
-        return (record.file_state == RunFileState.COLLECTING
+        return (record.file_state.is_finalizing
                 and self._has_output_listeners and record.execution.available
                 and record.execution.backend_id is not None)
 
@@ -338,13 +338,13 @@ class Run:
                 return
 
             if record.file_state != RunFileState.READY:
-                def persist_plan(files):
+                def publish_progress(**fields):
                     with self._lock:
-                        self._record = self._record.update_files(files=files)
+                        self._record = self._record.update_files(**fields)
 
                 fields, error = await collect_result_files(
                     record, session=self._file_session,
-                    on_resolved=persist_plan,
+                    publish_progress=publish_progress,
                 )
                 # Collection consumes stream ownership even when it fails.
                 # Retain only the classified manifest until it is committed.
@@ -381,11 +381,11 @@ class Run:
                 raise
             self._exception = exc
             if self.state.is_terminal:
-                # Collection publishes interrupted progress through persist_plan.
+                # Interrupted collection publishes progress through publish_progress.
                 # Preserve a classified result if its subsequent publication failed.
                 files = completion.get("files") if completion is not None else None
                 transfers = requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem)
-                completion = self._failed_files(collection_failure_phase(transfers), exc)
+                completion = self._failed_files(collection_failure_phase(transfers, self.file_state), exc)
                 if files is not None:
                     completion["files"] = files
         finally:
@@ -404,7 +404,7 @@ class Run:
                             and (completion is None or completion["file_state"] != RunFileState.FAILED)):
                         files = completion.get("files") if completion is not None else None
                         completion = self._failed_files(
-                            collection_failure_phase(not self._file_session.files_are_local), close_error,
+                            collection_failure_phase(not self._file_session.files_are_local, self.file_state), close_error,
                         )
                         if files is not None:
                             completion["files"] = files

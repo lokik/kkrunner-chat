@@ -322,7 +322,7 @@ class RunManager:
             return True
         if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
             return False  # These phases require an explicit application processor.
-        if record.state.is_terminal and record.file_state == RunFileState.COLLECTING:
+        if record.state.is_terminal and record.file_state.is_finalizing:
             # Publication is already confirmed; no native backend is needed.
             # Recovery must not implicitly download from a separate filesystem.
             target = record.execution.target
@@ -380,7 +380,7 @@ class RunManager:
     @contextmanager
     def _observation_scope(self, record):
         """Claim file finalization only after the recorded producer decision."""
-        if record.file_state != RunFileState.COLLECTING:
+        if not record.file_state.is_finalizing:
             yield None
             return
         with self._try_file_ownership(record, read_busy=False) as (latest, _):
@@ -391,11 +391,12 @@ class RunManager:
         with self._observation_scope(record) as current:
             if current is None:
                 return record
-            if current.file_state != RunFileState.COLLECTING or not current.state.is_terminal:
+            if not current.file_state.is_finalizing or not current.state.is_terminal:
                 return current
             files = current.files
             fields = collection_fields(
-                files, status=current.observed_status(), processing_required=current.processing_required,
+                files, status=current.observed_status(), file_state=current.file_state,
+                processing_required=current.processing_required,
                 transfers_files=requires_file_transfer(current.execution.target, shared_filesystem=files.shared_filesystem),
             )
             return self._publish_collection(current, fields)
@@ -440,14 +441,17 @@ class RunManager:
 
     async def _collect_observed_files_owned(self, record, *, retrieve_ended=False):
         """Finalize recorded producer evidence without another native observation."""
-        if record.file_state != RunFileState.COLLECTING or not record.state.is_terminal:
+        if not record.file_state.is_finalizing or not record.state.is_terminal:
             return record, False
+        def publish_progress(**fields):
+            nonlocal record
+            record = record.update_files(**fields)
+
         fields, _ = await collect_result_files(
-            record, on_resolved=lambda manifest: record.update_files(files=manifest),
-            retrieve_ended=retrieve_ended,
+            record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
         )
         current = self._publish_collection(record, fields)
-        return current, current.file_state != RunFileState.COLLECTING
+        return current, not current.file_state.is_finalizing
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
@@ -478,14 +482,13 @@ class RunManager:
 
     async def _reopen_download_owned_async(self, current):
         """Restore the reservation under the existing file ownership lock."""
+        if current.file_failure_phase == FailurePhase.DISCOVERY:
+            raise ValueError("Result discovery failed; there is no download plan to retry")
         if (current.file_state != RunFileState.FAILED
                 or current.file_failure_phase != FailurePhase.DOWNLOAD
                 or not current.state.is_terminal
                 or current.files.captured_at is not None):
             raise ValueError("Only failed downloads of ended jobs can be retried")
-        if current.files.remote_patterns_resolved is False:
-            raise ValueError("Remote result pattern discovery failed; there is no download plan to retry")
-
         # File ownership keeps the manifest stable while reserving.
         return await self._reactivate_file_reservation(
             current, RunFileState.COLLECTING, files=current.files.retry_failed_files(),
@@ -508,7 +511,7 @@ class RunManager:
                 raise ValueError("File collection requires a confirmed exit and an available target")
             if current.file_state == RunFileState.FAILED:
                 current = await self._reopen_download_owned_async(current)
-            if current.file_state != RunFileState.COLLECTING:
+            if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
             current, acknowledge = await self._collect_observed_files_owned(
                 current, retrieve_ended=True,
@@ -633,12 +636,12 @@ class RunManager:
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
                 current[key] = resolve_record(record, self.store)
                 continue
-            if record.state.is_terminal and record.file_state == RunFileState.COLLECTING:
+            if record.state.is_terminal and record.file_state.is_finalizing:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
                 with self._try_file_ownership(record) as (latest, owned):
                     acknowledge = False
-                    if (owned and latest.file_state == RunFileState.COLLECTING
+                    if (owned and latest.file_state.is_finalizing
                             and (latest.file_failure_phase == FailurePhase.OUTPUT or latest.execution.target.available)):
                         latest, acknowledge = await self._collect_observed_files_owned(
                             latest, retrieve_ended=retrieve_ended,
@@ -757,7 +760,7 @@ class RunManager:
                 raise RuntimeError("Run files are already finalized; use explicit retry")
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
                 raise ProcessingPending("Use retry_postprocessing() for already collected files")
-            if record.file_state == RunFileState.COLLECTING:
+            if record.file_state.is_finalizing:
                 raise ProcessingPending("Use collect_files() for already published outputs")
             if process_result is not None and not record.processing_required:
                 raise ValueError("This Run did not request postprocessing")

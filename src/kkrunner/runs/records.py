@@ -197,13 +197,12 @@ class RunRecord:
             changes = _native_changes(observed, latest, status, backend_id=backend_id)
             native = changes.get("state", latest.state)
             if latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
-                # COLLECTING means the producer supplied its final decision,
-                # not that a client has claimed or finished file collection.
-                # This transition never releases the file reservation.
+                # The producer supplied its final decision, not a file plan.
+                # Discovery and collection retain the same file reservation.
                 if native.is_terminal:
                     if status.publication_observed:
                         changes.update(
-                            file_state=RunFileState.COLLECTING,
+                            file_state=RunFileState.DISCOVERING,
                             file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
                             file_message=status.file_error,
                         )

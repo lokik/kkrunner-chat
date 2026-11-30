@@ -138,7 +138,7 @@ def _reservation_accesses(record, *, remote=None):
     files = record.files
     if isinstance(record, FileReservation):
         return _manifest_accesses(record, remote=remote)
-    if record.file_state == RunFileState.COLLECTING:
+    if record.file_state.is_finalizing:
         return _manifest_accesses(record, remote=remote, collecting=True)
     if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
             or files.captured_at is None):

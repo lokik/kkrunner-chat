@@ -1,5 +1,7 @@
 """Public result-file terminology and client ownership."""
 
+from ._helpers import discover_and_collect
+
 import asyncio
 from ._helpers import save_snapshot
 
@@ -97,7 +99,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     (tau / "mesh").write_text("different mesh")
     output.write_text("run output")
     cache.write_text("new cache")
-    result = asyncio.run(part_files.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    result = asyncio.run(discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert result.input_versions == before.input_versions
     assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
     assert result.output_versions[0].is_current()
