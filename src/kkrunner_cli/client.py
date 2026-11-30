@@ -71,10 +71,6 @@ def _persisted(args):
         return run_coro_sync(follow_record(record, _emit_output, from_start=args.from_start))
     if args.action == "status":
         return run_coro_sync(status_record(record))
-    if record.state.is_terminal:
-        return record_facts(record)
-    if record.execution.backend_id is None:
-        raise RuntimeError("Run has not been submitted")
     from kkrunner.runs.manager import RunManager
 
     return record_facts(RunManager(record.store).cancel(record))
