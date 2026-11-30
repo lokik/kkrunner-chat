@@ -741,8 +741,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
         calls.append(command)
         assert local.keywords["files"] == tuple((name, name) for name in names) + (renamed,)
         assert all(names[0] not in argument for argument in command)
-        return {name: ["0" * 64, [0, 0, 33188, 0, 0, 0]]
-                for name in (*names, renamed[1])}
+        return dict.fromkeys((*names, renamed[1]), "0" * 64)
 
     transport._transfer_tar = transfer
     result = asyncio.run(transport.put_files(
@@ -1447,10 +1446,11 @@ def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_pa
     archive = subprocess.run(producer, input=json.dumps(names).encode(),
                              capture_output=True, check=True).stdout
     from io import BytesIO
+    from types import SimpleNamespace
 
     with pytest.raises(ValueError):
         receive_archive(destination, stream=BytesIO(archive), publish=False,
-                        staged_members={"result"})
+                        staged_receipts={"result": SimpleNamespace(fingerprint=None, digest=None)})
     assert not (destination / "extra").exists()
     # The outer client context owns cleanup of the staged member itself.
     assert set(path.name for path in destination.iterdir()) <= {"result"}
@@ -1557,3 +1557,41 @@ def test_ssh_directory_download_waits_for_producer_success(tmp_path):
         asyncio.run(FailedProducer(compression=None).get_directory(source, destination))
     assert {path.name for path in destination.iterdir()} == {"old"}
     assert {path.name for path in tmp_path.iterdir()} == {"source", "destination"}
+
+
+def test_local_archive_receiver_fills_the_owner_receipts(tmp_path):
+    from io import BytesIO
+    from types import SimpleNamespace
+    from kkrunner.files.fingerprints import stat_identity
+    from kkrunner.files.transfer import send_archive, receive_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "file").write_bytes(b"payload")
+    archive = BytesIO()
+    send_archive(source, files=(("file", "stage"),), stream=archive)
+    archive.seek(0)
+    receipt = SimpleNamespace(fingerprint=None, digest=None)
+    receipts = {"stage": receipt}
+    assert receive_archive(destination, stream=archive, publish=False,
+                           staged_receipts=receipts) is None
+    assert receipts["stage"] is receipt
+    assert receipt.digest == hashlib.sha256(b"payload").hexdigest()
+    assert receipt.fingerprint == stat_identity((destination / "stage").stat())
+    assert (destination / "stage").read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize("reply", [{}, {"file": "bad digest"},
+                                  {"file": ["0" * 64, []]}])
+def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+
+    class Target(_LoopbackSshTransport):
+        async def _transfer_tar(self, *args, **kwargs):
+            return reply
+
+    with pytest.raises(OSError, match="file transfer"):
+        asyncio.run(Target(compression=None).put_files(("file",), source, destination))

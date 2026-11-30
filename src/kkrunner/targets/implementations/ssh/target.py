@@ -392,67 +392,52 @@ class SshTarget(Target):
         if not pairs:
             return {}
         compression = await self._archive_compression()
-        # The local destination is accessible to this caller. Keep ownership
-        # of every download stage until the archive worker and SSH process succeed.
-        # Uploads must stage and publish on the remote destination machine.
-        downloads = {}
-        result = {}
-        with ExitStack() as stages:
-            if not upload:
-                staged_pairs = []
-                for source, target in pairs:
-                    destination = transfer_path(destination_root, target, source=False)
-                    received = SimpleNamespace(fingerprint=None, digest=None)
-                    temporary = stages.enter_context(staged_local_file(
-                        destination, overwrite=overwrite, receipt=received,
-                    ))
-                    name = temporary.relative_to(destination_root).as_posix()
-                    downloads[name] = (destination, received)
-                    staged_pairs.append((source, name))
-                pairs = staged_pairs
-
+        if upload:
+            command = self._archive_command(receive_archive, destination_root, compression)
+            local = partial(send_archive, source_root, compression=compression, files=pairs)
             with _transport_errors("file transfer"):
-                if upload:
-                    command = self._archive_command(receive_archive, destination_root, compression)
-                    local = partial(send_archive, source_root, compression=compression, files=pairs)
-                    identities = await self._transfer_tar(command, local, upload=True)
-                else:
-                    command = self._archive_command(send_archive, source_root, compression)
-                    local = partial(receive_archive, destination_root, compression=compression,
-                                    publish=False, staged_members=set(downloads))
-                    # Only the remote producer needs a serialized manifest.
-                    # A descriptor avoids the command-line size limit.
-                    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
-                        json.dump([source if source == target else (source, target)
-                                   for source, target in pairs], manifest)
-                        manifest.seek(0)
-                        identities = await self._transfer_tar(
-                            command, local, upload=False, producer_input=manifest,
-                        )
-            if not isinstance(identities, dict) or identities.keys() != {target for _, target in pairs}:
+                digests = await self._transfer_tar(command, local, upload=True)
+            if not isinstance(digests, dict) or digests.keys() != {target for _, target in pairs}:
                 raise OSError("Incomplete file transfer receipt")
-            for _, target in pairs:
-                identity = identities[target]
-                if not isinstance(identity, (list, tuple)) or len(identity) != 2:
-                    raise OSError("Invalid file transfer identity")
-                digest, fingerprint = identity
-                if (not isinstance(digest, str) or len(digest) != 64
-                        or any(ch not in "0123456789abcdef" for ch in digest)
-                        or not isinstance(fingerprint, (list, tuple)) or len(fingerprint) != 6
-                        or any(type(value) is not int for value in fingerprint)):
-                    raise OSError("Invalid file transfer identity")
-                if upload:
-                    path = os.fspath(destination_root.joinpath(*PurePosixPath(target).parts))
-                    result[path] = digest
-                else:
-                    destination, received = downloads[target]
-                    if expected_digest is not None and digest != expected_digest:
-                        raise OSError(f"Historical result files have been overwritten: {destination}")
-                    received.digest, received.fingerprint = digest, tuple(fingerprint)
-        if not upload:
-            result = {os.fspath(destination): FileVersion(destination, received.fingerprint, received.digest)
-                      for destination, received in downloads.values()}
-        return result
+            if any(not isinstance(digest, str) or len(digest) != 64
+                   or any(ch not in "0123456789abcdef" for ch in digest)
+                   for digest in digests.values()):
+                raise OSError("Invalid file transfer digest")
+            return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
+                    for _, target in pairs}
+
+        # The caller owns publication and the local receiver writes into its
+        # staging receipts directly. Only the remote producer needs JSON.
+        downloads = []
+        receipts = {}
+        staged_pairs = []
+        with ExitStack() as stages:
+            for source, target in pairs:
+                destination = transfer_path(destination_root, target, source=False)
+                received = SimpleNamespace(fingerprint=None, digest=None)
+                temporary = stages.enter_context(staged_local_file(
+                    destination, overwrite=overwrite, receipt=received,
+                ))
+                name = temporary.relative_to(destination_root).as_posix()
+                downloads.append((destination, received))
+                receipts[name] = received
+                staged_pairs.append((source, name))
+            command = self._archive_command(send_archive, source_root, compression)
+            local = partial(receive_archive, destination_root, compression=compression,
+                            publish=False, staged_receipts=receipts)
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
+                json.dump(staged_pairs, manifest)
+                manifest.seek(0)
+                with _transport_errors("file transfer"):
+                    await self._transfer_tar(
+                        command, local, upload=False, producer_input=manifest,
+                    )
+            if expected_digest is not None:
+                destination, received = downloads[0]
+                if received.digest != expected_digest:
+                    raise OSError(f"Historical result files have been overwritten: {destination}")
+        return {os.fspath(destination): FileVersion(destination, received.fingerprint, received.digest)
+                for destination, received in downloads}
 
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, upload=True)
