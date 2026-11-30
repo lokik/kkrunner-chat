@@ -25,10 +25,10 @@ class OutputSink:
 
 
 class _Call:
-    def __init__(self, *, observe_only=False, output=True):
+    def __init__(self, *, observe_only=False, output=True, submitting=True):
         self.observe_only = observe_only
         self._output_enabled = output
-        self._accepted = asyncio.get_running_loop().create_future()
+        self._accepted = asyncio.get_running_loop().create_future() if submitting else None
         self._task = None
 
     def _started(self, facts):
@@ -39,6 +39,8 @@ class _Call:
 
     async def submission(self):
         """Acceptance facts, or the completed result if launch was rejected."""
+        if self._accepted is None:
+            raise RuntimeError("An existing execution has no submission to confirm")
         if not self._accepted.done() and not self._task.done():
             await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
         if self._accepted.done():

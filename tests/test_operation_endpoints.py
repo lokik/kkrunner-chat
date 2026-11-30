@@ -51,14 +51,16 @@ async def portable_start(request, stdout, stderr, *, started, control):
 
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type):
+@pytest.mark.parametrize("observe_only", [False, True])
+def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type, observe_only):
     async def verify():
         received = []
         call = await endpoint_type().open_call(
             Operation.standalone(portable_start), {"id": "test"},
-            lambda data, kind: received.append((kind, data)),
+            lambda data, kind: received.append((kind, data)), observe_only=observe_only,
         )
         try:
+            assert call.observe_only is observe_only
             assert await call.submission() == {"remote_id": "test", "state": "running"}
             assert await call.wait() == {"state": "finished", "return_code": 0}
             assert received == [("out", b"output")]
@@ -94,7 +96,7 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
         try:
             await asyncio.wait_for(call.submission(), 5)
             subscription = OutputSubscription(False)
-            waiter = asyncio.create_task(call.wait_with_output(subscription))
+            waiter = asyncio.create_task(call.wait(subscription))
             await asyncio.sleep(0)
             if cancel_waiter:
                 waiter.cancel()
@@ -127,7 +129,7 @@ def test_explicit_output_control_is_visible_to_subscription_waiter(endpoint_type
             await asyncio.wait_for(call.submission(), 5)
             await call.set_output(True)
             assert await asyncio.wait_for(
-                call.wait_with_output(OutputSubscription(False)), 5,
+                call.wait(OutputSubscription(False)), 5,
             ) == {"state": "finished", "return_code": 0}
         finally:
             await call.close()
@@ -244,3 +246,40 @@ def test_ordinary_operations_do_not_execute_coroutines(endpoint_type):
         target.call(operation, 42)
     with pytest.raises(TypeError, match="Native operation must be synchronous"):
         asyncio.run(target.call_async(operation, 42))
+
+
+@portable
+async def portable_controlled_follow(identity, stdout, stderr, *, control, output=True):
+    if output or await control.readline() != b"follow\n":
+        raise RuntimeError("Expected output subscription")
+    return {"state": "finished", "return_code": 0, "identity": identity}
+
+
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatch):
+    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.targets.calls import _Call
+
+    observe = _Call.observe
+    seen = []
+
+    async def verify_call(call, subscription, completion=None):
+        assert call.observe_only
+        assert call._accepted is None
+        with pytest.raises(RuntimeError, match="no submission"):
+            await call.submission()
+        seen.append(True)
+        subscription.set(True)
+        return await observe(call, subscription, completion)
+
+    monkeypatch.setattr(_Call, "observe", verify_call)
+
+    async def verify():
+        facts = await asyncio.wait_for(endpoint_type().follow(
+            Operation.standalone(portable_controlled_follow), "saved",
+            lambda *_: None, subscription=OutputSubscription(False),
+        ), 5)
+        assert facts == {"state": "finished", "return_code": 0, "identity": "saved"}
+        assert seen == [True]
+
+    asyncio.run(verify())

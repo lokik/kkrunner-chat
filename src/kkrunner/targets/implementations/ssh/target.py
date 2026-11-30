@@ -81,7 +81,7 @@ class SshTarget(Target):
         if subscription is None:
             return await follow_framed_command(process, on_output)
         from .call import SshCall
-        call = SshCall(process, on_output, observe_only=True, output=enabled)
+        call = SshCall(process, on_output, observe_only=True, output=enabled, submitting=False)
         return await call.observe(subscription, completion)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
