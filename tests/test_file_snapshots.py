@@ -540,7 +540,7 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path):
     access = FileAccess(run.execution.target)
     assert access.snapshot_file(run, "result.dat") == b"recorded"
     path = str(local / "result.dat")
-    root, resolved = asyncio.run(access.resolve_result_files_async(run, (path,)))
+    root, resolved = access.resolve_result_files(run, (path,))
     assert root == str(remote.parent)
     assert resolved[path] == FileEntry(path, str(recorded))
 
@@ -558,4 +558,4 @@ def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypa
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         access.snapshot_file(record, "result.dat")
     with pytest.raises(ValueError, match="requires a committed file mapping"):
-        asyncio.run(access.resolve_result_files_async(record, (local / "result.dat",)))
+        access.resolve_result_files(record, (local / "result.dat",))
