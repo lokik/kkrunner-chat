@@ -987,19 +987,21 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
 
 
 @pytest.mark.parametrize("process", [False, True])
-def test_local_successful_collection_closes_session_once(tmp_path, monkeypatch, process):
+def test_local_successful_collection_releases_staging_before_launch(tmp_path, monkeypatch, process):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
     from kkrunner.client.file_session import FileSession
 
-    closed = []
-    close = FileSession.close
+    import weakref
 
-    def counted(session):
-        closed.append(session)
-        return close(session)
+    sessions = []
+    initialize = FileSession.__init__
 
-    monkeypatch.setattr(FileSession, "close", counted)
+    def counted(session, *args, **kwargs):
+        initialize(session, *args, **kwargs)
+        sessions.append(weakref.ref(session))
+
+    monkeypatch.setattr(FileSession, "__init__", counted)
 
     def postprocess(outcome):
         assert run._file_session is None
@@ -1009,7 +1011,9 @@ def test_local_successful_collection_closes_session_once(tmp_path, monkeypatch, 
         ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path, output_file="out"),
         process_result=postprocess if process else None,
     )
-    assert run.run().return_code == 0
+    observed = []
+    assert run.run(on_submitted=lambda run: observed.append((run._file_session, sessions[0]()))).return_code == 0
+    assert observed == [(None, None)]
     assert run._file_session is None
-    assert len(closed) == 1
+    assert len(sessions) == 2
     assert (tmp_path / "out").read_text() == "output\n"

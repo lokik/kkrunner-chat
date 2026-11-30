@@ -108,16 +108,19 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
 
     path = tmp_path / "out"
     path.write_text("answer")
-    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=path)
-
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    from types import SimpleNamespace
 
     def fail_close():
         raise OSError("close failed")
 
+    output = SimpleNamespace(name=str(path), flush=lambda: None, close=fail_close)
+    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
     async def observe(*args, **kwargs):
-        monkeypatch.setattr(run._file_session, "close", fail_close)
+        assert run._file_session is None
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def unexpected_collection(*args, **kwargs):
@@ -476,8 +479,9 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
 ):
     from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
+    from types import SimpleNamespace
+
     original = SubmissionNotStarted("submission never reached backend")
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
     close_calls = []
 
     def failed_cleanup():
@@ -485,8 +489,11 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
         close_calls.append(True)
         raise OSError("cleanup also failed")
 
+    output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=failed_cleanup)
+    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
+
     async def failed_submit(*args, **kwargs):
-        monkeypatch.setattr(run._file_session, "close", failed_cleanup)
+        assert run._file_session is None
         raise original
 
     monkeypatch.setattr(run._binding, "submit", failed_submit)

@@ -268,9 +268,11 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     from kkrunner.client.file_session import FileSession
 
     target = SshTarget("cluster") if remote else None
+    error = OSError("close failed")
+    output = _TrackedOutput(str(tmp_path / "out"), error=error)
     run = ExecutionClient(SupervisedBackend, target=target).create_run(
         ExecutionSpec(
-            ("true",), directory=tmp_path, output_file="out",
+            ("true",), directory=tmp_path, output_file="out" if remote else output,
             staging=StagingSpec(local_root=tmp_path, remote_root="/remote"),
         ),
         detached=True,
@@ -288,19 +290,19 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
         submitted.append(True)
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
-    error = OSError("close failed")
-
     def fail_close(session):
         closed.append(session)
         assert run._file_session is None
         raise error
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(FileSession, "close", fail_close)
+    if remote:
+        monkeypatch.setattr(FileSession, "close", fail_close)
 
     with pytest.raises(SubmissionNotStarted if remote else OSError, match="close failed"):
         run.submit()
-    assert len(closed) == 1
+    assert len(closed) == int(remote)
+    assert output.close_calls == int(not remote)
     assert submitted == ([] if remote else [True])
     assert run._file_session is None
     if remote:
