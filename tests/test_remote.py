@@ -1190,7 +1190,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER])
 def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path, policy):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import directory_members
+    from kkrunner.files.queries import directory_members, query_files
     from kkrunner.files.fingerprints import file_fingerprint
 
     calls, queries = [], []
@@ -1198,11 +1198,9 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
         async def call(self, operation, *args, **kwargs):
             if operation.resolve() is directory_members:
                 calls.append(tuple(args[0]))
+            elif operation.resolve() is query_files:
+                queries.append((tuple(args[0]), kwargs["digest"]))
             return await super().call(operation, *args, **kwargs)
-
-        async def query_files(self, sources, *, root=None, digest=False):
-            queries.append((tuple(sources), digest))
-            return await super().query_files(sources, root=root, digest=digest)
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -1232,7 +1230,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER))
 def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import directory_members, file_digest
+    from kkrunner.files.queries import directory_members, file_digest, query_files
     from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -1241,13 +1239,20 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     for name in names:
         (remote / name).mkdir(parents=True)
         (remote / name / "data").write_text(name)
-    calls = []
+    calls, queries = [], []
 
     class Target(LoopbackFileTransfer):
         async def call(self, operation, *args, **kwargs):
             if operation.resolve() is directory_members:
                 calls.append(tuple(args[0]))
+            elif operation.resolve() is query_files:
+                queries.append((tuple(args[0]), kwargs))
             return await super().call(operation, *args, **kwargs)
+
+        async def query_files(self, sources, *, root=None, digest=False):
+            sources = tuple(sources)
+            queries.append((sources, {"root": root, "digest": digest}))
+            return await super().query_files(sources, root=root, digest=digest)
 
     session = _executor(Target()).file_session(ExecutionSpec(
         ("unused",), directory=local,
@@ -1258,6 +1263,16 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     try:
         asyncio.run(session.prepare_submission_async(sync=False))
         assert calls == [tuple(str(remote / name) for name in names)]
+        assert len(queries) == 1
+        sources, options = queries[0]
+        input_members = {str(remote / name / "data") for name in names[:2]}
+        if policy == FileSyncPolicy.CHANGED:
+            assert set(sources) == input_members | {str(remote / "cache-only"), str(remote / "cache-only/data")}
+            assert options["grouped"] is True
+            assert options["digest"] == dict.fromkeys(input_members)
+        else:
+            assert set(sources) == input_members
+            assert options["digest"] is True
         assert {version.path: version.digest for version in session.files.input_versions} == {
             local / name / "data": file_digest(remote / name / "data") for name in names[:2]
         }
@@ -1266,6 +1281,41 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
              str(remote / "cache-only" / "data"): tuple(file_fingerprint(remote / "cache-only" / "data"))}
             if policy == FileSyncPolicy.CHANGED else {str(remote / "cache-only"): None}
         )
+    finally:
+        session.close()
+
+
+def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
+    from kkrunner.files.queries import file_digest, query_files
+    from kkrunner.files.fingerprints import file_fingerprint
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    for name in ("input[1].dat", "input1.dat", "cache-one.dat", "unrelated.dat"):
+        (remote / name).write_text(name)
+    calls = []
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is query_files:
+                calls.append((args, kwargs))
+            return await super().call(operation, *args, **kwargs)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local, input_file="input[1].dat",
+        cache_files=("cache-*.dat",),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert len(calls) == 1
+        assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
+        assert session.files.input_version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
+        assert {cache.file.remote_path: cache.before for cache in session.files.caches} == {
+            str(remote / "cache-*.dat"): None,
+            str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
+        }
     finally:
         session.close()
 
@@ -1884,3 +1934,54 @@ def test_missing_directory_input_fills_missing_members_in_existing_tree(tmp_path
     assert {version.path.name for version in session.files.input_versions} == {
         "common", "missing", "remote-only",
     }
+
+
+def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp_path, monkeypatch):
+    from kkrunner.files import queries
+    from kkrunner.files.fingerprints import file_fingerprint
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("part-one.dat", "input-only.dat", "part-two.dat", "cache-only.dat")
+    for name in names:
+        (remote / name).write_text(name)
+    calls, hashes = [], []
+    original = queries.file_digest
+
+    def observe_digest(path):
+        hashes.append(Path(path).name)
+        return original(path)
+
+    monkeypatch.setattr(queries, "file_digest", observe_digest)
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is queries.query_files:
+                calls.append(kwargs)
+            return await super().call(operation, *args, **kwargs)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=names[:2],
+        cache_files=("part-*.dat", names[3]),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER,
+                        output_files=FileSyncPolicy.CHANGED),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert len(calls) == 1
+        assert calls[0]["grouped"] is True
+        assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
+        assert sorted(hashes) == sorted(names[:2])
+        assert {version.path.name: version.digest for version in session.files.input_versions} == {
+            name: original(remote / name) for name in names[:2]
+        }
+        baselines = {cache.file.remote_path: cache.before for cache in session.files.caches
+                     if cache.before is not None}
+        assert baselines == {
+            str(remote / name): tuple(file_fingerprint(remote / name))
+            for name in (names[0], names[2], names[3])
+        }
+    finally:
+        session.close()

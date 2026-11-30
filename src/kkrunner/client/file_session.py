@@ -20,7 +20,9 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.paths import expand_local_candidates, file_path, rooted_literal_pattern
-from kkrunner.files.queries import directory_members, ensure_directories, local_file_signature
+from kkrunner.files.queries import (
+    checked_files, directory_members, ensure_directories, local_file_signature, query_files,
+)
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -302,8 +304,8 @@ class FileSession:
                 if target in group:
                     group[target].digest = digest
 
-    async def _cache_observations(self, manifest, plan):
-        """Observe concrete cache members once after staging, without content hashes."""
+    async def _cache_observations(self, manifest, plan, digest_paths):
+        """Capture cache metadata and remaining input digests in one observation."""
         exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
         trees = set()
@@ -317,20 +319,29 @@ class FileSession:
                         if item.selected and any(
                             PurePosixPath(target).is_relative_to(tree) for tree in trees
                         )}
-        entries = await self.context.target.query_files(
-            [*patterns, *(rooted_literal_pattern(path, remote_root)
-                           for path in dict.fromkeys((*exact, *tree_members)))],
-            root=remote_root,
+        cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
+                                      for path in (*exact, *tree_members))))
+        sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
+                                                 for path in digest_paths)))
+        groups = await self.context.target.call(
+            Operation.standalone(query_files), list(sources), root=remote_root,
+            grouped=True, digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
         signatures = {}
-        for item in entries:
-            if item["status"] != "ok":
-                continue
-            path = item["path"]
-            if item["type"] == "file":
-                signatures[path] = tuple(item["fingerprint"])
-            elif item["type"] == "directory" and tree_members.get(path) == "directory":
-                signatures[path] = ("directory",)
+        for source in sources:
+            for item in checked_files(groups[source]):
+                if item["status"] != "ok":
+                    continue
+                path = item["path"]
+                if "digest" in item:
+                    plan[path].digest = item["digest"]
+                # An input-only observation is not a cache declaration.
+                if source not in cache_sources:
+                    continue
+                if item["type"] == "file":
+                    signatures[path] = tuple(item["fingerprint"])
+                elif item["type"] == "directory" and tree_members.get(path) == "directory":
+                    signatures[path] = ("directory",)
         return set(exact), signatures
 
     def _remote_result_entries(self):
@@ -713,14 +724,13 @@ class FileSession:
             )
 
         capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
-        if capture_caches:
-            exact, signatures = await self._cache_observations(manifest, plan)
-        transport = self.context.target
         files = [target for target, item in inputs.items()
                  if item.entry.kind == "file" and item.digest is None
                  and self._needs_input_digest(item, digest_inputs)]
-        if files:
-            observed = await transport.query_files(files, digest=True)
+        if capture_caches:
+            exact, signatures = await self._cache_observations(manifest, plan, files)
+        elif files:
+            observed = await self.context.target.query_files(files, digest=True)
             for item in observed:
                 if "digest" in item:
                     inputs[item["path"]].digest = item["digest"]
