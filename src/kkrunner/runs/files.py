@@ -49,24 +49,10 @@ async def acknowledge_receipts(record, *, submission=False, result=False, client
     submission, result = receipt_acknowledgements(record, submission=submission, result=result)
     if not (submission or result):
         return False
-    return await acknowledge_selected_receipts(
-        record, submission=submission, result=result, client=client, client_for=client_for,
-    )
-
-
-async def acknowledge_selected_receipts(record, *, submission, result, client=None, client_for=None):
-    """Execute the selected receipt operations with one client."""
+    client = _receipt_client(record, submission, client, client_for)
+    if client is None:
+        return False
     execution = record.execution
-    try:
-        if client is None:
-            client = client_for(record)
-    except (OSError, SubprocessError, RuntimeError):
-        return False
-    except ValueError:
-        if submission:
-            raise
-        return False
-
     # ACKs are independent and idempotent. A failed submission ACK must
     # not prevent cleanup of an eligible outcome receipt.
     if submission:
@@ -77,6 +63,36 @@ async def acknowledge_selected_receipts(record, *, submission, result, client=No
     if result:
         try:
             return await client.acknowledge_async(execution)
+        except (OSError, SubprocessError, RuntimeError, ValueError):
+            return False
+    return False
+
+
+def _receipt_client(record, submission, client, client_for):
+    try:
+        return client if client is not None else client_for(record)
+    except (OSError, SubprocessError, RuntimeError):
+        return None
+    except ValueError:
+        if submission:
+            raise
+        return None
+
+
+def acknowledge_selected_receipts(record, *, submission, result, client=None, client_for=None):
+    """Reconcile selected receipts on the calling thread, without a client loop."""
+    client = _receipt_client(record, submission, client, client_for)
+    if client is None:
+        return False
+    execution = record.execution
+    if submission:
+        try:
+            client.acknowledge_submission(execution)
+        except (OSError, SubprocessError, RuntimeError):
+            pass
+    if result:
+        try:
+            return client.acknowledge(execution)
         except (OSError, SubprocessError, RuntimeError, ValueError):
             return False
     return False
