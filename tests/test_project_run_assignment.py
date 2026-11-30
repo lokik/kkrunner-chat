@@ -29,7 +29,7 @@ class _Runner:
         if self.on_submit:
             self.on_submit()
         self.state = RunState.FINISHED
-        return "native-1", await self.status("native-1")
+        return "native-1", self.status("native-1")
 
     def configure_detached(self, detached):
         pass
@@ -37,15 +37,15 @@ class _Runner:
     def configure_observation(self, **observation):
         pass
 
-    async def status(self, backend_id):
+    def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
     async def cancel(self, backend_id):
         self.state = RunState.CANCELLED
-        return await self.status(backend_id)
+        return self.status(backend_id)
 
     async def observe(self, backend_id, on_output, **options):
-        return await self.status(backend_id), None
+        return self.status(backend_id), None
 
     async def close(self):
         pass

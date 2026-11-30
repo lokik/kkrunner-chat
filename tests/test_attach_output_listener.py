@@ -32,13 +32,9 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
         assert identities == [backend_id]
         return [{"state": "running", "return_code": None}]
 
-    async def acknowledge(name, *args, **kwargs):
-        if name in ("acknowledge", "acknowledge_submission"):
-            return {"acknowledged": True}
-        raise AssertionError(f"Unexpected backend operation: {name}")
-
     monkeypatch.setattr(backend_type, "status", staticmethod(status))
-    monkeypatch.setattr(client, "_invoke", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", lambda execution: True)
+    monkeypatch.setattr(client, "acknowledge_submission", lambda execution: True)
     return client, execution, files
 
 
@@ -83,9 +79,9 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job = asyncio.run(open_native_run_parts(client, 
+    part_job = open_native_run_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
-    ))
+    )
     try:
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
@@ -97,11 +93,11 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
 def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job = asyncio.run(open_native_run_parts(client, 
+    part_job = open_native_run_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
-    ))
+    )
     try:
-        assert not part_job._native_active
+        assert part_job._native_scope is None
         assert events == []
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]

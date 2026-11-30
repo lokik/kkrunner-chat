@@ -34,7 +34,7 @@ class _RawRunner:
     def return_code(self):
         return self.result.return_code
 
-    async def status(self, backend_id):
+    def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
@@ -42,11 +42,11 @@ class _RawRunner:
         if self.on_submit:
             self.on_submit()
         self.state = RunState.QUEUED
-        return "native-1", await self.status("native-1")
+        return "native-1", self.status("native-1")
 
     async def observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return await self.status(backend_id), None
+        return self.status(backend_id), None
 
     async def close(self):
         pass
@@ -66,7 +66,7 @@ class _RawRunner:
     async def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()
-        return await self.status(backend_id)
+        return self.status(backend_id)
 
 class _Executor(ExecutionClient):
     def __init__(self):

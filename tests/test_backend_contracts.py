@@ -345,7 +345,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
             assert first.message == "Cannot query execution status: disconnected"
             assert await asyncio.to_thread(run.refresh) == RunState.UNKNOWN
             assert run.record.observed_status() == first
-            initial = await binding.status(identity)
+            initial = await asyncio.to_thread(binding.status, identity)
             assert initial == first
         else:
             message = {
@@ -353,7 +353,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
                 "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
             }[failure]
             with pytest.raises(ValueError, match=message):
-                await binding.status(identity)
+                await asyncio.to_thread(binding.status, identity)
             with pytest.raises(ValueError, match=message):
                 await asyncio.to_thread(client.status, execution)
             with pytest.raises(ValueError, match=message):
