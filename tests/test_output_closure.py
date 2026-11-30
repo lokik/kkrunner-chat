@@ -127,7 +127,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
     else:
         result = drive_native(job)
         assert result.state is RunState.FINISHED
-        assert job.status() == result
+        assert result is job._run.record
     assert calls == ["observe", "finish"]
     if finish_fails:
         assert job.output_error is errors[1]
@@ -147,7 +147,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     monkeypatch.setattr(job.execution, "observe", finished)
     monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
     result = drive_native(job)
-    assert job.status() == result
+    assert result is job._run.record
     assert job.state is RunState.FINISHED
     assert job.status().return_code == 0
     assert job.status().failure_phase is None

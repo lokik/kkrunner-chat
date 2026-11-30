@@ -73,6 +73,26 @@ def test_completion_callback_receives_finished_result(tmp_path):
     assert results == [run.result]
 
 
+def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monkeypatch):
+    run, _ = _tracked_test_run(tmp_path, monkeypatch)
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    def unexpected():
+        pytest.fail("A committed RunRecord does not require a Job status projection")
+
+    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run._job, "status", unexpected)
+    result = run.run()
+    assert result.state is RunState.FINISHED
+    assert result.return_code == run.record.return_code == 0
+
+
 def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monkeypatch):
     from kkrunner.execution import FailurePhase
     from kkrunner.runs import run as run_module

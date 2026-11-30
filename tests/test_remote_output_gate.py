@@ -277,7 +277,6 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
 
         async def wait(**kwargs):
             result._record_native(status)
-            return job.status()
 
         async def acknowledge(record, **kwargs):
             pass
