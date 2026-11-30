@@ -10,7 +10,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
-from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest
+from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest, FileMapping
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
@@ -23,7 +23,12 @@ def _record(tmp_path, *, local=False):
         remote_directory=None if local else "/remote",
         target=LocalTarget() if local else SshTarget("cluster"),
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(local_path=str(tmp_path / "run.out"), availability_state="pending")),
+        files=FileManifest(
+            stdout=FileEntry(local_path=str(tmp_path / "run.out"),
+                             remote_path=None if local else "/remote/run.out",
+                             availability_state="pending"),
+            mapping=None if local else FileMapping(str(tmp_path), "/remote"),
+        ),
         metadata={"test": {"task": "DOS"}},
         processing_required=False,
     ))
@@ -127,7 +132,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
         assert output.read_bytes() == b"partial"
         assert manager.store.get(initial.id) == resumed
         with pytest.raises(RuntimeError, match="live client"):
-            manager.collect_files(resumed)
+            await manager.collect_files_async(resumed)
         output.write_bytes(b"complete")
         from kkrunner.files.availability import snapshot_result_files
         session._files = snapshot_result_files(resumed.files.with_file_availabilities({str(output): ("available", None)}))
@@ -230,7 +235,7 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
     def fail_sync(path):
         raise OSError("cannot synchronize diagnostic")
 
-    monkeypatch.setattr(availability, "sync_file", fail_sync)
+    monkeypatch.setattr(availability, "sync_file_data", fail_sync)
     saved = manager.complete(
         record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
     )

@@ -489,7 +489,7 @@ def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monke
 
     job = SimpleNamespace(
         native_id="native-123",
-        status=SimpleNamespace(state=SimpleNamespace(name="ACTIVE"), exit_code=None),
+        status=SimpleNamespace(state=SimpleNamespace(name="ACTIVE"), exit_code=None, message=None),
     )
     submitted = []
 
@@ -500,8 +500,17 @@ def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monke
             assert kept.read_bytes() == b"restart"
             submitted.append(candidate)
 
-    monkeypatch.setattr(scheduler_operations, "_create_executor", lambda options: (object(), Executor()))
-    monkeypatch.setattr(scheduler_operations, "prepare_job", lambda *args, **kwargs: job)
+    def job_spec(**kwargs):
+        assert kwargs["directory"] == str(tmp_path)
+        assert kwargs["executable"] == "true"
+        return kwargs
+
+    def create_job(spec):
+        assert spec["arguments"] == []
+        return job
+
+    psij = SimpleNamespace(JobSpec=job_spec, Job=create_job)
+    monkeypatch.setattr(scheduler_operations, "_create_executor", lambda options: (psij, Executor()))
     request = {
         "submission_key": "d" * 32,
         "backend": "psij",
