@@ -256,10 +256,22 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    @staticmethod
-    def _failed_files(phase, exc):
-        return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
-                    file_message=str(exc))
+    def _failed_files(self, exc, completion=None, *, phase=None):
+        """Classify a completion error without discarding collected evidence."""
+        if phase is None:
+            record = self._record
+            if record.file_state == RunFileState.POSTPROCESSING:
+                phase = FailurePhase.POSTPROCESSING
+            else:
+                transfers = requires_file_transfer(
+                    record.execution.target, shared_filesystem=record.files.shared_filesystem,
+                )
+                phase = collection_failure_phase(transfers, record.file_state)
+        fields = dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
+                      file_message=str(exc))
+        if completion is not None and completion.get("files") is not None:
+            fields["files"] = completion["files"]
+        return fields
 
     def snapshot_file(self, file, *, destination=None):
         from kkrunner.client.file_access import FileAccess
@@ -398,7 +410,7 @@ class Run:
             except BaseException as exc:
                 self.result = None
                 self._exception = exc
-                completion = self._failed_files(FailurePhase.POSTPROCESSING, exc)
+                completion = self._failed_files(exc, phase=FailurePhase.POSTPROCESSING)
                 return
             processed, interrupted = await finish_blocking(
                 process_captured_outcome, self._record, self._process_result,
@@ -419,11 +431,7 @@ class Run:
             if self.state.is_terminal:
                 # Interrupted collection publishes progress before propagating.
                 # Preserve a classified result if its subsequent publication failed.
-                files = completion.get("files") if completion is not None else None
-                transfers = requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem)
-                completion = self._failed_files(collection_failure_phase(transfers, self.file_state), exc)
-                if files is not None:
-                    completion["files"] = files
+                completion = self._failed_files(exc, completion)
         finally:
             if accepted:
                 await self._settle_async(completion, handles=handles, pending=pending)
@@ -442,15 +450,7 @@ class Run:
                         self._exception = close_error
                     if (self.state.is_terminal and self._record.is_active
                             and (completion is None or completion["file_state"] != RunFileState.FAILED)):
-                        files = completion.get("files") if completion is not None else None
-                        completion = self._failed_files(
-                            collection_failure_phase(
-                                requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem),
-                                self.file_state,
-                            ), close_error,
-                        )
-                        if files is not None:
-                            completion["files"] = files
+                        completion = self._failed_files(close_error, completion)
                 record = self._record
                 if record.is_active and completion is not None:
                     try:
