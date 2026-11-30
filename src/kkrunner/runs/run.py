@@ -650,13 +650,9 @@ class Run:
 
     def _persist_completion(self, record, *, file_state, files=None,
                             file_failure_phase=None, file_message=None):
-        """Release resources and publish the classified file outcome under ownership."""
-        try:
-            if files is not None:
-                files = record.files.merge_result(files)
-        except BaseException:
-            self._release_resources(preserve=True, suppress_errors=True)
-            raise
+        """Release resources and publish file completion within _end_file_ownership."""
+        if files is not None:
+            files = record.files.merge_result(files)
         preserve = record.store is not None and (
             record.durable or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING)
         )

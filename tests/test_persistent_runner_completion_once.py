@@ -392,3 +392,45 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
     saved = manager.store.get(run.id)
     assert saved.state == RunState.RUNNING
     assert saved.file_state == RunFileState.WAITING
+
+
+def test_manifest_merge_failure_releases_resources_and_reservation(tmp_path, monkeypatch):
+    from kkrunner.runs.base import ExecutionResources
+
+    run, job, manager, _ = _run(tmp_path, output_file="out")
+    output = tmp_path / "out"
+    output.write_text("result")
+    released = []
+
+    def detach():
+        lock = manager.store.observation_lock(run.record)
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        released.append((acquired, manager.store.get(run.id).file_state))
+
+    class Resource:
+        def close(self):
+            output.unlink()
+
+    resources = ExecutionResources(Resource(), on_detach=detach)
+    run._owned_resources = resources
+    job.finish(RunState.FINISHED)
+    merge = FileManifest.merge_result
+
+    def reject_capture(self, files):
+        if files.captured_at is not None:
+            raise OSError("manifest merge failed")
+        return merge(self, files)
+
+    monkeypatch.setattr(FileManifest, "merge_result", reject_capture)
+    with pytest.raises(OSError, match="manifest merge failed"):
+        run.wait()
+
+    assert resources.closed
+    assert released == [(False, RunFileState.COLLECTING)]
+    assert output.read_text() == "result"
+    assert manager.store.get(run.id).file_state == RunFileState.COLLECTING
+    lock = manager.store.observation_lock(run.record)
+    assert lock.acquire(blocking=False)
+    lock.release()
