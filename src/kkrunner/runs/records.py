@@ -268,8 +268,8 @@ class RunRecord:
 
     @property
     def requires_file_digests(self):
-        """History and result processors require content identity, not just paths."""
-        return self.store is not None or self.processing_required
+        """Recorded history requires content identity beyond live metadata checks."""
+        return self.store is not None
 
     @property
     def durable(self):

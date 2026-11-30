@@ -1095,7 +1095,7 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     assert run.files.input_version(source).is_current()
     assert run.files.output_versions[0].is_current()
     expected = {"raw": [], "tracked": ["input.dat", "out"],
-                "processor": ["input.dat", "out"], "validator": ["input.dat"]}[mode]
+                "processor": [], "validator": ["input.dat"]}[mode]
     assert hashed == expected
-    assert (run.files.input_version(source).digest is not None) == (mode != "raw")
-    assert (run.files.output_versions[0].digest is not None) == (mode in ("tracked", "processor"))
+    assert (run.files.input_version(source).digest is not None) == (mode in ("tracked", "validator"))
+    assert (run.files.output_versions[0].digest is not None) == (mode == "tracked")
