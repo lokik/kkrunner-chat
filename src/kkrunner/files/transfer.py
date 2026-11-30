@@ -3,7 +3,7 @@
 from pathlib import PurePath
 import os
 
-from kkrunner.files.staging import _staged_local_file
+from kkrunner.files.staging import _temporary_path, _discard_temporary, _publish_staged_file
 from kkrunner.files.fingerprints import stat_identity
 from kkrunner.support.decorators import depends_on, portable
 
@@ -136,86 +136,118 @@ def send_archive(directory, compression="", *, stream, files):
 
 
 @portable
-@depends_on(transfer_path, _staged_local_file, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, publish=True, staged_receipts=None,
-                    digest=True):
-    """Receive exact files and return their identities.
+@depends_on(_discard_temporary)
+def discard_archive(receipts):
+    """Discard any received files that have not been published."""
+    for temporary, _, _, _ in receipts.values():
+        _discard_temporary(temporary)
+    receipts.clear()
 
-    The destination owner supplies private stages and their receipts when
-    publish is false. Remote regular-file uploads return only published
-    digests (None for unrequested members); local downloads fill their
-    caller-owned receipts in place.
+
+@portable
+@depends_on(transfer_path, _temporary_path, discard_archive, archive_reader, stat_identity)
+def receive_archive(directory, compression="", *, stream, names, digest=True):
+    """Receive and verify an archive, returning private staged files.
+
+    No destination is replaced here. On success the caller owns the returned
+    files; on failure the receiver discards them.
     """
     import hashlib
     import os
     import tarfile
-    from contextlib import ExitStack, contextmanager
     from pathlib import Path
-    from types import SimpleNamespace
 
-    # The caller selects content identity independently of publication.
-    # A sequence names only the archive members whose contents need hashing.
     if not isinstance(digest, bool):
         digest = set(digest)
-    if (staged_receipts is not None) != (not publish):
-        raise ValueError("Staging receipts are required for client-owned regular files")
-
-    seen = set()
-    receipts = {} if staged_receipts is None else staged_receipts
+    expected = set(names)
+    receipts = {}
     root = Path(directory).resolve()
 
-    with ExitStack() as staged:
+    try:
         with archive_reader(stream, compression) as decoded:
             with tarfile.open(fileobj=decoded, mode="r|") as archive:
                 for member in archive:
                     if member.pax_headers.get("kkrunner.complete") == "1":
                         if not member.isreg() or member.size or member.name != ".kkrunner-complete":
                             raise ValueError("Invalid transfer completion marker")
-                        # Read from tarfile's stream, including its read-ahead
-                        # buffer. The sender writes two zero blocks and pads to
-                        # RECORDSIZE. Nothing else may follow the marker.
+                        # Include tarfile's read-ahead buffer and verify the
+                        # compressed stream's footer before returning stages.
                         size = 2 * tarfile.BLOCKSIZE
                         size += -(archive.fileobj.tell() + size) % tarfile.RECORDSIZE
                         if archive.fileobj.read(size) != bytes(size):
                             raise ValueError("Invalid or incomplete TAR trailer")
-                        # Reading EOF via the decoder checks the compressed
-                        # stream's footer, including its checksum if present.
                         if archive.fileobj.read(1):
                             raise ValueError("Unexpected data after transfer completion")
-                        if staged_receipts is not None and len(seen) != len(receipts):
-                            raise ValueError("Missing expected staged files")
+                        if receipts.keys() != expected:
+                            raise ValueError("Missing expected files")
                         break
-                    if staged_receipts is not None and member.name not in receipts:
-                        raise ValueError("Unexpected member in staged file transfer")
-                    destination = transfer_path(root, member.name, source=False)
-                    if destination in seen:
-                        raise ValueError(f"Duplicate transfer destination: {destination}")
-                    seen.add(destination)
+                    name = member.name
+                    if name not in expected:
+                        raise ValueError(f"Unexpected member in file transfer: {name}")
+                    if name in receipts:
+                        raise ValueError(f"Duplicate transfer destination: {name}")
                     if not member.isreg():
-                        raise ValueError(f"Not a regular archive member: {member.name}")
-                    if publish:
-                        receipt = receipts[member.name] = SimpleNamespace(fingerprint=None, digest=None)
-                        temporary = staged.enter_context(contextmanager(_staged_local_file)(
-                            destination, receipt=receipt,
-                        ))
-                    else:
-                        receipt = receipts[member.name]
-                        temporary = destination
+                        raise ValueError(f"Not a regular archive member: {name}")
+                    destination = transfer_path(root, name, source=False)
+                    temporary = _temporary_path(destination)
                     hasher = hashlib.sha256() if (digest is True or (
-                        digest is not False and member.name in digest
+                        digest is not False and name in digest
                     )) else None
-                    mode = "wb" if publish else "xb"
-                    with archive.extractfile(member) as incoming, temporary.open(mode) as output:
-                        while chunk := incoming.read(1024 * 1024):
-                            output.write(chunk)
-                            if hasher is not None:
-                                hasher.update(chunk)
+                    with temporary.open("xb") as output:
+                        receipts[name] = (temporary, destination, None, None)
+                        with archive.extractfile(member) as incoming:
+                            while chunk := incoming.read(1024 * 1024):
+                                output.write(chunk)
+                                if hasher is not None:
+                                    hasher.update(chunk)
                     timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
                     os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
                     os.chmod(temporary, member.mode & 0o777)
-                    receipt.digest = hasher.hexdigest() if hasher is not None else None
-                    receipt.fingerprint = stat_identity(temporary.stat())
+                    receipts[name] = (
+                        temporary, destination, stat_identity(temporary.stat()),
+                        hasher.hexdigest() if hasher is not None else None,
+                    )
                 else:
                     raise RuntimeError("Incomplete file transfer")
-    if publish:
-        return {name: receipt.digest for name, receipt in receipts.items()}
+    except BaseException:
+        discard_archive(receipts)
+        raise
+    return receipts
+
+
+@portable
+@depends_on(_publish_staged_file, discard_archive)
+def publish_archive(receipts, *, overwrite=True, expected_digest=None, published=None):
+    """Consume received stages, recording each installed file's identity.
+
+    Each received entry is an immutable (temporary, destination, fingerprint,
+    digest) tuple. The owned mapping is consumed even on failure. An optional
+    result mapping preserves successful publications if a later one fails.
+    """
+    if published is None:
+        published = {}
+    try:
+        if expected_digest is not None:
+            (_, destination, _, digest), = receipts.values()
+            if digest != expected_digest:
+                raise OSError(f"Historical result files have been overwritten: {destination}")
+        # Preserve reverse-order, fail-fast publication.
+        while receipts:
+            name = next(reversed(receipts))
+            temporary, destination, fingerprint, digest = receipts[name]
+            final = _publish_staged_file(
+                temporary, destination, overwrite=overwrite, fingerprint=fingerprint,
+            )
+            del receipts[name]
+            published[name] = (final, digest)
+    finally:
+        discard_archive(receipts)
+    return published
+
+
+@portable
+@depends_on(receive_archive, publish_archive)
+def receive_and_publish_archive(directory, compression="", *, stream, names, digest=True):
+    """Remote upload orchestration: receive and publish within one RPC."""
+    receipts = receive_archive(directory, compression, stream=stream, names=names, digest=digest)
+    return {name: digest for name, (_, digest) in publish_archive(receipts).items()}

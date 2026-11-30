@@ -600,8 +600,18 @@ def test_ssh_upload_reports_connection_failure(tmp_path):
         asyncio.run(file_transport.put_file(transport, source, "/remote/destination.txt"))
 
 
-def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, monkeypatch):
-    transport = SshTarget("unused", ssh="/missing-kkrunner-ssh-executable", compression=None)
+@pytest.mark.parametrize("started", [False, True])
+def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, monkeypatch, started):
+    source = tmp_path / "source"
+    source.write_bytes(b"payload")
+
+    class FailedProducer(_LoopbackSshTransport):
+        def _stream_command(self, operation, **kwargs):
+            command = super()._stream_command(operation, **kwargs)
+            return (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
+
+    transport = (FailedProducer(compression=None) if started else
+                 SshTarget("unused", ssh="/missing-kkrunner-ssh-executable", compression=None))
     cleanup_calls = []
     unlink = Path.unlink
 
@@ -614,12 +624,13 @@ def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, 
     monkeypatch.setattr(Path, "unlink", refuse_temporary_cleanup)
 
     async def check():
-        with pytest.raises(FileNotFoundError) as original:
-            await file_transport.get_file(transport, "/remote/output", tmp_path / "result", overwrite=False)
-        assert "missing-kkrunner-ssh-executable" in str(original.value)
+        error = OSError if started else FileNotFoundError
+        match = "exit status 7" if started else "missing-kkrunner-ssh-executable"
+        with pytest.raises(error, match=match):
+            await file_transport.get_file(transport, source, tmp_path / "result", overwrite=False)
 
     asyncio.run(check())
-    assert cleanup_calls == [True]
+    assert cleanup_calls == ([True] if started else [])
     assert not (tmp_path / "result").exists()
 
 
@@ -681,6 +692,19 @@ def test_local_staging_verifies_before_atomic_publication(tmp_path, existing):
     assert not list(tmp_path.glob(".*.tmp"))
 
 
+def test_local_staging_requires_supplied_receipt_identity(tmp_path):
+    from types import SimpleNamespace
+    from kkrunner.files.staging import staged_local_file
+
+    destination = tmp_path / "result"
+    destination.write_bytes(b"old")
+    with pytest.raises(OSError, match="Staged file identity changed before publication"):
+        with staged_local_file(destination, receipt=SimpleNamespace(fingerprint=None)) as temporary:
+            temporary.write_bytes(b"new")
+    assert destination.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
 def test_staged_identity_is_observed_once_before_and_after_publication(tmp_path, monkeypatch):
     from kkrunner.files.fingerprints import file_fingerprint
     from kkrunner.files.staging import staged_local_file
@@ -730,6 +754,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
         assert stream_to is None
         calls.append(operation)
         assert stream_from.keywords["files"] == tuple((name, name) for name in names) + (renamed,)
+        assert kwargs["names"] == (*names, renamed[1])
         command = transport._stream_command(operation, input_stream=True)
         assert all(names[0] not in argument for argument in command)
         return dict.fromkeys((*names, renamed[1]), "0" * 64)
@@ -885,7 +910,7 @@ def test_legacy_persisted_compression_is_readable():
 def test_archive_receiver_rejects_invalid_end_before_publication(tmp_path, compression, damage):
     import io
     import tarfile
-    from kkrunner.files.transfer import archive_compressions, receive_archive
+    from kkrunner.files.transfer import archive_compressions, receive_and_publish_archive
 
     if compression and ("zstd" if compression == "zst" else compression) not in archive_compressions():
         pytest.skip(f"{compression} unavailable in this Python")
@@ -930,8 +955,8 @@ def test_archive_receiver_rejects_invalid_end_before_publication(tmp_path, compr
     from kkrunner.targets.contracts import Operation
     from kkrunner.targets.rpc import operation_payload
 
-    command = transport._stream_command(Operation.standalone(receive_archive), input_stream=True)
-    payload = operation_payload((str(destination), compression), {}).encode() + b"\n"
+    command = transport._stream_command(Operation.standalone(receive_and_publish_archive), input_stream=True)
+    payload = operation_payload((str(destination), compression), {"names": ["result"]}).encode() + b"\n"
     process = subprocess.run(command, input=payload + data, capture_output=True)
     assert process.returncode != 0
     assert (destination / "result").read_text() == "old"
@@ -940,7 +965,7 @@ def test_archive_receiver_rejects_invalid_end_before_publication(tmp_path, compr
 
 def test_gzip_archive_crc_failure_does_not_publish(tmp_path):
     import gzip
-    from kkrunner.files.transfer import send_archive, receive_archive
+    from kkrunner.files.transfer import send_archive, receive_and_publish_archive
 
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
@@ -957,8 +982,8 @@ def test_gzip_archive_crc_failure_does_not_publish(tmp_path):
     data[-8] ^= 1  # gzip CRC, not TAR payload
     with pytest.raises(gzip.BadGzipFile):
         gzip.decompress(data)
-    command = transport._stream_command(Operation.standalone(receive_archive), input_stream=True)
-    payload = operation_payload((str(target), "gz"), {}).encode() + b"\n"
+    command = transport._stream_command(Operation.standalone(receive_and_publish_archive), input_stream=True)
+    payload = operation_payload((str(target), "gz"), {"names": ["file"]}).encode() + b"\n"
     result = subprocess.run(command, input=payload + data, capture_output=True)
     assert result.returncode != 0
     assert (target / "file").read_bytes() == b"old"
@@ -1188,8 +1213,10 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         class RewritingTarget(Target):
             async def _exchange_stream(self, producer, local, *, upload, payload=None):
                 (_, name), = json.loads(payload)["kwargs"]["files"]
+                assert name == destination.name
                 receipt = await super()._exchange_stream(producer, local, upload=upload, payload=payload)
-                (tmp_path / name).write_bytes(b"changed staged content")
+                staged, = tmp_path.glob(".result.*.tmp")
+                staged.write_bytes(b"changed staged content")
                 return receipt
 
         with pytest.raises(OSError, match="Staged file identity changed before publication"):
@@ -1259,9 +1286,10 @@ def test_ssh_archive_pipe_returns_remote_receipt_after_input_eof():
     assert receipt == size
 
 
-@pytest.mark.parametrize("names", [["extra"], ["result", "extra"], []])
-def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_path, names):
-    from kkrunner.files.transfer import send_archive, receive_archive
+@pytest.mark.parametrize("names", [["extra"], ["result", "extra"], ["result", "result"], []])
+@pytest.mark.parametrize("upload", [False, True])
+def test_archive_receiver_rejects_unexpected_or_missing_members(tmp_path, names, upload):
+    from kkrunner.files.transfer import send_archive, receive_archive, receive_and_publish_archive
 
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
@@ -1276,14 +1304,14 @@ def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_pa
     payload = operation_payload((str(source), ""), {"files": names}).encode() + b"\n"
     archive = subprocess.run(producer, input=payload, capture_output=True, check=True).stdout
     from io import BytesIO
-    from types import SimpleNamespace
 
+    existing = destination / "result"
+    existing.write_bytes(b"old")
+    operation = receive_and_publish_archive if upload else receive_archive
     with pytest.raises(ValueError):
-        receive_archive(destination, stream=BytesIO(archive), publish=False,
-                        staged_receipts={"result": SimpleNamespace(fingerprint=None, digest=None)})
-    assert not (destination / "extra").exists()
-    # The outer client context owns cleanup of the staged member itself.
-    assert set(path.name for path in destination.iterdir()) <= {"result"}
+        operation(destination, stream=BytesIO(archive), names=["result"])
+    assert existing.read_bytes() == b"old"
+    assert list(destination.iterdir()) == [existing]
 
 
 @pytest.mark.parametrize("batch", [False, True])
@@ -1325,7 +1353,7 @@ def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
 
 @pytest.mark.parametrize("upload", [False, True])
 def test_ssh_archive_only_compiles_remote_function(tmp_path, upload):
-    from kkrunner.files.transfer import send_archive, receive_archive
+    from kkrunner.files.transfer import send_archive, receive_and_publish_archive
 
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
@@ -1344,31 +1372,53 @@ def test_ssh_archive_only_compiles_remote_function(tmp_path, upload):
     assert not hasattr(target, "get_files")
     operation = file_transport.put_file if upload else file_transport.get_file
     asyncio.run(operation(target, source / "file", destination / "file"))
-    assert compiled == [receive_archive if upload else send_archive]
+    assert compiled == [receive_and_publish_archive if upload else send_archive]
     assert (destination / "file").read_bytes() == b"payload"
 
 
-def test_local_archive_receiver_fills_the_owner_receipts(tmp_path):
+def test_archive_receive_and_publish_are_separate_operations(tmp_path):
     from io import BytesIO
-    from types import SimpleNamespace
     from kkrunner.files.fingerprints import stat_identity
-    from kkrunner.files.transfer import send_archive, receive_archive
+    from kkrunner.files.transfer import send_archive, receive_archive, publish_archive, discard_archive
 
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
     destination.mkdir()
     (source / "file").write_bytes(b"payload")
     archive = BytesIO()
-    send_archive(source, files=(("file", "stage"),), stream=archive)
+    send_archive(source, files=(("file", "result"),), stream=archive)
     archive.seek(0)
-    receipt = SimpleNamespace(fingerprint=None, digest=None)
-    receipts = {"stage": receipt}
-    assert receive_archive(destination, stream=archive, publish=False,
-                           staged_receipts=receipts) is None
-    assert receipts["stage"] is receipt
-    assert receipt.digest == hashlib.sha256(b"payload").hexdigest()
-    assert receipt.fingerprint == stat_identity((destination / "stage").stat())
-    assert (destination / "stage").read_bytes() == b"payload"
+    result = destination / "result"
+    result.write_bytes(b"old")
+
+    receipts = receive_archive(destination, stream=archive, names=["result"])
+    temporary, path, fingerprint, digest = receipts["result"]
+    assert path == result
+    assert result.read_bytes() == b"old"
+    assert temporary.read_bytes() == b"payload"
+    assert digest == hashlib.sha256(b"payload").hexdigest()
+    assert fingerprint == stat_identity(temporary.stat())
+    with pytest.raises(OSError, match="overwritten"):
+        publish_archive(receipts, expected_digest="wrong")
+    assert not receipts
+    assert result.read_bytes() == b"old"
+    assert list(destination.iterdir()) == [result]
+
+    archive.seek(0)
+    receipts = receive_archive(destination, stream=archive, names=["result"])
+    assert publish_archive(receipts, expected_digest=digest) == {
+        "result": (stat_identity(result.stat()), digest)
+    }
+    assert not receipts
+    assert result.read_bytes() == b"payload"
+    assert list(destination.iterdir()) == [result]
+
+    archive.seek(0)
+    receipts = receive_archive(destination, stream=archive, names=["result"])
+    discard_archive(receipts)
+    assert not receipts
+    assert result.read_bytes() == b"payload"
+    assert list(destination.iterdir()) == [result]
 
 
 @pytest.mark.parametrize("reply", [{}, {"file": "bad digest"},
@@ -1424,8 +1474,7 @@ def test_ssh_download_maps_one_source_to_multiple_destinations(tmp_path):
 
     class Target(_LoopbackSshTransport):
         async def call_stream(self, operation, *args, stream_to=None, **kwargs):
-            receipts = stream_to.keywords["staged_receipts"]
-            assert kwargs["files"] == [(receipt.source, name) for name, receipt in receipts.items()]
+            assert kwargs["files"] == (("file", "first"), ("file", "nested/second"))
             return await super().call_stream(operation, *args, stream_to=stream_to, **kwargs)
 
     versions = asyncio.run(file_transport.get_files(Target(compression=None),
@@ -1464,7 +1513,7 @@ def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch,
             names, source, destination, published=published,
         ))
     # The complete archive is checked before any stage is published.
-    # ExitStack publishes in reverse order; a failed stage aborts the rest.
+    # Publication preserves reverse order and stops at the first failure.
     expected = () if failure == "archive" else ("third",)
     assert set(published) == {str(destination / name) for name in expected}
     assert all(version.is_current() for version in published.values())
@@ -1515,8 +1564,8 @@ def test_upload_hashes_only_requested_destinations(tmp_path, selection):
 
     class Target(_LoopbackSshTransport):
         async def call_stream(self, operation, *args, **kwargs):
-            from kkrunner.files.transfer import receive_archive
-            if operation.resolve() is receive_archive:
+            from kkrunner.files.transfer import receive_and_publish_archive
+            if operation.resolve() is receive_and_publish_archive:
                 assert kwargs["digest"] == (
                     ["second"] if selection == "subset" else True if selection else []
                 )
@@ -1536,7 +1585,7 @@ def test_upload_hashes_only_requested_destinations(tmp_path, selection):
 
 def test_archive_receiver_does_not_hash_unselected_uploads(tmp_path, monkeypatch):
     from io import BytesIO
-    from kkrunner.files.transfer import send_archive, receive_archive
+    from kkrunner.files.transfer import send_archive, receive_and_publish_archive
 
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
@@ -1553,6 +1602,6 @@ def test_archive_receiver_does_not_hash_unselected_uploads(tmp_path, monkeypatch
         return original(*args, **kwargs)
 
     monkeypatch.setattr(hashlib, "sha256", observe)
-    result = receive_archive(destination, stream=archive, digest=["second"])
+    result = receive_and_publish_archive(destination, stream=archive, names=["first", "second"], digest=["second"])
     assert result == {"first": None, "second": original(b"payload").hexdigest()}
     assert hashes == [True]
