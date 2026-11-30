@@ -339,16 +339,19 @@ class Run:
                     record, session=self._file_session,
                     on_resolved=persist_plan,
                 )
+                completion = fields
                 state = fields["file_state"]
                 if state == RunFileState.FAILED:
                     self._exception = error if error is not None else OSError(fields["file_message"])
-                    completion = fields
                     return
+                # Successful collection has closed the streams. Keep only the
+                # classified manifest, including until READY is committed.
+                self._file_session = None
                 if state == RunFileState.DONE:
-                    completion = fields
                     self.result = captured_outcome(fields["files"], self._record)
                     return
                 self._set_file_state(RunFileState.READY, files=fields["files"])
+                completion = None
             if self._process_result is None:
                 pending = ProcessingPending("Postprocessing requires a client callback")
                 self.result = None
