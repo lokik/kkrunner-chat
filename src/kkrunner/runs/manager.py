@@ -18,7 +18,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, check_processing,
     collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
 )
-from kkrunner.runs.records import RunRecord, _now, _changed_record
+from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import finish_blocking, run_blocking, run_coro_sync
 
@@ -434,7 +434,7 @@ class RunManager:
     @staticmethod
     def _publish_collection(record, fields):
         """Under file ownership, unchanged progress needs no store transaction."""
-        if all(getattr(record, key) == value for key, value in fields.items()):
+        if not _has_record_changes(record, fields):
             return record
         return record.update_files(**fields)
 

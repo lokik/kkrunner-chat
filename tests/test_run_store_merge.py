@@ -762,3 +762,44 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
     late = captured.update_files(files=files)
     assert late.updated_at == captured.updated_at
     assert late.files.stdout.version.fingerprint == updated.fingerprint
+
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_collection_publication_uses_record_change_predicate(tmp_path, memory, monkeypatch):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.runs.processing import collection_fields
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    path = tmp_path / "out"
+    path.write_text("unchanged")
+    version = FileVersion.capture(path)
+    updated = replace(version, fingerprint=version.fingerprint._replace(
+        mtime_ns=version.fingerprint.mtime_ns + 1,
+    ))
+    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
+    record = store.save(manager.new_record(directory=tmp_path, files=files))
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                           file_state=RunFileState.COLLECTING)
+    fields = collection_fields(record)
+    writes = []
+    original = store.update
+
+    def update(*args, **kwargs):
+        writes.append(True)
+        return original(*args, **kwargs)
+
+    def unexpected(*args):
+        pytest.fail("Collection publication must not compare content identities")
+
+    monkeypatch.setattr(store, "update", update)
+    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
+    assert manager._publish_collection(record, fields) is record
+    assert writes == []
+    fields["files"] = files.with_output_versions((updated,))
+    refreshed = manager._publish_collection(record, fields)
+    assert writes == [True]
+    assert refreshed.files.stdout.version.fingerprint == updated.fingerprint
+    assert store.get(record.id).files.stdout.version.fingerprint == updated.fingerprint

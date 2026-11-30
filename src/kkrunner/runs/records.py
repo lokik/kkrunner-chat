@@ -302,13 +302,18 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _has_record_changes(record, changes):
+    # File publication uses the manifest's object identity: FileVersion
+    # content equality intentionally ignores refreshed fingerprints.
+    return any(getattr(record, key) is not value if key == "files"
+               else getattr(record, key) != value
+               for key, value in changes.items())
+
+
 def _changed_record(record, **changes):
-    # The file merge returns its authoritative manifest for a no-op.
-    # Content equality intentionally ignores newer filesystem fingerprints.
-    files = changes.pop("files", record.files)
-    if files is record.files and all(getattr(record, key) == value for key, value in changes.items()):
+    if not _has_record_changes(record, changes):
         return record
-    return replace(record, files=files, updated_at=_now(), **changes)
+    return replace(record, updated_at=_now(), **changes)
 
 
 def _native_changes(record, latest, status, *, backend_id=None):
