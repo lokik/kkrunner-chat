@@ -176,7 +176,7 @@ def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict
         async def run(self, *args, **kwargs):
             pytest.fail("Remote command executed before manifest validation")
 
-        async def put_file(self, *args, **kwargs):
+        async def call_stream(self, *args, **kwargs):
             pytest.fail("Input uploaded before manifest validation")
 
         async def file_digest(self, *args, **kwargs):
@@ -219,7 +219,10 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return await LocalTarget().run(argv, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", local_run)
-    monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
+    async def local_upload(self, *args, **kwargs):
+        return await LoopbackFileTransfer().put_files(*args, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "put_files", local_upload)
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     client = ExecutionClient(target=SshTarget("loopback"))
     spec = ExecutionSpec(

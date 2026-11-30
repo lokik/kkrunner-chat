@@ -38,7 +38,6 @@ def loopback_file_transport(monkeypatch):
         return await original(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call", call)
-    monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
     async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
