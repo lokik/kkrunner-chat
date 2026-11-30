@@ -1131,6 +1131,59 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
     assert record.files.captured_at is None
 
 
+@pytest.mark.parametrize("publish_error", [False, True])
+def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, monkeypatch, publish_error):
+    import asyncio
+    from kkrunner import ProcessingPending
+    from kkrunner.runs import run as run_module
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    record = manager.reserve(run.record, preprocessing=True)
+    run._record = save_snapshot(record, state=RunState.FINISHED,
+                                file_state=RunFileState.COLLECTING)
+    run._claim_observation()
+    owner = manager.store.observation_lock(record)
+    captured = capture_result_files(run.files)
+    failure = OSError("publication uncertain")
+    ack_error = ValueError("acknowledgement failed")
+    pending = ProcessingPending("processing unavailable")
+    acknowledged, notified = [], []
+
+    if publish_error:
+        def publish(**fields):
+            # The store may have committed even though the caller sees an error.
+            run.record.update_files(**fields)
+            raise failure
+
+        monkeypatch.setattr(run, "_set_file_state", publish)
+        completion = dict(files=captured, file_state=RunFileState.DONE)
+    else:
+        run.record.update_files(files=captured, file_state=RunFileState.READY)
+        completion = None
+
+    async def acknowledge(current, **kwargs):
+        assert current == manager.store.get(run.id)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        acknowledged.append(current)
+        raise ack_error
+
+    def notify(result):
+        assert owner.acquire(blocking=False)
+        owner.release()
+        notified.append(result)
+
+    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
+    run.callback = notify
+    asyncio.run(run._settle_async(completion, pending=pending))
+
+    assert run.record == manager.store.get(run.id)
+    assert run.file_state == (RunFileState.DONE if publish_error else RunFileState.READY)
+    assert run.exception is (failure if publish_error else ack_error)
+    assert acknowledged == ([] if publish_error else [run.record])
+    assert notified == [None]
+
+
 def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_path):
     from kkrunner.runs.base import ExecutionSpec
     from kkrunner.execution import FailurePhase
