@@ -97,8 +97,8 @@ class Target:
         """Retrieve and replace a complete directory tree."""
         raise NotImplementedError
 
-    async def get_file(self, source, destination, *, expected_digest=None, overwrite=True):
-        """Publish a regular file and return its FileVersion."""
+    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True):
+        """Publish a regular file, optionally confined to source_directory."""
         raise NotImplementedError
 
     async def put_files(self, files, source_directory, destination_directory):

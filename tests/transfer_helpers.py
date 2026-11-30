@@ -59,7 +59,12 @@ class LoopbackFileTransfer(LocalTarget):
     async def put_file(self, source, destination, **kwargs):
         return (await LoopbackFileTransfer._copy_file(source, destination, **kwargs)).digest
 
-    async def get_file(self, source, destination, **kwargs):
+    async def get_file(self, source, destination, *, source_directory=None, **kwargs):
+        if source_directory is not None:
+            root = Path(source_directory)
+            source = Path(source)
+            relative = source.relative_to(root) if source.is_absolute() else source
+            source = transfer_path(root.resolve(), relative.as_posix(), source=True)
         return await LoopbackFileTransfer._copy_file(source, destination, **kwargs)
 
     async def put_directory(self, source, destination):
