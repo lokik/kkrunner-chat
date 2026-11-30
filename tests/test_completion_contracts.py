@@ -75,6 +75,37 @@ def test_completion_callback_receives_finished_result(tmp_path):
     assert results == [run.result]
 
 
+def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, monkeypatch):
+    from kkrunner import ExecutionSpec
+    from kkrunner.runs import run as run_module
+
+    run = ExecutionClient(SupervisedBackend).create_run(
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        tracked=False, detached=True,
+    )
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
+    blocking = run_module.run_blocking
+
+    async def checked(function, *args, **kwargs):
+        assert function not in (run._claim_observation, run._release_observation)
+        if function is run_module._close_distinct:
+            assert args[0]
+        return await blocking(function, *args, **kwargs)
+
+    monkeypatch.setattr(run_module, "run_blocking", checked)
+    run.submit()
+    assert run.wait().return_code == 0
+    assert run.file_state == RunFileState.DONE
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypatch, fails):
     from kkrunner import ExecutionSpec
