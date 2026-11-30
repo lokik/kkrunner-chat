@@ -100,6 +100,11 @@ class ExecutionBinding:
                 raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
             raise
         if token:
+            if facts.get("mpi_warning") is not None:
+                try:
+                    warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
+                except Exception as exc:
+                    raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
             return str(token), status
         if status.state == RunState.FAILED and status.failure_phase in (
             FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
@@ -175,14 +180,6 @@ class ExecutionBinding:
         try:
             if any(follow_options[key] not in (None, 0) for key in ("stdout_offset", "stderr_offset")):
                 raise ValueError("Session-bound execution requires empty output streams")
-            use_stdin = True
-            if request.get("mpi_argv") is not None:
-                from kkrunner.backends.support.process import prepare_mpi
-                prepared = await self.target.call(Operation.standalone(prepare_mpi), request)
-                if prepared["warning"] is not None:
-                    warnings.warn(prepared["warning"], MpiNotFoundWarning, stacklevel=2)
-                request = prepared["request"]
-                use_stdin = prepared["use_stdin"]
             # Attached Direct streams retain their native session semantics.
             # Detached processes write files; tail only on explicit request.
             output = (
@@ -192,9 +189,7 @@ class ExecutionBinding:
             )
             facts = await self._open_call(
                 "stream", request, on_output, follow_options, output=output,
-                local_io=None if local_io is None else partial(
-                    local_io, detached, use_stdin=use_stdin,
-                ),
+                local_io=None if local_io is None else partial(local_io, detached),
             )
         except BaseException as exc:
             if self._call is None and isinstance(exc, Exception):

@@ -64,6 +64,7 @@ class ObservationReply(StatusReply, total=False):
     # Per invocation, never part of a native status or durable receipt.
     output_drained: bool
     output_error: str
+    mpi_warning: str
 
 
 class ExecutionReply(ObservationReply):

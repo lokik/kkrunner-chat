@@ -80,7 +80,7 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
     return request
 
 
-def local_call_io(spec, directory, detached=False, *, use_stdin=True):
+def local_call_io(spec, directory, detached=False):
     """Borrow native local streams directly from the immutable declaration."""
     files = {
         kind: value for kind, value in (("out", spec.output_file), ("err", spec.error_file))
@@ -94,6 +94,6 @@ def local_call_io(spec, directory, detached=False, *, use_stdin=True):
             except (AttributeError, OSError, ValueError, TypeError) as exc:
                 raise ValueError("Detached output requires a named file with a file descriptor") from exc
     stdin = spec.stdin
-    if not use_stdin or isinstance(stdin, (str, bytes, os.PathLike)):
+    if isinstance(stdin, (str, bytes, os.PathLike)):
         stdin = None
     return files, stdin
