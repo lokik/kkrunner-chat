@@ -142,9 +142,13 @@ class RunManager:
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
     async def _recover_submitting_async(self, record):
+        """Return the current record and whether submission recovery handled this refresh."""
         async with self._try_file_ownership_async(record) as (record, owned):
-            if not owned or not record.execution.available or not self._needs_submission_recovery(record):
-                return record
+            if (not self._needs_submission_recovery(record) or not record.is_active
+                    or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
+                return record, False
+            if not owned or not record.execution.available:
+                return record, True
             client = self.client_for(record)
             try:
                 recovery = await client.recover_submission_async(
@@ -154,9 +158,9 @@ class RunManager:
             except UnsupportedCapability as exc:
                 return await run_blocking(record.update_native, ExecutionStatus(
                     RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
-                ))
+                )), True
             if recovery is None:
-                return record
+                return record, True
 
             backend_id = recovery["remote_id"]
             status = None
@@ -177,10 +181,10 @@ class RunManager:
                 status, = await client.status_async(recovered.execution)
                 recovered = await run_blocking(recovered.update_native, status)
             if not self._collection_pending(recovered):
-                return recovered
+                return recovered, True
             recovered = await self._collect_observed_files_owned(recovered)
         await run_files.acknowledge_receipts(recovered, result=True, client=client)
-        return recovered
+        return recovered, True
 
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
@@ -603,14 +607,15 @@ class RunManager:
         # Resolve caller-supplied snapshots that cannot be refreshed through
         # a known native identity. This includes application processing and
         # completed records that may have been reopened by an explicit retry.
-        # Confirmed publication is resolved by the collection ownership scope,
-        # even when there is no native identity.
+        # Confirmed publication and recoverable submissions resolve history
+        # in their ownership scopes instead.
         return tuple(
             resolve_record(record, self.store)
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                 or (record.state.is_terminal and not record.is_active)
                 or (record.execution.backend_id is None and record.state != RunState.NEW
-                    and record.is_active and not self._collection_pending(record)))
+                    and record.is_active and not self._collection_pending(record)
+                    and not (record.execution.available and self._needs_submission_recovery(record))))
             else self._history_reference(record)
             for record in records
         )
@@ -631,6 +636,11 @@ class RunManager:
                 current[key] = record
                 if record.file_state == RunFileState.PREPROCESSING:
                     continue
+            if record.is_active and record.execution.available and self._needs_submission_recovery(record):
+                record, handled = await self._recover_submitting_async(record)
+                current[key] = record
+                if handled:
+                    continue
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
                 continue
             if record.state.is_terminal and record.file_state.is_finalizing:
@@ -643,8 +653,6 @@ class RunManager:
             if not record.execution.available:
                 continue
             if record.execution.backend_id is None:
-                if record.is_active and self._needs_submission_recovery(record):
-                    current[key] = await self._recover_submitting_async(record)
                 continue
             if record.state.is_terminal and not record.is_active:
                 continue
