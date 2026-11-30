@@ -109,7 +109,9 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
             kind = _file_kind(info.st_mode)
             if reject_file_aliases and kind == "file" and os.fspath(resolved) != path:
                 raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
-            item = {"path": path, "status": "ok", "size": info.st_size, "mtime_ns": info.st_mtime_ns, "type": kind}
+            item = {"path": path, "status": "ok", "size": info.st_size,
+                    "mtime_ns": info.st_mtime_ns, "type": kind,
+                    "fingerprint": list(stat_identity(info))}
             if digest and kind == "file":
                 item["digest"] = file_digest(path)
                 if stat_identity(os.stat(path)) != stat_identity(info):

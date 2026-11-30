@@ -292,7 +292,7 @@ class FileSession:
             root=remote_root,
         )
         signatures = {
-            item["path"]: (item["size"], item["mtime_ns"])
+            item["path"]: tuple(item["fingerprint"])
             for item in entries
             if item["status"] == "ok" and item["type"] == "file"
         }
@@ -422,7 +422,7 @@ class FileSession:
                 if version is not None:
                     record_version(local, version)
             else:
-                signature = ((item["size"], item["mtime_ns"])
+                signature = (tuple(item["fingerprint"])
                              if item["status"] == "ok" and item["type"] == "file" else None)
                 available = transfer = signature is not None and signature != before.get(remote)
             if transfer:

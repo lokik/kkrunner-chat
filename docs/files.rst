@@ -21,6 +21,10 @@ for a file elsewhere.
 * ``input_files`` declares additional files read by the program.
 * ``output_files`` declares additional files created by the program.
 * ``cache_files`` declares files the program may both read and rewrite.
+  Regular remote caches are collected when their filesystem fingerprint changes
+  relative to the pre-run observation; this does not require reading their contents.
+  Directory caches use a tree content digest because a directory's own metadata
+  cannot detect changes inside an existing child file.
 
 .. testcode::
 
