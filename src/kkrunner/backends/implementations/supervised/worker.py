@@ -91,8 +91,7 @@ def _set_active_state(active, facts):
 async def _run(spec):
     streams = SupervisorStreams(spec["channels"])
     detached = spec["detached"]
-    outcome = status_reply(RunState.FAILED, _LAUNCH_FAILURE_RETURN_CODE,
-                           failure_phase=FailurePhase.LAUNCH)
+    outcome = None
     file_error = None
     process = None
     initial_socket = None
@@ -134,7 +133,6 @@ async def _run(spec):
                     stdin.close()
                 except OSError as exc:
                     file_error = f"Failed to close process input: {exc}"
-        outcome = status_reply(RunState.RUNNING)
         cancelled = False
         output_error = None
 
@@ -213,11 +211,13 @@ async def _run(spec):
             except OSError as exc:
                 if file_error is None:
                     file_error = f"Failed to sync process output: {exc}"
-        if file_error is not None:
-            outcome["file_error"] = file_error
-        return_code = outcome["return_code"]
+        return_code = None if outcome is None else outcome["return_code"]
         try:
-            publish_outcome(spec["receipt_id"], outcome)
+            # An interrupted worker has no confirmed terminal outcome to publish.
+            if outcome is not None:
+                if file_error is not None:
+                    outcome["file_error"] = file_error
+                publish_outcome(spec["receipt_id"], outcome)
         except OSError as exc:
             # No durable terminal receipt exists. The client must preserve its
             # active run and retry recovery, never commit FINISHED from a socket.
