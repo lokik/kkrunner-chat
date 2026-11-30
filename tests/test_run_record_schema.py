@@ -78,7 +78,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 14
+    assert loaded.schema_version == 15
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (
@@ -292,7 +292,7 @@ def test_output_membership_round_trips_independently_of_publication(entries):
     assert frozen.outputs == OutputFiles(entries)
     assert frozen.captured_at is None
     data = asdict(frozen)
-    assert set(data["outputs"]) == {"entries", "caches", "captured_at"}
+    assert set(data["outputs"]) == {"entries", "caches", "stdout", "stderr", "captured_at"}
     assert data["outputs"]["captured_at"] is None
     restored = FileManifest(**json.loads(json.dumps(data)))
     assert restored == frozen
@@ -321,10 +321,19 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
 
     output = FileEntry(tmp_path / "result")
     cache = FileEntry(tmp_path / "cache", "/remote/cache", remote_baseline=(1, 2))
-    declared = FileManifest(outputs=OutputDeclarations((output,), (cache,)))
-    assert FileManifest(**json.loads(json.dumps(asdict(declared)))) == declared
+    stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
+    declared = FileManifest(outputs=OutputDeclarations((output,), (cache,), stdout=stream, stderr=stream))
+    data = asdict(declared)
+    assert "stdout" not in data and "stderr" not in data
+    assert FileManifest(**json.loads(json.dumps(data))) == declared
     frozen = declared.freeze_outputs()
-    assert frozen.outputs == OutputFiles((output,), (cache,))
+    assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream)
+    assert frozen.stdout is frozen.outputs.stdout
+    assert frozen.stderr is frozen.outputs.stderr
+    assert frozen.output_files == (stream.local_path, output.local_path)
+    assert frozen.outputs.caches[0].remote_baseline == (1, 2)
+    with pytest.raises(TypeError):
+        FileManifest(stdout=stream)
     assert frozen.caches is frozen.outputs.caches
     assert "caches" not in asdict(frozen)
     assert FileManifest(**json.loads(json.dumps(asdict(frozen)))) == frozen

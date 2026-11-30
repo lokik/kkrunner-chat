@@ -102,7 +102,7 @@ def test_ssh_status_uses_portable_operation_and_no_supervisor(process, tmp_path,
 def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     stdout = tmp_path / "missing.out"
-    manifest = FileManifest(stdout=FileEntry(local_path=str(stdout)))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(stdout))))
     record = manager.store.save(manager.new_record(
         directory=tmp_path, backend=BackendConfig("direct"),
         files=manifest, processing_required=True,
@@ -184,12 +184,11 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_client(manager, endpoint)
     manifest = FileManifest(
-        stdout=FileEntry(
-            local_path=str(local / "out.log"), remote_path=str(remote / "out.log"),
-        ),
         outputs=OutputDeclarations((
             FileEntry(local_path=str(local / "result.dat"), remote_path=str(remote / "result.dat")),
             FileEntry(local_path=str(local / "optional.dat"), remote_path=str(remote / "optional.dat")),
+        ), stdout=FileEntry(
+            local_path=str(local / "out.log"), remote_path=str(remote / "out.log"),
         )),
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
@@ -240,7 +239,7 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
     from kkrunner.runs import DuplicateSubmissionError
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    manifest = FileManifest(stdout=FileEntry(local_path=str(tmp_path / "output.txt")))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "output.txt"))))
     original = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig("direct"), files=manifest))
     original = save_snapshot(
         original, state=RunState.RUNNING,
@@ -266,9 +265,9 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     local = tmp_path / "local"
     remote = tmp_path / "remote"
-    manifest = FileManifest(stdout=FileEntry(
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(
         local_path=str(local / "stdout"), remote_path=str(remote / "stdout"),
-    ))
+    )))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=str(remote),
         target=SshTarget("example"), backend=BackendConfig("direct"),

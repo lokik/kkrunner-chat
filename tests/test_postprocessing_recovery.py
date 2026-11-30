@@ -122,7 +122,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     output.write_text("result")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))),
     ))
     failed = save_snapshot(
         record,
@@ -157,7 +157,7 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     output.write_text("saved data")
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(local_path=str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     ))
@@ -197,7 +197,7 @@ def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
     output.write_text("saved data")
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(local_path=str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     ))
@@ -240,7 +240,7 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
         directory=tmp_path,
         files=FileManifest(
             inputs=InputFiles((FileEntry(local_path=str(source), version=FileVersion.capture(source)),)),
-            stdout=FileEntry(local_path=str(output)),
+            outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))),
         ),
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
@@ -289,7 +289,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     other = RunManager(memory, conflict_stores=(disk,))
     output = tmp_path / "result.out"
     output.write_text("saved result")
-    manifest = FileManifest(stdout=FileEntry(str(output)))
+    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output))))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest, processing_required=True))
     failed = save_snapshot(
         record,
@@ -314,7 +314,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
 
     def reserve_other():
         unrelated = other.new_record(directory=tmp_path, files=FileManifest(
-            stdout=FileEntry(str(tmp_path / "unrelated.out")),
+            outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "unrelated.out"))),
         ))
         assert other.reserve(unrelated).state == RunState.SUBMITTING
         competing = other.new_record(directory=tmp_path, files=manifest)
@@ -417,7 +417,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
     output.write_text("result")
     record = store.save(manager.new_record(
         directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))),
     ))
     with store.observation_lock(record):
         ready = save_snapshot(
@@ -480,7 +480,7 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
     output.write_text("result")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))),
     ))
     ready = save_snapshot(
         record, state=RunState.FINISHED, return_code=0, file_state=file_state,
@@ -505,7 +505,7 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
     output.write_text("result")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True,
-        files=FileManifest(stdout=FileEntry(str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))),
     ))
     failed = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,

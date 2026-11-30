@@ -1,6 +1,7 @@
 """Backend outcome and client file delivery have independent lifecycles."""
 
 from kkrunner import FilePlan
+from kkrunner.files import OutputDeclarations
 import asyncio
 import subprocess
 
@@ -79,7 +80,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(output_file=destination, directory=tmp_path))
     files = FileManifest(
-        stdout=FileEntry(str(destination), str(remote), availability_state="pending"),
+        outputs=OutputDeclarations(stdout=FileEntry(str(destination), str(remote), availability_state="pending")),
         mapping=FileMapping(str(tmp_path), str(tmp_path)),
     )
     transport = _Transport(state)
@@ -266,7 +267,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
     client = ExecutionClient(SupervisedBackend)
-    files = FileManifest(stdout=FileEntry(str(destination), availability_state="pending"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination), availability_state="pending")))
     session = FileSession(client.target, files, WorkingDirectory(spec.file_plan.directory))
     execution = ExecutionBinding(
         client.backend, client.target,

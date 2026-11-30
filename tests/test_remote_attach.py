@@ -1,4 +1,5 @@
 from kkrunner import FilePlan
+from kkrunner.files import OutputDeclarations
 from tests._helpers import native_run, open_native_run_parts
 import asyncio
 import sys
@@ -227,7 +228,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
             backend=endpoint.backend
         ),
         files=FileManifest(
-            stdout=FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out")),
+            outputs=OutputDeclarations(stdout=FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out"))),
             mapping=FileMapping(str(local_root), str(remote_root)),
         ),
         metadata={"example": {"task": "SCF"}},

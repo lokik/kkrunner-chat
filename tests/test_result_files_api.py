@@ -120,7 +120,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
     output = tmp_path / "output"
     output.write_text("result")
-    files = capture_result_files(FileManifest(stdout=FileEntry(str(output))))
+    files = capture_result_files(FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=LocalTarget(), files=files))
@@ -159,7 +159,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         record = manager.new_record(
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
             target=target,
-            files=FileManifest(stdout=FileEntry(str(source)), mapping=mapping),
+            files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(source))), mapping=mapping),
         )
         assert access.resolve_result_files(record, (source,)) == (None, {})
     assert not destination.exists()

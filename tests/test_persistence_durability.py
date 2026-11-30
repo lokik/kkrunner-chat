@@ -1,4 +1,5 @@
 from kkrunner import FilePlan
+from kkrunner.files import OutputDeclarations
 import os
 import stat
 from pathlib import Path
@@ -159,7 +160,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     manager = RunManager(store)
     record = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(local_path=str(output_file))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output_file)))),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )

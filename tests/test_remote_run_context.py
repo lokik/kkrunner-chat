@@ -44,7 +44,6 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         return FileEntry(str(local / name), str(remote / name), **kwargs)
 
     files = FileManifest(
-        stdout=entry("stdout.txt"),
         outputs=OutputDeclarations((
             entry("exact.out"),
             entry("data-*.out", kind="pattern"),
@@ -55,7 +54,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
             entry("restart-*.pot", kind="pattern"),
             entry("restart-a.pot"),
             FileEntry(str(local / "local-only-cache.dat")),
-        )),
+        ), stdout=entry("stdout.txt")),
         mapping=FileMapping(str(local), str(remote)),
         initial_caches=(
             FileEntry(remote_path=remote / "cache.dat", remote_baseline=(2, 3)),
@@ -156,8 +155,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         execution=ExecutionMetadata(endpoint.target, WorkingDirectory(str(local), str(remote)), "remote-id"),
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
-            stdout=FileEntry(str(stdout), str(remote / "stdout.txt")),
-            stderr=FileEntry(str(stderr), str(remote / "stderr.txt")),
+            outputs=OutputDeclarations(stdout=FileEntry(str(stdout), str(remote / "stdout.txt")), stderr=FileEntry(str(stderr), str(remote / "stderr.txt"))),
         ),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
@@ -316,7 +314,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     from kkrunner.execution import ExecutionStatus, RunState
 
     target = SshTarget("cluster")
-    files = FileManifest(stdout=FileEntry(tmp_path / "out", "/remote/out"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", "/remote/out")))
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         FileSession.from_attachment(target, files)
     from dataclasses import replace

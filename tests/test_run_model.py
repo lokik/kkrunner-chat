@@ -37,9 +37,7 @@ def test_local_working_directory_does_not_need_remote_copy():
 def test_manifest_roundtrip_includes_streams_and_cache_baseline():
     original = FileManifest(
         inputs=(FileEntry("/local/input", "/remote/input"),),
-        outputs=OutputDeclarations((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),)),
-        stdout=FileEntry("/local/out", "/remote/out"),
-        stderr=FileEntry("/local/err", "/remote/err"),
+        outputs=OutputDeclarations((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/out", "/remote/out"), stderr=FileEntry("/local/err", "/remote/err")),
     )
     import json
     restored = FileManifest(**json.loads(json.dumps(asdict(original))))
@@ -57,9 +55,7 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
 def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
         input=FileEntry("/local/in", "/remote/in"),
-        outputs=OutputDeclarations((FileEntry("/local/data", "/remote/data", availability_state="pending"),)),
-        stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"),
-        stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending"),
+        outputs=OutputDeclarations((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
     restored = FileManifest(**asdict(manifest))
     assert restored == manifest
@@ -104,8 +100,7 @@ def test_individual_wildcard_matches_are_recorded_separately():
 
 def test_merged_stdout_stderr_has_only_one_file_status():
     manifest = FileManifest(
-        stdout=FileEntry("/local/combined", "/remote/combined", "pending"),
-        stderr=FileEntry("/local/combined", "/remote/combined", "pending"),
+        outputs=OutputDeclarations(stdout=FileEntry("/local/combined", "/remote/combined", "pending"), stderr=FileEntry("/local/combined", "/remote/combined", "pending")),
     )
     manifest = manifest.publish_results(availability={"/local/combined": ("available", None)})
     assert len(manifest.result_files) == 1
@@ -155,36 +150,6 @@ def test_successful_pattern_is_replaced_before_collection():
 def test_unresolved_declarations_cannot_be_available(kind):
     with pytest.raises(ValueError, match="Only concrete file entries"):
         FileEntry("/local/result", kind=kind, availability_state="available")
-
-
-def test_recovered_stream_paths_update_only_declared_stream_locations():
-    manifest = FileManifest(
-        inputs=(FileEntry("/local/input", "/remote/input"),),
-        outputs=OutputDeclarations((FileEntry("/local/artifact", "/remote/artifact"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(12, 34)),)),
-        stdout=FileEntry("/local/stdout", "/previous/stdout", availability_state="pending"),
-        stderr=FileEntry("/local/stderr"),
-    )
-    updated = manifest.with_remote_stream_paths(stdout="/recovered/out", stderr="/recovered/err")
-    assert updated.stdout.remote_path == "/recovered/out"
-    assert updated.stderr.remote_path == "/recovered/err"
-    assert updated.stdout.local_path == manifest.stdout.local_path
-    assert updated.stdout.availability_state == "pending"
-    assert updated.inputs == manifest.inputs
-    assert updated.outputs == manifest.outputs
-    assert updated.caches == manifest.caches
-    assert manifest.stdout.remote_path == "/previous/stdout"
-    assert updated.with_remote_stream_paths(stdout="", stderr=None) is updated
-    assert updated.with_remote_stream_paths(stdout="/recovered/out", stderr="/recovered/err") is updated
-    changed = updated.with_remote_stream_paths(stdout="/recovered/out", stderr="/new/err")
-    assert changed.stdout is updated.stdout
-    assert changed.stderr.remote_path == "/new/err"
-
-
-def test_recovered_stream_paths_do_not_create_unrecorded_stream():
-    manifest = FileManifest(stdout=FileEntry("/local/stdout"))
-    updated = manifest.with_remote_stream_paths(stdout="/remote/out", stderr="/remote/unrecorded.err")
-    assert updated.stdout.remote_path == "/remote/out"
-    assert updated.stderr is None
 
 
 @pytest.mark.parametrize(
@@ -245,8 +210,7 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
 
 def test_legacy_duplicate_stderr_declaration_is_updated_together():
     path = "/local/stderr"
-    files = FileManifest(
-        stderr=FileEntry(path, availability_state="pending"), outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),)))
+    files = FileManifest( outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),), stderr=FileEntry(path, availability_state="pending")))
     updated = files.publish_results(availability={path: ("available", None)})
     assert updated.stderr.availability_state == "available"
     assert updated.outputs[0].availability_state == "available"
@@ -631,16 +595,14 @@ def test_directory_output_conflicts_with_named_stream(tmp_path):
 ])
 def test_availability_uses_all_role_entries_not_the_deduplicated_result_view(first, second, expected):
     path = "/local/combined"
-    files = FileManifest(stdout=FileEntry(path, availability_state=first),
-                         stderr=FileEntry(path, availability_state=second))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state=first), stderr=FileEntry(path, availability_state=second)))
     assert len(files.result_files) == 1
     assert files.availability_state == expected
 
 
 def test_availability_ignores_remote_only_and_uncollected_entries():
     files = FileManifest(
-        stdout=FileEntry("/local/out", availability_state="available"),
-        outputs=OutputDeclarations((FileEntry("/local/scratch", collect=False),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),)),
+        outputs=OutputDeclarations((FileEntry("/local/scratch", collect=False),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),), stdout=FileEntry("/local/out", availability_state="available")),
     )
     assert files.availability_state == "available"
     assert files.availability_message is None
@@ -648,8 +610,7 @@ def test_availability_ignores_remote_only_and_uncollected_entries():
 
 def test_first_failed_role_controls_message_even_when_message_is_absent():
     files = FileManifest(
-        stdout=FileEntry("/local/out", availability_state="failed"),
-        stderr=FileEntry("/local/out", availability_state="failed", availability_message="later failure"),
+        outputs=OutputDeclarations(stdout=FileEntry("/local/out", availability_state="failed"), stderr=FileEntry("/local/out", availability_state="failed", availability_message="later failure")),
     )
     assert files.availability_state == "failed"
     assert files.availability_message is None

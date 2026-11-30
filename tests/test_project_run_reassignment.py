@@ -1,5 +1,6 @@
 """Administrative project reassignment for completed run records."""
 from __future__ import annotations
+from kkrunner.files import OutputDeclarations
 
 from kkrunner import FilePlan
 from ._helpers import save_snapshot
@@ -162,7 +163,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     output.write_text("answer")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(stdout=FileEntry(local_path=str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
     ))
     pending = save_snapshot(
         record,
@@ -206,7 +207,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     output.write_text("answer")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(stdout=FileEntry(local_path=str(output))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
     ))
     failed = save_snapshot(
         record,

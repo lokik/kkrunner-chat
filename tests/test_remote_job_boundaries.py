@@ -4,6 +4,7 @@ Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
 from kkrunner import FilePlan
+from kkrunner.files import OutputDeclarations
 import asyncio
 import sys
 from types import SimpleNamespace
@@ -211,7 +212,7 @@ class _Files:
         from kkrunner.files import FileEntry, FileManifest
         from kkrunner.files.manifest import FileMapping
         self.files = FileManifest(
-            stdout=FileEntry(str(tmp_path / "stdout"), "/remote/work/stdout", availability_state="pending"),
+            outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "stdout"), "/remote/work/stdout", availability_state="pending")),
             mapping=FileMapping(str(tmp_path), "/remote/work"),
         )
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.

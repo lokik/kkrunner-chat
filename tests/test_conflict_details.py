@@ -5,7 +5,7 @@ from kkrunner import FilePlan
 import pytest
 
 from kkrunner import RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
 
@@ -13,11 +13,11 @@ def test_file_conflict_details_include_access_and_path(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(str(tmp_path / "shared.out"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "shared.out")))),
     )
     second = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(str(tmp_path / "shared.out"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "shared.out")))),
     )
     details = conflicting_files(first, second)
     assert submission_conflicts(first, second)
@@ -60,7 +60,7 @@ def test_empty_reservation_does_not_read_active_history(tmp_path, monkeypatch, m
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     manager.reserve(manager.new_record(
-        directory=tmp_path, files=FileManifest(stdout=FileEntry(str(tmp_path / "out"))),
+        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out")))),
     ))
     candidate = manager.new_record(directory=tmp_path)
 
@@ -96,11 +96,11 @@ def test_unrelated_output_files_have_no_conflict_details(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(str(tmp_path / "first.out"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "first.out")))),
     )
     second = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=FileEntry(str(tmp_path / "second.out"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "second.out")))),
     )
     assert not submission_conflicts(first, second)
     assert conflicting_files(first, second) == ()
@@ -132,7 +132,7 @@ def test_recursive_glob_reservations(tmp_path, pattern, relative, expected):
     first = manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=OutputDeclarations((FileEntry(str(tmp_path / pattern), kind="pattern"),))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
-        stdout=FileEntry(str(tmp_path / relative))))
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / relative)))))
     assert submission_conflicts(first, second) == expected
     assert bool(conflicting_files(first, second)) == expected
 
@@ -142,7 +142,7 @@ def test_directory_reservation_covers_hidden_descendants(tmp_path):
     first = manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=OutputDeclarations((FileEntry(str(tmp_path / "tree"), kind="directory"),))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
-        stdout=FileEntry(str(tmp_path / "tree/.hidden/deep.dat"))))
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "tree/.hidden/deep.dat")))))
     assert submission_conflicts(first, second)
 
 
@@ -157,7 +157,7 @@ def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
         return manager.new_record(
             directory=local, remote_directory="/work", target=SshTarget("cluster"),
             files=FileManifest(
-                stdout=FileEntry(str(local / "result"), "/work/result"),
+                outputs=OutputDeclarations(stdout=FileEntry(str(local / "result"), "/work/result")),
                 mapping=FileMapping(str(local), "/work"),
             ),
         )
@@ -182,13 +182,13 @@ def test_unmapped_target_conflict_reuses_local_projection(tmp_path, monkeypatch)
     left = manager.new_record(
         directory=local, remote_directory=str(remote), target=target,
         files=FileManifest(
-            stdout=FileEntry(str(local / "result"), str(remote / "result")),
+            outputs=OutputDeclarations(stdout=FileEntry(str(local / "result"), str(remote / "result"))),
             mapping=FileMapping(str(local), str(remote)),
         ),
     )
     right = manager.new_record(
         directory=remote, target=target,
-        files=FileManifest(stdout=FileEntry(str(remote / "result"))),
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(remote / "result")))),
     )
     original = conflicts._reservation_accesses
     right_projections = []
@@ -217,9 +217,9 @@ def test_unmapped_target_conflict_reuses_local_projection(tmp_path, monkeypatch)
 def test_named_stream_reservations_are_literal(tmp_path, name, other, expected):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        stdout=FileEntry(str(tmp_path / name))))
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / name)))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
-        stdout=FileEntry(str(tmp_path / other))))
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / other)))))
     assert submission_conflicts(first, second) == expected
     assert bool(conflicting_files(first, second)) == expected
 
@@ -227,7 +227,7 @@ def test_named_stream_reservations_are_literal(tmp_path, name, other, expected):
 def test_literal_stream_conflicts_with_matching_output_glob(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        stdout=FileEntry(str(tmp_path / "result[1].log"))))
+        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "result[1].log")))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=OutputDeclarations((FileEntry(str(tmp_path / "result*.log"), kind="pattern"),))))
     assert submission_conflicts(first, second)
@@ -245,7 +245,7 @@ def test_literal_directory_reserves_its_tree_not_a_similarly_named_tree(tmp_path
     for path, expected in ((directory / ".hidden" / "data", True),
                            (tmp_path / "tree1" / "data", False)):
         second = manager.new_record(directory=tmp_path, files=FileManifest(
-            stdout=FileEntry(str(path))))
+            outputs=OutputDeclarations(stdout=FileEntry(str(path)))))
         assert submission_conflicts(first, second) == expected
         assert any(file_reference_overlaps(str(path), ref) for ref in references) == expected
 
@@ -258,7 +258,7 @@ def test_primary_input_is_reserved_as_a_concrete_path(tmp_path):
         ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file="input[1]")).file_plan))
     for name, expected in (("input[1]", True), ("input1", False)):
         second = manager.new_record(directory=tmp_path, files=FileManifest(
-            stdout=FileEntry(str(tmp_path / name))))
+            outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / name)))))
         assert submission_conflicts(first, second) == expected
 
 
@@ -330,7 +330,7 @@ def test_conflict_scan_reuses_candidate_projection_but_refreshes_between_scans(t
 
     def record(path):
         return manager.new_record(directory=tmp_path, files=FileManifest(
-            stdout=FileEntry(str(path)),
+            outputs=OutputDeclarations(stdout=FileEntry(str(path))),
         ))
 
     first_path, second_path = tmp_path / "first", tmp_path / "second"
@@ -371,7 +371,7 @@ def test_conflict_scan_resolves_candidate_namespace_once(tmp_path, monkeypatch):
         return manager.new_record(
             directory=local, remote_directory="/work", target=SshTarget(host),
             files=FileManifest(
-                stdout=FileEntry(str(local / "result"), "/work/result"),
+                outputs=OutputDeclarations(stdout=FileEntry(str(local / "result"), "/work/result")),
                 mapping=FileMapping(str(local), "/work"),
             ),
         )
@@ -435,12 +435,12 @@ def test_local_reservations_do_not_load_ssh(tmp_path):
 import sys
 from pathlib import Path
 from kkrunner import RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner.runs.conflicts import filesystem_namespace
 
 root = Path(sys.argv[1])
 manager = RunManager(RunStore(root / "runs"))
-files = FileManifest(stdout=FileEntry(root / "shared.out"))
+files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(root / "shared.out")))
 first = manager.reserve(manager.new_record(directory=root, files=files))
 second = manager.new_record(directory=root, files=files)
 assert filesystem_namespace(first) == ("local",)
@@ -501,7 +501,7 @@ def test_history_retains_distinct_captured_path_of_relative_entry(tmp_path, monk
     }
     for path, expected in ((captured, True), (declared, False)):
         writer = RunManager().new_record(directory=directory, files=FileManifest(
-            stdout=FileEntry(path),
+            outputs=OutputDeclarations(stdout=FileEntry(path)),
         ))
         assert submission_conflicts(record, writer) == expected
         assert submission_conflicts(writer, record) == expected
@@ -537,7 +537,7 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
 
     for path, expected in ((alias / "child", True), (actual / "child", True),
                            (literal, True), (tmp_path / "data1", False)):
-        writer = manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path)))
+        writer = manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path))))
         assert submission_conflicts(record, writer) == expected
         assert submission_conflicts(writer, record) == expected
 

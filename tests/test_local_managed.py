@@ -60,8 +60,7 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, submission_key=RUN_ID, backend=BackendConfig("kkrunner")),
         files=FileManifest(
-            stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None,
-            stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None,
+            outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None),
         ),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
@@ -272,7 +271,7 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
 def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"partial output\n")
-    files = FileManifest(stdout=FileEntry(local_path=str(out), availability_state="pending"))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(out), availability_state="pending")))
     manifest = local_manifest(files, ExecutionStatus(RunState.CANCELLED))
     assert manifest.stdout.availability_state == "available"
     assert out.read_bytes() == b"partial output\n"
