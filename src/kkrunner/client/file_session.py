@@ -313,25 +313,31 @@ class FileSession:
                                       for path in (*exact, *tree_members))))
         sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
                                                  for path in digest_paths)))
-        groups = await self.context.target.call(
+        observations = await self.context.target.call(
             Operation.standalone(query_files), list(sources), root=remote_root,
-            grouped=True, digest=dict.fromkeys(digest_paths) if digest_paths else False,
+            grouped=bool(digest_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
+        if digest_paths:
+            cache_entries = {}
+            for source, entries in observations.items():
+                for item in checked_files(entries):
+                    path = item["path"]
+                    if "digest" in item:
+                        plan[path].digest = item["digest"]
+                    if source in cache_sources:
+                        cache_entries[path] = item
+            entries = cache_entries.values()
+        else:
+            entries = checked_files(observations)
         signatures = {}
-        for source in sources:
-            for item in checked_files(groups[source]):
-                if item["status"] != "ok":
-                    continue
-                path = item["path"]
-                if "digest" in item:
-                    plan[path].digest = item["digest"]
-                # An input-only observation is not a cache declaration.
-                if source not in cache_sources:
-                    continue
-                if item["type"] == "file":
-                    signatures[path] = tuple(item["fingerprint"])
-                elif item["type"] == "directory" and tree_members.get(path) == "directory":
-                    signatures[path] = ("directory",)
+        for item in entries:
+            if item["status"] != "ok":
+                continue
+            path = item["path"]
+            if item["type"] == "file":
+                signatures[path] = tuple(item["fingerprint"])
+            elif item["type"] == "directory" and tree_members.get(path) == "directory":
+                signatures[path] = ("directory",)
         return set(exact), signatures
 
     def _remote_result_entries(self):

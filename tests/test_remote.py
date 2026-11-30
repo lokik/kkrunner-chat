@@ -1203,6 +1203,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
             if operation.resolve() is directory_members:
                 calls.append(tuple(args[0]))
             elif operation.resolve() is query_files:
+                assert kwargs["grouped"] is False
                 queries.append((tuple(args[0]), kwargs["digest"]))
             return await super().call(operation, *args, **kwargs)
 
