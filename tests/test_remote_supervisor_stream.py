@@ -193,7 +193,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
     import socket
 
     async def run():
-        streams = SupervisorStreams(tmp_path / "out", tmp_path / "err", detached=False)
+        streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
         await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
         owner_writer = None
@@ -208,7 +208,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 subscriber = next(iter(_registered(streams)))
                 assert not subscriber.owner
 
-                await streams.attach_initial(supervisor)
+                await streams.attach_initial(supervisor, owner=True)
                 owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
                 assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
                 assert {c for c in _registered(streams) if c.owner} == set(_registered(streams)) - {subscriber}
@@ -244,7 +244,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
     async def run():
         out = tmp_path / "out" if persist_streams else None
         err = tmp_path / "err" if persist_streams else None
-        streams = SupervisorStreams(out, err, detached=True)
+        streams = SupervisorStreams(out, err)
         await streams.start(_socket_path())
         try:
             for _ in range(3):
@@ -479,11 +479,11 @@ def test_attached_live_only_backpressure(tmp_path, disconnect):
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def run():
-        streams = SupervisorStreams(detached=False)
+        streams = SupervisorStreams()
         await streams.start(_socket_path())
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-        await streams.attach_initial(supervisor)
+        await streams.attach_initial(supervisor, owner=True)
         reader, writer = await asyncio.open_unix_connection(sock=client)
         payload = b"x" * 65536
 
@@ -637,7 +637,7 @@ def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initia
         try:
             if initial:
                 connection, supervisor = socket.socketpair()
-                await streams.attach_initial(supervisor)
+                await streams.attach_initial(supervisor, owner=False)
             await streams.publish("out", b"first")
             await streams.publish("err", b"warning")
             streams.terminal({"state": "finished", "return_code": 0})
@@ -697,10 +697,10 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def check():
-        streams = SupervisorStreams(tmp_path / "out", detached=detached)
+        streams = SupervisorStreams(tmp_path / "out")
         await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
-        await streams.attach_initial(supervisor, output=False)
+        await streams.attach_initial(supervisor, owner=not detached, output=False)
         owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
         try:
             await streams.publish("out", b"before")
@@ -736,10 +736,10 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def exercise():
-        streams = SupervisorStreams(tmp_path / "out", detached=detached)
+        streams = SupervisorStreams(tmp_path / "out")
         await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
-        await streams.attach_initial(supervisor, output=False)
+        await streams.attach_initial(supervisor, owner=not detached, output=False)
         reader, writer = await asyncio.open_unix_connection(sock=connection)
         frames = receive(reader)
 
@@ -859,7 +859,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
         pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
         if initial:
             client, supervisor = socket.socketpair()
-            await streams.attach_initial(supervisor)
+            await streams.attach_initial(supervisor, owner=False)
             reader, writer = await asyncio.open_unix_connection(sock=client)
         else:
             reader, writer = await asyncio.open_unix_connection(streams.socket_path)
@@ -952,7 +952,7 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
         streams = SupervisorStreams(tmp_path / "out", None)
         await streams.start(_socket_path())
         client, supervisor = socket.socketpair()
-        await streams.attach_initial(supervisor)
+        await streams.attach_initial(supervisor, owner=False)
         reader, writer = await asyncio.open_unix_connection(sock=client)
         try:
             # Exercise registration before the follower's replay loop runs.
@@ -977,7 +977,7 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
 
 def test_attached_backpressure_waits_after_distributing_to_other_followers():
     async def check():
-        streams = SupervisorStreams(None, None, detached=False)
+        streams = SupervisorStreams(None, None)
         other = _FakeFollowerWriter()
 
         class Owner(_FakeFollowerWriter):
@@ -1100,7 +1100,7 @@ def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, gre
 @pytest.mark.parametrize("named", [False, True])
 def test_failed_follower_write_does_not_interrupt_other_followers(detached, named):
     async def check():
-        streams = SupervisorStreams("saved-stdout" if named else None, None, detached=detached)
+        streams = SupervisorStreams("saved-stdout" if named else None, None)
 
         class Broken(_FakeFollowerWriter):
             def write(self, data):

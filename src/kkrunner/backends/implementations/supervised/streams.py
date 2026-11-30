@@ -103,10 +103,9 @@ class SupervisorStreams:
     parent directory; never pass a shared directory.
     """
 
-    def __init__(self, stdout_path=None, stderr_path=None, *, detached=True):
+    def __init__(self, stdout_path=None, stderr_path=None):
         self.channels = {kind: _Channel(path)
                          for kind, path in stream_paths(stdout_path, stderr_path).items()}
-        self.detached = detached
         # Explicit cancellation or loss of the attached owner stops execution.
         self.stop_requested = asyncio.Event()
         self._connections = set()
@@ -220,10 +219,10 @@ class SupervisorStreams:
         connection.offsets = cursors
         connection.enabled = output
 
-    async def attach_initial(self, connection, *, output=True):
+    async def attach_initial(self, connection, *, owner, output=True):
         """Install the inherited connection before the calculation can launch."""
         reader, writer = await asyncio.open_unix_connection(sock=connection)
-        follower = _Connection(writer, owner=not self.detached)
+        follower = _Connection(writer, owner=owner)
         try:
             self._register_follower(
                 follower, dict.fromkeys(self.channels, 0), output=output,
