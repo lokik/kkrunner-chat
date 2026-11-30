@@ -329,16 +329,25 @@ async def _cancel_and_check_reaped(task, pid):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="PID cleanup assertion is POSIX-only")
-def test_async_ssh_command_cancellation_reaps_subprocess(tmp_path):
+def test_async_ssh_rpc_cancellation_reaps_subprocess(tmp_path):
+    from kkrunner.support.decorators import portable
+    from kkrunner.targets.contracts import Operation
+
     pid_file = tmp_path / "command.pid"
 
+    @portable
+    def blocking_rpc(path):
+        import os
+        import time
+
+        with open(path, "w") as marker:
+            marker.write(str(os.getpid()))
+        time.sleep(30)
+
     async def check():
-        command = (
-            sys.executable,
-            "-c",
-            f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)",
-        )
-        task = asyncio.create_task(_LoopbackSshTransport()._run_async(command))
+        task = asyncio.create_task(_LoopbackSshTransport().call_async(
+            Operation.standalone(blocking_rpc), str(pid_file),
+        ))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)

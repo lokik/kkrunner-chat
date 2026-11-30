@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import posixpath
-import subprocess
 from asyncio.subprocess import Process
 from dataclasses import asdict
 from functools import cached_property
@@ -90,23 +89,3 @@ class Target:
     async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
         """Invoke a synchronous remote operation with one binary stream."""
         raise NotImplementedError
-
-
-
-async def _completed_process(process, argv, input=None, check=True):
-    try:
-        stdout, stderr = await process.communicate(input)
-    except BaseException:
-        # Cancelling a command must not abandon its subprocess (or leave an
-        # unreaped zombie). This also handles failures during pipe I/O.
-        if process.returncode is None:
-            try:
-                process.kill()
-            except ProcessLookupError:
-                pass
-        await process.wait()
-        raise
-    result = subprocess.CompletedProcess(tuple(argv), process.returncode, stdout, stderr)
-    if check:
-        result.check_returncode()
-    return result
