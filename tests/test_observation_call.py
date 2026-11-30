@@ -294,13 +294,14 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
         call._start(invoke())
         await entered.wait()
         if not graceful:
-            original = asyncio.wait_for
+            original = asyncio.wait
 
-            async def short_grace(awaitable, timeout):
+            async def short_grace(tasks, *, timeout):
                 assert eof.is_set()
-                return await original(awaitable, timeout=0)
+                assert tuple(tasks) == (call._task,)
+                return await original(tasks, timeout=0)
 
-            monkeypatch.setattr(asyncio, "wait_for", short_grace)
+            monkeypatch.setattr(asyncio, "wait", short_grace)
         await call.close()
         assert eof.is_set()
         assert released.is_set()
@@ -379,5 +380,48 @@ def test_completion_without_subscription_creates_only_completion_forwarder():
         assert await asyncio.wait_for(call.wait(completion=completion), 1) is facts
         completion.assert_awaited_once_with()
         call._send_control.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+@pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
+def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monkeypatch):
+    from types import SimpleNamespace
+    from kkrunner.targets.implementations.ssh.call import SshCall
+
+    async def exercise():
+        call = _Call() if transport == "local" else SshCall.__new__(SshCall)
+        _Call.__init__(call)
+        call._task = asyncio.get_running_loop().create_future()
+        closed = []
+        if transport == "ssh":
+            call._process = SimpleNamespace(stdin=SimpleNamespace(
+                is_closing=lambda: bool(closed), close=lambda: closed.append(True),
+            ))
+        if outcome == "finished":
+            call._task.set_result({"state": "finished"})
+        elif outcome == "failed":
+            call._task.set_exception(RuntimeError("native failure"))
+        else:
+            call._task.cancel()
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("A completed invocation requires no asynchronous cleanup wait")
+
+        with monkeypatch.context() as patch:
+            for name in ("wait", "wait_for", "gather", "shield"):
+                patch.setattr(asyncio, name, unexpected)
+            await call.close()
+            await call.close()
+        assert len(closed) == int(transport == "ssh")
+        if outcome == "failed":
+            with pytest.raises(RuntimeError, match="native failure"):
+                await call.wait()
+        elif outcome == "cancelled":
+            with pytest.raises(asyncio.CancelledError):
+                await call.wait()
+        else:
+            assert await call.wait() == {"state": "finished"}
 
     asyncio.run(exercise())

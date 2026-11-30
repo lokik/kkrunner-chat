@@ -26,7 +26,7 @@ class OutputSink:
 
 class _Call:
     def __init__(self, *, observe_only=False, output=True):
-        self._observe_only = observe_only
+        self.observe_only = observe_only
         self._output_enabled = output
         self._accepted = asyncio.get_running_loop().create_future()
         self._task = None
@@ -47,12 +47,15 @@ class _Call:
 
     async def close(self):
         """Retire the owned invocation task, without interpreting its outcome."""
-        if not self._task.done():
-            self._task.cancel()
+        if self._task.done():
+            if not self._task.cancelled():
+                self._task.exception()
+            return
+        self._task.cancel()
         await asyncio.gather(self._task, return_exceptions=True)
 
     async def cancel(self):
-        if self._observe_only:
+        if self.observe_only:
             raise RuntimeError("Observation-only calls do not accept cancellation commands")
         await self._send_control(b"cancel")
 

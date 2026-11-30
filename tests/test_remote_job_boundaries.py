@@ -715,6 +715,8 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
         calls = []
 
         class Call:
+            observe_only = False
+
             async def cancel(self):
                 calls.append("control")
 
@@ -1091,6 +1093,8 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
     calls = []
 
     class Call:
+        observe_only = True
+
         async def wait(self, subscription):
             facts = {"state": "finished", "return_code": 0}
             if drained is not None:

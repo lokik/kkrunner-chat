@@ -23,6 +23,8 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
         attached_pipe = backend == "direct" and not detached
 
         class Call:
+            observe_only = backend != "direct"
+
             async def submission(self):
                 return {"remote_id": "accepted", "state": "running"}
 
@@ -69,6 +71,8 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
         calls = []
 
         class Call:
+            observe_only = True
+
             async def submission(self):
                 return {"remote_id": "accepted", "state": "running"}
 
@@ -173,5 +177,45 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure(transp
             await asyncio.gather(cancel, return_exceptions=True)
             await binding.close()
         call.close.assert_awaited_once_with()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("observe_only", [False, True])
+def test_existing_call_ownership_drives_observation_and_cancellation(observe_only):
+    """The live invocation, not the backend's methods, owns these decisions."""
+    async def exercise():
+        subscription = OutputSubscription(True)
+        calls = []
+
+        class Call:
+            async def wait(self, requested):
+                assert requested is (subscription if observe_only else None)
+                return {"state": "finished", "return_code": 0, "output_drained": True}
+
+            async def cancel(self):
+                calls.append("control")
+
+        class Target:
+            async def call_async(self, operation, identity):
+                calls.append((operation.method, identity))
+                return {"state": "cancelled"}
+
+        # Deliberately use the opposite backend shape so a backend method
+        # probe cannot accidentally satisfy either assertion.
+        backend = "direct" if observe_only else "kkrunner"
+        binding = ExecutionBinding(configured_backend(backend), Target())
+        binding._call = Call()
+        binding._call.observe_only = observe_only
+        status, error = await binding.observe(
+            "accepted", lambda *_: None, detached=False,
+            follow_options=dict(stdout_path=None, stderr_path=None,
+                                stdout_offset=0, stderr_offset=0),
+            output_requested=subscription,
+        )
+        assert status.state is RunState.FINISHED
+        assert error is None
+        await binding.cancel("accepted", detached=False)
+        assert calls == ([("cancel", "accepted")] if observe_only else ["control"])
 
     asyncio.run(exercise())

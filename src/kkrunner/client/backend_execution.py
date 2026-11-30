@@ -199,7 +199,7 @@ class ExecutionBinding:
                 subscription=output_requested,
             )
         else:
-            if not detached and hasattr(self.backend.implementation, "stream"):
+            if not detached and not self._call.observe_only:
                 # Attached Direct delivers native pipes, not named-file output.
                 output_requested = None
             facts = await self._call.wait(output_requested)
@@ -241,7 +241,7 @@ class ExecutionBinding:
     async def cancel(self, backend_id, *, detached):
         """Use the process-owning Direct call, otherwise the native identity."""
         call = self._call
-        if call is None or not hasattr(self.backend.implementation, "stream"):
+        if call is None or call.observe_only:
             return await cancel_native_async(self.backend, self.target, backend_id)
         if not detached:
             return await call.cancel()
