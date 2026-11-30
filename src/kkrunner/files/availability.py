@@ -307,7 +307,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     discovered = dict(zip(requests, discover_members(requests)))
 
     # Explicit paths retain their existing priority over expanded members.
-    files = files.with_file_availabilities({
+    files = files.publish_results(availability={
         entry.local_path: _result_availability(
             role, entry, "available" if discovered[request] else "skipped", require_outputs,
         )
@@ -351,14 +351,14 @@ def local_manifest(files, status):
         changes[path] = state, message
 
     return discover_local_files(
-        files.with_file_availabilities(changes), include_streams=False,
+        files.publish_results(availability=changes), include_streams=False,
         require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
     )
 
 
 def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
     """Synchronize and capture concrete regular-file paths."""
-    versions = []
+    versions = {}
     directories = set()
     for path in sorted(set(paths)):
         if sync:
@@ -371,24 +371,24 @@ def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
                 # Never replace its identity by hashing subsequently changed bytes.
                 if digest_regular_files or not version.is_current():
                     raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-                versions.append(version)
+                versions[path] = version
             else:
                 current = version.current(require_digest=True)
                 if current.digest != version.digest:
                     raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-                versions.append(current)
+                versions[path] = current
         elif not digest_regular_files:
             # A live, untracked consumer needs only a cheap local observation.
             # Do not silently accept a disappeared or wrongly typed file.
             version = FileVersion.capture(path, digest=False)
             if version.fingerprint is None or not stat.S_ISREG(version.fingerprint.mode):
                 raise FileVersionCaptureError(f"Expected regular file at {path}")
-            versions.append(version)
+            versions[path] = version
         else:
-            versions.append(FileVersion.capture(path, require_digest=True))
+            versions[path] = FileVersion.capture(path, require_digest=True)
     for directory in sorted(directories):
         fsync_directory(directory)
-    return tuple(versions)
+    return versions
 
 
 def capture_result_files(result_files, *, require_outputs=True):
@@ -415,7 +415,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
             raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
     versions = snapshot_paths(paths, sync=sync, previous=result_files.normalized_output_versions(),
                               digest_regular_files=digest_regular_files)
-    result_files = result_files.with_output_versions(versions)
+    result_files = result_files.publish_results(versions=versions)
     return replace(
         result_files,
         outputs=replace(

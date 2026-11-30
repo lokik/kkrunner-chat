@@ -725,7 +725,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
     files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
-    requested = files.with_output_versions((updated,))
+    requested = files.publish_results(versions={str(path): updated})
     assert requested == files
     record = RunRecord.new(directory=tmp_path, files=files)
     store = None
@@ -788,7 +788,7 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     assert manager._publish_collection(record, fields) is record
     assert writes == []
-    fields["files"] = files.with_output_versions((updated,))
+    fields["files"] = files.publish_results(versions={str(path): updated})
     refreshed = manager._publish_collection(record, fields)
     assert writes == [True]
     assert refreshed.files.stdout.version.fingerprint == updated.fingerprint

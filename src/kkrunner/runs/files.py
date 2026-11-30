@@ -119,7 +119,7 @@ def _update_file_availabilities(record, updates):
     def update(latest):
         if latest.is_active and latest.files.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        files = latest.files.with_file_availabilities(updates)
+        files = latest.files.publish_results(availability=updates)
         return _changed_record(latest, files=files)
 
     return record.update(update)

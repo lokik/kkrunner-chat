@@ -76,7 +76,7 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
     manifest = FileManifest(
         outputs=OutputDeclarations((FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")), caches=(FileEntry("/local/cache", "/remote/cache", "pending"),)),
     )
-    manifest = manifest.with_file_availabilities({
+    manifest = manifest.publish_results(availability={
         "/local/one": ("available", None),
         "/local/two": ("failed", "connection lost"),
     })
@@ -84,7 +84,7 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
     assert manifest.outputs[1].availability_state == "failed"
     assert manifest.failed_files == (manifest.outputs[1],)
     assert manifest.availability_state == "failed"
-    manifest = manifest.with_file_availabilities({"/local/cache": ("skipped", None)})
+    manifest = manifest.publish_results(availability={"/local/cache": ("skipped", None)})
     assert [entry.availability_state for entry in manifest.result_files] == ["available", "failed", "skipped"]
     assert manifest.availability_message == "connection lost"
     assert FileManifest(**asdict(manifest)) == manifest
@@ -107,7 +107,7 @@ def test_merged_stdout_stderr_has_only_one_file_status():
         stdout=FileEntry("/local/combined", "/remote/combined", "pending"),
         stderr=FileEntry("/local/combined", "/remote/combined", "pending"),
     )
-    manifest = manifest.with_file_availabilities({"/local/combined": ("available", None)})
+    manifest = manifest.publish_results(availability={"/local/combined": ("available", None)})
     assert len(manifest.result_files) == 1
     assert manifest.stdout.availability_state == "available"
     assert manifest.stderr.availability_state == "available"
@@ -121,7 +121,7 @@ def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     )))
     assert manifest.outputs[0].availability_state == "pending"
     assert manifest.outputs[1].kind == "file"
-    manifest = manifest.with_file_availabilities({"/local/one.dat": ("available", None)})
+    manifest = manifest.publish_results(availability={"/local/one.dat": ("available", None)})
     assert manifest.outputs[0].availability_state == "pending"
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
@@ -145,7 +145,7 @@ def test_successful_pattern_is_replaced_before_collection():
     )
     assert [entry.local_path for entry in manifest.outputs] == ["/local/one.dat", "/local/two.dat"]
     assert manifest.availability_state == "pending"
-    manifest = manifest.with_file_availabilities({
+    manifest = manifest.publish_results(availability={
         "/local/one.dat": ("available", None), "/local/two.dat": ("available", None),
     })
     assert manifest.availability_state == "available"
@@ -194,7 +194,7 @@ def test_recovered_stream_paths_do_not_create_unrecorded_stream():
 def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
     manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/result"),)))
     with pytest.raises(ValueError, match=error):
-        manifest.with_file_availabilities({"/local/result": (state, message)})
+        manifest.publish_results(availability={"/local/result": (state, message)})
     with pytest.raises(ValueError, match=error):
         FileEntry("/local/result", availability_state=state, availability_message=message)
 
@@ -247,7 +247,7 @@ def test_legacy_duplicate_stderr_declaration_is_updated_together():
     path = "/local/stderr"
     files = FileManifest(
         stderr=FileEntry(path, availability_state="pending"), outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),)))
-    updated = files.with_file_availabilities({path: ("available", None)})
+    updated = files.publish_results(availability={path: ("available", None)})
     assert updated.stderr.availability_state == "available"
     assert updated.outputs[0].availability_state == "available"
     assert updated.output_files == (path,)
