@@ -919,19 +919,46 @@ def test_legacy_tick_identity_is_not_reinterpreted_as_seconds():
         decode_handle(encode_handle(handle))
 
 
-def test_unverifiable_identity_prevents_releasing_calculation(tmp_path, monkeypatch):
-    from kkrunner.runs.base import SubmissionNotStarted
+@pytest.mark.parametrize("attached", [False, True])
+def test_unverifiable_identity_prevents_releasing_calculation(tmp_path, monkeypatch, attached):
+    import os
+    from kkrunner.backends.contracts import SubmissionNotStarted
 
-    monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
+    inherited = []
+    original_popen = process_operations.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        inherited.extend(kwargs["pass_fds"])
+        assert len(inherited) == (2 if attached else 1)
+        return original_popen(*args, **kwargs)
+
+    def unverifiable(cls, pid):
+        assert inherited
+        for fd in inherited:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+        return None
+
+    monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
+    monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(unverifiable))
     marker = tmp_path / "must-not-run"
-    with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
-        process_operations.SupervisedBackend.submit(
-            {
-                "directory": str(tmp_path),
-                "argv": [__import__("sys").executable, "-c", "from pathlib import Path; Path('must-not-run').touch()"],
-                "detached": True,
-            }
-        )
+    request = {
+        "directory": str(tmp_path),
+        "argv": [sys.executable, "-c", "from pathlib import Path; Path('must-not-run').touch()"],
+        "detached": not attached,
+    }
+    if attached:
+        reply = asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
+            request, stdout=io.BytesIO(), stderr=io.BytesIO(),
+            started=lambda *_: pytest.fail("submission must not be confirmed"),
+        ))
+        assert reply["state"] == "failed"
+        assert reply["failure_phase"] == "submission"
+        assert "Unable to verify" in reply["error"]
+        assert reply["remote_id"] is None
+    else:
+        with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
+            process_operations.SupervisedBackend.submit(request)
     assert not marker.exists()
 
 
