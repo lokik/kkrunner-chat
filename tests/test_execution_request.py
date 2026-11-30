@@ -779,6 +779,25 @@ def test_local_io_is_independent_of_staging_session(tmp_path):
         local_call_io(spec, directory, detached=True)
 
 
+def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, monkeypatch):
+    from kkrunner.backends import DirectBackend
+    from kkrunner.client import ExecutionClient
+    from tests._helpers import drive_native
+
+    stream = io.BytesIO()
+    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=stream)
+    run = ExecutionClient(DirectBackend).create_run(spec)
+    request = local_execution_request(spec)
+
+    async def execute(*, request, submit_only, local_io, follow_options):
+        assert local_io() == ({"out": stream}, None)
+
+    monkeypatch.setattr(run, "_execute_native", execute)
+    monkeypatch.setattr(run, "_configure_observation", lambda **kwargs: {})
+    assert drive_native(run, request=request) is run.record
+    assert not stream.closed
+
+
 def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.files.availability import prepare_target_outputs
