@@ -232,12 +232,14 @@ class SshTarget(Target):
             raise ValueError(f"Directory source is invalid: {source}")
         return await self._transfer_directory(source, destination, upload=True)
 
-    async def get_directory(self, source, destination):
-        return await self._transfer_directory(source, destination, upload=False)
+    async def get_directory(self, source, destination, *, source_directory=None):
+        return await self._transfer_directory(source, destination, upload=False,
+                                              source_directory=source_directory)
 
-    async def _transfer_directory(self, source, destination, *, upload):
+    async def _transfer_directory(self, source, destination, *, upload, source_directory=None):
         compression = await self._archive_compression()
-        producer = self._archive_command(send_archive, source, compression, remote=not upload, tree=True)
+        producer = self._archive_command(send_archive, source, compression, remote=not upload, tree=True,
+                                         source_directory=source_directory)
         consumer = self._archive_command(receive_archive, destination, compression, remote=upload, tree=True)
         with _transport_errors("directory transfer"):
             receipt = await self._transfer_tar(producer, consumer)
@@ -351,9 +353,12 @@ class SshTarget(Target):
                 raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
         return receipt
 
-    def _archive_command(self, function, directory, compression, *, remote, tree=False, staged_manifest=None):
+    def _archive_command(self, function, directory, compression, *, remote, tree=False,
+                         staged_manifest=None, source_directory=None):
         entrypoint, definitions = portable_bundle(function)
         staged = "" if staged_manifest is None else f", staged_manifest={os.fspath(staged_manifest)!r}"
+        if source_directory is not None:
+            staged += f", source_directory={os.fspath(source_directory)!r}"
         script = "".join(source for _, source in definitions) + (
             f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1'{staged})\n"
             "if result is not None:\n    json.dump(result, sys.stdout)\n"

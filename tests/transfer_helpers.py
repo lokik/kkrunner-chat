@@ -77,7 +77,18 @@ class LoopbackFileTransfer(LocalTarget):
             await asyncio.to_thread(shutil.copytree, source, received, dirs_exist_ok=True)
         return directory_digest(destination)
 
-    get_directory = put_directory
+    async def get_directory(self, source, destination, *, source_directory=None):
+        if source_directory is not None:
+            boundary = Path(source_directory)
+            if not boundary.is_absolute():
+                raise ValueError("A confined source directory must be absolute")
+            source = Path(source)
+            if not source.is_absolute():
+                source = boundary / source
+            source = Path(os.path.abspath(source))
+            source.relative_to(Path(os.path.abspath(boundary)))
+            source.resolve().relative_to(boundary.resolve())
+        return await self.put_directory(source, destination)
 
     async def _transfer_files(self, files, source_directory, destination_directory, transfer):
         source_root = Path(source_directory).expanduser().resolve()

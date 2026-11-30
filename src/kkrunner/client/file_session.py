@@ -510,7 +510,10 @@ class FileSession:
                 return False
         if policy == FileSyncPolicy.NEVER:
             return False
-        await transport.get_directory(remote, local)
+        await transport.get_directory(
+            remote, local,
+            source_directory=self._files.mapping.remote_root if self._files.mapping is not None else None,
+        )
         return True
 
     def _result_collection_plan(self):
