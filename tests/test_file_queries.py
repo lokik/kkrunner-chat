@@ -608,13 +608,18 @@ def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
     check()
 
 
-def test_local_signature_observes_regular_files_and_propagates_io_errors(tmp_path, monkeypatch):
+def test_local_stat_observes_regular_files_and_propagates_io_errors(tmp_path, monkeypatch):
+    from kkrunner.client.file_session import _local_stat
+
     file = tmp_path / "file"
     file.write_bytes(b"data")
-    info = file.stat()
-    assert queries.local_file_signature(file) == (info.st_size, info.st_mtime_ns)
-    assert queries.local_file_signature(tmp_path) is None
-    assert queries.local_file_signature(tmp_path / "missing") is None
+    assert _local_stat(file, regular_only=True) == file.stat()
+    assert _local_stat(tmp_path, regular_only=True) is None
+    assert _local_stat(tmp_path / "missing", regular_only=True) is None
+    with pytest.raises(NotADirectoryError):
+        _local_stat(file / "child", regular_only=True)
+    assert _local_stat(file / "child") is None
+    assert _local_stat(tmp_path) == tmp_path.stat()
     original = os.stat
 
     def stat_with_error(path, *args, **kwargs):
@@ -624,7 +629,7 @@ def test_local_signature_observes_regular_files_and_propagates_io_errors(tmp_pat
 
     monkeypatch.setattr(os, "stat", stat_with_error)
     with pytest.raises(PermissionError) as error:
-        queries.local_file_signature(file)
+        _local_stat(file, regular_only=True)
     assert error.value.errno == errno.EACCES
 
 

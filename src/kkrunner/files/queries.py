@@ -2,7 +2,6 @@
 
 import errno
 import os
-import stat
 from pathlib import Path
 
 
@@ -356,15 +355,6 @@ def checked_files(results):
             error = item["error"]
             raise OSError(error.get("errno") or errno.EIO, error["message"], item["path"])
     return results
-
-
-def local_file_signature(path):
-    """Return (size, mtime_ns) for a local regular file, or None."""
-    try:
-        info = os.stat(path)
-    except FileNotFoundError:
-        return None
-    return (info.st_size, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
 
 
 @portable
