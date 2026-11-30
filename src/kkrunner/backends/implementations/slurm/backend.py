@@ -13,7 +13,6 @@ from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
-from kkrunner.support.growing_file_tail import controlled_named_files
 
 from . import scheduler
 
@@ -146,14 +145,3 @@ class SlurmBackend(Backend):
         if status is not None:
             receipt["status"] = native_status_reply(status)
         return receipt
-
-    @staticmethod
-    async def follow(remote_id, stdout, stderr, *, stdout_offset=0, stderr_offset=0,
-                     poll_interval=0.2, stdout_path=None, stderr_path=None, output=True, control=None):
-        """Tail named files; the client supplies the shared scheduler completion."""
-        decode_handle(remote_id, expected_kind="slurm")
-        return await controlled_named_files(
-            None, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
-            stdout_offset=stdout_offset, stderr_offset=stderr_offset,
-            poll_interval=poll_interval, output=output, control=control,
-        )

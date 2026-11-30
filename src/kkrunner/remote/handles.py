@@ -1,7 +1,7 @@
 """Portable backend job handles.
 
-Opaque to clients: the contents are validated and interpreted only on the
-execution host.  Job handles do not define client Run identity.
+Opaque to generic clients: backend-specific code validates and interprets
+their contents. Job handles do not define client Run identity.
 """
 
 import base64
