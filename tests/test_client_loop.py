@@ -126,24 +126,34 @@ def test_sync_client_and_file_adapters_share_run_loop(monkeypatch):
     from kkrunner.client.file_access import FileAccess
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
-    client = ExecutionClient()
+    from types import SimpleNamespace
+    from kkrunner.execution import RunState
+
+    client = ExecutionClient(target="example")
     access = FileAccess(client.target)
+    execution = SimpleNamespace(target=client.target, backend=client.backend, backend_id="job")
     loops = []
 
     async def inspect(*args, **kwargs):
         loops.append(asyncio.get_running_loop())
         return args, kwargs
 
-    monkeypatch.setattr(client, "status_async", inspect)
-    monkeypatch.setattr(client, "cancel_async", inspect)
+    async def call(target, operation, argument):
+        loops.append(asyncio.get_running_loop())
+        if operation.method == "status":
+            return [{"state": "running"} for _ in argument]
+        assert operation.method == "cancel"
+        return {"state": "cancelled"}
+
+    monkeypatch.setattr(type(client.target), "call", call)
     monkeypatch.setattr(access, "_remote_cleanup", inspect)
 
     async def get_loop():
         return asyncio.get_running_loop()
 
     shared = run_on_client_loop_sync(get_loop)
-    assert client.status("one", "two") == (("one", "two"), {})
-    assert client.cancel("one") == (("one",), {})
+    assert client.status(execution)[0].state is RunState.RUNNING
+    assert client.cancel(execution).state is RunState.CANCELLED
     assert access.inspect_remote_files("run", ["path"]) == (("run", ["path"]), {})
     expected = {"path": "digest"}
     assert access.delete_remote_files("run", expected) == (

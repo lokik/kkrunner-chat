@@ -243,14 +243,13 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
     )
     calls = []
 
-    async def cancel(target, operation, identity):
-        assert operation == Operation.for_backend(backend_type, "cancel")
+    def cancel(identity):
         calls.append(identity)
         if unsupported:
             raise NotImplementedError("native cancellation unavailable")
         return status_reply(RunState.RUNNING)
 
-    monkeypatch.setattr(LocalTarget, "call", cancel)
+    monkeypatch.setattr(backend_type, "cancel", staticmethod(cancel))
     from kkrunner.client.backend_execution import ExecutionBinding
     monkeypatch.setattr(ExecutionBinding, "__init__",
                         lambda *args, **kwargs: pytest.fail("No observer is needed"))

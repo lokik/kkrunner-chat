@@ -18,7 +18,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
-from kkrunner.support.client_loop import run_on_client_loop
+from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
@@ -29,13 +29,37 @@ async def query_status_replies(call, identities):
     try:
         replies = await call(identities)
     except (OSError, SubprocessError) as exc:
-        reply = status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
-        return [reply] * len(identities)
+        return _unavailable_status_replies(identities, exc)
+    return _validate_status_replies(identities, replies)
+
+
+def _unavailable_status_replies(identities, exc):
+    reply = status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
+    return [reply] * len(identities)
+
+
+def _validate_status_replies(identities, replies):
     if not isinstance(replies, (list, tuple)) or len(replies) != len(identities):
         raise ValueError("Backend status batch cardinality mismatch")
     if any(not isinstance(reply, dict) or "state" not in reply for reply in replies):
         raise ValueError("Invalid backend status reply")
     return replies
+
+
+def query_native_status_sync(backend, target, identities):
+    """Query synchronous local backends on the caller thread.
+
+    SSH and the shared Slurm polling service retain their async I/O boundary.
+    """
+    if not identities:
+        return []
+    if not target.is_local or backend.name == "slurm":
+        return run_on_client_loop_sync(query_native_status, backend, target, identities)
+    try:
+        replies = Operation.for_backend(backend, "status").resolve()(identities)
+    except (OSError, SubprocessError) as exc:
+        return _unavailable_status_replies(identities, exc)
+    return _validate_status_replies(identities, replies)
 
 
 async def query_native_status(backend, target, identities):
@@ -48,12 +72,29 @@ async def query_native_status(backend, target, identities):
     )
 
 
-async def cancel_native(backend, target, backend_id):
-    """Cancel by native identity without creating an observation binding."""
+def _cancellation_operation(backend, backend_id):
     if backend_id is None:
         raise UnsupportedCapability("No independent cancellation is available for this execution")
+    return Operation.for_backend(backend.implementation, "cancel")
+
+
+def cancel_native_sync(backend, target, backend_id):
+    """Request native cancellation without starting a loop for local jobs."""
+    if not target.is_local:
+        return run_on_client_loop_sync(cancel_native, backend, target, backend_id)
+    operation = _cancellation_operation(backend, backend_id)
     try:
-        facts = await target.call(Operation.for_backend(backend.implementation, "cancel"), backend_id)
+        facts = operation.resolve()(backend_id)
+    except NotImplementedError as exc:
+        raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
+    return decode_job_status(facts)
+
+
+async def cancel_native(backend, target, backend_id):
+    """Cancel by native identity without creating an observation binding."""
+    operation = _cancellation_operation(backend, backend_id)
+    try:
+        facts = await target.call(operation, backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)

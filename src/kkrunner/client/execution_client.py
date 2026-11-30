@@ -5,11 +5,13 @@ from __future__ import annotations
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
-from kkrunner.client.backend_execution import cancel_native, query_native_status
+from kkrunner.client.backend_execution import (
+    cancel_native, cancel_native_sync, query_native_status, query_native_status_sync,
+)
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.staging import StagingSpec
-from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
+from kkrunner.support.client_loop import run_on_client_loop
 
 
 class ExecutionClient:
@@ -157,24 +159,35 @@ class ExecutionClient:
         """Release a delivered receipt for an accepted native execution."""
         return await self._acknowledge(execution, "acknowledge", execution.backend_id)
 
-    def status(self, *executions):
-        return run_on_client_loop_sync(self.status_async, *executions)
-
-    async def status_async(self, *executions):
-        """Query each distinct native job once, returning facts in caller order."""
+    def _status_identities(self, executions):
         for execution in executions:
             self._validate_execution(execution)
             if not execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
-
         identities = [execution.backend_id for execution in executions]
-        unique = list(dict.fromkeys(identities))
-        replies = await query_native_status(self.backend.implementation, self.target, unique)
+        return identities, list(dict.fromkeys(identities))
+
+    @staticmethod
+    def _ordered_statuses(identities, unique, replies):
         observed = dict(zip(unique, map(decode_job_status, replies)))
         return tuple(observed[identity] for identity in identities)
 
+    def status(self, *executions):
+        """Query each distinct native job once, returning facts in caller order."""
+        identities, unique = self._status_identities(executions)
+        replies = query_native_status_sync(self.backend.implementation, self.target, unique)
+        return self._ordered_statuses(identities, unique, replies)
+
+    async def status_async(self, *executions):
+        """Query native status from an asynchronous observation."""
+        identities, unique = self._status_identities(executions)
+        replies = await query_native_status(self.backend.implementation, self.target, unique)
+        return self._ordered_statuses(identities, unique, replies)
+
     def cancel(self, execution):
-        return run_on_client_loop_sync(self.cancel_async, execution)
+        """Cancel an accepted execution and return the native facts."""
+        self._validate_execution(execution)
+        return cancel_native_sync(self.backend, self.target, execution.backend_id)
 
     async def cancel_async(self, execution):
         """Cancel an accepted job using its persisted native reference.
