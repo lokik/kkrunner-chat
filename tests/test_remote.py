@@ -869,32 +869,29 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
     monkeypatch.setattr(file_session, "file_digest", observe_hash)
     monkeypatch.setattr(queries, "file_digest", observe_remote_hash)
     session = client.file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec))
-        expected_uploads = set(names[2:] if policy == FileSyncPolicy.MISSING else names)
-        assert set(local_hashes) == ({names[0]} if policy == FileSyncPolicy.CHANGED else set())
-        assert len(local_hashes) == len(set(local_hashes))
-        assert {path.name for _, path in transfer_log.uploads} == expected_uploads
-        assert remote_hashes == {
-            FileSyncPolicy.ALWAYS: [],
-            FileSyncPolicy.MISSING: list(names[:2]),
-            FileSyncPolicy.CHANGED: [names[0]],
-        }[policy]
-        hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
-        if policy == FileSyncPolicy.ALWAYS:
-            assert not target.queries
-        else:
-            assert len(hashed) == 1
-            sources, uploads = hashed[0]
-            assert set(map(Path, sources)) == {remote / name for name in names}
-            assert uploads == ()
-        for name in names:
-            version = session.files.input_version(local / name)
-            expected = "new " if name in expected_uploads else ("older " if name == names[1] else "old ")
-            assert (remote / name).read_text() == expected + name
-            assert version.digest == file_digest(remote / name)
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec))
+    expected_uploads = set(names[2:] if policy == FileSyncPolicy.MISSING else names)
+    assert set(local_hashes) == ({names[0]} if policy == FileSyncPolicy.CHANGED else set())
+    assert len(local_hashes) == len(set(local_hashes))
+    assert {path.name for _, path in transfer_log.uploads} == expected_uploads
+    assert remote_hashes == {
+        FileSyncPolicy.ALWAYS: [],
+        FileSyncPolicy.MISSING: list(names[:2]),
+        FileSyncPolicy.CHANGED: [names[0]],
+    }[policy]
+    hashed = [(sources, uploads) for sources, digest, uploads in target.queries if digest]
+    if policy == FileSyncPolicy.ALWAYS:
+        assert not target.queries
+    else:
+        assert len(hashed) == 1
+        sources, uploads = hashed[0]
+        assert set(map(Path, sources)) == {remote / name for name in names}
+        assert uploads == ()
+    for name in names:
+        version = session.files.input_version(local / name)
+        expected = "new " if name in expected_uploads else ("older " if name == names[1] else "old ")
+        assert (remote / name).read_text() == expected + name
+        assert version.digest == file_digest(remote / name)
 
 
 @pytest.mark.parametrize("change", ("disappear", "equal-size"))
@@ -937,14 +934,11 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
         staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert target.read_text() == "same"
-        assert hashes == ([source] if change == "equal-size" else [])
-        assert observations == [{str(target): len("different size")}, True]
-        assert session.files.input_version(source).digest == file_digest(target)
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert target.read_text() == "same"
+    assert hashes == ([source] if change == "equal-size" else [])
+    assert observations == [{str(target): len("different size")}, True]
+    assert session.files.input_version(source).digest == file_digest(target)
 
 
 @pytest.mark.parametrize("rewrite", [False, True])
@@ -972,45 +966,42 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
         staging=_launch(local, remote, output_files=FileSyncPolicy.ALWAYS),
     )
     session = client.file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec))
-        for name in ("exact.dat", "part-1.dat", "part-2.dat"):
-            (local / name).write_text("old")
-            (remote / name).write_text("new " + name)
+    asyncio.run(session.prepare_submission_async(spec=spec))
+    for name in ("exact.dat", "part-1.dat", "part-2.dat"):
+        (local / name).write_text("old")
+        (remote / name).write_text("new " + name)
 
-        def unexpected_hash(*args, **kwargs):
-            pytest.fail("ALWAYS output staging must not compare local contents")
+    def unexpected_hash(*args, **kwargs):
+        pytest.fail("ALWAYS output staging must not compare local contents")
 
-        monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
-        hashes = []
+    monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
+    hashes = []
 
-        def observe_hash(path, **kwargs):
-            hashes.append(Path(path).name)
-            return file_digest(path, **kwargs)
+    def observe_hash(path, **kwargs):
+        hashes.append(Path(path).name)
+        return file_digest(path, **kwargs)
 
-        def sync(path):
-            if rewrite and Path(path).name == "exact.dat":
-                Path(path).write_text("another producer")
+    def sync(path):
+        if rewrite and Path(path).name == "exact.dat":
+            Path(path).write_text("another producer")
 
-        monkeypatch.setattr(versions, "file_digest", observe_hash)
-        monkeypatch.setattr(availability, "sync_file_data", sync)
-        status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        if rewrite:
-            with pytest.raises(OSError, match="Published output changed before capture"):
-                asyncio.run(discover_and_collect(session, status))
-            assert hashes == ["exact.dat"]
-            assert session.files.captured_at is None
-            return
-        files = asyncio.run(discover_and_collect(session, status))
-        assert not hashes
-        assert {version.path.name for version in files.output_versions} == {
-            "exact.dat", "part-1.dat", "part-2.dat",
-        }
-        for version in files.output_versions:
-            assert version.path.read_text() == "new " + version.path.name
-            assert version.digest == file_digest(version.path)
-    finally:
-        session.close()
+    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    monkeypatch.setattr(availability, "sync_file_data", sync)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if rewrite:
+        with pytest.raises(OSError, match="Published output changed before capture"):
+            asyncio.run(discover_and_collect(session, status))
+        assert hashes == ["exact.dat"]
+        assert session.files.captured_at is None
+        return
+    files = asyncio.run(discover_and_collect(session, status))
+    assert not hashes
+    assert {version.path.name for version in files.output_versions} == {
+        "exact.dat", "part-1.dat", "part-2.dat",
+    }
+    for version in files.output_versions:
+        assert version.path.read_text() == "new " + version.path.name
+        assert version.digest == file_digest(version.path)
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
@@ -1029,39 +1020,36 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
         staging=_launch(local, remote, output_files=policy),
     )
     session = client.file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        for name in names:
-            (local / name).write_text(name)
-            (remote / name).write_text(name)
-        digest = versions.file_digest
-        hashes = []
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    for name in names:
+        (local / name).write_text(name)
+        (remote / name).write_text(name)
+    digest = versions.file_digest
+    hashes = []
 
-        def observe_hash(path, **kwargs):
-            hashes.append(Path(path).name)
-            return digest(path, **kwargs)
+    def observe_hash(path, **kwargs):
+        hashes.append(Path(path).name)
+        return digest(path, **kwargs)
 
-        def sync(path):
-            if rewrite and Path(path).name == "exact.dat":
-                Path(path).write_text("changed after comparison")
+    def sync(path):
+        if rewrite and Path(path).name == "exact.dat":
+            Path(path).write_text("changed after comparison")
 
-        monkeypatch.setattr(versions, "file_digest", observe_hash)
-        monkeypatch.setattr(availability, "sync_file_data", sync)
-        status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        if rewrite:
-            with pytest.raises(OSError, match="Published output changed before capture"):
-                asyncio.run(discover_and_collect(session, status))
-            assert session.files.captured_at is None
-            assert sorted(hashes) == sorted((*names, "exact.dat"))
-            return
-        files = asyncio.run(discover_and_collect(session, status))
-        assert sorted(hashes) == sorted(names)
-        assert {version.path.name for version in files.output_versions} == set(names)
-        for version in files.output_versions:
-            assert version.digest == digest(version.path)
-            assert version.is_current()
-    finally:
-        session.close()
+    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    monkeypatch.setattr(availability, "sync_file_data", sync)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if rewrite:
+        with pytest.raises(OSError, match="Published output changed before capture"):
+            asyncio.run(discover_and_collect(session, status))
+        assert session.files.captured_at is None
+        assert sorted(hashes) == sorted((*names, "exact.dat"))
+        return
+    files = asyncio.run(discover_and_collect(session, status))
+    assert sorted(hashes) == sorted(names)
+    assert {version.path.name for version in files.output_versions} == set(names)
+    for version in files.output_versions:
+        assert version.digest == digest(version.path)
+        assert version.is_current()
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
@@ -1079,31 +1067,28 @@ def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch
         staging=_launch(local, remote, output_files=policy),
     )
     session = client.file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        for name in names:
-            (local / name).write_text("old")
-            (remote / name).write_text("new content")
-        digest = versions.file_digest
-        hashes = []
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    for name in names:
+        (local / name).write_text("old")
+        (remote / name).write_text("new content")
+    digest = versions.file_digest
+    hashes = []
 
-        def observe_hash(path, **kwargs):
-            assert Path(path).read_text() == "new content"
-            hashes.append(Path(path).name)
-            return digest(path, **kwargs)
+    def observe_hash(path, **kwargs):
+        assert Path(path).read_text() == "new content"
+        hashes.append(Path(path).name)
+        return digest(path, **kwargs)
 
-        monkeypatch.setattr(versions, "file_digest", observe_hash)
-        files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
-        if policy == FileSyncPolicy.CHANGED:
-            assert hashes == []
-            assert {version.path.name for version in files.output_versions} == set(names)
-            assert all(version.is_current() for version in files.output_versions)
-        else:
-            assert hashes == []
-            assert files.output_versions == ()
-            assert all((local / name).read_text() == "old" for name in names)
-    finally:
-        session.close()
+    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    if policy == FileSyncPolicy.CHANGED:
+        assert hashes == []
+        assert {version.path.name for version in files.output_versions} == set(names)
+        assert all(version.is_current() for version in files.output_versions)
+    else:
+        assert hashes == []
+        assert files.output_versions == ()
+        assert all((local / name).read_text() == "old" for name in names)
 
 
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
@@ -1127,21 +1112,18 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
         staging=StagingSpec(local_root=local, output_sync="always"),
     )
     session = client.file_session(spec)
-    try:
-        directory, manifest = asyncio.run(session.submission_footprint_async())
-        assert directory.target == str(remote)
-        assert manifest.mapping.remote_root == str(remote)
-        asyncio.run(session.prepare_submission_async(spec=spec))
-        (remote / "result-one.dat").write_text("result")
-        (remote / "cache-one.dat").write_text("cache")
-        files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert (local / "result-one.dat").read_text() == "result"
-        assert (local / "cache-one.dat").read_text() == "cache"
-        assert {version.path.name for version in files.output_versions} == {"result-one.dat"}
-        assert any(cache.local_path == str(local / "cache-one.dat")
-                   and cache.availability_state == "available" for cache in files.caches)
-    finally:
-        session.close()
+    directory, manifest = asyncio.run(session.submission_footprint_async())
+    assert directory.target == str(remote)
+    assert manifest.mapping.remote_root == str(remote)
+    asyncio.run(session.prepare_submission_async(spec=spec))
+    (remote / "result-one.dat").write_text("result")
+    (remote / "cache-one.dat").write_text("cache")
+    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert (local / "result-one.dat").read_text() == "result"
+    assert (local / "cache-one.dat").read_text() == "cache"
+    assert {version.path.name for version in files.output_versions} == {"result-one.dat"}
+    assert any(cache.local_path == str(local / "cache-one.dat")
+               and cache.availability_state == "available" for cache in files.caches)
 
 
 @pytest.mark.parametrize("sync", [False, True])
@@ -1180,7 +1162,6 @@ def test_remote_staging_does_not_fsync_local_sources(tmp_path, monkeypatch, sync
         assert (remote_root / "calculation" / "extra.dat").read_text() == expected
         assert (remote_root / "calculation" / "input.txt").read_bytes() == b"hello"
     finally:
-        session.close()
         spec.input_file.close()
 
 
@@ -1288,30 +1269,27 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
         staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER, output_files=policy),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert calls == [tuple((str(remote / name), "directory") for name in names)]
-        assert len(queries) == 1
-        sources, options = queries[0]
-        input_members = {str(remote / name / "data") for name in names[:2]}
-        if policy == FileSyncPolicy.CHANGED:
-            assert set(sources) == input_members | {str(remote / "cache-only"), str(remote / "cache-only/data")}
-            assert options["grouped"] is True
-            assert options["digest"] == dict.fromkeys(input_members)
-        else:
-            assert set(sources) == input_members
-            assert options["digest"] is True
-        assert {version.path: version.digest for version in session.files.input_versions} == {
-            local / name / "data": file_digest(remote / name / "data") for name in names[:2]
-        }
-        assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
-                  if entry.remote_baseline is not None} == (
-            {str(remote / "cache-only"): ("directory",),
-             str(remote / "cache-only" / "data"): tuple(file_fingerprint(remote / "cache-only" / "data"))}
-            if policy == FileSyncPolicy.CHANGED else {}
-        )
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert calls == [tuple((str(remote / name), "directory") for name in names)]
+    assert len(queries) == 1
+    sources, options = queries[0]
+    input_members = {str(remote / name / "data") for name in names[:2]}
+    if policy == FileSyncPolicy.CHANGED:
+        assert set(sources) == input_members | {str(remote / "cache-only"), str(remote / "cache-only/data")}
+        assert options["grouped"] is True
+        assert options["digest"] == dict.fromkeys(input_members)
+    else:
+        assert set(sources) == input_members
+        assert options["digest"] is True
+    assert {version.path: version.digest for version in session.files.input_versions} == {
+        local / name / "data": file_digest(remote / name / "data") for name in names[:2]
+    }
+    assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
+              if entry.remote_baseline is not None} == (
+        {str(remote / "cache-only"): ("directory",),
+         str(remote / "cache-only" / "data"): tuple(file_fingerprint(remote / "cache-only" / "data"))}
+        if policy == FileSyncPolicy.CHANGED else {}
+    )
 
 
 def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
@@ -1337,17 +1315,14 @@ def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
         staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert len(calls) == 1
-        assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
-        assert session.files.input_version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
-        assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
-                  if entry.remote_baseline is not None} == {
-            str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
-        }
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert len(calls) == 1
+    assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
+    assert session.files.input_version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
+    assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
+              if entry.remote_baseline is not None} == {
+        str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
+    }
 
 
 @pytest.mark.parametrize("initial", [None, "different length"])
@@ -1460,25 +1435,22 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
         staging=_launch(local, remote, input_files=policy),
     )
     session = _executor(target).file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
-        assert sorted(destination.name for _, destination in transfer_log.uploads) == sorted(expected_uploads)
-        assert set(request["protected_files"]) == {str(remote / name) for name in names}
-        assert {version.path.name for version in session.files.input_versions} == set(names[:2])
-        comparisons = [item for item in target.queries if item[1] is None]
-        assert len(comparisons) == 1
-        assert set(comparisons[0][0]) == {str(remote / name) for name in names}
-        expected_digests = (
-            {str(remote / name): len("new " + name) for name in names}
-            if policy == FileSyncPolicy.CHANGED else
-            dict.fromkeys(str(remote / name) for name in names[:2])
-        )
-        assert comparisons[0][2] == expected_digests
-        prefix = "new " if policy == FileSyncPolicy.CHANGED else "old "
-        assert all((remote / name).read_text() == prefix + name for name in names)
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
+    assert sorted(destination.name for _, destination in transfer_log.uploads) == sorted(expected_uploads)
+    assert set(request["protected_files"]) == {str(remote / name) for name in names}
+    assert {version.path.name for version in session.files.input_versions} == set(names[:2])
+    comparisons = [item for item in target.queries if item[1] is None]
+    assert len(comparisons) == 1
+    assert set(comparisons[0][0]) == {str(remote / name) for name in names}
+    expected_digests = (
+        {str(remote / name): len("new " + name) for name in names}
+        if policy == FileSyncPolicy.CHANGED else
+        dict.fromkeys(str(remote / name) for name in names[:2])
+    )
+    assert comparisons[0][2] == expected_digests
+    prefix = "new " if policy == FileSyncPolicy.CHANGED else "old "
+    assert all((remote / name).read_text() == prefix + name for name in names)
 
 
 @pytest.mark.parametrize("later_child", ("absent", "retained", "changed"))
@@ -1532,11 +1504,8 @@ def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
         staging=_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert session.files.input_version(local / "tree" / "data").digest == file_digest(remote / "tree" / "data")
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert session.files.input_version(local / "tree" / "data").digest == file_digest(remote / "tree" / "data")
 
 
 def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
@@ -1559,18 +1528,15 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
                         output_files=FileSyncPolicy.CHANGED),
     )
     session = _executor().file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert {version.path: version.digest for version in session.files.input_versions} == {
-            local / name / "data": file_digest(remote / name / "data") for name in names[:2]
-        }
-        assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
-                  if entry.remote_baseline is not None} == {
-            str(remote / names[2]): ("directory",),
-            str(remote / names[2] / "data"): tuple(file_fingerprint(remote / names[2] / "data")),
-        }
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert {version.path: version.digest for version in session.files.input_versions} == {
+        local / name / "data": file_digest(remote / name / "data") for name in names[:2]
+    }
+    assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
+              if entry.remote_baseline is not None} == {
+        str(remote / names[2]): ("directory",),
+        str(remote / names[2] / "data"): tuple(file_fingerprint(remote / names[2] / "data")),
+    }
 
 
 def test_directory_and_explicit_input_share_one_upload(tmp_path, transfer_log):
@@ -1588,13 +1554,10 @@ def test_directory_and_explicit_input_share_one_upload(tmp_path, transfer_log):
         staging=_launch(local, remote),
     )
     session = _executor(target).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert (remote / "tree" / "child.dat").read_text() == "new"
-        assert transfer_log.uploads == [(local / "tree" / "child.dat", remote / "tree" / "child.dat")]
-        assert {version.path.name for version in session.files.input_versions} == {"child.dat"}
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert (remote / "tree" / "child.dat").read_text() == "new"
+    assert transfer_log.uploads == [(local / "tree" / "child.dat", remote / "tree" / "child.dat")]
+    assert {version.path.name for version in session.files.input_versions} == {"child.dat"}
 
 
 def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
@@ -1624,17 +1587,14 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
         staging=_launch(local, remote),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        expected = tuple(str(remote / name) for name in ("before.dat", "tree/child", "after.dat"))
-        assert queries == [expected]
-        assert request["protected_files"] == [
-            str(remote / name) for name in ("before.dat", "tree", "tree/child", "after.dat")
-        ]
-        assert all((remote / name).read_text() == "new"
-                   for name in ("before.dat", "after.dat", "tree/child"))
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    expected = tuple(str(remote / name) for name in ("before.dat", "tree/child", "after.dat"))
+    assert queries == [expected]
+    assert request["protected_files"] == [
+        str(remote / name) for name in ("before.dat", "tree", "tree/child", "after.dat")
+    ]
+    assert all((remote / name).read_text() == "new"
+               for name in ("before.dat", "after.dat", "tree/child"))
 
 
 def test_directory_and_explicit_input_do_not_invalidate_file_receipts(tmp_path):
@@ -1665,16 +1625,13 @@ def test_directory_and_explicit_input_do_not_invalidate_file_receipts(tmp_path):
         staging=_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert not queries
-        assert session.files.input_version(local / "tree" / "child.dat").digest == file_digest(
-            remote / "tree" / "child.dat"
-        )
-        assert session.files.input_version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
-        assert session.files.input_version(local / "tree") is None
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert not queries
+    assert session.files.input_version(local / "tree" / "child.dat").digest == file_digest(
+        remote / "tree" / "child.dat"
+    )
+    assert session.files.input_version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
+    assert session.files.input_version(local / "tree") is None
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -1979,15 +1936,12 @@ def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, mo
         staging=_launch(local, remote, input_files=FileSyncPolicy.MISSING),
     )
     session = _executor().file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert len(observations) == (0 if remote_exists else 1)
-        expected = "remote" if remote_exists else "local"
-        content = destination / "data" if kind == "directory" else destination
-        assert content.read_text() == expected
-        assert session.files.input_version(member).digest == file_digest(content)
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert len(observations) == (0 if remote_exists else 1)
+    expected = "remote" if remote_exists else "local"
+    content = destination / "data" if kind == "directory" else destination
+    assert content.read_text() == expected
+    assert session.files.input_version(member).digest == file_digest(content)
 
 
 def test_missing_directory_input_fills_missing_members_in_existing_tree(tmp_path, transfer_log):
@@ -2048,23 +2002,20 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
                         output_files=FileSyncPolicy.CHANGED),
     )
     session = _executor(Target()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert len(calls) == 1
-        assert calls[0]["grouped"] is True
-        assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
-        assert sorted(hashes) == sorted(names[:2])
-        assert {version.path.name: version.digest for version in session.files.input_versions} == {
-            name: original(remote / name) for name in names[:2]
-        }
-        baselines = {entry.remote_path: entry.remote_baseline for entry in session.files.caches
-                  if entry.remote_baseline is not None}
-        assert baselines == {
-            str(remote / name): tuple(file_fingerprint(remote / name))
-            for name in (names[0], names[2], names[3])
-        }
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert len(calls) == 1
+    assert calls[0]["grouped"] is True
+    assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
+    assert sorted(hashes) == sorted(names[:2])
+    assert {version.path.name: version.digest for version in session.files.input_versions} == {
+        name: original(remote / name) for name in names[:2]
+    }
+    baselines = {entry.remote_path: entry.remote_baseline for entry in session.files.caches
+              if entry.remote_baseline is not None}
+    assert baselines == {
+        str(remote / name): tuple(file_fingerprint(remote / name))
+        for name in (names[0], names[2], names[3])
+    }
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
@@ -2100,24 +2051,21 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
         staging=_launch(local, remote, output_files=policy),
     )
     session = _executor().file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        names = ("result.dat", "part-one.dat")
-        for name in names:
-            (remote / name).write_text(name)
-        files = asyncio.run(discover_and_collect(session,
-            ExecutionStatus(RunState.FINISHED, return_code=0),
-            sync=False, digest_regular_files=digest,
-        ))
-        assert [options["digest"] for direction, _, options in transfer_log.batches if direction == "get"] == [digest]
-        assert len(hashes) == (len(names) if digest else 0)
-        assert {version.path.name for version in files.output_versions} == set(names)
-        for version in files.output_versions:
-            assert (version.digest is not None) == digest
-            assert version.is_current()
-            assert version.path.read_text() == version.path.name
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    names = ("result.dat", "part-one.dat")
+    for name in names:
+        (remote / name).write_text(name)
+    files = asyncio.run(discover_and_collect(session,
+        ExecutionStatus(RunState.FINISHED, return_code=0),
+        sync=False, digest_regular_files=digest,
+    ))
+    assert [options["digest"] for direction, _, options in transfer_log.batches if direction == "get"] == [digest]
+    assert len(hashes) == (len(names) if digest else 0)
+    assert {version.path.name for version in files.output_versions} == set(names)
+    for version in files.output_versions:
+        assert (version.digest is not None) == digest
+        assert version.is_current()
+        assert version.path.read_text() == version.path.name
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.ALWAYS))
@@ -2136,16 +2084,13 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
         staging=_launch(local, remote, input_files=policy),
     )
     session = _executor().file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
-        assert {version.path for version in session.files.input_versions} == {local / "kept.dat"}
-        assert {entry.local_path for entry in session.files.inputs} == {
-            str(local / "kept.dat"), str(local / "missing.dat"),
-        }
-        assert {entry.local_path for entry in session.files.input_members} == {str(local / "kept.dat")}
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
+    assert {version.path for version in session.files.input_versions} == {local / "kept.dat"}
+    assert {entry.local_path for entry in session.files.inputs} == {
+        str(local / "kept.dat"), str(local / "missing.dat"),
+    }
+    assert {entry.local_path for entry in session.files.input_members} == {str(local / "kept.dat")}
 
 
 def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch, transfer_log):
@@ -2208,14 +2153,11 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
         staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER),
     )
     session = _executor().file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
-        assert {entry.local_path for entry in session.files.input_members} == {
-            str(local / "main.dat"), str(local / "retained.dat"),
-        }
-        assert calls == ["main.dat"]
-        assert {entry.local_path for entry in session.files.inputs} == {
-            str(local / "retained.dat"), str(local / "absent.dat"),
-        }
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
+    assert {entry.local_path for entry in session.files.input_members} == {
+        str(local / "main.dat"), str(local / "retained.dat"),
+    }
+    assert calls == ["main.dat"]
+    assert {entry.local_path for entry in session.files.inputs} == {
+        str(local / "retained.dat"), str(local / "absent.dat"),
+    }

@@ -90,7 +90,6 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
         asyncio.run(session.prepare_submission_async(spec=spec))
-    session.close()
 
 
 def test_shared_missing_required_output_is_not_skipped(tmp_path):
@@ -211,14 +210,11 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
         staging=StagingSpec(local_root=local, remote_root=remote, shared_filesystem=True),
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec))
-        assert tuple(version.path for version in session.files.input_versions) == (original,)
-        assert session.files.input_versions[0].is_current()
-        assert synced == [str(original)]
-        assert later.exists()
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec))
+    assert tuple(version.path for version in session.files.input_versions) == (original,)
+    assert session.files.input_versions[0].is_current()
+    assert synced == [str(original)]
+    assert later.exists()
 
 
 @pytest.mark.parametrize("kind", ["staging", "mapping"])

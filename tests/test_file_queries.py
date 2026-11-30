@@ -442,24 +442,21 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never"),
     )
     files = client.file_session(spec)
-    try:
-        # Patterns need local candidates for input staging even under NEVER.
-        for name in ("one.pot", "two.pot", "three.cache"):
-            (local / name).write_bytes(b"cache")
-        asyncio.run(files.prepare_submission_async(spec=spec))
-        caches = {entry.remote_path: entry.remote_baseline for entry in files.files.caches
-                  if entry.remote_baseline is not None}
-        assert calls == [
-            ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
-             str(remote)),
-        ]
-        assert caches == {
-            str(remote / "exact"): queries.stat_identity((remote / "exact").stat()),
-            **{str(remote / name): queries.stat_identity((remote / name).stat())
-               for name in ("one.pot", "two.pot", "three.cache")},
-        }
-    finally:
-        files.close()
+    # Patterns need local candidates for input staging even under NEVER.
+    for name in ("one.pot", "two.pot", "three.cache"):
+        (local / name).write_bytes(b"cache")
+    asyncio.run(files.prepare_submission_async(spec=spec))
+    caches = {entry.remote_path: entry.remote_baseline for entry in files.files.caches
+              if entry.remote_baseline is not None}
+    assert calls == [
+        ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
+         str(remote)),
+    ]
+    assert caches == {
+        str(remote / "exact"): queries.stat_identity((remote / "exact").stat()),
+        **{str(remote / name): queries.stat_identity((remote / name).stat())
+           for name in ("one.pot", "two.pot", "three.cache")},
+    }
 
 
 def test_final_cache_discovery_does_not_hash_contents(tmp_path):
@@ -496,20 +493,17 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never", output_sync="never"),
     )
     session = client.file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec))
-        calls.clear()
-        files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert set(names) <= {Path(cache.remote_path).name
-                              for cache in files.caches if cache.remote_path is not None}
-        # Discovery freezes membership without historical cache hashing.
-        assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
-            (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),
-              (str(remote / "tree"), "tree")), str(remote), False),
-        ]
-        assert not any(digest for _, _, digest in calls)
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec))
+    calls.clear()
+    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert set(names) <= {Path(cache.remote_path).name
+                          for cache in files.caches if cache.remote_path is not None}
+    # Discovery freezes membership without historical cache hashing.
+    assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
+        (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),
+          (str(remote / "tree"), "tree")), str(remote), False),
+    ]
+    assert not any(digest for _, _, digest in calls)
 
 
 
@@ -549,28 +543,25 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never", output_sync="missing"),
     )
     session = ExecutionClient(target=Observed()).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec))
-        if replace_remote_tree:
-            # A wrong-type remote directory declaration is now rejected during discovery.
-            (remote / "tree" / "data").unlink()
-            (remote / "tree").rmdir()
-            (remote / "tree").write_text("not a directory")
-        calls.clear()
-        if replace_remote_tree:
-            with pytest.raises(ValueError, match="not a directory"):
-                asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
-            assert (local / "tree" / "data").read_text() == "local"
-            return
-        files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert all(entry.availability_state == "skipped" for entry in files.result_files
-                   if entry.kind == "file" and not files.is_pattern(entry))
-        assert not [sources for sources, root, digest in calls if root is None and not digest]
-        assert not any(digest for _, _, digest in calls)
-        assert all((local / name).read_text() == "local" for name in names)
+    asyncio.run(session.prepare_submission_async(spec=spec))
+    if replace_remote_tree:
+        # A wrong-type remote directory declaration is now rejected during discovery.
+        (remote / "tree" / "data").unlink()
+        (remote / "tree").rmdir()
+        (remote / "tree").write_text("not a directory")
+    calls.clear()
+    if replace_remote_tree:
+        with pytest.raises(ValueError, match="not a directory"):
+            asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert (local / "tree" / "data").read_text() == "local"
-    finally:
-        session.close()
+        return
+    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert all(entry.availability_state == "skipped" for entry in files.result_files
+               if entry.kind == "file" and not files.is_pattern(entry))
+    assert not [sources for sources, root, digest in calls if root is None and not digest]
+    assert not any(digest for _, _, digest in calls)
+    assert all((local / name).read_text() == "local" for name in names)
+    assert (local / "tree" / "data").read_text() == "local"
 
 
 
@@ -691,12 +682,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
     digest_targets = session._input_digest_targets(plan, set(plan), True)
-    try:
-        captured = asyncio.run(session._capture_staged_files(
-            session.files, plan, set(plan), digest_targets, {}, sync=False,
-        ))
-    finally:
-        session.close()
+    captured = asyncio.run(session._capture_staged_files(
+        session.files, plan, set(plan), digest_targets, {}, sync=False,
+    ))
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
     assert {entry.local_path for entry in captured.input_members} == {local for local, _ in paths.values()}

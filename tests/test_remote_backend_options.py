@@ -157,4 +157,3 @@ def test_submission_binding_owns_effective_detachment(tmp_path, backend, detache
     assert request["backend_options"] == dict(client.backend.options)
     assert request["submission_key"] == "native-submission"
     assert request["detached"] is detached
-    part_files.close()

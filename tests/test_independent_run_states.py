@@ -1205,15 +1205,6 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         run.submit()
         assert not hasattr(run, "_file_session")
 
-    released = []
-    take = FileSession.take_output_handles
-
-    def counted_take(session):
-        released.append(True)
-        return take(session)
-
-    monkeypatch.setattr(FileSession, "take_output_handles", counted_take)
-
     async def interrupted(session, status, **kwargs):
         assert not hasattr(run, "_file_session")
         assert status.state is RunState.FINISHED
@@ -1237,7 +1228,6 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     assert run.file_failure_phase is FailurePhase.FILES
     assert run.files.stdout.availability_state == "available"
     assert not hasattr(run, "_file_session")
-    assert len(released) == int(not detached)
     if tracked:
         assert manager.store.get(run.id).files == run.files
 

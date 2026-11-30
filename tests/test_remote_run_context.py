@@ -173,11 +173,8 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
     )
 
     session = FileSession.from_attachment(endpoint.target, run.execution, run.files)
-    try:
-        assert not stdout.exists()
-        assert not stderr.exists()
-    finally:
-        session.close()
+    assert not stdout.exists()
+    assert not stderr.exists()
 
 
 def test_unmap_rejects_symlink_parent_outside_local_root(tmp_path):
@@ -243,18 +240,15 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         staging=StagingSpec(local_root=tmp_path / "unrelated", remote_root="/remote"),
     )
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec))
-        assert request["directory"] == str(directory)
-        assert request["output_file"] == str(directory / "stdout.txt")
-        assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
-        assert session.files.mapping is None
-        assert session.working_directory.remote is None
-        assert session.working_directory.target == str(directory)
-        footprint, _ = asyncio.run(session.submission_footprint_async())
-        assert footprint is session.working_directory
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    assert request["directory"] == str(directory)
+    assert request["output_file"] == str(directory / "stdout.txt")
+    assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
+    assert session.files.mapping is None
+    assert session.working_directory.remote is None
+    assert session.working_directory.target == str(directory)
+    footprint, _ = asyncio.run(session.submission_footprint_async())
+    assert footprint is session.working_directory
 
 
 def test_file_context_does_not_reresolve_mapping_root_per_path(tmp_path, monkeypatch):

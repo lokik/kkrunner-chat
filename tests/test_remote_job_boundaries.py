@@ -248,16 +248,17 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
                                          failure_phase=job.failure_phase, message=job.failure_message)
     spec = ExecutionSpec(("true",), directory=files.working_directory.local) if backend_id is None else None
     if isinstance(files, _Files):
+        from dataclasses import replace
+        from types import SimpleNamespace
         from kkrunner.client.file_session import FileSession
+
+        handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
+        spec = replace(spec, output_file=handle)
 
         async def prepare(session, **kwargs):
             return await files.prepare_submission_async(**kwargs)
 
-        def close(session):
-            files.close()
-
         monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
-        monkeypatch.setattr(FileSession, "close", close)
     return native_run(job, files, client=client, initial_status=initial_status,
                backend_id=backend_id, spec=spec, **options)
 
@@ -333,7 +334,7 @@ def test_run_synchronizes_before_postprocessing(tmp_path, monkeypatch):
     assert events.index("stage") < events.index("close") < events.index("submit")
     assert events.index("observe") < events.index("restore") < events.index("sync") < events.index("process")
     assert events.count("observe") == 1
-    assert events.count("close") == 1  # Only staging owns output handles.
+    assert events.count("close") == 1  # Only submission owns output handles.
     assert "wait" not in events
 
 

@@ -125,19 +125,16 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
-    try:
-        assert request["output_declarations"] == [
-            [str(remote / "work" / "one.dat"), "file"],
-            [str(remote / "work" / "cut-*.dat"), "pattern"],
-        ]
-        assert request["protected_files"] == [str(remote / "work" / "restart.dat")]
-        assert request["protected_patterns"] == [str(remote / "work" / "checkpoint-*.dat")]
-        assert [[entry.remote_path, entry.kind] for entry in session.files.outputs] == request["output_declarations"]
-        assert [cache.remote_path for cache in session.files.caches] == [
-            *request["protected_files"], *request["protected_patterns"],
-        ]
-    finally:
-        session.close()
+    assert request["output_declarations"] == [
+        [str(remote / "work" / "one.dat"), "file"],
+        [str(remote / "work" / "cut-*.dat"), "pattern"],
+    ]
+    assert request["protected_files"] == [str(remote / "work" / "restart.dat")]
+    assert request["protected_patterns"] == [str(remote / "work" / "checkpoint-*.dat")]
+    assert [[entry.remote_path, entry.kind] for entry in session.files.outputs] == request["output_declarations"]
+    assert [cache.remote_path for cache in session.files.caches] == [
+        *request["protected_files"], *request["protected_patterns"],
+    ]
 
 
 @pytest.mark.parametrize("method", ("submit", "run"))
