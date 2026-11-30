@@ -401,3 +401,32 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
 
     assert files.captured_at is None
     assert tuple(cache.before for cache in files.caches) == tuple(cache.before for cache in caches)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeypatch, changed):
+    from kkrunner.files import FileEntry, FileManifest, versions
+    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.files.versions import FileVersionCaptureError
+
+    path = tmp_path / "output.dat"
+    path.write_bytes(b"published")
+    version = FileVersion.capture(path, digest=False)
+    files = FileManifest(stdout=FileEntry(path, availability_state="available"),
+                         output_versions=(version,))
+
+    def unexpected_digest(*args, **kwargs):
+        pytest.fail("A metadata-only receipt cannot be verified using a new digest")
+
+    monkeypatch.setattr(versions, "file_digest", unexpected_digest)
+    if changed:
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"published")
+        replacement.replace(path)
+        with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
+            snapshot_result_files(files, sync=False, digest_regular_files=False)
+    else:
+        captured = snapshot_result_files(files, sync=False, digest_regular_files=False)
+        assert captured.output_versions[0] is version
+        assert captured.output_versions[0].is_current()
+    assert files.captured_at is None

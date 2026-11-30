@@ -310,10 +310,17 @@ def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
             directories.add(os.path.dirname(path))
         version = None if previous is None else previous.get(path)
         if version is not None:
-            current = version.current(require_digest=True)
-            if current.digest != version.digest:
-                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-            versions.append(current)
+            if version.digest is None:
+                # A metadata-only receipt has no old digest to compare against.
+                # Never replace its identity by hashing subsequently changed bytes.
+                if digest_regular_files or not version.is_current():
+                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+                versions.append(version)
+            else:
+                current = version.current(require_digest=True)
+                if current.digest != version.digest:
+                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+                versions.append(current)
         elif not digest_regular_files:
             # A live, untracked consumer needs only a cheap local observation.
             # Do not silently accept a disappeared or wrongly typed file.

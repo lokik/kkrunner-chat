@@ -359,7 +359,8 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
             return await super().put_files(files, source_directory, destination_directory, digest=digest)
 
         async def get_files(self, files, source_directory, destination_directory, *, digest=True, published=None):
-            batches.append(("output" if digest else "cache", tuple(files)))
+            batches.append(("output" if any(Path(local).name == "output.txt" for _, local in files)
+                            else "cache", tuple(files)))
             return await super().get_files(files, source_directory, destination_directory,
                                            digest=digest, published=published)
 

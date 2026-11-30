@@ -435,7 +435,7 @@ class FileSession:
         return {item["path"]: item for item in observed}, local_info
 
     async def _collect_regular_files(self, candidates, observed, local_info, *,
-                                     kind, before, changes, versions):
+                                     kind, before, changes, versions, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
         policy = self.context.output_files
         transport = self.context.target
@@ -446,8 +446,11 @@ class FileSession:
                 return
             path = os.path.abspath(local)
             previous = versions.get(path)
-            if previous is not None and previous.digest != version.digest:
-                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+            if previous is not None:
+                unchanged = (previous.digest == version.digest if previous.digest is not None
+                             else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
+                if not unchanged:
+                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
             versions[path] = replace(version, path=local)
 
         downloads = []
@@ -482,7 +485,7 @@ class FileSession:
             await transport.get_files(
                 [(remote, destinations[local]) for remote, local in downloads],
                 source_directory=root, destination_directory=self.context.local_root,
-                published=received, digest=kind == "output",
+                published=received, digest=kind == "output" and digest_regular_files,
             )
         finally:
             # Even a failed batch may have published verified files.
@@ -528,7 +531,7 @@ class FileSession:
             raise ValueError("Frozen result plan has undeclared patterns")
         return plan
 
-    async def _collect_remote_results(self, required):
+    async def _collect_remote_results(self, required, *, digest_regular_files=True):
         """Observe and transfer concrete results once per role."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
@@ -601,7 +604,7 @@ class FileSession:
                     await self._collect_regular_files(
                         [member for member in regular if member.remote_path in observed],
                         observed, local_info, kind=kind, before=before,
-                        changes=progress, versions=versions,
+                        changes=progress, versions=versions, digest_regular_files=digest_regular_files,
                     )
                     if paths:
                         for path, present in ensure_directories(
@@ -903,7 +906,7 @@ class FileSession:
                 await self._resolve_result_patterns(
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
-                await self._collect_remote_results(required)
+                await self._collect_remote_results(required, digest_regular_files=digest_regular_files)
                 # A previously discovered wildcard child may have disappeared
                 # before a retry. Only a synchronization decision can publish it.
                 self._files = self._files.skip_pending_files()
@@ -914,7 +917,7 @@ class FileSession:
             from kkrunner.files.availability import snapshot_result_files
 
             self._files = snapshot_result_files(
-                self._files, sync=sync, digest_regular_files=digest_regular_files or not local,
+                self._files, sync=sync, digest_regular_files=digest_regular_files,
             )
             return self._files
         except Exception as exc:
