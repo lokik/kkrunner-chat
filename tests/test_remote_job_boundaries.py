@@ -216,7 +216,7 @@ class _Files:
         )
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
 
-    async def prepare_submission_async(self, *, spec, sync=True, **kwargs):
+    def prepare_submission(self, *, spec, sync=True, **kwargs):
         self.events.append("stage")
         return {"directory": "."}
 
@@ -258,10 +258,10 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
         handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
         spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
 
-        async def prepare(session, **kwargs):
-            return await files.prepare_submission_async(**kwargs)
+        def prepare(session, **kwargs):
+            return files.prepare_submission(**kwargs)
 
-        monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+        monkeypatch.setattr(FileSession, "prepare_submission", prepare)
     return native_run(job, files, client=client, initial_status=initial_status,
                backend_id=backend_id, spec=spec, **options)
 

@@ -1,7 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
 from kkrunner import FilePlan
-import asyncio
 import pytest
 from kkrunner.files import OutputFiles
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
@@ -379,7 +378,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     ),
     )
     session = ExecutionClient().file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    session.prepare_submission(spec=spec, sync=False)
     assert tuple(version.path for version in session.files.input_versions) == (literal,)
 
 
@@ -405,7 +404,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
     )
     session = ExecutionClient().file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec))
+    session.prepare_submission(spec=spec)
     assert tuple(version.path for version in session.files.input_versions) == (original,)
     assert synced == [str(original)]
     assert later.exists()
@@ -491,7 +490,7 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     (tmp_path / "input1.dat").write_text("unrelated")
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
     session = ExecutionClient().file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec))
+    session.prepare_submission(spec=spec)
     assert tuple(version.path for version in session.files.input_versions) == (source,)
 
 

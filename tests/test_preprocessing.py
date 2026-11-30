@@ -166,15 +166,15 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
     from kkrunner.client.file_session import FileSession
-    prepare = FileSession.prepare_submission_async
+    prepare = FileSession.prepare_submission
 
-    async def observe(session, **kwargs):
+    def observe(session, **kwargs):
         assert session.files == run.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
-        return await prepare(session, **kwargs)
+        return prepare(session, **kwargs)
 
-    monkeypatch.setattr(FileSession, "prepare_submission_async", observe)
+    monkeypatch.setattr(FileSession, "prepare_submission", observe)
     run.run()
     assert run.state == RunState.FINISHED
 
@@ -248,11 +248,11 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     run = ExecutionClient().create_run(ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
     from kkrunner.client.file_session import FileSession
 
-    async def reject(session, **kwargs):
+    def reject(session, **kwargs):
         assert session.files == run.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         raise OSError("staging failed")
-    monkeypatch.setattr(FileSession, "prepare_submission_async", reject)
+    monkeypatch.setattr(FileSession, "prepare_submission", reject)
     with pytest.raises(OSError, match="staging failed"):
         run.run()
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
