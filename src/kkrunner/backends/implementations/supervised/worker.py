@@ -15,7 +15,6 @@ from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
-_START_FD_ENV = "KKRunner_REMOTE_PROCESS_START_FD"
 _LAUNCH_FAILURE_RETURN_CODE = 127
 
 
@@ -27,11 +26,7 @@ def _exception_message(exc):
     return message
 
 
-def _wait_for_parent_release():
-    value = os.environ.pop(_START_FD_ENV, None)
-    if value is None:
-        return
-    fd = int(value)
+def _wait_for_parent_release(fd):
     try:
         if os.read(fd, 1) != b"1":
             raise RuntimeError("Remote supervisor launch was not released by parent")
@@ -242,7 +237,7 @@ def main():
     if raw is None:
         raise RuntimeError(f"Missing {_SPEC_ENV}")
     spec = json.loads(raw)
-    _wait_for_parent_release()
+    _wait_for_parent_release(spec.pop("start_fd"))
     return asyncio.run(_run(spec))
 
 

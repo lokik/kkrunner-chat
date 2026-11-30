@@ -341,14 +341,37 @@ def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeyp
     assert status["return_code"] == 0
 
 
-def test_supervisor_requires_parent_launch_release(monkeypatch):
+@pytest.mark.parametrize("release", [b"", b"1"])
+def test_supervisor_requires_parent_launch_release(monkeypatch, release):
     import os
 
     read_fd, write_fd = os.pipe()
-    os.close(write_fd)
-    monkeypatch.setenv(remote_process_worker._START_FD_ENV, str(read_fd))
-    with pytest.raises(RuntimeError, match="not released"):
-        remote_process_worker._wait_for_parent_release()
+    try:
+        if release:
+            os.write(write_fd, release)
+    finally:
+        os.close(write_fd)
+
+    async def run(spec):
+        assert spec == {"test": "worker"}
+        return 42
+
+    monkeypatch.setattr(remote_process_worker, "_run", run)
+    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({"start_fd": read_fd, "test": "worker"}))
+    if release:
+        assert remote_process_worker.main() == 42
+    else:
+        with pytest.raises(RuntimeError, match="not released"):
+            remote_process_worker.main()
+    with pytest.raises(OSError):
+        os.fstat(read_fd)
+
+
+def test_supervisor_worker_cannot_bypass_release_barrier(monkeypatch):
+    monkeypatch.setenv(remote_process_worker._SPEC_ENV, "{}")
+    monkeypatch.setattr(remote_process_worker, "_run", lambda *_: pytest.fail("worker must not start"))
+    with pytest.raises(KeyError, match="start_fd"):
+        remote_process_worker.main()
 
 
 def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypatch):
