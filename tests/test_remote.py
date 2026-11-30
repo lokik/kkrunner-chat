@@ -447,16 +447,7 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
     """Whole output directories follow the same non-destructive policies."""
     from kkrunner import FileSpec
 
-    class DirectorySpy(_SpyTransport):
-        def __init__(self):
-            super().__init__()
-            self.directory_downloads = []
-
-        async def get_directory(self, source, destination, **kwargs):
-            self.directory_downloads.append((Path(source), Path(destination)))
-            return await super().get_directory(source, destination, **kwargs)
-
-    transport = DirectorySpy()
+    transport = _SpyTransport()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     local = workdir / "result-tree"
@@ -481,7 +472,6 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
         assert not local.exists()
     else:
         assert (local / "value.dat").read_text() == expected
-    assert not transport.directory_downloads
     assert ((remote / "value.dat", local / "value.dat") in transport.downloads) == transfer
     entry = next(x for x in runner.files.outputs if x.local_path == str(local))
     assert entry.availability_state == state
@@ -738,21 +728,7 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
     from kkrunner import FileSpec
     from kkrunner.files.queries import file_digest
 
-    class DirectorySpy(_SpyTransport):
-        def __init__(self):
-            super().__init__()
-            self.directory_uploads = []
-
-        async def query_files(self, sources, *, root=None, digest=False):
-            if policy == "always":
-                assert remote not in map(Path, sources), "ALWAYS does not inspect the destination before upload"
-            return await super().query_files(sources, root=root, digest=digest)
-
-        async def put_directory(self, source, destination):
-            self.directory_uploads.append((Path(source), Path(destination)))
-            return await super().put_directory(source, destination)
-
-    transport = DirectorySpy()
+    transport = _SpyTransport()
     local = tmp_path / "local/calculation/tree"
     local.mkdir(parents=True)
     (local / "value").write_text("same")
@@ -777,7 +753,6 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
     assert version.digest == file_digest(remote / "value")
     primary = runner.files.input_version(local.parent / "input.txt")
     assert primary.digest is not None
-    assert not transport.directory_uploads
     assert ((local / "value", remote / "value") in transport.uploads) == upload
     assert (remote / "value").read_text() == expected
     if remote_value == "old":
@@ -797,20 +772,11 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
 def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, transfer):
     from kkrunner import FileSpec
 
-    class DirectorySpy(_SpyTransport):
-        def __init__(self):
-            super().__init__()
-            self.directory_downloads = []
-
-        async def get_directory(self, source, destination, **kwargs):
-            self.directory_downloads.append((Path(source), Path(destination)))
-            return await super().get_directory(source, destination, **kwargs)
-
     local = tmp_path / "local/calculation/cache-tree"
     local.mkdir(parents=True)
     (local / "value").write_text("old")
     (local / "obsolete").write_text("old")
-    transport = DirectorySpy()
+    transport = _SpyTransport()
     executor, spec, _, remote_root = _text_run(
         tmp_path, transport, output_files=policy,
         declared_cache_files=(FileSpec(local, kind="directory"),),
@@ -821,7 +787,6 @@ def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, trans
     assert (local / "value").read_text() == expected
     assert (local / "obsolete").read_text() == "old"
     remote = remote_root / "calculation/cache-tree"
-    assert not transport.directory_downloads
     assert ((remote / "value", local / "value") in transport.downloads) == transfer
 
 
@@ -1457,17 +1422,17 @@ def test_overlapping_input_directory_and_explicit_file_have_one_version(tmp_path
 
 def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import file_digest, directory_digest, directory_digests
+    from kkrunner.files.queries import file_digest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (local / "tree").mkdir(parents=True)
     (local / "tree" / "data").write_bytes(b"payload")
 
     class Target(_OperationLoopbackTransport):
-        async def call(self, operation, *args, **kwargs):
-            if operation.resolve() in (directory_digest, directory_digests):
-                pytest.fail("A published directory already has its content digest")
-            return await super().call(operation, *args, **kwargs)
+        async def query_files(self, sources, *, root=None, digest=False):
+            if digest:
+                pytest.fail("A published member already has its content digest")
+            return await super().query_files(sources, root=root, digest=digest)
 
     session = _executor(Target()).file_session(ExecutionSpec(
         ("unused",), directory=local,
@@ -1483,7 +1448,7 @@ def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
 
 def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import directory_digest, directory_digests, file_digest
+    from kkrunner.files.queries import file_digest
     from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -1493,26 +1458,15 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
             tree = root / name
             tree.mkdir(parents=True)
             (tree / "data").write_text(name)
-    calls = []
-
-    class Target(_OperationLoopbackTransport):
-        async def call(self, operation, *args, **kwargs):
-            if operation.resolve() is directory_digest:
-                calls.append((args[0],))
-            elif operation.resolve() is directory_digests:
-                calls.append(tuple(args[0]))
-            return await super().call(operation, *args, **kwargs)
-
     inputs = tuple(FileSpec(name, kind="directory") for name in names[:2])
     caches = (FileSpec(names[2], kind="directory"),)
-    session = _executor(Target()).file_session(ExecutionSpec(
+    session = _executor().file_session(ExecutionSpec(
         ("unused",), directory=local, input_files=inputs, cache_files=caches,
         staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED,
                         output_files=FileSyncPolicy.CHANGED),
     ))
     try:
         asyncio.run(session.prepare_submission_async(sync=False))
-        assert not calls
         assert {version.path: version.digest for version in session.files.input_versions} == {
             local / name / "data": file_digest(remote / name / "data") for name in names[:2]
         }

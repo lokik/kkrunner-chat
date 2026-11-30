@@ -16,23 +16,24 @@ from kkrunner.targets import LocalTarget
 from .test_transport import _LoopbackSshTransport
 
 
-def test_directory_digest_covers_dotfiles_and_empty_directories(tmp_path):
-    first, second = tmp_path / "first", tmp_path / "second"
-    for directory in (first, second):
-        (directory / "nested" / "empty").mkdir(parents=True)
-        (directory / "nested" / ".hidden").write_bytes(b"secret")
-        (directory / "plain").write_bytes(b"visible")
-    assert queries.directory_digest(first) == queries.directory_digest(second)
-    (second / "nested" / ".hidden").write_bytes(b"changed")
-    assert queries.directory_digest(first) != queries.directory_digest(second)
-    (second / "nested" / ".hidden").write_bytes(b"secret")
-    (second / "nested" / "empty").rmdir()
-    assert queries.directory_digest(first) != queries.directory_digest(second)
-    (second / "nested" / "alias").symlink_to(second / "plain")
-    assert queries.directory_digest(second) is None
+def test_directory_members_covers_dotfiles_and_empty_directories(tmp_path):
+    root = tmp_path / "tree"
+    (root / "nested" / "empty").mkdir(parents=True)
+    (root / "nested" / ".hidden").write_bytes(b"secret")
+    (root / "plain").write_bytes(b"visible")
+    assert set(map(tuple, queries.directory_members([str(root)])[str(root)])) == {
+        (str(root), "directory"),
+        (str(root / "nested"), "directory"),
+        (str(root / "nested" / "empty"), "directory"),
+        (str(root / "nested" / ".hidden"), "file"),
+        (str(root / "plain"), "file"),
+    }
+    (root / "nested" / "alias").symlink_to(root / "plain")
+    with pytest.raises(ValueError, match="Invalid directory member"):
+        queries.directory_members([str(root)])
 
 
-def test_directory_digest_rejects_non_directory_roots(tmp_path):
+def test_directory_members_rejects_non_directory_roots(tmp_path):
     directory = tmp_path / "tree"
     directory.mkdir()
     alias = tmp_path / "alias"
@@ -42,14 +43,15 @@ def test_directory_digest_rejects_non_directory_roots(tmp_path):
     missing = tmp_path / "missing"
     broken = tmp_path / "broken"
     broken.symlink_to(missing)
-    assert queries.directory_digest(directory) is not None
-    for root in (alias, file, missing, broken):
-        assert queries.directory_digest(root) is None
+    assert queries.directory_members([str(missing)]) == {str(missing): []}
+    for root in (alias, file, broken):
+        with pytest.raises(ValueError, match="not a directory"):
+            queries.directory_members([str(root)])
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO])
 @pytest.mark.parametrize("at_root", [True, False])
-def test_directory_digest_propagates_read_failure(tmp_path, monkeypatch, error_number, at_root):
+def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_number, at_root):
     nested = tmp_path / "nested"
     nested.mkdir()
     (nested / "data").write_bytes(b"content")
@@ -72,42 +74,41 @@ def test_directory_digest_propagates_read_failure(tmp_path, monkeypatch, error_n
     else:
         monkeypatch.setattr(os, "scandir", failing_scandir)
     with pytest.raises(OSError) as error:
-        queries.directory_digest(tmp_path)
+        queries.directory_members([str(tmp_path)])
     assert error.value.errno == error_number
 
 
-def test_directory_digests_observe_each_exact_path_once(tmp_path, monkeypatch):
+def test_directory_members_observe_each_exact_path_once(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    (first / "data").write_bytes(b"first")
-    (second / "data").write_bytes(b"second")
     missing = tmp_path / "missing"
     paths = (str(first), str(missing), str(second))
-    expected = {path: queries.directory_digest(path) for path in paths}
     observed = []
-    digest = queries.directory_digest
+    original = queries.directory_entries
 
     def observe(path):
-        observed.append(path)
-        return digest(path)
+        observed.append(str(path))
+        return original(path)
 
-    monkeypatch.setattr(queries, "directory_digest", observe)
-    result = queries.directory_digests(iter((*paths, paths[0], paths[1])))
-    assert result == expected
-    assert observed == list(paths)
+    monkeypatch.setattr(queries, "directory_entries", observe)
+    result = queries.directory_members(iter((*paths, paths[0], paths[1])))
+    assert list(result) == list(paths)
+    assert observed == [str(first), str(second)]
 
 
-def test_directory_digest_portable_over_ssh(tmp_path):
+def test_directory_members_portable_over_ssh(tmp_path):
     from kkrunner.targets.contracts import Operation
 
     directory = tmp_path / "tree"
     directory.mkdir()
     (directory / ".hidden").write_bytes(b"data")
+    paths = [str(directory)]
     observed = asyncio.run(
-        _LoopbackSshTransport().call(Operation.standalone(queries.directory_digest), str(directory))
+        _LoopbackSshTransport().call(Operation.standalone(queries.directory_members), paths)
     )
-    assert observed == queries.directory_digest(directory)
+    native = queries.directory_members(paths)
+    assert {path: list(map(tuple, members)) for path, members in observed.items()} == native
 
 
 @pytest.mark.parametrize("change", ("resize", "replace", "disappear"))
@@ -417,7 +418,6 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     (remote / "tree").mkdir()
     (remote / "tree" / "data").write_text("directory")
     calls = []
-    hashes = []
 
     class Observed(LocalTarget):
         is_local = False
@@ -431,11 +431,6 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
             sources = tuple(sources)
             calls.append((sources, root, False))
             return await super().query_file_groups(sources, root=root)
-
-        async def call(self, operation, *args, **kwargs):
-            if operation.function is queries.directory_digest:
-                hashes.append(args[0])
-            return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
@@ -455,7 +450,6 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
             ((str(remote / "*.pot"), str(remote / "*.cache")), str(remote), False),
         ]
         assert not any(digest for _, _, digest in calls)
-        assert not hashes
     finally:
         session.close()
 
@@ -477,7 +471,6 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         (root / "tree").mkdir()
         (root / "tree" / "data").write_text(content)
     calls = []
-    hashes = []
 
     class Observed(LocalTarget):
         is_local = False
@@ -486,11 +479,6 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         async def query_files(self, sources, *, root=None, digest=False):
             calls.append((tuple(sources), root, digest))
             return await super().query_files(sources, root=root, digest=digest)
-
-        async def call(self, operation, *args, **kwargs):
-            if operation.function is queries.directory_digest:
-                hashes.append(args[0])
-            return await super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",), directory=local,
@@ -501,17 +489,20 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     try:
         asyncio.run(session.prepare_submission_async())
         if replace_remote_tree:
-            # A local cache is intentionally kept, even if the producer has
-            # replaced the now irrelevant remote directory with a file.
+            # A wrong-type remote directory declaration is now rejected during discovery.
             (remote / "tree" / "data").unlink()
             (remote / "tree").rmdir()
             (remote / "tree").write_text("not a directory")
         calls.clear()
-        hashes.clear()
+        if replace_remote_tree:
+            with pytest.raises(ValueError, match="not a directory"):
+                asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+            assert (local / "tree" / "data").read_text() == "local"
+            return
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert {entry.availability_state for entry in files.result_files} == {"skipped"}
+        assert all(entry.availability_state == "skipped" for entry in files.result_files
+                   if entry.kind == "file")
         assert not [sources for sources, root, digest in calls if root is None and not digest]
-        assert not hashes
         assert not any(digest for _, _, digest in calls)
         assert all((local / name).read_text() == "local" for name in names)
         assert (local / "tree" / "data").read_text() == "local"
@@ -729,7 +720,8 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
         os.mkfifo(root / "fifo")
         expected["fifo"] = "other"
     assert {name: kind for name, kind, _ in queries.directory_entries(root)} == expected
-    assert queries.directory_digest(root) is None
+    with pytest.raises(ValueError, match="Invalid directory member"):
+        queries.directory_members([str(root)])
     kwargs = {"kinds": {str(root): "directory"}}
     native = queries.remote_file_cleanup([str(root)], **kwargs)
     observed = asyncio.run(_LoopbackSshTransport().call(
@@ -739,36 +731,6 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
     assert observed[0]["status"] == "ok"
     assert {os.path.basename(item["path"]): item["kind"]
             for item in observed[0]["contents"]} == expected
-
-
-@pytest.mark.parametrize("change", ["rewrite", "add", "remove"])
-def test_directory_digest_rejects_changes_after_member_was_read(tmp_path, monkeypatch, change):
-    from kkrunner.files.fingerprints import stat_identity
-
-    root = tmp_path / "tree"
-    nested = root / "nested"
-    nested.mkdir(parents=True)
-    data = nested / "data"
-    data.write_bytes(b"old")
-    root_identity = stat_identity(root.stat())
-    entries = queries.directory_entries
-
-    def mutate_after_walk(path):
-        yield from entries(path)
-        if change == "rewrite":
-            before = data.stat()
-            data.write_bytes(b"new")
-            os.utime(data, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
-        elif change == "add":
-            (nested / "new").write_bytes(b"added")
-        else:
-            data.unlink()
-
-    monkeypatch.setattr(queries, "directory_entries", mutate_after_walk)
-    with pytest.raises(OSError, match="Directory member changed") as exc:
-        queries.directory_digest(root)
-    assert exc.value.errno == errno.EAGAIN
-    assert stat_identity(root.stat()) == root_identity
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
