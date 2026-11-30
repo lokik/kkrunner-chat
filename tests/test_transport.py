@@ -953,6 +953,35 @@ def test_ssh_directory_transfer_preserves_permissions(tmp_path):
                 (root / "read-only").chmod(0o755)
 
 
+def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monkeypatch):
+    import io
+    import tarfile
+    from types import SimpleNamespace
+    from kkrunner.files.transfer import send_archive
+
+    source = tmp_path / "source"
+    source.mkdir()
+    path = source / "data"
+    path.write_bytes(b"old")
+    addfile = tarfile.TarFile.addfile
+
+    def rewrite(archive, info, fileobj=None):
+        addfile(archive, info, fileobj)
+        if fileobj is not None:
+            original = path.stat()
+            path.write_bytes(b"new")
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            # Also change the mode, so the change is observable even on
+            # filesystems with coarse ctime resolution.
+            path.chmod(original.st_mode ^ 0o100)
+
+    monkeypatch.setattr(tarfile.TarFile, "addfile", rewrite)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b'["data"]')))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=io.BytesIO()))
+    with pytest.raises(RuntimeError, match="File changed while transferring"):
+        send_archive(source)
+
+
 def test_archive_sender_propagates_directory_read_error(tmp_path, monkeypatch):
     import io
     from types import SimpleNamespace

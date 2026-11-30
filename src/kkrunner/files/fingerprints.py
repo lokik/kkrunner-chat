@@ -5,6 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
+from kkrunner.support.decorators import portable
+
+
+@portable
+def stat_identity(info):
+    """Fingerprint fields shared by local provenance and portable operations."""
+    # Reading contents may change atime; it is not content identity.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
 
 class FileFingerprint(NamedTuple):
     """Metadata identity of one filesystem object at one point in time.
@@ -24,10 +34,7 @@ class FileFingerprint(NamedTuple):
     @classmethod
     def from_stat(cls, info):
         """Build a fingerprint from a single existing stat observation."""
-        return cls(
-            info.st_dev, info.st_ino, info.st_mode, info.st_size,
-            info.st_mtime_ns, info.st_ctime_ns,
-        )
+        return cls(*stat_identity(info))
 
 
 def file_fingerprint(path: str | Path) -> FileFingerprint:
