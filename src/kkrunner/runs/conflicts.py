@@ -8,30 +8,12 @@ from functools import lru_cache
 from itertools import chain
 from uuid import uuid4
 
-from kkrunner.targets import LocalTarget, Target
+from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
 from kkrunner.files.manifest import FileManifest, FileSyncPolicy, InputFiles
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.model import WorkingDirectory
-
-
-@dataclass(frozen=True)
-class FileReservation:
-    """A live client filesystem operation, not a calculation or history record."""
-
-    files: FileManifest
-    directory: WorkingDirectory
-    target: Target = field(default_factory=LocalTarget)
-    id: str = field(default_factory=lambda: uuid4().hex)
-
-    @property
-    def key(self):
-        return ("file-reservation", self.id)
-
-
-def _location(record):
-    return record.execution if isinstance(record, RunRecord) else record
 
 
 @dataclass(frozen=True)
@@ -49,9 +31,49 @@ class FileReference:
         )
 
 
-def _entry_references(record, entries, *, remote):
-    files = record.files
-    directory = _location(record).directory
+@dataclass(frozen=True)
+class FileReservation:
+    """Process-local read/write footprint, independent of calculation files."""
+
+    local_reads: frozenset[FileReference] = frozenset()
+    local_writes: frozenset[FileReference] = frozenset()
+    remote_reads: frozenset[FileReference] = frozenset()
+    remote_writes: frozenset[FileReference] = frozenset()
+    target_namespace: tuple | None = None
+    id: str = field(default_factory=lambda: uuid4().hex)
+
+    @property
+    def key(self):
+        return ("file-reservation", self.id)
+
+    @classmethod
+    def from_plan(cls, plan):
+        """Save-only preprocessing uses real file declarations."""
+        directory = WorkingDirectory(os.path.abspath(os.fspath(plan.directory)))
+        reads, writes = _manifest_accesses(
+            FileManifest.from_plan(plan, directory=directory.local),
+            directory, remote=False, aliases=False,
+        )
+        return cls(local_reads=frozenset(reads), local_writes=frozenset(writes))
+
+
+def reservation_references(entries, directory, *, remote):
+    """Project explicit operation paths without inferring the other side."""
+    return frozenset(
+        FileReference(os.path.normpath(os.path.join(directory, path)),
+                      entry.is_pattern(), entry.kind in ("directory", "tree"))
+        for entry in entries
+        if (path := entry.remote_path if remote else entry.local_path) is not None
+    )
+
+
+def _remote_reservation(record):
+    if isinstance(record, FileReservation):
+        return record.target_namespace is not None
+    return record.execution.directory.remote is not None
+
+
+def _entry_references(files, directory, entries, *, remote, aliases=True):
 
     def path(entry):
         if entry is None:
@@ -74,20 +96,18 @@ def _entry_references(record, entries, *, remote):
         target = path(entry)
         if target is None:
             continue
-        identities = (target,) if remote else local_path_identities(target)
+        identities = (target,) if remote or not aliases else local_path_identities(target)
         pattern = entry.is_pattern()
         for identity in identities:
             yield entry, FileReference(identity, pattern, entry.kind in ("directory", "tree"))
 
 
-def _manifest_accesses(record, *, remote=None, collecting=False):
+def _manifest_accesses(files, directory, *, remote=None, collecting=False, aliases=True):
     """Resolve declared read/write paths on the execution host."""
-    files = record.files
-    directory = _location(record).directory
     remote = directory.remote is not None if remote is None else remote
 
     def accesses(entries):
-        return {ref for _, ref in _entry_references(record, entries, remote=remote)}
+        return {ref for _, ref in _entry_references(files, directory, entries, remote=remote, aliases=aliases)}
 
     caches = files.caches
     outputs = chain(files.outputs.stream_entries, files.outputs.entries)
@@ -108,18 +128,18 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
     produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
     upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
-    for entry, ref in _entry_references(record, files.inputs, remote=remote):
+    for entry, ref in _entry_references(files, directory, files.inputs, remote=remote, aliases=aliases):
         reads.add(ref)
         if upload or (not remote and entry.write):
             writes.add(ref)
-    for entry, ref in _entry_references(record, caches, remote=remote):
+    for entry, ref in _entry_references(files, directory, caches, remote=remote, aliases=aliases):
         reads.add(ref)
         if produce or (not remote and entry.write):
             writes.add(ref)
     # Uncollected outputs on a separate filesystem have no local access,
     # unless the caller explicitly writes them.
     outputs = (entry for entry in outputs if not separate_local or entry.collect or entry.write)
-    for entry, ref in _entry_references(record, outputs, remote=remote):
+    for entry, ref in _entry_references(files, directory, outputs, remote=remote, aliases=aliases):
         if not separate_local or entry.collect:
             (writes if produce else reads).add(ref)
         if not remote and entry.write:
@@ -140,32 +160,43 @@ def _add_version_references(files, references):
 
 def _reservation_accesses(record, *, remote=None):
     """Reserve the accesses of the current file phase, not historical references."""
-    files = record.files
+    if remote is None:
+        remote = _remote_reservation(record)
     if isinstance(record, FileReservation):
-        return _manifest_accesses(record, remote=remote)
+        if remote:
+            return record.remote_reads, record.remote_writes
+
+        # Resolve local aliases at each conflict scan, just as for real runs.
+        def aliases(references):
+            return {FileReference(path, ref.pattern, ref.directory)
+                    for ref in references for path in local_path_identities(ref.path)}
+
+        return aliases(record.local_reads), aliases(record.local_writes)
+
+    files = record.files
+    directory = record.execution.directory
     if record.file_state.is_finalizing:
-        return _manifest_accesses(record, remote=remote, collecting=True)
+        return _manifest_accesses(files, directory, remote=remote, collecting=True)
     if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
             or files.captured_at is None):
-        return _manifest_accesses(record, remote=remote)
-    remote = _location(record).directory.remote is not None if remote is None else remote
+        return _manifest_accesses(files, directory, remote=remote)
     if remote:
         if not files.shared_filesystem:
             return set(), set()
         # Shared files may be accessed through a different local mount by
         # another client. Retain the declared target aliases conservatively.
-        reads, writes = _manifest_accesses(record, remote=True)
+        reads, writes = _manifest_accesses(files, directory, remote=True)
         return reads | writes, set()
 
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
     reads = {ref for _, ref in _entry_references(
-        record, (entry for entry in files.caches if not entry.is_pattern()),
+        files, directory, (entry for entry in files.caches if not entry.is_pattern()),
         remote=False,
     )}
     # A recorded directory is a namespace declaration, not a content version.
     reads.update(ref for _, ref in _entry_references(
-        record, (entry for entry in chain(files.inputs, files.outputs.collected())
+        files, directory, (entry for entry in chain(files.inputs, files.outputs.collected())
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
     ))
@@ -175,7 +206,9 @@ def _reservation_accesses(record, *, remote=None):
 
 def filesystem_namespace(record):
     """Identity of the execution filesystem, shared by reservations and cleanup."""
-    transport = _location(record).target
+    if isinstance(record, FileReservation):
+        return record.target_namespace or ("local",)
+    transport = record.execution.target
     if isinstance(transport, LocalTarget):
         return ("local",)
     mapping = record.files.mapping
@@ -192,8 +225,8 @@ def filesystem_namespace(record):
 def referenced_paths(record, *, remote=None):
     """All declared references and captured local versions, without expanding globs."""
     if remote is None:
-        remote = _location(record).directory.remote is not None
-    references = {ref for _, ref in _entry_references(record, record.files.namespace_entries(), remote=remote)}
+        remote = record.execution.directory.remote is not None
+    references = {ref for _, ref in _entry_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
     if not remote:
         _add_version_references(record.files, references)
     return references
@@ -243,7 +276,7 @@ def _conflicting_accesses(left_remote, left_namespace, right, left_accesses):
 
     right_local = _reservation_accesses(right, remote=False)
     yield from matches(left_accesses(False), right_local, "local")
-    right_remote = _location(right).directory.remote is not None
+    right_remote = _remote_reservation(right)
     if left_remote or right_remote:
         right_namespace = filesystem_namespace(right)
         if left_namespace == right_namespace or ("unknown",) in (left_namespace, right_namespace):
@@ -263,7 +296,7 @@ def conflicting_runs(left, candidates, *, all_details=False):
 
     # No record can conflict with an operation that accesses no files.
     # Do not consume the lazy candidate iterable (which can load history).
-    left_remote = _location(left).directory.remote is not None
+    left_remote = _remote_reservation(left)
     if not any(left_accesses(False)) and not (left_remote and any(left_accesses(True))):
         return
 
