@@ -18,6 +18,7 @@ from kkrunner.client.contracts import OutputSubscription
 from kkrunner.client.output import OutputObservers
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
+from kkrunner.files.streams import _close_distinct
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.runs.base import (
     ExecutionOutcome,
@@ -69,6 +70,7 @@ class Run:
             raise TypeError("owned_resources must be ExecutionResources or None")
         self._owned_resources = owned_resources
         self._file_session = None
+        self._output_handles = ()
         self._staging_context = staging_context
         self._spec = spec
         self.client = client
@@ -354,10 +356,10 @@ class Run:
                     with self._lock:
                         self._record = self._record.update_files(**fields)
 
-                # Staging owns application streams, not result collection.
+                # Release application output handles before collecting files.
                 close_error = None
                 try:
-                    self._close_file_session()
+                    self._close_staging_outputs()
                 except Exception as exc:
                     close_error = exc
                 fields, error = await collect_result_files(
@@ -548,12 +550,16 @@ class Run:
             try:
                 local_io = None
                 if not self._file_session.is_local:
-                    # The committed manifest is sufficient for remote collection.
-                    self._close_file_session()
-                elif self.client.backend.implementation.execution_mode == "direct":
-                    from kkrunner.client.execution_request import local_call_io
+                    # Remote producers never borrow client output handles.
+                    self._close_staging_outputs()
+                else:
+                    # Only the actual live handles survive local staging.
+                    self._output_handles = self._file_session.take_output_handles()
+                    self._file_session = None
+                    if self.client.backend.implementation.execution_mode == "direct":
+                        from kkrunner.client.execution_request import local_call_io
 
-                    local_io = partial(local_call_io, self._spec, self.execution.directory)
+                        local_io = partial(local_call_io, self._spec, self.execution.directory)
                 follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
@@ -580,7 +586,7 @@ class Run:
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
-                self._close_file_session()
+                self._close_staging_outputs()
                 self._release_observation()
         except BaseException as exc:
             if self._finish_failed_submission(exc):
@@ -629,11 +635,14 @@ class Run:
             # Otherwise retain the files needed by a possibly live producer.
         return cancelled
 
-    def _close_file_session(self):
-        """Consume staging stream ownership before invoking application cleanup."""
+    def _close_staging_outputs(self):
+        """Consume the staging session or the local handles transferred from it."""
         session, self._file_session = self._file_session, None
+        handles, self._output_handles = self._output_handles, ()
         if session is not None:
             session.close()
+        if handles:
+            _close_distinct(handles)
 
     @contextmanager
     def _end_file_ownership(self, *, preserve=True, suppress_errors=False):
@@ -644,7 +653,7 @@ class Run:
         """
         try:
             try:
-                self._close_file_session()
+                self._close_staging_outputs()
             except BaseException as exc:
                 close_error = exc
             else:

@@ -794,9 +794,12 @@ class FileSession:
             self._files = self._files.fail_pending_files(str(exc))
             raise
 
+    def take_output_handles(self):
+        """Transfer ownership of the acquired output handles to the caller."""
+        streams, self._streams = self._streams, None
+        return streams or ()
+
     def close(self):
         """Release owned streams once, even if cleanup itself raises."""
-        streams, self._streams = self._streams, None
-        if streams:
-            _close_distinct(streams)
+        _close_distinct(self.take_output_handles())
 

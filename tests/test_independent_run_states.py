@@ -671,10 +671,15 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
 def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, monkeypatch, tracked):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.execution import ExecutionStatus
+    from types import SimpleNamespace
 
+    def fail_close():
+        raise OSError("local file session close failed")
+
+    output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=fail_close)
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(SupervisedBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path), tracked=manager,
+        ExecutionSpec(("true",), directory=tmp_path, output_file=output), tracked=manager,
     )
     binding = run._binding
 
@@ -691,19 +696,6 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
 
         monkeypatch.setattr(run.client, "acknowledge_submission_async", acknowledge)
 
-    from kkrunner.client.file_session import FileSession
-
-    original_close = FileSession.close
-    failed = False
-
-    def close(session):
-        nonlocal failed
-        if not failed:
-            failed = True
-            raise OSError("local file session close failed")
-        original_close(session)
-
-    monkeypatch.setattr(FileSession, "close", close)
     with pytest.raises(OSError, match="local file session close failed"):
         run.submit()
     assert run.backend_id == "accepted-job"
@@ -1213,14 +1205,14 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         run.submit()
         assert run._file_session is None
 
-    closed = []
-    close = FileSession.close
+    released = []
+    take = FileSession.take_output_handles
 
-    def counted_close(session):
-        closed.append(session)
-        return close(session)
+    def counted_take(session):
+        released.append(True)
+        return take(session)
 
-    monkeypatch.setattr(FileSession, "close", counted_close)
+    monkeypatch.setattr(FileSession, "take_output_handles", counted_take)
 
     async def interrupted(session, status, **kwargs):
         assert run._file_session is None
@@ -1245,7 +1237,7 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     assert run.file_failure_phase is FailurePhase.FILES
     assert run.files.stdout.availability_state == "available"
     assert run._file_session is None
-    assert len(closed) == int(not detached)
+    assert len(released) == int(not detached)
     if tracked:
         assert manager.store.get(run.id).files == run.files
 
