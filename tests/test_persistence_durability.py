@@ -399,7 +399,7 @@ def test_durable_write_does_not_clean_consumed_temporary_name_on_barrier_failure
 
 
 def test_store_save_validates_target_once_before_creating_history(tmp_path, monkeypatch):
-    from kkrunner import RunRecord
+    from kkrunner.runs import RunRecord
     import kkrunner.targets as targets
 
     store = RunStore(tmp_path / "runs")
@@ -420,7 +420,8 @@ def test_store_save_validates_target_once_before_creating_history(tmp_path, monk
 
 def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path, monkeypatch):
     from dataclasses import replace
-    from kkrunner import RunFileState, RunRecord
+    from kkrunner import RunFileState
+    from kkrunner.runs import RunRecord
 
     store = RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(directory=tmp_path))
