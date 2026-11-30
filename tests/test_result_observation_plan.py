@@ -29,12 +29,19 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     monkeypatch.setattr(transport, "query_target_files", observe)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), output_sync=policy), None)
-    changes = {entry.local_path: ("pending", None) for entry in entries}
+    from dataclasses import replace
+
+    directory = FileEntry(local / "dir", remote / "dir", kind="directory")
+    published = FileEntry(local / "done", remote / "done", availability_state="available")
+    (local / "done").write_text("published")
+    skipped = FileEntry(local / "skipped", remote / "skipped", availability_state="skipped")
+    changes = {}
     def mark(path, state, message=None):
         changes[path] = (state, message)
 
-    observed, local_info = session._observe_regular_results(
-        entries, kind=role, mark=mark,
+    regular, directories, observed, local_info = session._observe_results(
+        [entries[0], directory, published, skipped, entries[1],
+         replace(entries[0], optional=True)], kind=role, mark=mark,
     )
 
     paths = ([present] if policy == FileSyncPolicy.NEVER else
@@ -44,11 +51,14 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     digest = {present: 4} if compare else False
     assert calls == [(paths, digest)]
     assert list(observed) == paths
+    assert list(regular) == [entry for entry in entries if entry.remote_path in paths]
+    assert list(directories) == [directory]
     assert ("digest" in observed.get(present, {})) == compare
     assert bool(local_info) == compare
     assert changes == {
-        entry.local_path: ("pending" if entry.remote_path in paths else "skipped", None)
-        for entry in entries
+        **{entry.local_path: ("pending" if entry.remote_path in paths else "skipped", None)
+           for entry in entries},
+        directory.local_path: ("pending", None),
     }
 
 
