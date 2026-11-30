@@ -13,6 +13,7 @@ import json
 import subprocess
 import threading
 import time
+from collections import deque
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
@@ -127,7 +128,9 @@ class SshSessionPool:
 
     def __init__(self, transport):
         self.target = transport
-        self._idle = []
+        # Returns are appended under _CHANGED with one fixed idle timeout,
+        # so deadlines are ordered from oldest to newest.
+        self._idle = deque()
         # A token exists from submission through Future completion (including
         # queued calls and interpreter startup). Its value is the leased session.
         self._pending = {}
@@ -256,14 +259,12 @@ def _expire_idle():
             now = time.monotonic()
             deadline = None
             for target, pool in tuple(_POOLS.items()):
-                idle = []
-                for expires, session in pool._idle:
-                    if expires <= now:
-                        expired.append(session)
-                    else:
-                        idle.append((expires, session))
-                        deadline = expires if deadline is None else min(deadline, expires)
-                pool._idle = idle
+                while pool._idle and pool._idle[0][0] <= now:
+                    _, session = pool._idle.popleft()
+                    expired.append(session)
+                if pool._idle:
+                    expires = pool._idle[0][0]
+                    deadline = expires if deadline is None else min(deadline, expires)
                 if not pool._idle and not pool._pending:
                     del _POOLS[target]
                     empty.append(pool)
