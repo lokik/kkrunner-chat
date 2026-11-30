@@ -583,3 +583,47 @@ def test_directory_output_conflicts_with_named_stream(tmp_path):
                          output_files=(FileSpec("same", kind="directory"),))
     with pytest.raises(ValueError, match="output stream collision"):
         FileManifest.from_spec(spec)
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    ("pending", "available", "pending"),
+    ("available", "pending", "pending"),
+    ("available", "skipped", "available"),
+    ("skipped", "available", "available"),
+    ("failed", "available", "failed"),
+    ("available", "failed", "failed"),
+])
+def test_availability_uses_all_role_entries_not_the_deduplicated_result_view(first, second, expected):
+    path = "/local/combined"
+    files = FileManifest(stdout=FileEntry(path, availability_state=first),
+                         stderr=FileEntry(path, availability_state=second))
+    assert len(files.result_files) == 1
+    assert files.availability_state == expected
+
+
+def test_availability_ignores_remote_only_and_uncollected_entries():
+    files = FileManifest(
+        stdout=FileEntry("/local/out", availability_state="available"),
+        outputs=(FileEntry("/local/scratch", collect=False),),
+        caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),),
+    )
+    assert files.availability_state == "available"
+    assert files.availability_message is None
+
+
+def test_first_failed_role_controls_message_even_when_message_is_absent():
+    files = FileManifest(
+        stdout=FileEntry("/local/out", availability_state="failed"),
+        stderr=FileEntry("/local/out", availability_state="failed", availability_message="later failure"),
+    )
+    assert files.availability_state == "failed"
+    assert files.availability_message is None
+
+
+
+def test_retired_expansion_diagnostic_contributes_to_availability():
+    declaration = FileEntry("/local/*.dat", kind="pattern", availability_state="failed",
+                            availability_message="missing output")
+    files = FileManifest(failed_declarations=(declaration,))
+    assert files.availability_state == "failed"
+    assert files.availability_message == "missing output"
