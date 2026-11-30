@@ -13,7 +13,7 @@ from functools import partial
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
-    BackendCapability, ObservationUnavailable,
+    ObservationUnavailable,
     SubmissionNotStarted, UnsupportedCapability, decode_job_status,
 )
 from kkrunner.backends.support.messages import status_reply
@@ -75,7 +75,7 @@ class ExecutionBinding:
             "backend_options": dict(self.backend.options), "detached": detached,
         }
         direct = hasattr(self.backend.implementation, "stream")
-        if direct or (not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports):
+        if direct or (not submit_only and hasattr(self.backend.implementation, "submit_and_follow")):
             try:
                 if direct and any(follow_options[key] not in (None, 0)
                                   for key in ("stdout_offset", "stderr_offset")):

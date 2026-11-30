@@ -24,7 +24,6 @@ class BackendCapability(str, Enum):
     # Native terminal outcome is independent of the original live observer.
     INDEPENDENT_OUTCOME = "independent_outcome"
     CANCEL = "cancel"
-    SUBMIT_AND_FOLLOW = "submit_and_follow"
     ACKNOWLEDGE = "acknowledge"
     FLEXIBLE_DETACHMENT = "flexible_detachment"
 
