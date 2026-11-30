@@ -1706,3 +1706,57 @@ def test_archive_publication_conditions_apply_to_individual_members(tmp_path, fa
     else:
         assert not blocked.exists()
     assert not list(destination.glob(".*.tmp"))
+
+
+@pytest.mark.parametrize("compression", ["", "gz"])
+def test_archive_reports_member_failures_without_blocking_other_publications(tmp_path, compression):
+    from io import BytesIO
+    from kkrunner.files.transfer import send_archive, receive_archive, publish_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "valid").write_bytes(b"valid")
+    (source / "changed").write_bytes(b"new")
+    (source / "collision").write_bytes(b"historical")
+    (destination / "collision").write_bytes(b"keep")
+    names = ["valid", "missing", "changed", "collision"]
+    archive = BytesIO()
+    send_archive(source, compression, stream=archive, files=names, allow_member_errors=True)
+    archive.seek(0)
+    failures = {}
+    receipts = receive_archive(destination, compression, stream=archive, names=names, failures=failures)
+    assert set(failures) == {"missing"}
+    assert not (destination / "valid").exists()
+    published = publish_archive(receipts, conditions={
+        "valid": (False, file_digest(source / "valid")),
+        "missing": (False, "missing"),
+        "changed": (False, "old"),
+        "collision": (False, file_digest(source / "collision")),
+    }, failures=failures)
+    assert set(published) == {"valid"}
+    assert set(failures) == {"missing", "changed", "collision"}
+    assert "overwritten" in failures["changed"]
+    assert (destination / "valid").read_bytes() == b"valid"
+    assert (destination / "collision").read_bytes() == b"keep"
+    assert not (destination / "changed").exists()
+    assert not receipts
+    assert not list(destination.glob(".*.tmp"))
+
+
+def test_archive_member_failures_are_not_reported_from_invalid_archive(tmp_path):
+    from io import BytesIO
+    from kkrunner.files.transfer import send_archive, receive_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "valid").write_bytes(b"valid")
+    archive = BytesIO()
+    send_archive(source, stream=archive, files=["valid", "missing"], allow_member_errors=True)
+    failures = {}
+    with pytest.raises(ValueError):
+        receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
+                        names=["valid", "missing"], failures=failures)
+    assert not failures
+    assert not list(destination.iterdir())

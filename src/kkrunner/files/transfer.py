@@ -104,35 +104,51 @@ def transfer_path(root, name, *, source):
 
 @portable
 @depends_on(transfer_path, stat_identity)
-def send_archive(directory, compression="", *, stream, files):
-    """Stream exact file pairs with tarfile's native codec."""
+def send_archive(directory, compression="", *, stream, files, allow_member_errors=False):
+    """Stream exact file pairs with tarfile's native codec.
+
+    An incomplete stream is always fatal. When requested, source failures
+    outside an in-progress TAR member are reported at the completion marker.
+    """
+    import json
     import os
     import stat
     import tarfile
     from pathlib import Path
 
     root = Path(directory).resolve()
+    failures = {}
     with tarfile.open(fileobj=stream, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT, dereference=True) as archive:
         for value in files:
             source, destination = (value, value) if isinstance(value, str) else value
-            path = transfer_path(root, source, source=True)
-            if not stat.S_ISREG(path.stat().st_mode):
-                raise ValueError(f"Not a regular transfer file: {path}")
-            with path.open("rb") as source_stream:
-                before = os.fstat(source_stream.fileno())
-                info = archive.gettarinfo(fileobj=source_stream, arcname=destination)
-                if not info.isreg():
+            writing = False
+            try:
+                path = transfer_path(root, source, source=True)
+                if not stat.S_ISREG(path.stat().st_mode):
                     raise ValueError(f"Not a regular transfer file: {path}")
-                info.pax_headers["kkrunner.mtime_ns"] = str(before.st_mtime_ns)
-                archive.addfile(info, source_stream)
-                after = path.stat()
-                if stat_identity(before) != stat_identity(after):
-                    raise RuntimeError(f"File changed while transferring: {path}")
+                with path.open("rb") as source_stream:
+                    before = os.fstat(source_stream.fileno())
+                    info = archive.gettarinfo(fileobj=source_stream, arcname=destination)
+                    if not info.isreg():
+                        raise ValueError(f"Not a regular transfer file: {path}")
+                    info.pax_headers["kkrunner.mtime_ns"] = str(before.st_mtime_ns)
+                    writing = True
+                    archive.addfile(info, source_stream)
+                    writing = False
+                    after = path.stat()
+                    if stat_identity(before) != stat_identity(after):
+                        raise RuntimeError(f"File changed while transferring: {path}")
+            except (OSError, RuntimeError) as exc:
+                if writing or not allow_member_errors:
+                    raise
+                failures[destination] = f"File was not retrieved: {source}: {exc}"
         # A tar EOF by itself is insufficient: closing an archive on an
         # exception can still write a valid trailer.
         marker = tarfile.TarInfo(".kkrunner-complete")
         marker.pax_headers["kkrunner.complete"] = "1"
+        if failures:
+            marker.pax_headers["kkrunner.failures"] = json.dumps(failures)
         archive.addfile(marker)
 
 
@@ -147,13 +163,15 @@ def discard_archive(receipts):
 
 @portable
 @depends_on(transfer_path, _temporary_path, discard_archive, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, names, digest=True):
+def receive_archive(directory, compression="", *, stream, names, digest=True, failures=None):
     """Receive and verify an archive, returning private staged files.
 
     No destination is replaced here. On success the caller owns the returned
-    files; on failure the receiver discards them.
+    files; on failure the receiver discards them. An optional failure
+    mapping receives rejected members only after the archive is verified.
     """
     import hashlib
+    import json
     import os
     import tarfile
     from pathlib import Path
@@ -179,8 +197,21 @@ def receive_archive(directory, compression="", *, stream, names, digest=True):
                             raise ValueError("Invalid or incomplete TAR trailer")
                         if archive.fileobj.read(1):
                             raise ValueError("Unexpected data after transfer completion")
-                        if receipts.keys() != expected:
+                        rejected = json.loads(member.pax_headers.get("kkrunner.failures", "{}"))
+                        if not isinstance(rejected, dict) or any(
+                            not isinstance(message, str) or not message
+                            for message in rejected.values()
+                        ) or not rejected.keys() <= expected:
+                            raise ValueError("Invalid archive member failures")
+                        if rejected and failures is None:
+                            raise ValueError("Unexpected archive member failures")
+                        if receipts.keys() | rejected.keys() != expected:
                             raise ValueError("Missing expected files")
+                        # A source can change after its TAR member was written.
+                        for name in receipts.keys() & rejected.keys():
+                            discard_archive({name: receipts.pop(name)})
+                        if failures is not None:
+                            failures.update(rejected)
                         break
                     name = member.name
                     if name not in expected:
@@ -218,7 +249,7 @@ def receive_archive(directory, compression="", *, stream, names, digest=True):
 
 @portable
 @depends_on(_publish_staged_file, discard_archive)
-def publish_archive(receipts, *, conditions=None, published=None):
+def publish_archive(receipts, *, conditions=None, published=None, failures=None):
     """Consume received stages, recording each installed file's identity.
 
     Each received entry is an immutable (temporary, destination, fingerprint,
@@ -226,26 +257,36 @@ def publish_archive(receipts, *, conditions=None, published=None):
     result mapping preserves successful publications if a later one fails.
     Conditions map member names to (overwrite, expected digest); unspecified
     members use ordinary replacement without a recorded digest requirement.
+    Without a failure mapping, publication is fail-fast. With one, source
+    failures and individual publication failures do not block other files.
     """
     if published is None:
         published = {}
     try:
-        if conditions is not None and not conditions.keys() <= receipts.keys():
+        known = receipts.keys() if failures is None else receipts.keys() | failures.keys()
+        if conditions is not None and not conditions.keys() <= known:
             raise ValueError("Publication condition for a file outside the transfer")
-        # Preserve reverse-order, fail-fast publication.
+        # Preserve reverse-order publication.
         while receipts:
             name = next(reversed(receipts))
             temporary, destination, fingerprint, digest = receipts[name]
             overwrite, expected_digest = (
                 (True, None) if conditions is None else conditions.get(name, (True, None))
             )
-            if expected_digest is not None and digest != expected_digest:
-                raise OSError(f"Historical result files have been overwritten: {destination}")
-            final = _publish_staged_file(
-                temporary, destination, overwrite=overwrite, fingerprint=fingerprint,
-            )
-            del receipts[name]
-            published[name] = (final, digest)
+            try:
+                if expected_digest is not None and digest != expected_digest:
+                    raise OSError(f"Historical result files have been overwritten: {destination}")
+                final = _publish_staged_file(
+                    temporary, destination, overwrite=overwrite, fingerprint=fingerprint,
+                )
+            except OSError as exc:
+                if failures is None:
+                    raise
+                failures[name] = str(exc)
+                discard_archive({name: receipts.pop(name)})
+            else:
+                del receipts[name]
+                published[name] = (final, digest)
     finally:
         discard_archive(receipts)
     return published
