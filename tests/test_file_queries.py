@@ -706,9 +706,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     }
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
-    digest_targets = session._input_digest_targets(plan, set(plan), True)
+    digests = session._input_digests(plan, set(plan), True)
     captured = session._capture_staged_files(
-        session.files, plan, set(plan), digest_targets, {}, sync=False,
+        session.files, plan, set(plan), digests, sync=False,
     )
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
