@@ -38,15 +38,14 @@ def test_manifest_roundtrip_includes_streams_and_cache_baseline():
     original = FileManifest(
         inputs=(FileEntry("/local/input", "/remote/input"),),
         outputs=(FileEntry("/local/result", "/remote/result"),),
-        caches=(FileEntry("/local/cache", "/remote/cache"),),
-        cache_baselines={"/remote/cache": (100, 123)},
+        caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),),
         stdout=FileEntry("/local/out", "/remote/out"),
         stderr=FileEntry("/local/err", "/remote/err"),
     )
     import json
     restored = FileManifest(**json.loads(json.dumps(asdict(original))))
     assert restored == original
-    assert restored.cache_baselines == {"/remote/cache": (100, 123)}
+    assert restored.caches[0].remote_baseline == (100, 123)
 
 
 def test_empty_backend_identity_and_pathless_file_are_invalid():
@@ -151,8 +150,7 @@ def test_recovered_stream_paths_update_only_declared_stream_locations():
     manifest = FileManifest(
         inputs=(FileEntry("/local/input", "/remote/input"),),
         outputs=(FileEntry("/local/artifact", "/remote/artifact"),),
-        caches=(FileEntry("/local/cache", "/remote/cache"),),
-        cache_baselines={"/remote/cache": (12, 34)},
+        caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(12, 34)),),
         stdout=FileEntry("/local/stdout", "/previous/stdout", availability_state="pending"),
         stderr=FileEntry("/local/stderr"),
     )

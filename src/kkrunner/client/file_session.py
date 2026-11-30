@@ -408,7 +408,7 @@ class FileSession:
         return observed, local_info
 
     async def _collect_regular_files(self, candidates, observed, local_info, *,
-                                     kind, before, changes, versions, digest_regular_files=True):
+                                     kind, changes, versions, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
         transport = self.context.target
         compare = kind == "output" or self.context.output_files == FileSyncPolicy.NEVER
@@ -441,7 +441,7 @@ class FileSession:
             else:
                 signature = (tuple(item["fingerprint"])
                              if item["status"] == "ok" and item["type"] == "file" else None)
-                available = transfer = signature is not None and signature != before.get(remote)
+                available = transfer = signature is not None and signature != entry.remote_baseline
             if transfer:
                 downloads.append((remote, local))
             else:
@@ -475,7 +475,6 @@ class FileSession:
         """Observe and transfer concrete results once per role."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
-        before = manifest.cache_baselines
         progress = {}
         versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
 
@@ -513,10 +512,10 @@ class FileSession:
                     create = self.context.output_files != FileSyncPolicy.NEVER
                     if create and kind == "cache":
                         create = [member.local_path for member in directories
-                                  if before.get(member.remote_path) != ("directory",)]
+                                  if member.remote_baseline != ("directory",)]
                     ensure_directories(paths, root=self.context.local_root, create=create)
                 await self._collect_regular_files(
-                    regular, observed, local_info, kind=kind, before=before,
+                    regular, observed, local_info, kind=kind,
                     changes=progress, versions=versions, digest_regular_files=digest_regular_files,
                 )
                 if paths:
@@ -550,7 +549,7 @@ class FileSession:
     async def _capture_staged_files(self, manifest, plan, *, sync, digest_inputs=True):
         """Freeze the selected inputs and their provenance in one manifest."""
         inputs = {target: item for target, item in plan.items() if item.is_input}
-        caches, baselines = manifest.caches, manifest.cache_baselines
+        caches = manifest.caches
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
@@ -576,12 +575,13 @@ class FileSession:
                         inputs[item["path"]].digest = item["digest"]
 
             if capture_caches:
-                baselines = signatures
                 caches = (
-                    *caches,
-                    *(FileEntry(remote_path=remote,
+                    *(replace(entry, remote_baseline=signatures.get(entry.remote_path))
+                      if entry.remote_path in exact and entry.kind != "pattern" else entry
+                      for entry in caches),
+                    *(FileEntry(remote_path=remote, remote_baseline=before,
                                 kind="directory" if before == ("directory",) else "file")
-                      for remote, before in baselines.items() if remote not in exact),
+                      for remote, before in signatures.items() if remote not in exact),
                 )
 
             versions = tuple(
@@ -610,7 +610,7 @@ class FileSession:
                         for path, entry in selected.items() if path not in known)
         return replace(manifest, input=capture(manifest.input), stdin=capture(manifest.stdin),
                        inputs=(*map(capture, explicit), *members),
-                       caches=caches, cache_baselines=baselines)
+                       caches=caches)
 
     def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
