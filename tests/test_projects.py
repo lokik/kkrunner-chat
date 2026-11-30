@@ -383,3 +383,23 @@ def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
         validate_hierarchy(projects[:-1])
     with pytest.raises(ProjectRepositoryError, match="Duplicate project id"):
         validate_hierarchy((*projects, projects[0]))
+
+
+@pytest.mark.parametrize("field", ["name", "parent_id", "directory"])
+def test_each_project_content_change_advances_generation_once(tmp_path, monkeypatch, field):
+    repository = ProjectRepository(tmp_path / "projects")
+    parent = repository.create("Parent")
+    original = repository.create("Original")
+    changes = {"name": "Renamed", "parent_id": parent.id, "directory": tmp_path / "work"}
+    edited = original.modify(**{field: changes[field]})
+    saved = repository.save(edited, expected_generation=original.generation)
+    assert saved.generation == original.generation + 1
+    assert getattr(saved, field) == getattr(edited, field)
+    assert repository.project(original.id) == saved
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Identical project content must not be written again")
+
+    monkeypatch.setattr(repository, "_write", unexpected)
+    assert repository.save(edited, expected_generation=original.generation, overwrite=True) == saved
+    assert repository.save(saved, expected_generation=saved.generation) == saved
