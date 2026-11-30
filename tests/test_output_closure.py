@@ -330,7 +330,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
 
     if remote:
         def prepare(session, **kwargs):
-            directory, _ = session.submission_footprint()
+            directory, _ = session.map_submission(kwargs["mapping"])
             return {"directory": directory.target}
 
         monkeypatch.setattr(FileSession, "prepare_submission", prepare)
