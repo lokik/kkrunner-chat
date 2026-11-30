@@ -49,7 +49,9 @@ class Target:
         """
         raise NotImplementedError
 
-    async def follow(self, operation, identity, on_output, **options):
+    async def follow(self, operation, identity, on_output, *, subscription=None,
+                     completion=None, **options):
+        """Observe output, optionally forwarding subscription changes or native completion."""
         raise NotImplementedError
 
     def run(self, argv, *, cwd=None, input=None, check=True):

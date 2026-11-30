@@ -378,7 +378,7 @@ def test_mixed_activity_keeps_one_batch_for_all_waiters(monkeypatch):
     assert active == [True]
 
 
-@pytest.mark.parametrize("output", [False, True])
+@pytest.mark.parametrize("output", [False, True, None])
 def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output):
     path = tmp_path / "stdout"
     path.write_bytes(b"hello\n")
@@ -388,12 +388,13 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         SlurmBackend, LocalTarget(), handle(), lambda chunk, kind: data.append(chunk),
-        subscription=OutputSubscription(output), stdout_path=str(path), stderr_path=None,
+        subscription=None if output is None else OutputSubscription(output),
+        stdout_path=str(path), stderr_path=None,
         stdout_offset=0, stderr_offset=None,
     ), 2)
     assert facts["return_code"] == 0
-    assert b"".join(data) == (b"hello\n" if output else b"")
-    assert facts["output_drained"] is output
+    assert b"".join(data) == (b"hello\n" if output is not False else b"")
+    assert facts["output_drained"] is (output is not False)
 
 
 def test_slurm_live_recovery_needs_only_queue(monkeypatch):
@@ -966,6 +967,7 @@ def test_failed_slurm_observation_setup_does_not_start_native_wait(monkeypatch):
 
     class Target:
         async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
+            assert subscription is None
             assert callable(completion)
             await asyncio.sleep(0)
             raise OSError("cannot open observation")

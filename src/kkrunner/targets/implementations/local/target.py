@@ -37,12 +37,12 @@ class LocalTarget(Target):
     async def follow(self, operation, identity, on_output, *, subscription=None, completion=None, **options):
         from ...calls import OutputSink
         function = operation.resolve()
-        if subscription is None:
+        if subscription is None and completion is None:
             return await function(
                 identity, OutputSink(on_output, "out"), OutputSink(on_output, "err"), **options,
             )
         from .call import LocalCall
-        enabled = subscription.enabled
+        enabled = options.pop("output", True) if subscription is None else subscription.enabled
         call = LocalCall(function, identity, on_output, observe_only=True,
                          output=enabled, follow_options=options)
         return await call.observe(subscription, completion)

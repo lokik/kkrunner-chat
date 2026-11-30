@@ -176,7 +176,7 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 @depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes, select_stream_paths)
 async def follow_growing_files(paths, emit, completion, *, offsets, sources, poll_interval,
                                stop=None):
-    """Drain output using borrowed sources and optional filesystem notifications."""
+    """Drain borrowed sources; None means native completion is already known."""
     import asyncio
     import inspect
     from contextlib import nullcontext
@@ -190,10 +190,12 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
     if not active():
         return False
     paths = select_stream_paths(paths)
-    with (nullcontext() if completion.done() else output_notifications(paths)) as changed:
+    completed = completion is None or completion.done()
+    with (nullcontext() if completed else output_notifications(paths)) as changed:
         limits = None
-        if active() and completion.done():
-            completion.result()  # Propagate native failure without copying its result.
+        if active() and completed:
+            if completion is not None:
+                completion.result()  # Propagate native failure without copying its result.
             limits = output_sizes(paths, sources)
         while active():
             copied = False
@@ -204,7 +206,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
                 if inspect.isawaitable(pending):
                     await pending
                 copied = True
-            just_completed = limits is None and completion.done()
+            just_completed = limits is None and completion is not None and completion.done()
             if just_completed:
                 completion.result()
                 if active():
@@ -241,18 +243,18 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     place while unsubscribed. The completion
     awaitable owns the backend's native wait; a dict supplies already known
     native facts for replay. None selects client-supplied completion through
-    the control channel. This operation owns the completion future.
+    the control channel. Only pending completion needs an owned future.
     A Direct execution can also provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
     import asyncio
 
-    if completion is None or isinstance(completion, dict):
-        if completion is None and control is None:
+    if completion is None:
+        if control is None:
             raise ValueError("Client-managed completion requires a control channel")
         waiting = asyncio.get_running_loop().create_future()
-        if completion is not None:
-            waiting.set_result(completion)
+    elif isinstance(completion, dict):
+        waiting = None
     else:
         waiting = asyncio.ensure_future(completion)
     controls = tail = stop = None
@@ -263,48 +265,65 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     async def emit(kind, data):
         await deliver_output(sinks[kind], data)
 
+    async def read(stop=None):
+        try:
+            return await follow_growing_files(
+                paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
+                stop=stop, sources=sources,
+            ), None
+        except Exception as exc:
+            return False, str(exc)
+
     def start():
         nonlocal tail, stop, drained
         if not any(paths.values()):
             drained = True
             return
-        stop = asyncio.get_running_loop().create_future()
-        tail = asyncio.create_task(follow_growing_files(
-            paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
-            stop=stop, sources=sources,
-        ))
+        stop = asyncio.get_running_loop().create_future() if control is not None else None
+        tail = asyncio.create_task(read(stop))
+
+    def retire_tail():
+        nonlocal tail, stop, drained, output_error
+        delivered, error = tail.result()
+        drained = delivered and (stop is None or not stop.done())
+        if error is not None:
+            output_error = error
+        tail = stop = None
+
+    def native_pending():
+        return waiting is not None and not waiting.done()
 
     try:
         # Validate before reading or waiting for the native operation. The
         # finally block also retires a supplied completion coroutine on error.
         validate_offsets(paths, offsets)
+        if waiting is None and control is None:
+            if not output or not any(paths.values()):
+                return completion, output, None
+            drained, output_error = await read()
+            return completion, drained, output_error
         if output:
             start()
-        while not waiting.done() or tail is not None:
+        while native_pending() or tail is not None:
             if control is not None and controls is None:
                 controls = asyncio.create_task(control.readline())
-            tasks = [task for task in (waiting, controls, tail)
-                     if task is not None and (task is not waiting or not task.done())]
+            tasks = [task for task in (waiting if native_pending() else None, controls, tail)
+                     if task is not None]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if waiting in done:
                 waiting.result()  # A failed native wait is not a reader error.
             if tail in done:
-                try:
-                    drained = tail.result() and not stop.done()
-                except Exception as exc:
-                    output_error = str(exc)
-                    drained = False
-                tail = stop = None
+                retire_tail()
             if controls in done:
                 line = controls.result()
                 controls = None
                 if not line:
-                    if not (waiting.done() and tail is None):
+                    if native_pending() or tail is not None:
                         raise ConnectionError("File observation disconnected")
                     continue
                 command = line.strip()
                 if command == b"cancel" and cancel is not None:
-                    if not waiting.done():
+                    if native_pending():
                         cancel()
                 elif command.startswith(b"complete ") and completion is None:
                     import json
@@ -318,19 +337,21 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                     drained = False
                     if tail is not None:
                         stop.set_result(None)
-                        # Complete the current write before servicing the next
-                        # command. The next iteration retires the stopped reader.
+                        # Complete the current write and retire the reader
+                        # before servicing the next command.
                         await asyncio.wait((tail,))
+                        retire_tail()
                 else:
                     raise ValueError("Unknown observation control command")
-        facts = await waiting
-        return facts, drained, output_error
+        return (completion if waiting is None else await waiting), drained, output_error
     finally:
         tasks = [task for task in (waiting, controls, tail) if task is not None]
         for task in tasks:
-            task.cancel()
+            if not task.done():
+                task.cancel()
         try:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             close_output_sources(sources)
 
