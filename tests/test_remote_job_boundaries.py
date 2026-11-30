@@ -20,12 +20,15 @@ from tests._helpers import native_run, prepare_native_submission, drive_native, 
 from kkrunner.runs.base import FailurePhase
 
 
+def _fake_run(execution, *args, **kwargs):
+    """Inject status evidence explicitly through the client's native status API."""
+    job = native_run(execution, *args, **kwargs)
+    job.client.status = lambda *metadata: tuple(execution.status(item.backend_id) for item in metadata)
+    return job
+
+
 def _refresh(job):
     """Refresh through the owning Run and inspect committed native facts."""
-    # The injected native binding supplies the same status facts as the client.
-    job.client.status = lambda *executions: tuple(
-        job._binding.status(execution.backend_id) for execution in executions
-    )
     job.refresh()
     return job.record.observed_status()
 
@@ -70,7 +73,7 @@ def _configure(job, tmp_path):
 
 def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     execution = _BackendExecution(submit_error=ConnectionError("reply lost"))
-    job = native_run(execution, initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
         drive_native(job, request=request, submit_only=True)
@@ -95,7 +98,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
                 assert release.wait(5)
                 return super().submit(*args, **kwargs)
 
-        job = native_run(SlowSubmission(), detached=True)
+        job = _fake_run(SlowSubmission(), detached=True)
         request = _configure(job, tmp_path)
         task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True, follow_options=native_observation(job)))
         assert await asyncio.to_thread(entered.wait, 5)
@@ -116,7 +119,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
 
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
-    job = native_run(execution, initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     drive_native(job, request=request, submit_only=True)
     result = drive_native(job)
@@ -140,7 +143,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     from threading import Event
 
     execution = _BackendExecution()
-    job = native_run(execution, initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     closing, release = Event(), Event()
     observations = []
@@ -171,7 +174,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
 
 def test_unprepared_run_does_not_publish_submission(tmp_path):
     execution = _BackendExecution()
-    job = native_run(execution, detached=True)
+    job = _fake_run(execution, detached=True)
     assert job.state == RunState.NEW
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, submit_only=True)
@@ -273,7 +276,7 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
             return files.prepare_submission(**kwargs), files.files
 
         monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-    return native_run(job, (directory, files), client=client, initial_status=initial_status,
+    return _fake_run(job, (directory, files), client=client, initial_status=initial_status,
                backend_id=backend_id, spec=spec, **options)
 
 
@@ -284,7 +287,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
     client = ExecutionClient()
     execution = _BackendExecution()
     files = client.file_session(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)).file_plan)
-    run = native_run(execution, files, client=client, backend_id="existing",
+    run = _fake_run(execution, files, client=client, backend_id="existing",
                      initial_status=ExecutionStatus(RunState.RUNNING))
     if finalized:
         # File history can be explicitly failed while the native job remains running.
@@ -516,7 +519,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
 @pytest.mark.parametrize("terminal", [False, True])
 def test_interrupted_observer_does_not_publish_loss_after_native_completion(terminal, monkeypatch):
     execution = _BackendExecution()
-    job = native_run(execution, backend_id="existing", detached=True,
+    job = _fake_run(execution, backend_id="existing", detached=True,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
                                      if terminal else ExecutionStatus(RunState.RUNNING)))
     lost = job._observation_lost
@@ -545,7 +548,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     execution = _BackendExecution()
     execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
                                if terminal else ExecutionStatus(RunState.RUNNING))
-    job = native_run(execution, backend_id="existing", detached=True,
+    job = _fake_run(execution, backend_id="existing", detached=True,
                      initial_status=execution.native_status)
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
@@ -577,7 +580,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     from threading import Event, Thread
 
     execution = _BackendExecution()
-    job = native_run(execution, initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, initial_status=execution.native_status, detached=True)
     entered = Event()
     release_query = Event()
     finish = Event()
@@ -684,6 +687,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         BackendConfig("direct"), Transport(),
     )
     job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
+    monkeypatch.setattr(job.client, "status", lambda *args: pytest.fail("A known terminal outcome requires no new status query"))
     monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
                         pytest.fail("Confirmed terminal state needs no loss publication"))
     result = drive_native(job)
@@ -699,7 +703,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
 ])
 def test_failed_follow_observes_native_publication_once(initial, monkeypatch, caplog):
     execution = _BackendExecution()
-    job = native_run(execution, backend_id="existing", initial_status=initial, detached=True)
+    job = _fake_run(execution, backend_id="existing", initial_status=initial, detached=True)
     from threading import get_ident
     caller = get_ident()
     queried = []
@@ -881,7 +885,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
 
     execution.observe = observe
     execution.status = status
-    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(drive_native, job)
@@ -908,7 +912,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
         return final
 
     execution.status = status
-    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     before = job.record.observed_status()
     observed = _refresh(job)
     assert observed.state == RunState.FINISHED
@@ -929,7 +933,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
         return ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution")
 
     execution.status = status
-    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     assert _refresh(job).return_code == 7
     assert job.state == RunState.FAILED
 
@@ -943,7 +947,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     execution.cancel = cancel
-    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     assert job.cancel().return_code == 0
     assert job.record.observed_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -956,7 +960,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
         return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution"), None
 
     execution.observe = observe
-    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    job = _fake_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     record = drive_native(job)
     assert record.state == RunState.CANCELLED
     assert record.return_code == -15
@@ -975,8 +979,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
         return ExecutionStatus(RunState.QUEUED)
 
     execution.status = status
-    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    job.client.status = lambda *executions: tuple(status(item.backend_id) for item in executions)
+    job = _fake_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     query = Thread(target=job.refresh)
     query.start()
     try:
@@ -989,19 +992,22 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
     assert job.state == RunState.RUNNING
 
 
-def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
-    from kkrunner.backends import DirectBackend
-    from kkrunner.backends.contracts import BackendCapability
+def test_unavailable_status_does_not_restore_stale_running_state(monkeypatch):
+    from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import ExecutionBinding
+    from kkrunner.targets import LocalTarget
 
-    monkeypatch.setattr(DirectBackend, "_supports", DirectBackend._supports - {BackendCapability.STATUS})
+    client = ExecutionClient("direct")
 
-    class Target:
-        async def call_async(self, *args, **kwargs):
-            pytest.fail("No independent status query is supported")
+    def unavailable(self, operation, identities):
+        assert operation.method == "status"
+        assert identities == ["existing"]
+        raise OSError("status connection lost")
 
-    execution = ExecutionBinding(BackendConfig("direct"), Target())
-    job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    monkeypatch.setattr(LocalTarget, "call", unavailable)
+    execution = ExecutionBinding(client.backend, client.target)
+    job = native_run(execution, client=client, backend_id="existing",
+                     initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
     job.stop_observation()
     drive_native(job)
     assert job.state == RunState.UNKNOWN
@@ -1045,7 +1051,7 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
     from kkrunner.client.backend_execution import ExecutionBinding
 
     class Transport:
-        async def call_async(self, operation, request):
+        def call(self, operation, request):
             return {"remote_id": "accepted", "state": "not-a-native-state"}
 
     execution = ExecutionBinding(BackendConfig("kkrunner"), Transport())

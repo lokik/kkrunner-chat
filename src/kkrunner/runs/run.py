@@ -846,7 +846,7 @@ class Run:
                 if (queried.execution.backend_id is not None
                         and (not observed.state.is_terminal or observed.output_pending)):
                     try:
-                        status = self._binding.status(queried.execution.backend_id)
+                        status, = self.client.status(queried.execution)
                     except Exception:
                         status = None
                     if status is not None and (status.state.is_terminal or status.file_error is not None):

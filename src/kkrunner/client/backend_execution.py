@@ -222,13 +222,6 @@ class ExecutionBinding:
                     return status, OSError(replay["output_error"])
         return status, None
 
-    def status(self, backend_id):
-        """Recover native facts through the ordinary synchronous status query."""
-        reply, = query_native_status(
-            self.backend.implementation, self.target, [backend_id],
-        )
-        return decode_job_status(reply)
-
     def close(self):
         """Close an owned invocation, preserving native error and caller interruption."""
         call = self._call
