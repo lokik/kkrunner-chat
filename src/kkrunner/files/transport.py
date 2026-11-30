@@ -178,13 +178,13 @@ async def get_files(target, files, source_directory, destination_directory, *, p
 
 
 async def query_target_files(target, sources, *, root=None, digest=False):
-    if target.is_local:
-        return checked_files(await asyncio.to_thread(query_files, sources, root=root, digest=digest))
-    results = await target.call(
-        Operation.standalone(query_files), [os.fsdecode(path) for path in _sources(sources)],
-        root=None if root is None else os.fsdecode(root), digest=digest,
-    )
-    return checked_files(results)
+    """Observe files through the same operation on either target."""
+    if not target.is_local:
+        sources = [os.fsdecode(path) for path in _sources(sources)]
+        root = None if root is None else os.fsdecode(root)
+    return checked_files(await target.call(
+        Operation.standalone(query_files), sources, root=root, digest=digest,
+    ))
 
 
 async def snapshot_file(target, source, *, destination=None, source_directory=None):

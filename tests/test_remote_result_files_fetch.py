@@ -16,7 +16,8 @@ from kkrunner.client.file_session import FileSession
 from kkrunner.runs.processing import collect_result_files
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 
-from .transfer_helpers import LoopbackFileTransfer
+from .transfer_helpers import LoopbackFileTransfer, local_query_files
+from kkrunner.files import transport as file_transport
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +26,7 @@ def loopback_file_transport(monkeypatch):
 
     This test verifies FileAccess path mapping, not the SSH process protocol.
     """
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
     from kkrunner.files.queries import discover_members
 
@@ -164,7 +165,7 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     )
-    with patch.object(SshTarget, "query_files", unexpected_query), patch.object(SshTarget, "get_file", observed_get):
+    with patch.object(file_transport, "query_target_files", unexpected_query), patch.object(SshTarget, "get_file", observed_get):
         _download_discovered(executor, run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
@@ -266,7 +267,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
             raise PermissionError("cannot retrieve auxiliary")
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(SshTarget, "get_file", download)
     update = store.update
     writes = []
@@ -654,7 +655,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
         downloaded.append(str(source))
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(SshTarget, "get_file", download)
     restored = manager.retrieve_result_files(record)
     assert downloaded == [str(remote / "exact.out")]
@@ -1092,7 +1093,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     for name in ("stdout", "stderr"):
         (remote / name).write_text(name)
 
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
     from subprocess import CalledProcessError
     error = (CalledProcessError(255, ["ssh", "download"]) if subprocess_error
@@ -1160,7 +1161,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     local.mkdir()
     remote.mkdir()
     (remote / "stdout").write_text("result")
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
@@ -1230,7 +1231,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
             result_pattern_members=(("output", str(pattern), (str(local / "missing.dat"),)),),
         ),
     )
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     from dataclasses import replace
     record = replace(record, files=record.files.retry_failed_files())
     fields, error = asyncio.run(collect_result_files(record, ExecutionStatus(RunState.FINISHED)))
@@ -1277,7 +1278,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     async def unexpected_io(*args, **kwargs):
         pytest.fail("Captured results must not query or transfer remote files")
 
-    monkeypatch.setattr(SshTarget, "query_files", unexpected_io)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_io)
     monkeypatch.setattr(SshTarget, "get_file", unexpected_io)
     monkeypatch.setattr(SshTarget, "get_files", unexpected_io)
 
@@ -1318,7 +1319,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
             mapping=FileMapping(local, remote, output_sync=policy),
         ),
     )
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     calls = []
     fail_second = True
 
@@ -1376,7 +1377,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target, files=files,
     )
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     calls = []
     fail_second = True
 
@@ -1408,9 +1409,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     async def exact_queries_only(self, sources, *, root=None, digest=False):
         assert root is None, "A retry may not expand remote patterns"
-        return await LocalTarget.query_files(self, sources, digest=digest)
+        return await local_query_files(self, sources, digest=digest)
 
-    monkeypatch.setattr(SshTarget, "query_files", exact_queries_only)
+    monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_second = False
     fields, error = asyncio.run(collect_result_files(replace(record, files=partial.retry_failed_files()), status))
     completed = fields["files"]
@@ -1458,7 +1459,7 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
             mapping=FileMapping(local, remote),
         ),
     )
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     fields, error = asyncio.run(collect_result_files(
         record, ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
@@ -1562,7 +1563,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (
         ExecutionStatus(RunState.FINISHED),
     )))
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
     async def fail_first(self, source, destination, **kwargs):
         saved = manager.store.get(record.id)
@@ -1581,7 +1582,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
 
     async def exact_queries_only(self, sources, *, root=None, digest=False):
         assert root is None, "A persisted plan is not rediscovered"
-        return await LocalTarget.query_files(self, sources, digest=digest)
+        return await local_query_files(self, sources, digest=digest)
 
     async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
         received = {} if published is None else published
@@ -1589,7 +1590,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
             received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
         return received
 
-    monkeypatch.setattr(SshTarget, "query_files", exact_queries_only)
+    monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
     monkeypatch.setattr(SshTarget, "get_files", download)
     finished = manager.collect_files(pending)
@@ -1665,12 +1666,12 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     async def query(self, sources, *, root=None, digest=False):
         if digest:
             digests.extend(sources)
-        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
+        return await local_query_files(self, sources, root=root, digest=digest)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("NEVER must not transfer output")
 
-    monkeypatch.setattr(SshTarget, "query_files", query)
+    monkeypatch.setattr(file_transport, "query_target_files", query)
     monkeypatch.setattr(SshTarget, "get_files", unexpected_transfer)
     monkeypatch.setattr(SshTarget, "get_file", unexpected_transfer)
 
@@ -1908,7 +1909,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     async def unexpected_query(*args, **kwargs):
         pytest.fail("Mapping literal paths requires no remote file observation")
 
-    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     paths = tuple(local / name for name in names)
     source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, paths))
     assert source_directory == str(remote)
@@ -2043,7 +2044,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
     async def unexpected_query(*args, **kwargs):
         pytest.fail("Historical aliases must not query the source")
 
-    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     _download_discovered(FileAccess(target), record, aliases)
     for path in aliases:
         from pathlib import Path
@@ -2149,7 +2150,7 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
 
     async def exact_queries(self, sources, *, root=None, digest=False):
         assert root is None
-        return await LocalTarget.query_files(self, sources, digest=digest)
+        return await local_query_files(self, sources, digest=digest)
 
     async def download(self, source, destination, **kwargs):
         calls.append(str(source))
@@ -2161,7 +2162,7 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
             received[str(destination)] = await download(self, source, destination, digest=digest)
         return received
 
-    monkeypatch.setattr(SshTarget, "query_files", exact_queries)
+    monkeypatch.setattr(file_transport, "query_target_files", exact_queries)
     monkeypatch.setattr(SshTarget, "get_file", download)
     monkeypatch.setattr(SshTarget, "get_files", download_batch)
     fields, error = asyncio.run(collect_result_files(
@@ -2205,7 +2206,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
         files=FileManifest(stdout=FileEntry(destination, source),
                            mapping=FileMapping(local, remote)),
     )
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
     access = FileAccess(target)
     root, resolved = asyncio.run(access.resolve_result_files_async(record, (destination,)))

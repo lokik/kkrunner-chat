@@ -118,36 +118,6 @@ class Target:
         return await get_files(self, files, source_directory, destination_directory,
                                published=published, digest=digest)
 
-    async def query_files(self, sources, *, root=None, digest=False):
-        """Query literal paths or root-confined patterns; raise OSError for I/O errors.
-
-        Missing paths are explicit observations, not exceptions.
-        digest is a boolean or a mapping of exact path strings to expected
-        sizes (None requests an unconditional digest for that path).
-        """
-        from kkrunner.files.transport import query_target_files
-        return await query_target_files(self, sources, root=root, digest=digest)
-
-    async def query_file_groups(self, sources, *, root):
-        """Observe rooted patterns together, retaining membership per source."""
-        from kkrunner.files.queries import checked_files, query_files
-
-        sources = list(dict.fromkeys(os.fsdecode(path) for path in sources))
-        grouped = await self.call(Operation.standalone(query_files), sources,
-                                  root=os.fsdecode(root), grouped=True)
-        return {source: checked_files(grouped[source]) for source in sources}
-
-    async def file_digest(self, path):
-        """Return the SHA-256 digest of a regular file, or None."""
-        item = (await self.query_files([path], digest=True))[0]
-        return item.get("digest")
-
-    async def file_signature(self, path):
-        """Return (size, mtime_ns) for a regular file, or None."""
-        item = (await self.query_files([path]))[0]
-        if item["status"] == "missing" or item["type"] != "file":
-            return None
-        return item["size"], item["mtime_ns"]
 
 
 async def _completed_process(process, argv, input=None, check=True):

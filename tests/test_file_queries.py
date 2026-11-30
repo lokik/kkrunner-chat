@@ -11,9 +11,16 @@ import sys
 import pytest
 
 from kkrunner.files import queries
+from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget
 
 from .test_transport import _LoopbackSshTransport
+
+
+async def _matching_paths(target, sources, root):
+    items = await query_target_files(target, sources, root=root)
+    return tuple(sorted(item["path"] for item in items
+                        if item["status"] == "ok" and item["type"] == "file"))
 
 
 def test_directory_members_covers_dotfiles_and_empty_directories(tmp_path):
@@ -286,21 +293,22 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
 
     async def check():
         transport = factory()
-        results = await transport.query_files(paths)
+        results = await query_target_files(transport, paths)
         assert [item["path"] for item in results] == list(map(str, paths))
         assert all(item["status"] == "ok" and item["size"] == 4 for item in results)
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
-            assert await transport.query_files(source) == results[:1]
-        assert await transport.query_files(iter(paths)) == results
-        matches = await transport.expand_files(["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
+            assert await query_target_files(transport, source) == results[:1]
+        assert await query_target_files(transport, iter(paths)) == results
+        matches = await _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
         assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
-        assert await transport.expand_files(["missing", "empty*.dat"], tmp_path) == ()
-        assert await transport.file_signature(tmp_path / "missing") is None
-        assert await transport.file_signature(tmp_path / "directory.dat") is None
-        assert await transport.file_digest(tmp_path / "directory.dat") is None
-        assert await transport.file_digest(tmp_path / "missing") is None
-        assert await transport.file_signature(paths[0]) == (4, paths[0].stat().st_mtime_ns)
-        assert await transport.file_digest(paths[0]) == hashlib.sha256(b"data").hexdigest()
+        assert await _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
+        missing, directory, regular = await query_target_files(
+            transport, [tmp_path / "missing", tmp_path / "directory.dat", paths[0]], digest=True,
+        )
+        assert missing["status"] == "missing" and "digest" not in missing
+        assert directory["type"] == "directory" and "digest" not in directory
+        assert (regular["size"], regular["mtime_ns"]) == (4, paths[0].stat().st_mtime_ns)
+        assert regular["digest"] == hashlib.sha256(b"data").hexdigest()
 
     asyncio.run(check())
 
@@ -315,12 +323,14 @@ def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
             calls.append(tuple(argv))
             return await super().run(argv, **kwargs)
 
-    items = asyncio.run(Observed().query_files(["*.dat", "*.txt"], root=tmp_path))
+    items = asyncio.run(query_target_files(Observed(), ["*.dat", "*.txt"], root=tmp_path))
     assert len(items) == 3
     assert all(item["mtime_ns"] == os.stat(item["path"]).st_mtime_ns for item in items)
     assert len(calls) == 1
     assert calls[0][1] == "-c"
-    assert "def query_files(" in calls[0][2]
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+    symbol, _ = portable_bundle(queries.query_files)
+    assert f"def {symbol}(" in calls[0][2]
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
@@ -332,7 +342,7 @@ def test_discovery_confines_paths_and_symlinks(tmp_path, factory):
     (root / "alias").symlink_to(outside)
     for pattern in ("../outside", str(outside), "a/../../outside", "alias", "ali*"):
         with pytest.raises((ValueError, subprocess.CalledProcessError)):
-            asyncio.run(factory().expand_files(pattern, root))
+            asyncio.run(_matching_paths(factory(), pattern, root))
 
 
 def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(tmp_path):
@@ -350,7 +360,8 @@ def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(t
         await transport.get_file(remote, destination)
         assert destination.read_bytes() == source.read_bytes()
         assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
-        assert await transport.file_digest(remote) == hashlib.sha256(b"payload").hexdigest()
+        received, = await query_target_files(transport, [remote], digest=True)
+        assert received["digest"] == hashlib.sha256(b"payload").hexdigest()
         assert not list(remote.parent.glob(".*.tmp"))
 
     asyncio.run(check())
@@ -388,7 +399,7 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
 
     async def check():
         transport = _LoopbackSshTransport()
-        assert await transport.expand_files("*.dat", alias) == (str(alias / "file.dat"),)
+        assert await _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
         transfers = await transport.get_files("file.dat", alias, destination)
         version = transfers[str(destination / "file.dat")]
         assert version.digest == hashlib.sha256(b"payload").hexdigest()
@@ -469,12 +480,10 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         is_local = False
         supports_file_transfer = True
 
-        async def query_files(self, sources, *, root=None, digest=False):
-            calls.append((tuple(sources), root, digest))
-            return await super().query_files(sources, root=root, digest=digest)
-
         async def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.discover_members:
+            if operation.resolve() is queries.query_files and "grouped" not in kwargs:
+                calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
+            elif operation.resolve() is queries.discover_members:
                 calls.append((tuple(args[0]), kwargs["root"], False))
             return await super().call(operation, *args, **kwargs)
 
@@ -523,9 +532,14 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         is_local = False
         supports_file_transfer = True
 
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not queries.query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            root = kwargs.get("root")
+            digest = kwargs.get("digest", False)
             calls.append((tuple(sources), root, digest))
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",), directory=local,
@@ -573,12 +587,12 @@ def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
 
     async def check():
         target = factory()
-        assert await target.expand_files(str(root / "*.dat"), root) == (str(literal),)
+        assert await _matching_paths(target, str(root / "*.dat"), root) == (str(literal),)
         escaped = str(root / glob.escape(literal.name))
-        assert await target.expand_files(escaped, root) == (str(literal),)
-        assert await target.expand_files("file1.dat", root) == ()
+        assert await _matching_paths(target, escaped, root) == (str(literal),)
+        assert await _matching_paths(target, "file1.dat", root) == ()
         with pytest.raises((ValueError, subprocess.CalledProcessError)):
-            await target.expand_files("alias", root)
+            await _matching_paths(target, "alias", root)
 
     asyncio.run(check())
 
@@ -636,7 +650,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
         (tmp_path / name).write_text(name)
     sources = ["b.dat", "missing", "*.dat", tmp_path / "b.dat",
                tmp_path / "*.dat", "a.dat", "missing", "c.txt"]
-    items = asyncio.run(factory().query_files(sources, root=tmp_path, digest=True))
+    items = asyncio.run(query_target_files(factory(), sources, root=tmp_path, digest=True))
     assert [(item["path"], item["status"]) for item in items] == [
         (str(tmp_path / name), status)
         for name, status in (("b.dat", "ok"), ("missing", "missing"),
@@ -734,7 +748,7 @@ def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
         yield second
         yield first
 
-    items = asyncio.run(factory().query_files(sources(), root=tmp_path if rooted else None))
+    items = asyncio.run(query_target_files(factory(), sources(), root=tmp_path if rooted else None))
     assert [item["path"] for item in items] == (
         [str(first), str(second)] if rooted else [str(first), str(second), str(first)]
     )
@@ -776,7 +790,7 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     for path in paths[:-1]:
         from pathlib import Path
         Path(path).write_bytes(b"data")
-    result = asyncio.run(factory().query_files(
+    result = asyncio.run(query_target_files(factory(), 
         paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
     ))
     assert [item["path"] for item in result] == paths
@@ -793,7 +807,9 @@ def test_grouped_query_preserves_overlapping_membership(tmp_path, factory):
     for name in ("a.dat", "b.dat", "a.txt"):
         (root / name).write_text(name)
     sources = ("*.dat", "a.*", "./*.dat", "missing-*", "*.dat")
-    grouped = asyncio.run(factory().query_file_groups(sources, root=root))
+    from kkrunner.targets.contracts import Operation
+    grouped = asyncio.run(factory().call(Operation.standalone(queries.query_files),
+                                         list(sources), root=str(root), grouped=True))
     assert {source: [os.path.basename(item["path"]) for item in items]
             for source, items in grouped.items()} == {
         "*.dat": ["a.dat", "b.dat"], "a.*": ["a.dat", "a.txt"],

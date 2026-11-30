@@ -9,6 +9,7 @@ from kkrunner.runs.model import WorkingDirectory
 
 from kkrunner import RunFileState
 from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
 from kkrunner.client import ExecutionClient, StagingSpec, SshTarget, LocalTarget
 from kkrunner.client.file_context import FileContext
@@ -122,9 +123,6 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
             assert argv[:3] == ("mkdir", "-p", "--")
             Path(argv[3]).mkdir(parents=True, exist_ok=True)
 
-        async def query_files(self, sources, *, root=None, digest=False):
-            return query_files(sources, root=root, digest=digest)
-
     client, spec, local, remote = _text_run(
         tmp_path, target=FilesOnlyTransport(),
         input_files=FileSyncPolicy.NEVER, output_files=FileSyncPolicy.NEVER,
@@ -227,11 +225,15 @@ def test_remote_executor_uses_remote_only_input(tmp_path):
     observations = []
 
     class Target(_SpyTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
             sources = tuple(sources)
             if str(remote_file) in sources:
                 observations.append(digest)
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     transport = Target()
     workdir = tmp_path / "local" / "calculation"
@@ -343,9 +345,13 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
     hashed = []
 
     class Observed(_SpyTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
             queries.append((tuple(sources), digest))
-            result = await super().query_files(sources, root=root, digest=digest)
+            result = await super().call(operation, *args, **kwargs)
             hashed.extend(item["path"] for item in result if "digest" in item)
             return result
 
@@ -811,9 +817,13 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             self.queries = []
             self.uploads = []
 
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
             self.queries.append((tuple(sources), digest, tuple(self.uploads)))
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
         async def put_file(self, source, destination, **kwargs):
             digest = await super().put_file(source, destination, **kwargs)
@@ -886,8 +896,12 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
     observations = []
 
     class Target(_OperationLoopbackTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
-            result = await super().query_files(sources, root=root, digest=digest)
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
+            result = await super().call(operation, *args, **kwargs)
             if str(target) in sources:
                 observations.append(digest)
                 if len(observations) == 1:
@@ -929,9 +943,12 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
     remote.mkdir()
 
     class Target(_OperationLoopbackTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            digest = kwargs.get("digest", False)
             assert not digest, "ALWAYS does not compare output digests"
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     client = _executor(Target())
     spec = ExecutionSpec(
@@ -1255,11 +1272,6 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
                 queries.append((tuple(args[0]), kwargs))
             return await super().call(operation, *args, **kwargs)
 
-        async def query_files(self, sources, *, root=None, digest=False):
-            sources = tuple(sources)
-            queries.append((sources, {"root": root, "digest": digest}))
-            return await super().query_files(sources, root=root, digest=digest)
-
     spec = ExecutionSpec(
         ("unused",), directory=local,
         input_files=tuple(FileSpec(name, kind="directory") for name in names[:2]),
@@ -1340,8 +1352,12 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
         artifact.write_text(initial)
 
     class Observed(_SpyTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
-            result = await super().query_files(sources, root=root, digest=digest)
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
+            result = await super().call(operation, *args, **kwargs)
             if str(remote_artifact) in sources:
                 observed.append(digest)
                 if len(observed) == 1:
@@ -1417,9 +1433,14 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
             super().__init__()
             self.queries = []
 
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            root = kwargs.get("root")
+            digest = kwargs.get("digest", False)
             self.queries.append((tuple(sources), root, digest, len(self.uploads)))
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     target = Target()
     spec = ExecutionSpec(
@@ -1487,10 +1508,13 @@ def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
     (local / "tree" / "data").write_bytes(b"payload")
 
     class Target(_OperationLoopbackTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            digest = kwargs.get("digest", False)
             if digest:
                 pytest.fail("A published member already has its content digest")
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",), directory=local,
@@ -1573,11 +1597,15 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
     queries = []
 
     class Target(_SpyTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
             sources = tuple(sources)
             if digest:
                 queries.append(sources)
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",), directory=local,
@@ -1610,11 +1638,15 @@ def test_directory_and_explicit_input_do_not_invalidate_file_receipts(tmp_path):
     queries = []
 
     class Target(_SpyTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is not _query_files or "grouped" in kwargs:
+                return await super().call(operation, *args, **kwargs)
+            sources = args[0]
+            digest = kwargs.get("digest", False)
             sources = tuple(sources)
             if digest:
                 queries.append(sources)
-            return await super().query_files(sources, root=root, digest=digest)
+            return await super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",), directory=local,

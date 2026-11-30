@@ -25,7 +25,7 @@ def loopback_remote_snapshots(monkeypatch):
     async def unexpected_query(self, *args, **kwargs):
         pytest.fail("A snapshot must not perform a separate metadata query")
 
-    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
 
 
 def running_run(tmp_path, remote=False, output="result.dat"):

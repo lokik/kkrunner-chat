@@ -14,7 +14,8 @@ from kkrunner.runs.manager import RunManager
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.run import Run
 
-from .transfer_helpers import LoopbackFileTransfer
+from .transfer_helpers import LoopbackFileTransfer, local_query_files
+from kkrunner.files import transport as file_transport
 
 
 def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, monkeypatch):
@@ -115,8 +116,11 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
         async def run(self, *args, **kwargs):
             pass
 
-        async def query_files(self, sources, **kwargs):
-            return ()
+        async def call(self, operation, *args, **kwargs):
+            from kkrunner.files.queries import query_files
+            if operation.resolve() is query_files:
+                return {} if kwargs.get("grouped") else ()
+            return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec)
@@ -215,9 +219,8 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return await LocalTarget().run(argv, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", local_run)
-    monkeypatch.setattr(SshTarget, "file_digest", LocalTarget.file_digest)
     monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     client = ExecutionClient(target=SshTarget("loopback"))
     spec = ExecutionSpec(
         argv=("unused",), directory=local, input_file="input", output_file="out",
