@@ -282,7 +282,7 @@ class Job:
                         self._cancel_task = None
 
     async def execute(self, *, request=None, on_submitted=None, submit_only=False):
-        """Submit a prepared request or observe an existing native identity."""
+        """Submit or observe, committing native facts to the owning RunRecord."""
         if submit_only and not self.execution.can_stop_observation:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
@@ -321,7 +321,6 @@ class Job:
                     future.set_exception(RuntimeError(
                         "Observation ended before cancellation was dispatched"
                     ))
-        return self.status()
 
     def _ensure_cancel_task(self, *, starting=False):
         with self._lock:

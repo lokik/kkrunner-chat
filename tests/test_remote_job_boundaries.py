@@ -113,7 +113,7 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     request = _configure(job, tmp_path)
     drive_native(job, request=request, submit_only=True)
     result = drive_native(job)
-    assert isinstance(result, ExecutionStatus)
+    assert result is job._run.record
     assert result.return_code == 0
     assert job.backend_id == "opaque-job"
     # status() is passive; refresh_status() explicitly invokes the backend.
@@ -586,7 +586,7 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
     assert queried == ["existing"]
     assert result.state is RunState.FINISHED
     assert result.return_code == 0
-    assert not result.output_pending
+    assert result.file_state == RunFileState.COLLECTING
     assert str(job.output_error) == "follow connection lost"
 
 
@@ -611,11 +611,11 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         cancellation = asyncio.create_task(execution.cancel("existing"))
         await entered.wait()
         job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
-        result = await job.execute()
+        assert await job.execute() is None
         release.set()
         assert (await cancellation).state == RunState.RUNNING
-        assert job.refresh_status() == result
-        assert result.return_code == 0
+        assert job.refresh_status() == job._run.record.observed_status()
+        assert job._run.record.return_code == 0
 
     asyncio.run(scenario())
 
@@ -740,7 +740,9 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
             assert job.refresh_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
         finally:
             release.set()
-        assert future.result(timeout=5) == ExecutionStatus(RunState.FINISHED, return_code=0)
+        record = future.result(timeout=5)
+        assert record.state == RunState.FINISHED
+        assert record.return_code == 0
 
 
 @pytest.mark.parametrize("final", [
@@ -804,7 +806,9 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
 
     execution.observe = observe
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
-    assert drive_native(job) == ExecutionStatus(RunState.CANCELLED, return_code=-15)
+    record = drive_native(job)
+    assert record.state == RunState.CANCELLED
+    assert record.return_code == -15
 
 
 def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):

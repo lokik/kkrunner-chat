@@ -64,7 +64,6 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         observed = run.record
         observation_entered.set()
         assert await asyncio.to_thread(complete.wait, 5), "fake backend never completed"
-        return job.status()
 
     def finish(state, message=None, *, file_error=None):
         run._record_native(ExecutionStatus(

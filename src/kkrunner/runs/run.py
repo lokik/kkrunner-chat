@@ -301,36 +301,36 @@ class Run:
                 return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
-            if not observe:
-                status = record.observed_status()
-            else:
+            if observe:
                 try:
-                    status = await self._job.execute(
+                    await self._job.execute(
                         request=request, on_submitted=mark_accepted if request is not None else None,
                     )
                 except BaseException as exc:
                     if not accepted:
                         raise
                     self._exception = exc
-                    status = self._job.status()
-            if not status.state.is_terminal:
+            # Job commits native facts before returning. Use one snapshot for
+            # both the collection decision and its input, never a projected status.
+            record = self._record
+            if not record.state.is_terminal:
                 if self._exception is None:
-                    self.result = ExecutionOutcome.from_files(self.files, status)
+                    self.result = ExecutionOutcome.from_files(record.files, record)
                 return
-            if status.output_pending:
+            if record.file_state == RunFileState.WAITING:
                 pending = ProcessingPending("Backend output is still being published")
                 return
-            if self.file_state == RunFileState.POSTPROCESSING:
+            if record.file_state == RunFileState.POSTPROCESSING:
                 pending = ProcessingPending("Interrupted processing requires explicit retry")
                 return
 
-            if self.file_state != RunFileState.READY:
+            if record.file_state != RunFileState.READY:
                 def persist_plan(files):
                     with self._lock:
                         self._record = self._record.update_files(files=files)
 
                 fields, error = await collect_result_files(
-                    self._record, session=self._file_session,
+                    record, session=self._file_session,
                     on_resolved=persist_plan,
                 )
                 state = fields["file_state"]
@@ -339,7 +339,7 @@ class Run:
                     completion = fields
                     return
                 if state == RunFileState.DONE:
-                    self.result = captured_outcome(fields["files"], status)
+                    self.result = captured_outcome(fields["files"], self._record)
                     completion = fields
                     return
                 self._set_file_state(RunFileState.READY, files=fields["files"])
