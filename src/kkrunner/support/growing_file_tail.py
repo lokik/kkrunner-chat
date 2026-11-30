@@ -180,6 +180,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
     """Drain output using borrowed sources and optional filesystem notifications."""
     import asyncio
     import inspect
+    from contextlib import nullcontext
 
     if poll_interval <= 0:
         raise ValueError("poll_interval must be positive")
@@ -190,7 +191,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
     if not active():
         return False
     paths = select_stream_paths(paths)
-    with output_notifications(paths) as changed:
+    with (nullcontext() if completion.done() else output_notifications(paths)) as changed:
         limits = None
         if active() and completion.done():
             completion.result()  # Propagate native failure without copying its result.
