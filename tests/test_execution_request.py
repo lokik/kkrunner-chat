@@ -661,7 +661,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
     assert calls == list(plan)
     assert plan[str(first)].required
     assert not plan[str(second)].required
-    assert all(item.entry.availability_state == "available" for item in plan.values())
+    assert all(item.selected for item in plan.values())
 
 
 
@@ -743,11 +743,15 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     declarations = (FileSpec("part-*.dat", optional=True), FileSpec(path, write=True))
     if explicit_first:
         declarations = declarations[::-1]
-    session = ExecutionClient(target=LocalTarget()).file_session(ExecutionSpec(
-        ("program",), directory=tmp_path, input_files=declarations,
-    ))
+    spec = ExecutionSpec(("program",), directory=tmp_path, input_files=declarations)
+    session = ExecutionClient(target=LocalTarget()).file_session(spec)
     plan = asyncio.run(session._resolve_inputs(session.files))
-    item = plan[str(path)]
-    assert item.required
-    assert not item.entry.discovered
-    assert item.entry.write
+    assert plan[str(path)].required
+    assert plan[str(path)].selected
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    entry, = (entry for entry in session.files.inputs if entry.local_path == str(path))
+    assert not entry.discovered
+    assert not entry.optional
+    assert entry.write
+    assert len(session.files.input_versions) == 1
+    session.close()

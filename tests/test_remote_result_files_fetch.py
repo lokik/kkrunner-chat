@@ -2267,3 +2267,53 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     assert session.files.outputs[0].availability_state == "available"
     assert session.files.output_versions == versions
     assert not (local / "result-later.dat").exists()
+
+
+@pytest.mark.parametrize("discovered", [False, True])
+def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch, discovered):
+    from dataclasses import replace
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.runs import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    skipped, pending = "optional.dat", "required.dat"
+    (remote / pending).write_text("result")
+    target = SshTarget("loopback")
+    record = RunManager().new_record(
+        directory=local, remote_directory=remote, target=target,
+        files=FileManifest(
+            outputs=(
+                FileEntry(local / skipped, remote / skipped, optional=True,
+                          discovered=discovered, availability_state="pending"),
+                FileEntry(local / pending, remote / pending, availability_state="pending"),
+            ),
+            mapping=FileMapping(local, remote, output_sync="always"),
+            remote_patterns_resolved=True,
+        ),
+    )
+    attempts = []
+    fail = True
+
+    async def download(self, source, destination, **kwargs):
+        attempts.append(str(source))
+        if fail:
+            raise OSError("transfer failed")
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+
+    monkeypatch.setattr(file_transport, "get_file", download)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    fields, error = asyncio.run(collect_result_files(record, status))
+    partial = fields["files"]
+    assert isinstance(error, OSError)
+    assert [entry.availability_state for entry in partial.outputs] == ["skipped", "failed"]
+    (remote / skipped).write_text("later file")
+    fail = False
+    fields, error = asyncio.run(collect_result_files(
+        replace(record, files=partial.retry_failed_files()), status,
+    ))
+    assert error is None
+    assert attempts == [str(remote / pending)] * 2
+    assert [entry.availability_state for entry in fields["files"].outputs] == ["skipped", "available"]
+    assert not (local / skipped).exists()
