@@ -25,13 +25,10 @@ async def status_record(record):
     Use recorded facts when the execution is terminal, not submitted, or
     cannot be independently observed with the recorded configuration.
     """
-    from kkrunner.backends.contracts import BackendCapability
-
     if record.state.is_terminal:
         return record_facts(record)
     execution = record.execution
-    if (execution.backend_id is None or not execution.available
-            or BackendCapability.STATUS not in execution.backend.supports):
+    if execution.backend_id is None or not execution.available:
         return record_facts(record)
     from kkrunner.backends.contracts import decode_job_status
     from kkrunner.client.backend_execution import query_status_replies

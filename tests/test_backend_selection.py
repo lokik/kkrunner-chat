@@ -17,7 +17,7 @@ def test_backend_selection_matches_target_capabilities():
     assert not BackendConfig("nonexistent").available
     for kind in available_backend_names():
         cls = backend_class(kind)
-        assert {BackendCapability.STATUS, BackendCapability.CANCEL,
+        assert {BackendCapability.CANCEL,
                 BackendCapability.REATTACH} <= cls.supports
         for method in ("status", "cancel"):
             assert isinstance(vars(cls)[method], staticmethod)
