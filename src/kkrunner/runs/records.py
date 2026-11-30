@@ -526,7 +526,7 @@ class RunStore:
             return os.fspath(value)
         raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
-    def _write_unlocked(self, record, *, previous_path=None):
+    def _write_unlocked(self, record, *, data, previous_path=None):
         destination = self._path(record)
         # Publish terminal state before removing the active entry. On retry,
         # move the old terminal record before publishing active state.
@@ -539,7 +539,7 @@ class RunStore:
             record = replace(record, store=self)
         durable_write_json(
             path,
-            record.to_dict(),
+            data,
             mode=0o600,
             sort_keys=True,
             default=self._json_default,
@@ -564,14 +564,13 @@ class RunStore:
 
     def save(self, record: RunRecord):
         """Create a new record; existing records can change only through update()."""
-        from kkrunner.targets import require_persistable_target
-        require_persistable_target(record.execution.target)
+        data = record.to_dict()
         self._ensure_layout()
         with FileLock(self._run_lock_path(record.id)):
             try:
                 self._path_for_id(record.id)
             except FileNotFoundError:
-                return self._write_unlocked(record)
+                return self._write_unlocked(record, data=data)
             raise ValueError(f"Run id {record.id!r} already exists")
 
     def update(self, record: RunRecord, updater):
@@ -586,7 +585,7 @@ class RunStore:
         if updated is current:
             self._move_record(previous_path, self._path(current))
             return current
-        return self._write_unlocked(updated, previous_path=previous_path)
+        return self._write_unlocked(updated, data=updated.to_dict(), previous_path=previous_path)
 
     def reassign_project(
         self, run_id: str, project_id: str | None, *, expected_project_id: str | None,

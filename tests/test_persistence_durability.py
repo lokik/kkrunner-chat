@@ -396,3 +396,45 @@ def test_durable_write_does_not_clean_consumed_temporary_name_on_barrier_failure
         durability.durable_write_text(path, "new", overwrite=overwrite)
     assert path.read_text() == "new"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_store_save_validates_target_once_before_creating_history(tmp_path, monkeypatch):
+    from kkrunner import RunRecord
+    import kkrunner.targets as targets
+
+    store = RunStore(tmp_path / "runs")
+    record = RunRecord.new(directory=tmp_path)
+    validate = targets.require_persistable_target
+    calls = []
+
+    def checked(target):
+        calls.append(target)
+        assert not store.directory.exists()
+        return validate(target)
+
+    monkeypatch.setattr(targets, "require_persistable_target", checked)
+    saved = store.save(record)
+    assert calls == [record.execution.target]
+    assert store.get(saved.id) == saved
+
+
+def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner import RunFileState, RunRecord
+
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path))
+    finished = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                             return_code=0)
+    historical = store._path(finished)
+    original = historical.read_bytes()
+
+    def fail_encoding(self):
+        raise TypeError("cannot encode record")
+
+    monkeypatch.setattr(RunRecord, "to_dict", fail_encoding)
+    with pytest.raises(TypeError, match="cannot encode record"):
+        store.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+    assert historical.read_bytes() == original
+    assert not (store._active_directory / historical.name).exists()
+    assert store.get(finished.id) == finished
