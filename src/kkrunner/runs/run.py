@@ -69,6 +69,7 @@ class Run:
         self._owned_resources = owned_resources
         self._phase = _ClientPhase.IDLE
         self._file_session = file_session
+        self._spec = file_session.spec
         self.client = client
         self.manager = manager
         self._record = record
@@ -170,7 +171,7 @@ class Run:
     @property
     def spec(self):
         """Original submission declaration, or None for a restored run."""
-        return self._file_session.spec
+        return self._spec
 
     @property
     def backend_id(self):
@@ -364,9 +365,10 @@ class Run:
                 # An interrupted collection may have uncommitted file progress.
                 # Processing and already captured results use the record alone.
                 files = completion.get("files") if completion is not None else None
-                if files is None and self.file_state == RunFileState.COLLECTING:
+                if files is None and self.file_state == RunFileState.COLLECTING and self._file_session is not None:
                     files = self._file_session.files
-                completion = self._failed_files(collection_failure_phase(not self._file_session.files_are_local), exc)
+                transfers = self.execution.target.transfers_files(shared_filesystem=self.files.shared_filesystem)
+                completion = self._failed_files(collection_failure_phase(transfers), exc)
                 if files is not None:
                     completion["files"] = files
         finally:
@@ -538,6 +540,7 @@ class Run:
             else:
                 await self._job.execute(request=request, on_submitted=accepted, submit_only=True)
                 self._file_session.close()
+                self._file_session = None
                 self._release_observation()
         except BaseException as exc:
             # Completion owns accepted observations; do not settle them twice.
@@ -612,7 +615,8 @@ class Run:
         """
         try:
             try:
-                self._file_session.close()
+                if self._file_session is not None:
+                    self._file_session.close()
             except BaseException as exc:
                 close_error = exc
             else:
@@ -705,19 +709,21 @@ class Run:
                 if self._record.store is not None:
                     with self._lock:
                         self._record = resolve_record(self._record, self._record.store)
-                    if self._record.is_active and (
-                        self._record.files != self._file_session.files
-                        or self._record.execution.directory != self._file_session.working_directory
-                    ):
-                        # Another owner may have frozen a collection plan or
-                        # captured files since submit() released ownership.
-                        # Resume that manifest, not the submission snapshot.
-                        from kkrunner.client.file_session import FileSession
+                record = self._record
+                if record.is_active and (
+                    self._file_session is None
+                    or record.files != self._file_session.files
+                    or record.execution.directory != self._file_session.working_directory
+                ):
+                    # A submitted handle no longer owns a staging session.
+                    # Resume from the committed manifest under file ownership.
+                    from kkrunner.client.file_session import FileSession
 
+                    if self._file_session is not None:
                         self._file_session.close()
-                        self._file_session = FileSession.from_attachment(
-                            self.client.target, self._record.execution, self._record.files,
-                        )
+                    self._file_session = FileSession.from_attachment(
+                        self.client.target, record.execution, record.files, spec=self._spec,
+                    )
                 await self._finish_async()
             except BaseException as exc:
                 if self._phase is not _ClientPhase.SETTLED:
