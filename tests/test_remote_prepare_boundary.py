@@ -188,7 +188,7 @@ def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict
         def run(self, *args, **kwargs):
             pytest.fail("Remote command executed before manifest validation")
 
-        async def call_stream(self, *args, **kwargs):
+        def call_stream(self, *args, **kwargs):
             pytest.fail("Input uploaded before manifest validation")
 
         async def file_digest(self, *args, **kwargs):
@@ -484,7 +484,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
 
     monkeypatch.setattr(SshTarget, "run", run)
     monkeypatch.setattr(SshTarget, "call", unexpected)
-    monkeypatch.setattr(file_transport, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     session = client.file_session(spec.file_plan)
     request = session.prepare_submission(spec=spec)

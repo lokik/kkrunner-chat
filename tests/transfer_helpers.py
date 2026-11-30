@@ -19,7 +19,7 @@ class LoopbackFileTransfer(LocalTarget):
 
     compression = None
 
-    async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
+    def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
         """Invoke either stream endpoint in process, without an SSH subprocess.
 
         These small policy-test transfers use a temporary stream to avoid

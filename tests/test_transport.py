@@ -226,15 +226,15 @@ def test_ssh_archive_pipe_reports_remote_failure(upload):
         else:
             assert stream.read() == b"data"
 
-    async def check():
+    def check():
         with pytest.raises(subprocess.CalledProcessError) as error:
-            await asyncio.wait_for(_LoopbackSshTransport()._exchange_stream(
+            _LoopbackSshTransport()._exchange_stream(
                 command, local, upload=upload,
-            ), timeout=5)
+            )
         assert error.value.returncode == 7
         assert b"remote failed" in error.value.stderr
 
-    asyncio.run(check())
+    check()
 
 
 def test_ssh_archive_pipe_reaps_remote_after_early_local_failure(tmp_path):
@@ -247,16 +247,16 @@ def test_ssh_archive_pipe_reaps_remote_after_early_local_failure(tmp_path):
         assert stream.read(1) == b"x"
         raise OSError("destination full")
 
-    async def check():
+    def check():
         with pytest.raises(OSError, match="destination full"):
-            await asyncio.wait_for(_LoopbackSshTransport()._exchange_stream(
+            _LoopbackSshTransport()._exchange_stream(
                 command, local, upload=False,
-            ), timeout=5)
+            )
         if os.name == "posix":
             with pytest.raises(ProcessLookupError):
                 os.kill(int(pid_file.read_text()), 0)
 
-    asyncio.run(check())
+    check()
 
 
 def test_ssh_archive_pipe_preserves_remote_failure_after_eof():
@@ -270,15 +270,15 @@ def test_ssh_archive_pipe_preserves_remote_failure_after_eof():
         assert stream.read() == b""
         raise EOFError("truncated archive")
 
-    async def check():
+    def check():
         with pytest.raises(subprocess.CalledProcessError) as error:
-            await asyncio.wait_for(_LoopbackSshTransport()._exchange_stream(
+            _LoopbackSshTransport()._exchange_stream(
                 command, local, upload=False,
-            ), timeout=5)
+            )
         assert error.value.returncode == 7
         assert b"remote failed after EOF" in error.value.stderr
 
-    asyncio.run(check())
+    check()
 
 
 def test_ssh_archive_pipe_stops_remote_on_early_parser_failure():
@@ -290,13 +290,13 @@ def test_ssh_archive_pipe_stops_remote_on_early_parser_failure():
         assert stream.read(1) == b"x"
         raise tarfile.ReadError("invalid archive header")
 
-    async def check():
+    def check():
         with pytest.raises(OSError, match="invalid archive header"):
-            await asyncio.wait_for(_LoopbackSshTransport()._exchange_stream(
+            _LoopbackSshTransport()._exchange_stream(
                 command, local, upload=False,
-            ), timeout=5)
+            )
 
-    asyncio.run(check())
+    check()
 
 
 def test_ssh_archive_pipe_drains_stderr_during_copy():
@@ -305,9 +305,9 @@ def test_ssh_archive_pipe_drains_stderr_during_copy():
                "sys.stderr.buffer.flush(); sys.stdout.buffer.write(b'payload')")
     def local(*, stream):
         return stream.read()
-    assert asyncio.run(asyncio.wait_for(_LoopbackSshTransport()._exchange_stream(
+    assert _LoopbackSshTransport()._exchange_stream(
         command, local, upload=False,
-    ), timeout=5)) == b"payload"
+    ) == b"payload"
 
 
 async def _wait_for_command_pid(path):
@@ -366,39 +366,27 @@ def test_async_ssh_rpc_cancellation_reaps_subprocess(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="PID cleanup assertion is POSIX-only")
-def test_ssh_archive_cancellation_reaps_remote_and_joins_worker(tmp_path):
-    from threading import Event
+def test_ssh_archive_interruption_reaps_remote_on_caller_thread(tmp_path):
+    from threading import get_ident
 
     pid_file = tmp_path / "producer.pid"
-    finished = Event()
+    caller = get_ident()
     command = (sys.executable, "-c",
                f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
                "time.sleep(30)")
+    pid = None
 
     def local(*, stream):
-        try:
-            stream.read()
-        finally:
-            finished.set()
+        nonlocal pid
+        assert get_ident() == caller
+        pid = asyncio.run(_wait_for_command_pid(pid_file))
+        raise KeyboardInterrupt
 
-    async def check():
-        task = asyncio.create_task(_LoopbackSshTransport()._exchange_stream(command, local, upload=False))
-        pid = None
-        try:
-            pid = await _wait_for_command_pid(pid_file)
-            await _cancel_and_check_reaped(task, pid)
-            assert finished.is_set()
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            if pid is not None:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-    asyncio.run(check())
+    with pytest.raises(KeyboardInterrupt):
+        _LoopbackSshTransport()._exchange_stream(command, local, upload=False)
+    assert pid is not None
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
@@ -422,28 +410,18 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
                 )
             return super()._command(argv, cwd)
 
-    # Interrupt the synchronous wait only after its real SSH process has
-    # started. The production loop bridge must cancel and drain it before
-    # the caller discards the temporary files.
-    from kkrunner.support import client_loop
+    # Interrupt the actual binary read after SSH reports its PID.
+    from kkrunner.targets.implementations.ssh.target import _StreamPipeReader
 
-    original_submit = client_loop._submit
     pid = None
 
-    def submit(*args, **kwargs):
-        future, cancel = original_submit(*args, **kwargs)
-        original_result = future.result
+    def interrupt(*args):
+        nonlocal pid
+        pid = asyncio.run(_wait_for_command_pid(pid_file))
+        raise KeyboardInterrupt
 
-        def interrupt(*args, **kwargs):
-            nonlocal pid
-            future.result = original_result
-            pid = asyncio.run(_wait_for_command_pid(pid_file))
-            raise KeyboardInterrupt
-
-        future.result = interrupt
-        return future, cancel
-
-    monkeypatch.setattr(client_loop, "_submit", submit)
+    monkeypatch.setattr(_StreamPipeReader, "readinto", interrupt)
+    monkeypatch.setattr(_StreamPipeReader, "readall", interrupt)
     try:
         with pytest.raises(KeyboardInterrupt):
             target = SlowDownloadTransport(compression=None)
@@ -782,7 +760,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     renamed = ("TAU/zdroj.dat", "TAU/cíl.dat")
     calls = []
 
-    async def transfer(operation, *args, stream_from=None, stream_to=None, **kwargs):
+    def transfer(operation, *args, stream_from=None, stream_to=None, **kwargs):
         assert stream_to is None
         calls.append(operation)
         assert stream_from.keywords["files"] == tuple((name, name) for name in names) + (renamed,)
@@ -1078,14 +1056,14 @@ def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monk
     if failure_phase == "download":
         transfer = SshTarget._exchange_stream
 
-        async def fail_selected(self, producer, local, *, upload, payload=None):
+        def fail_selected(self, producer, local, *, upload, payload=None):
             if payload is not None:
                 pairs = json.loads(payload)["kwargs"]["files"]
                 if any(PurePosixPath(pair if isinstance(pair, str) else pair[0]).name == bad.name
                        for pair in pairs):
                     producer = (sys.executable, "-c",
                                 "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
-            return await transfer(self, producer, local, upload=upload, payload=payload)
+            return transfer(self, producer, local, upload=upload, payload=payload)
 
         monkeypatch.setattr(SshTarget, "_exchange_stream", fail_selected)
     if failure_phase == "discovery":
@@ -1255,10 +1233,10 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         assert not list(tmp_path.glob(".*.tmp"))
 
         class RewritingTarget(Target):
-            async def _exchange_stream(self, producer, local, *, upload, payload=None):
+            def _exchange_stream(self, producer, local, *, upload, payload=None):
                 (_, name), = json.loads(payload)["kwargs"]["files"]
                 assert name == destination.name
-                receipt = await super()._exchange_stream(producer, local, upload=upload, payload=payload)
+                receipt = super()._exchange_stream(producer, local, upload=upload, payload=payload)
                 staged, = tmp_path.glob(".result.*.tmp")
                 staged.write_bytes(b"changed staged content")
                 return receipt
@@ -1270,8 +1248,8 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         assert not destination.exists()
 
         class RacingTarget(Target):
-            async def _exchange_stream(self, producer, local, *, upload, payload=None):
-                receipt = await super()._exchange_stream(producer, local, upload=upload, payload=payload)
+            def _exchange_stream(self, producer, local, *, upload, payload=None):
+                receipt = super()._exchange_stream(producer, local, upload=upload, payload=payload)
                 destination.write_bytes(b"another producer")
                 return receipt
 
@@ -1324,9 +1302,7 @@ def test_ssh_archive_pipe_returns_remote_receipt_after_input_eof():
     def local(*, stream):
         stream.write(b"x" * size)
 
-    receipt = asyncio.run(asyncio.wait_for(
-        _LoopbackSshTransport()._exchange_stream(command, local, upload=True), timeout=5,
-    ))
+    receipt = _LoopbackSshTransport()._exchange_stream(command, local, upload=True)
     assert receipt == size
 
 
@@ -1475,7 +1451,7 @@ def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
     (source / "file").write_bytes(b"payload")
 
     class Target(_LoopbackSshTransport):
-        async def _exchange_stream(self, *args, **kwargs):
+        def _exchange_stream(self, *args, **kwargs):
             return reply
 
     with pytest.raises(OSError, match="file transfer"):
@@ -1504,13 +1480,13 @@ def test_stream_rpc_is_not_an_archive_protocol():
     def consume(*, stream):
         return stream.read()
 
-    async def check():
+    def check():
         prefix = "x" * 300000 + "\\nž"
-        assert await target.call_stream(Operation.standalone(read_stream), prefix,
+        assert target.call_stream(Operation.standalone(read_stream), prefix,
                                         stream_from=produce) == prefix + "arbitrary data"
-        assert await target.call_stream(Operation.standalone(write_stream), prefix,
+        assert target.call_stream(Operation.standalone(write_stream), prefix,
                                         stream_to=consume) == prefix.encode("utf-8")
-    asyncio.run(check())
+    check()
 
 
 def test_ssh_download_maps_one_source_to_multiple_destinations(tmp_path):
@@ -1519,9 +1495,9 @@ def test_ssh_download_maps_one_source_to_multiple_destinations(tmp_path):
     (source / "file").write_bytes(b"payload")
 
     class Target(_LoopbackSshTransport):
-        async def call_stream(self, operation, *args, stream_to=None, **kwargs):
+        def call_stream(self, operation, *args, stream_to=None, **kwargs):
             assert kwargs["files"] == (("file", "first"), ("file", "nested/second"))
-            return await super().call_stream(operation, *args, stream_to=stream_to, **kwargs)
+            return super().call_stream(operation, *args, stream_to=stream_to, **kwargs)
 
     versions = file_transport.get_files(Target(compression=None),
         (("file", "first"), ("file", "nested/second")), source, destination,
@@ -1609,13 +1585,13 @@ def test_upload_hashes_only_requested_destinations(tmp_path, selection):
     (source / "file").write_bytes(b"payload")
 
     class Target(_LoopbackSshTransport):
-        async def call_stream(self, operation, *args, **kwargs):
+        def call_stream(self, operation, *args, **kwargs):
             from kkrunner.files.transfer import receive_and_publish_archive
             if operation.resolve() is receive_and_publish_archive:
                 assert kwargs["digest"] == (
                     ["second"] if selection == "subset" else True if selection else []
                 )
-            return await super().call_stream(operation, *args, **kwargs)
+            return super().call_stream(operation, *args, **kwargs)
 
     requested = [destination / "second"] if selection == "subset" else selection
     result = file_transport.put_files(Target(compression=None),
@@ -1664,9 +1640,9 @@ def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatc
     observed = []
     original = LoopbackFileTransfer.call_stream
 
-    async def call_stream(self, operation, *args, **kwargs):
+    def call_stream(self, operation, *args, **kwargs):
         observed.append(operation.resolve())
-        return await original(self, operation, *args, **kwargs)
+        return original(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(LoopbackFileTransfer, "call_stream", call_stream)
     target = LoopbackFileTransfer()
@@ -1795,9 +1771,9 @@ def test_get_files_batches_independently_verified_destinations(tmp_path):
     operations = []
 
     class Target(LoopbackFileTransfer):
-        async def call_stream(self, operation, *args, **kwargs):
+        def call_stream(self, operation, *args, **kwargs):
             operations.append(operation.resolve())
-            return await super().call_stream(operation, *args, **kwargs)
+            return super().call_stream(operation, *args, **kwargs)
 
     good = destination / "nested" / "good"
     changed = destination / "changed"
@@ -1978,7 +1954,7 @@ def test_transfer_selection_rejects_unknown_destinations_before_rpc(tmp_path, op
     from .transfer_helpers import LoopbackFileTransfer
 
     class Target(LoopbackFileTransfer):
-        async def call_stream(self, *args, **kwargs):
+        def call_stream(self, *args, **kwargs):
             pytest.fail("Invalid destination selection must not start a transfer")
 
     options = {option: [path] if option == "digest" else {path: (False, None)}}
@@ -2038,6 +2014,15 @@ def test_archive_download_publishes_on_caller_thread(tmp_path, monkeypatch):
     source.mkdir()
     (source / "file").write_bytes(b"payload")
     caller = get_ident()
+    from kkrunner.support import client_loop
+    monkeypatch.setattr(client_loop, "_client_loop", lambda: pytest.fail("File transfer must not start a client loop"))
+    receive = module.receive_archive
+
+    def receive_here(*args, **kwargs):
+        assert get_ident() == caller
+        return receive(*args, **kwargs)
+
+    monkeypatch.setattr(module, "receive_archive", receive_here)
     publish = module.publish_archive
     calls = []
 
@@ -2047,20 +2032,20 @@ def test_archive_download_publishes_on_caller_thread(tmp_path, monkeypatch):
         return publish(*args, **kwargs)
 
     monkeypatch.setattr(module, "publish_archive", publish_here)
-    versions = module.get_files(LoopbackFileTransfer(), ["file"], source, destination)
+    versions = module.get_files(_LoopbackSshTransport(compression=None), ["file"], source, destination)
     assert calls == [True]
     assert versions[str(destination / "file")].is_current()
     assert (destination / "file").read_bytes() == b"payload"
 
 
-def test_empty_archive_batch_does_not_enter_client_loop(tmp_path, monkeypatch):
+def test_empty_archive_batch_does_not_start_stream(tmp_path, monkeypatch):
     from kkrunner.files import transport as module
     from .transfer_helpers import LoopbackFileTransfer
 
     def unexpected(*args, **kwargs):
         pytest.fail("Empty batch must not start a stream")
 
-    monkeypatch.setattr(module, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(LoopbackFileTransfer, "call_stream", unexpected)
     target = LoopbackFileTransfer()
     assert module.put_files(target, (), tmp_path, tmp_path) == {}
     assert module.get_files(target, (), tmp_path, tmp_path) == {}

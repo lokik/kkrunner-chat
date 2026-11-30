@@ -8,7 +8,8 @@ import io
 import os
 import shlex
 import subprocess
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Literal, Tuple
 
@@ -185,7 +186,7 @@ class SshTarget(Target):
         return self._command(operation_command(operation, python=self.python_command,
                                                stream="input" if input_stream else "output"))
 
-    async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
+    def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
         """Call a remote operation with one binary stream argument.
 
         Input calls return the remote JSON value. Output calls return the
@@ -205,71 +206,67 @@ class SshTarget(Target):
         else:
             local = stream_to
         with _transport_errors("stream operation"):
-            return await self._exchange_stream(
+            return self._exchange_stream(
                 command, local, upload=upload, payload=None if upload else payload,
             )
 
-    async def _exchange_stream(self, command, local, *, upload, payload=None):
-        """Connect a local blocking stream callback directly to one SSH process."""
+    def _exchange_stream(self, command, local, *, upload, payload=None):
+        """Run the binary callback here while SSH control pipes are drained."""
         read_fd, write_fd = os.pipe()
         raw_reader = _StreamPipeReader(read_fd, "rb")
         with io.BufferedReader(raw_reader) as reader, os.fdopen(write_fd, "wb") as writer:
             stream, child = (writer, reader) if upload else (reader, writer)
-            process = await asyncio.create_subprocess_exec(
-                *command,
+            with subprocess.Popen(
+                command,
                 stdin=child if upload else (
-                    asyncio.subprocess.DEVNULL if payload is None else asyncio.subprocess.PIPE
+                    subprocess.DEVNULL if payload is None else subprocess.PIPE
                 ),
-                stdout=asyncio.subprocess.PIPE if upload else child,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            child.close()
-
-            def work():
-                with stream:
-                    return local(stream=stream)
-
-            worker = asyncio.create_task(asyncio.to_thread(work))
-            remote = asyncio.create_task(process.communicate(payload))
-            try:
-                try:
-                    result = await asyncio.shield(worker)
-                except Exception as exc:
-                    # If the channel ended, its native exit status explains
-                    # an incomplete stream or refused input. Otherwise stop
-                    # SSH in the finally block and preserve the local error.
-                    if raw_reader.eof or (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError))):
-                        _, stderr = await asyncio.shield(remote)
-                        if process.returncode:
-                            raise subprocess.CalledProcessError(
-                                process.returncode, command, stderr=stderr,
-                            ) from exc
-                    if isinstance(exc, OSError):
+                stdout=subprocess.PIPE if upload else child,
+                stderr=subprocess.PIPE,
+            ) as process, ThreadPoolExecutor(max_workers=1) as executor:
+                def communicate():
+                    try:
+                        return process.communicate(payload)
+                    except BaseException:
+                        # Release the binary pipe if control I/O itself fails.
+                        with suppress(ProcessLookupError):
+                            process.kill()
                         raise
-                    raise OSError(f"Local stream operation failed: {exc}") from exc
-                stdout, stderr = await asyncio.shield(remote)
-                if process.returncode:
-                    raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
-                if not upload:
-                    return result
+
                 try:
-                    return json.loads(stdout)
-                except (ValueError, TypeError) as exc:
-                    raise OSError("Invalid stream operation reply") from exc
-            finally:
-                if process.returncode is None:
+                    child.close()
+                    remote = executor.submit(communicate)
                     try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                # Killing SSH releases pipe I/O. The local worker must finish
-                # before its caller can discard or publish any resources used by the callback.
-                cleanup = asyncio.gather(worker, remote, return_exceptions=True)
-                cancelled = False
-                while not cleanup.done():
+                        result = local(stream=stream)
+                        stream.close()
+                    except Exception as exc:
+                        # EOF or a refused upload can precede the exit status.
+                        # Otherwise preserve the local error and stop SSH.
+                        if raw_reader.eof or (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError))):
+                            with suppress(OSError):
+                                stream.close()
+                            _, stderr = remote.result()
+                            if process.returncode:
+                                raise subprocess.CalledProcessError(
+                                    process.returncode, command, stderr=stderr,
+                                ) from exc
+                        if isinstance(exc, OSError):
+                            raise
+                        raise OSError(f"Local stream operation failed: {exc}") from exc
+                    stdout, stderr = remote.result()
+                    if process.returncode:
+                        raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
+                    if not upload:
+                        return result
                     try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        cancelled = True
-                if cancelled:
-                    raise asyncio.CancelledError
+                        return json.loads(stdout)
+                    except (ValueError, TypeError) as exc:
+                        raise OSError("Invalid stream operation reply") from exc
+                finally:
+                    if process.poll() is None:
+                        with suppress(ProcessLookupError):
+                            process.kill()
+                    # Stop SSH before flushing or closing a failed upload.
+                    # The executor joins its sole worker before we return.
+                    with suppress(OSError):
+                        stream.close()

@@ -15,7 +15,6 @@ from kkrunner.files.transfer import (
     publish_archive, discard_archive, receive_and_publish_archive,
 )
 from kkrunner.files.versions import FileVersion
-from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 def requires_file_transfer(target, *, shared_filesystem=False):
@@ -78,8 +77,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     selection = True if hashed == expected else sorted(hashed)
     compression = archive_compression(target)
     if upload:
-        digests = run_on_client_loop_sync(
-            target.call_stream,
+        digests = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
             names=names, digest=selection,
             stream_from=partial(send_archive, source_root, compression=compression, files=pairs),
@@ -107,8 +105,8 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
                                    names=names, digest=selection, best_effort=best_effort)
 
     try:
-        run_on_client_loop_sync(
-            target.call_stream, Operation.standalone(send_archive), os.fspath(source_root), compression,
+        target.call_stream(
+            Operation.standalone(send_archive), os.fspath(source_root), compression,
             files=pairs, allow_member_errors=best_effort, stream_to=receive,
         )
     except BaseException:
@@ -170,8 +168,8 @@ def snapshot_file(target, source, *, destination=None, source_directory=None):
         return stream.read()
 
     with (nullcontext(None) if destination is None else snapshot_destination(destination)) as output:
-        result = run_on_client_loop_sync(
-            target.call_stream, Operation.standalone(stream_snapshot), os.fsdecode(source),
+        result = target.call_stream(
+            Operation.standalone(stream_snapshot), os.fsdecode(source),
             None if source_directory is None else os.fsdecode(source_directory),
             stream_to=read if output is None else lambda *, stream: shutil.copyfileobj(stream, output),
         )

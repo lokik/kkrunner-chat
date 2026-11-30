@@ -51,10 +51,10 @@ def loopback_file_transport(monkeypatch):
     monkeypatch.setattr(SshTarget, "call", call_sync)
     original_stream = SshTarget.call_stream
 
-    async def call_stream(self, operation, *args, **kwargs):
+    def call_stream(self, operation, *args, **kwargs):
         if operation.resolve() is send_archive:
-            return await LoopbackFileTransfer().call_stream(operation, *args, **kwargs)
-        return await original_stream(self, operation, *args, **kwargs)
+            return LoopbackFileTransfer().call_stream(operation, *args, **kwargs)
+        return original_stream(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call_stream", call_stream)
 
@@ -307,7 +307,9 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     record = store.save(record)
     manager = RunManager(store)
     use_test_client(manager, ExecutionClient(target=SshTarget("loopback")))
-    loops = []
+    from threading import get_ident
+    caller = get_ident()
+    transfers = []
 
     def unexpected_query(*args, **kwargs):
         pytest.fail("Historical restoration must not query remote files")
@@ -322,11 +324,11 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
             raise PermissionError("cannot retrieve auxiliary")
         return original_open(path, *args, **kwargs)
 
-    async def download(self, operation, *args, **kwargs):
+    def download(self, operation, *args, **kwargs):
         if operation.resolve() is send_archive:
-            loops.append(asyncio.get_running_loop())
+            transfers.append(get_ident())
             assert len(kwargs["files"]) == 2
-        return await original_stream(self, operation, *args, **kwargs)
+        return original_stream(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", open_source)
     monkeypatch.setattr(SshTarget, "call_stream", download)
@@ -347,7 +349,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     assert restored.files.stdout.availability_state == "available"
     assert restored.files.outputs[0].availability_state == "failed"
     assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in restored.files.outputs[0].availability_message
-    assert len(loops) == 1
+    assert transfers == [caller]
 
 
 @pytest.mark.parametrize("concurrent", ["unrelated", "active", "mismatch", "directory", "remote_writer", "remote_reader"])
@@ -1951,8 +1953,8 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
         from kkrunner.files.transfer import send_archive
         original = SshTarget.call_stream
 
-        async def download(self, operation, *args, **kwargs):
-            result = await original(self, operation, *args, **kwargs)
+        def download(self, operation, *args, **kwargs):
+            result = original(self, operation, *args, **kwargs)
             if operation.resolve() is send_archive:
                 # The receiver has staged all members, but the RPC failed.
                 raise error
@@ -2741,7 +2743,7 @@ def test_local_historical_restore_does_not_enter_client_loop(tmp_path, monkeypat
         return get(run_id)
 
     monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.files.transport.run_on_client_loop_sync",
+    monkeypatch.setattr(SshTarget, "call_stream",
                         lambda *a, **k: pytest.fail("Local history needs no transfer"))
     assert manager.retrieve_result_files(record) == current
     assert owner.acquire(blocking=False)
