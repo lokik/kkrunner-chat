@@ -1308,9 +1308,40 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
             await transport.get_file(source, destination, expected_digest="wrong", overwrite=False)
         assert not destination.exists()
 
+        class SingleStageTarget(Target):
+            def _archive_command(self, function, *args, **kwargs):
+                command = super()._archive_command(function, *args, **kwargs)
+                if kwargs.get("staged_member") is not None:
+                    # No rename may happen in the receiver of an already staged file.
+                    command = (*command[:2], "import os\n"
+                               "def unexpected_replace(*args):\n"
+                               "    raise AssertionError('second publication')\n"
+                               "os.replace = unexpected_replace\n" + command[2], *command[3:])
+                return command
+
+        version = await SingleStageTarget(compression=None).get_file(
+            source, destination, expected_digest=expected, overwrite=False,
+        )
+        assert version.digest == expected and version.is_current()
+        destination.unlink()
+
+        class FailedProducer(Target):
+            def _archive_command(self, function, *args, **kwargs):
+                command = super()._archive_command(function, *args, **kwargs)
+                if function.__name__ == "send_archive":
+                    command = (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
+                return command
+
+        with pytest.raises(OSError, match="exit status 7"):
+            await FailedProducer(compression=None).get_file(
+                source, destination, expected_digest=expected, overwrite=False,
+            )
+        assert not destination.exists()
+        assert not list(tmp_path.glob(".*.tmp"))
+
         class RewritingTarget(Target):
-            async def get_files(self, *args, **kwargs):
-                receipts = await super().get_files(*args, **kwargs)
+            async def _transfer_files(self, *args, **kwargs):
+                receipts = await super()._transfer_files(*args, **kwargs)
                 version, = receipts.values()
                 version.path.write_bytes(b"changed staged content")
                 return receipts
@@ -1322,8 +1353,8 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         assert not destination.exists()
 
         class RacingTarget(Target):
-            async def get_files(self, *args, **kwargs):
-                receipts = await super().get_files(*args, **kwargs)
+            async def _transfer_files(self, *args, **kwargs):
+                receipts = await super()._transfer_files(*args, **kwargs)
                 destination.write_bytes(b"another producer")
                 return receipts
 
@@ -1382,3 +1413,26 @@ def test_ssh_archive_pipeline_returns_receipt_after_consumer_eof():
         _LoopbackSshTransport()._transfer_tar(producer, consumer), timeout=5,
     ))
     assert receipt == str(3 * 1048576 + 17).encode()
+
+
+@pytest.mark.parametrize("names", [["extra"], ["result", "extra"], []])
+def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_path, names):
+    from kkrunner.files.transfer import send_archive, receive_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    for name in ("result", "extra"):
+        (source / name).write_bytes(b"new")
+    transport = _LoopbackSshTransport(compression=None)
+    producer = transport._archive_command(send_archive, source, "", remote=False)
+    archive = subprocess.run(producer, input=json.dumps(names).encode(),
+                             capture_output=True, check=True).stdout
+    consumer = transport._archive_command(
+        receive_archive, destination, "", remote=False, staged_member="result",
+    )
+    result = subprocess.run(consumer, input=archive, capture_output=True)
+    assert result.returncode != 0
+    assert not (destination / "extra").exists()
+    # The outer client context owns cleanup of the staged member itself.
+    assert set(path.name for path in destination.iterdir()) <= {"result"}
