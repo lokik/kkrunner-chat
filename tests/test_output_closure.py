@@ -260,3 +260,54 @@ def test_file_collection_requires_closed_output_handles(tmp_path):
     result = asyncio.run(session.finalize_async(status))
     assert result.captured_at is not None
     assert output.close_calls == 1
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_submission_releases_session_before_attempting_close(tmp_path, monkeypatch, remote):
+    from kkrunner.client import SshTarget, StagingSpec
+    from kkrunner.client.file_session import FileSession
+
+    target = SshTarget("cluster") if remote else None
+    run = ExecutionClient(SupervisedBackend, target=target).create_run(
+        ExecutionSpec(
+            ("true",), directory=tmp_path, output_file="out",
+            staging=StagingSpec(local_root=tmp_path, remote_root="/remote"),
+        ),
+        detached=True,
+    )
+    closed, submitted = [], []
+
+    if remote:
+        async def prepare(session, **kwargs):
+            directory, _ = await session.submission_footprint_async()
+            return {"directory": directory.target}
+
+        monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+
+    async def submit(*args, **kwargs):
+        submitted.append(True)
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    error = OSError("close failed")
+
+    def fail_close(session):
+        closed.append(session)
+        assert run._file_session is None
+        raise error
+
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(FileSession, "close", fail_close)
+
+    with pytest.raises(SubmissionNotStarted if remote else OSError, match="close failed"):
+        run.submit()
+    assert len(closed) == 1
+    assert submitted == ([] if remote else [True])
+    assert run._file_session is None
+    if remote:
+        assert run.execution.directory.remote == "/remote"
+        assert run.files.stdout.remote_path == "/remote/out"
+        assert run.file_state == RunFileState.FAILED
+    else:
+        assert run.backend_id == "native-1"
+        assert run.state == RunState.RUNNING
+        assert run.file_state == RunFileState.WAITING
