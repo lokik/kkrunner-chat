@@ -178,8 +178,8 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 @portable
 @depends_on(wait_for_output_change, read_output_chunks, output_sizes)
-async def follow_file_output(paths, emit, terminal, *, offsets, sources, poll_interval,
-                             stop=None, wakeup=None, changed=None):
+async def follow_file_output(paths, emit, completion, *, offsets, sources, poll_interval,
+                             stop=None, changed=None):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
     import inspect
@@ -187,11 +187,10 @@ async def follow_file_output(paths, emit, terminal, *, offsets, sources, poll_in
     def active():
         return stop is None or not stop.done()
 
-    checked = wakeup is not None and wakeup.done()
-    result = terminal() if checked and active() else None
-    if inspect.isawaitable(result):
-        result = await result
-    limits = output_sizes(paths, sources) if result is not None and active() else None
+    result = limits = None
+    if active() and completion.done():
+        result = completion.result()
+        limits = output_sizes(paths, sources)
     while active():
         copied = False
         for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
@@ -201,15 +200,12 @@ async def follow_file_output(paths, emit, terminal, *, offsets, sources, poll_in
             if inspect.isawaitable(pending):
                 await pending
             copied = True
-        if result is None and not checked:
-            result = terminal()
-            if inspect.isawaitable(result):
-                result = await result
-        checked = False
-        if result is not None:
-            just_completed = limits is None
-            if just_completed and active():
+        just_completed = limits is None and completion.done()
+        if just_completed:
+            result = completion.result()
+            if active():
                 limits = output_sizes(paths, sources)
+        if limits is not None or just_completed:
             if not active() or limits is None:
                 return result, False
             if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
@@ -224,12 +220,12 @@ async def follow_file_output(paths, emit, terminal, *, offsets, sources, poll_in
         if copied:
             await asyncio.sleep(0)
         else:
-            await wait_for_output_change(poll_interval, wakeup=wakeup, stop=stop, changed=changed)
+            await wait_for_output_change(poll_interval, wakeup=completion, stop=stop, changed=changed)
     return result, False
 
 
-async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_interval=1.0,
-                               wakeup=None, stop=None, sources=None):
+async def follow_growing_files(paths, on_chunk, completion, *, offsets=None, poll_interval=1.0,
+                               stop=None, sources=None):
     """Observe growing files with filesystem notifications when available.
 
     Return native facts and whether the requested output was drained.
@@ -246,8 +242,8 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
     try:
         with output_notifications(paths) as changed:
             return await follow_file_output(
-                paths, on_chunk, terminal, offsets=offsets, sources=sources,
-                poll_interval=poll_interval, stop=stop, wakeup=wakeup, changed=changed,
+                paths, on_chunk, completion, offsets=offsets, sources=sources,
+                poll_interval=poll_interval, stop=stop, changed=changed,
             )
     finally:
         if owned:
@@ -288,9 +284,6 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     output_error = None
     sources = {}
 
-    def terminal():
-        return waiting.result() if waiting.done() else None
-
     async def emit(kind, data):
         pending = sinks[kind].write(data)
         if inspect.isawaitable(pending):
@@ -305,8 +298,8 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         stop = asyncio.get_running_loop().create_future()
         drained = False
         tail = asyncio.create_task(reader(
-            paths, emit, terminal, offsets=offsets, poll_interval=poll_interval,
-            wakeup=waiting, stop=stop, sources=sources,
+            paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
+            stop=stop, sources=sources,
         ))
 
     try:
