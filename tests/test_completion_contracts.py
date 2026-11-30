@@ -169,8 +169,7 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
                   process_result=processed.append)
         run._claim_observation()
         try:
-            receipt, pending = run._complete_processing()
-            assert pending is None
+            receipt = run._complete_processing()
             assert receipt is run.record
             outcome = run.result
         finally:
