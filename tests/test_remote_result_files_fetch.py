@@ -106,13 +106,11 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
 def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     import os
 
-    expanded, downloaded = [], []
-    native_expand = LocalTarget.query_files
+    downloaded = []
     native_get = LoopbackFileTransfer.get_file
 
-    async def observed_expand(self, sources, *, root=None, digest=False):
-        expanded.append(sources)
-        return await native_expand(self, sources, root=root, digest=digest)
+    async def unexpected_query(*args, **kwargs):
+        pytest.fail("Historical transfer must not query remote files first")
 
     async def observed_get(self, source, destination, **kwargs):
         downloaded.append(os.fspath(source))
@@ -146,9 +144,8 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
         metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     )
-    with patch.object(SshTarget, "query_files", observed_expand), patch.object(SshTarget, "get_file", observed_get):
+    with patch.object(SshTarget, "query_files", unexpected_query), patch.object(SshTarget, "get_file", observed_get):
         _download_discovered(executor, run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
-    assert expanded == [(str(remote_dir / "exact.dat"), str(remote_dir / "part-[*].dat"))]
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
     assert existing.read_text() == "keep"
@@ -197,8 +194,8 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
 
-@pytest.mark.parametrize("query_error", [False, True])
-def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_path, monkeypatch, query_error):
+@pytest.mark.parametrize("transfer_error", [False, True])
+def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_path, monkeypatch, transfer_error):
     """A vanished optional DOS must not stop restoration of the main SCF output."""
     from dataclasses import replace
     from kkrunner import RunStore
@@ -240,18 +237,16 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     use_test_client(manager, ExecutionClient(target=SshTarget("loopback")))
     loops = []
 
-    async def expand(self, source, *, root=None, digest=False):
-        loops.append(asyncio.get_running_loop())
-        sources = (source,) if isinstance(source, str) else tuple(source)
-        if query_error and str(remote / auxiliary.name) in sources:
-            raise PermissionError("cannot inspect auxiliary")
-        return await LocalTarget.query_files(self, source, root=root, digest=digest)
+    async def unexpected_query(*args, **kwargs):
+        pytest.fail("Historical restoration must not query remote files")
 
     async def download(self, source, destination, **kwargs):
-        assert loops and asyncio.get_running_loop() is loops[0]
+        loops.append(asyncio.get_running_loop())
+        if transfer_error and str(source) == str(remote / auxiliary.name):
+            raise PermissionError("cannot retrieve auxiliary")
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "query_files", expand)
+    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
     monkeypatch.setattr(SshTarget, "get_file", download)
     update = store.update
     writes = []
@@ -268,7 +263,8 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     assert not auxiliary.exists()
     assert restored.files.stdout.availability_state == "available"
     assert restored.files.outputs[0].availability_state == "failed"
-    assert ("cannot inspect auxiliary" if query_error else "not retrieved") in restored.files.outputs[0].availability_message
+    assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in restored.files.outputs[0].availability_message
+    assert len(loops) == 2 and loops[0] is loops[1]
 
 
 @pytest.mark.parametrize("concurrent", ["unrelated", "active", "mismatch", "directory", "remote_writer", "remote_reader"])
@@ -629,16 +625,19 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
         execution=record.execution.submitted("historical"),
         file_state=RunFileState.DONE,
     )
-    expanded = []
-    original = LocalTarget.query_files
+    downloaded = []
 
-    async def expand(self, sources, *, root=None, digest=False):
-        expanded.append(sources)
-        return await original(self, sources, root=root, digest=digest)
+    async def unexpected_query(*args, **kwargs):
+        pytest.fail("Historical restoration must not query remote files")
 
-    monkeypatch.setattr(SshTarget, "query_files", expand)
+    async def download(self, source, destination, **kwargs):
+        downloaded.append(str(source))
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    monkeypatch.setattr(SshTarget, "get_file", download)
     restored = manager.retrieve_result_files(record)
-    assert expanded == [str(remote / "exact.out")]
+    assert downloaded == [str(remote / "exact.out")]
     assert (local / "exact.out").read_text() == "exact"
     assert not (local / "part-result.dat").exists()
     assert restored.files.outputs[0] == record.files.outputs[0]
@@ -1805,7 +1804,7 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path):
     assert restored.files.stdout.availability_state == "available"
 
 
-@pytest.mark.parametrize("operation", ["context", "discover", "download"])
+@pytest.mark.parametrize("operation", ["context", "download"])
 def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypatch, operation):
     from subprocess import CalledProcessError
     from kkrunner import RunManager, RunStore
@@ -1834,13 +1833,6 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
             raise error
 
         monkeypatch.setattr(FileContext, "_resolved_remote_root", resolve_root)
-    elif operation == "discover":
-        async def expand(self, source, *, root=None, digest=False):
-            sources = (source,) if isinstance(source, str) else tuple(source)
-            if any(str(path).endswith("/first") for path in sources):
-                raise error
-            return await LocalTarget.query_files(self, source, root=root, digest=digest)
-        monkeypatch.setattr(SshTarget, "query_files", expand)
     else:
         async def download(self, source, destination, **kwargs):
             if str(source).endswith("/first"):
@@ -1862,7 +1854,7 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
 
 
 
-def test_historical_exact_file_discovery_batches_without_losing_literal_names(tmp_path, monkeypatch):
+def test_historical_resolution_maps_literal_names_without_observation(tmp_path, monkeypatch):
     local, remote = tmp_path / "local", tmp_path / "remote[1]"
     local.mkdir()
     remote.mkdir()
@@ -1880,81 +1872,18 @@ def test_historical_exact_file_discovery_batches_without_losing_literal_names(tm
             mapping=FileMapping(local, remote),
         ),
     )
-    calls = []
+    async def unexpected_query(*args, **kwargs):
+        pytest.fail("Mapping literal paths requires no remote file observation")
 
-    async def query(self, sources, *, root=None, digest=False):
-        calls.append(sources)
-        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
-
-    monkeypatch.setattr(SshTarget, "query_files", query)
+    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
     paths = tuple(local / name for name in names)
     source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, paths))
     assert source_directory == str(remote)
-    assert len(calls) == 1
-    assert len(calls[0]) == 3
-    for path in paths[:2]:
+    # Even absent remote files are resolved; transfer owns existence checks.
+    for path in paths:
         entry = resolved[path]
         assert entry.local_path == str(path)
         assert entry.remote_path == str(remote / path.name)
-    assert resolved[paths[2]] is None
-
-
-@pytest.mark.parametrize("outcome", ("available", "missing", "directory", "error"))
-@pytest.mark.parametrize("failed_batch", (False, True))
-def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outcome, failed_batch):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    source = remote / "result.dat"
-    if outcome == "available":
-        source.write_text("result")
-    elif outcome == "directory":
-        source.mkdir()
-    paths = (local / "first.dat", local / "second.dat")
-    extra = local / "extra.dat"
-    extra_source = remote / "extra.dat"
-    extra_source.write_text("extra")
-    declarations = tuple(FileEntry(path, source) for path in paths)
-    if failed_batch:
-        declarations += (FileEntry(extra, extra_source),)
-    target = SshTarget("loopback")
-    record = RunRecord(
-        id="alias-batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
-        files=FileManifest(
-            outputs=declarations,
-            mapping=FileMapping(local, remote),
-        ),
-    )
-    calls = []
-    error = PermissionError("cannot inspect result")
-
-    async def query(self, sources, *, root=None, digest=False):
-        calls.append(sources)
-        if not isinstance(sources, str) or (sources == str(source) and outcome == "error"):
-            raise error
-        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
-
-    monkeypatch.setattr(SshTarget, "query_files", query)
-    requested = (*paths, extra) if failed_batch else paths
-    source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, requested))
-    if failed_batch:
-        assert calls == [(str(source), str(extra_source)), str(source), str(extra_source)]
-        entry = resolved[extra]
-        assert entry.remote_path == str(extra_source)
-    else:
-        assert calls == [str(source)]
-    for path in paths:
-        if outcome == "error":
-            assert resolved[path] is error
-        elif outcome in ("missing", "directory"):
-            assert resolved[path] is None
-        else:
-            entry = resolved[path]
-            assert entry.local_path == str(path)
-            assert entry.remote_path == str(source)
 
 
 @pytest.mark.parametrize("role", ("input_versions", "output_versions"))
@@ -2059,8 +1988,7 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
         assert not path.exists()
 
 
-@pytest.mark.parametrize("query_error", [False, True])
-def test_historical_aliases_share_one_literal_magic_name_observation(tmp_path, monkeypatch, query_error):
+def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, monkeypatch):
     from kkrunner.runs.manager import RunManager
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -2069,34 +1997,24 @@ def test_historical_aliases_share_one_literal_magic_name_observation(tmp_path, m
     member = remote / "part-*.dat"
     (remote / "part-one.dat").write_text("not requested")
     member.write_text("result")
-    pattern = str(remote / "part-*.dat")
     aliases = tuple(str(local / name) for name in ("first.dat", "second.dat"))
     target = SshTarget("loopback")
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=tuple(FileEntry(path, pattern) for path in aliases),
+            outputs=tuple(FileEntry(path, member) for path in aliases),
             mapping=FileMapping(local, remote),
         ),
     )
-    calls = []
 
-    async def query(self, sources, *, root=None, digest=False):
-        calls.append(sources)
-        if query_error:
-            raise PermissionError("cannot inspect pattern")
-        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
+    async def unexpected_query(*args, **kwargs):
+        pytest.fail("Historical aliases must not query the source")
 
-    monkeypatch.setattr(SshTarget, "query_files", query)
-    source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, aliases))
-    assert calls == [str(remote / "part-[*].dat")]
-    if query_error:
-        assert all(isinstance(resolved[path], PermissionError) for path in aliases)
-    else:
-        for path in aliases:
-            entry = resolved[path]
-            assert entry.local_path == path
-            assert entry.remote_path == str(member)
+    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
+    _download_discovered(FileAccess(target), record, aliases)
+    for path in aliases:
+        from pathlib import Path
+        assert Path(path).read_text() == "result"
 
 
 @pytest.mark.parametrize("exists", [False, True])

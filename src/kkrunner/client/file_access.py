@@ -58,7 +58,7 @@ class FileAccess:
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 
     async def resolve_result_files_async(self, run, files):
-        """Return the source root and one entry, None or I/O error per path."""
+        """Map requested literal paths without observing the remote files."""
         self._validate_target(run)
         results = {}
         context = FileContext(self.target, run.files.mapping)
@@ -69,58 +69,20 @@ class FileAccess:
             entry.local_path: entry for entry in run.files.entries
             if entry.local_path is not None
         }
-        plans = {}
-        exact = {}
         for value in files:
-            results[value] = None
             try:
                 local = os.path.abspath(os.fspath(value))
                 entry = declared.get(local)
-                remote = entry.remote_path if entry is not None else None
-                remote = context._map_path(local, remote_root, recorded=remote)
-                source = rooted_literal_pattern(remote, remote_root)
-                plans[value] = (local, source)
-                if posixpath.isabs(remote):
-                    exact[source] = posixpath.normpath(remote)
-            except (OSError, SubprocessError) as exc:
-                results[value] = exc
-
-        async def regular_paths(sources):
-            observed = await self.target.query_files(sources, root=remote_root)
-            return {item["path"] for item in observed
-                    if item["status"] == "ok" and item["type"] == "file"}
-
-        # Resolve each exact source once. If a batch fails, isolate its
-        # distinct sources. Resolve remaining sources lazily and only once.
-        observations = {}
-        if len(exact) > 1:
-            try:
-                regular = await regular_paths(tuple(exact))
-            except (OSError, SubprocessError):
-                pass
-            else:
-                observations = {source: path if path in regular else None
-                                for source, path in exact.items()}
-        for value, (local, source) in plans.items():
-            if source not in observations:
-                try:
-                    regular = await regular_paths(source)
-                    if len(regular) > 1:
-                        raise ValueError(f"Ambiguous literal historical source: {source}")
-                    observations[source] = next(iter(regular), None)
-                except (OSError, SubprocessError) as exc:
-                    observations[source] = exc
-            observed = observations[source]
-            if isinstance(observed, (OSError, SubprocessError)):
-                results[value] = observed
-                continue
-            if observed is None:
-                continue
-            try:
-                # Resolve the parent, but never follow or replace a final
-                # symlink at the destination (including a dangling one).
-                results[value] = FileEntry(local_path=directory_entry_path(local),
-                                           remote_path=observed)
+                remote = context._map_path(
+                    local, remote_root, recorded=entry.remote_path if entry is not None else None,
+                )
+                remote = posixpath.normpath(posixpath.join(remote_root, remote))
+                if (remote == remote_root
+                        or posixpath.commonpath((remote_root, remote)) != remote_root):
+                    raise ValueError(f"File {remote} is outside source root {remote_root}")
+                # Resolve the parent without following the final destination
+                # symlink. The transfer owns remote existence and containment.
+                results[value] = FileEntry(local_path=directory_entry_path(local), remote_path=remote)
             except (OSError, SubprocessError) as exc:
                 results[value] = exc
         return remote_root, results
@@ -131,10 +93,13 @@ class FileAccess:
         if os.path.lexists(target):
             raise FileExistsError(f"Historical file was not retrieved: {target} already exists")
 
-        await self.target.get_file(
-            entry.remote_path, target, source_directory=source_directory,
-            expected_digest=expected_digest, overwrite=False,
-        )
+        try:
+            await self.target.get_file(
+                entry.remote_path, target, source_directory=source_directory,
+                expected_digest=expected_digest, overwrite=False,
+            )
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"Historical file was not retrieved: {entry.remote_path}: {exc}") from exc
 
     async def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
