@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
+from itertools import chain
 from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
@@ -87,7 +88,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
             paths.setdefault(os.fspath(entry.version.path), (entry.remote_path, False))
     declarations = () if captured or paths else inputs
     if include_outputs:
-        outputs = result_files.collected_output_entries
+        outputs = result_files.outputs.collected()
         if captured:
             paths.update(
                 (os.fspath(entry.version.path), (entry.remote_path, False))
@@ -95,7 +96,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
                                     key=lambda entry: entry.version.path)
             )
         else:
-            declarations += outputs
+            declarations = chain(declarations, outputs)
 
     # Keep the recorded source with the selected literal destination.
     # Recorded identities require existence; uncaptured declarations need a
@@ -163,18 +164,17 @@ def retrieve_result_files(record, *, reserve):
                 if previous is None or str(version.path) > str(previous.path):
                     versions[path] = version
 
-    outputs = files.collected_output_entries
-    for entry in outputs:
+    result_paths = {entry.local_path for entry in files.outputs.caches
+                    if entry.collect and entry.kind == "file" and entry.local_path is not None}
+    for entry in files.outputs.collected():
+        # Only concrete regular results have availability to update.
+        if entry.kind == "file" and entry.local_path is not None:
+            result_paths.add(entry.local_path)
         if (version := entry.version) is not None:
             path = os.path.abspath(version.path)
             previous = versions.get(path)
             if previous is None or str(version.path) >= str(previous.path):
                 versions[path] = version
-
-    # Only concrete regular results have availability to update after a
-    # historical transfer. Expressions and their diagnostics are not paths.
-    result_paths = {entry.local_path for entry in (*outputs, *files.caches)
-                    if entry.collect and entry.kind == "file" and entry.local_path is not None}
 
     # Each destination has one transfer, one agreed digest and all its
     # requested aliases. Reserve all mapped requests before attempting I/O

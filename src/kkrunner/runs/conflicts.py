@@ -90,7 +90,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
         return {ref for _, ref in _entry_references(record, entries, remote=remote)}
 
     caches = files.caches
-    outputs = chain(files.stream_entries, files.outputs)
+    outputs = chain(files.outputs.stream_entries, files.outputs.entries)
     if collecting:
         # Collection reads the producer's results. The client may also
         # need local inputs for subsequent interpretation.
@@ -130,7 +130,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 def _add_version_references(files, references):
     """Add captured paths not already projected from the owning entries."""
     inputs = files.inputs.entries if isinstance(files.inputs, InputFiles) else ()
-    for entry in chain(inputs, files.collected_output_entries):
+    for entry in chain(inputs, files.outputs.collected()):
         if entry.version is None:
             continue
         path = os.path.normpath(entry.version.path)
@@ -165,7 +165,7 @@ def _reservation_accesses(record, *, remote=None):
     )}
     # A recorded directory is a namespace declaration, not a content version.
     reads.update(ref for _, ref in _entry_references(
-        record, (entry for entry in chain(files.input_entries, files.collected_output_entries)
+        record, (entry for entry in chain(files.input_entries, files.outputs.collected())
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
     ))

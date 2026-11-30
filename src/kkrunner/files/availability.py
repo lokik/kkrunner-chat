@@ -177,7 +177,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     # pathname containing exactly the same characters.
     known = {}
     concrete = {}
-    for role, entries in files.result_entry_groups():
+    for role, entries in files.outputs.result_groups():
         for entry in entries:
             if entry.kind == "pattern":
                 continue
@@ -283,7 +283,7 @@ def result_discovery_plan(files, *, remote=False, include_streams=True):
     pending literal files and directories.
     """
     exact, expansions = [], []
-    for role, entries in files.result_entry_groups(include_streams=include_streams, remote=remote):
+    for role, entries in files.outputs.result_groups(include_streams=include_streams, remote=remote):
         for entry in entries:
             expanded = entry.kind in ("pattern", "tree")
             if remote:
@@ -406,14 +406,14 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
     paths = set()
-    for entry in result_files.collected_output_entries:
+    for entry in result_files.outputs.collected():
         if entry.local_path is None or entry.availability_state != "available":
             continue
-        if entry.kind == "file" and entry.collect:
+        if entry.kind == "file":
             paths.add(os.path.abspath(entry.local_path))
         elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
             raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
-    versions = snapshot_paths(paths, sync=sync, previous=result_files.normalized_output_versions(),
+    versions = snapshot_paths(paths, sync=sync, previous=result_files.outputs.normalized_versions(),
                               digest_regular_files=digest_regular_files)
     result_files = result_files.publish_results(versions=versions)
     return replace(

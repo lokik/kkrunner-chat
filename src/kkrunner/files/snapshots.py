@@ -17,12 +17,11 @@ from kkrunner.files.paths import (
 def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
-    groups = manifest.result_entry_groups()
-    for entry in chain.from_iterable(entries for _, entries in groups):
+    for entry in chain.from_iterable(entries for _, entries in manifest.outputs.result_groups()):
         if entry.local_path is not None and os.path.abspath(entry.local_path) == path:
             return entry
 
-    for kind, entries in groups:
+    for kind, entries in manifest.outputs.result_groups():
         for entry in entries:
             if entry.is_pattern() and path_matches(path, os.path.abspath(entry.local_path)):
                 if kind != "output" or not manifest.output_excluded(path):

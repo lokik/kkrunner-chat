@@ -470,8 +470,8 @@ def test_final_capture_keeps_normalized_receipt_precedence(tmp_path, reverse):
     if reverse:
         entries = entries[::-1]
     manifest = FileManifest(outputs=OutputDeclarations(entries))
-    assert manifest.normalized_output_versions() == {str(path): current}
-    assert manifest.normalized_output_versions()[str(path)] is current
+    assert manifest.outputs.normalized_versions() == {str(path): current}
+    assert manifest.outputs.normalized_versions()[str(path)] is current
     result = snapshot_result_files(manifest, sync=False)
     assert all(entry.version is current for entry in result.outputs)
 

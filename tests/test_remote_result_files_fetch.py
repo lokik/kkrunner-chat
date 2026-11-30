@@ -1587,7 +1587,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert files.failed_declarations
     assert files.caches == initial
     assert set(initial) <= set(files.namespace_entries())
-    assert not any(entry.kind in ("pattern", "tree") for entry in files.collected_output_entries)
+    assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.collected())
     assert not any(entry.kind in ("pattern", "tree") for entry in files.caches)
 
     (remote / "bad-new.dat").write_text("new")
