@@ -49,11 +49,9 @@ async def follow_framed_command(process, on_output, *, on_started=None):
         # without abandoned shield futures reporting errors during detach.
         tasks = (*readers, waiting)
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-        for task in tasks:
-            if task in done:
-                task.result()
-        terminal = readers[0].result()
-        code = waiting.result()
+        # FIRST_EXCEPTION returns before all tasks finish only on failure.
+        # Retrieve completed results in the same order as error precedence.
+        terminal, _, code = (task.result() if task in done else None for task in tasks)
         if code and not RunState(terminal["state"]).is_terminal:
             raise StreamProtocolError(f"Remote stream helper exited with status {code}")
         # A valid terminal backend receipt remains authoritative even if the

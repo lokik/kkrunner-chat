@@ -452,3 +452,28 @@ def test_ssh_invocation_rejects_source_offsets():
             )).__anext__()
 
     asyncio.run(check())
+
+@pytest.mark.parametrize("output_fails", [False, True])
+def test_framed_observer_preserves_reader_error_precedence(output_fails):
+    class FailedDiagnostics:
+        async def read(self, size):
+            raise OSError("diagnostic reader failed")
+
+    async def check():
+        process = _FinishedCommand(
+            STREAM_MAGIC + _PROTOCOL.encode("out", b"data")
+            + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
+        )
+        process.stderr = FailedDiagnostics()
+
+        def output(*args):
+            if output_fails:
+                raise ValueError("output receiver failed")
+
+        error = ValueError if output_fails else OSError
+        message = "output receiver failed" if output_fails else "diagnostic reader failed"
+        with pytest.raises(error, match=message):
+            await follow_framed_command(process, output)
+        assert process.returncode == 0
+
+    asyncio.run(check())
