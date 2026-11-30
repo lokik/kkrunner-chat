@@ -197,7 +197,7 @@ def test_attached_job_observes_only_in_the_caller():
 def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails, monkeypatch):
     job, execution, _ = _controlled_job(already_running=True)
     entered, release, observing = Event(), Event(), Event()
-    original_observe = execution.observe
+    original_observe = execution._observe
 
     async def observe_job(*args, **kwargs):
         observing.set()
