@@ -589,7 +589,7 @@ class FileSession:
             return replace(entry, availability_state="available",
                            availability_message=None, version=version)
 
-        initial_caches = ()
+        caches = manifest.caches
         if self.files_are_local:
             from kkrunner.files.availability import snapshot_paths
 
@@ -614,11 +614,13 @@ class FileSession:
                 signatures, present = await self._cache_observations(
                     manifest, plan, observation_paths, digest_paths, digests,
                 )
-                initial_caches = tuple(
+                from kkrunner.files.availability import bind_cache_baselines
+
+                caches = bind_cache_baselines((*caches, *(
                     FileEntry(remote_path=remote, remote_baseline=before,
                               kind="directory" if before == ("directory",) else "file")
                     for remote, before in signatures.items()
-                )
+                )))
             elif observation_paths:
                 digest = (True if len(digest_paths) == len(observation_paths)
                           else dict.fromkeys(digest_paths) if digest_paths else False)
@@ -643,7 +645,7 @@ class FileSession:
         # Every member is literal, including names with glob metacharacters
         # and directory roots. The original declarations are no longer needed
         # after staging; native request preparation still uses its local manifest.
-        return replace(manifest, inputs=InputFiles(members), initial_caches=initial_caches)
+        return replace(manifest, inputs=InputFiles(members), caches=caches)
 
     def _flush_declared_handles(self, plan):
         """Use live descriptors only after the caller has reserved their paths."""
@@ -743,7 +745,7 @@ class FileSession:
                 from kkrunner.files.availability import record_result_patterns, result_discovery_plan
 
                 _, patterns, requests = result_discovery_plan(manifest, remote=True)
-                if requests or manifest.initial_caches:
+                if requests:
                     root = manifest.mapping.remote_root
                     discovered = dict(zip(requests, self.target.call(
                         Operation.standalone(discover_members), requests, root=root,
@@ -765,12 +767,6 @@ class FileSession:
     def finalize(self, status, *, sync=True, digest_regular_files=True):
         """Collect the previously selected files; never expand declarations."""
         self._check_finalization(status)
-        if not self.files_are_local and (
-                self._files.initial_caches or any(
-                    entry.kind in ("pattern", "tree")
-                    for entry in self._files.caches
-                    if entry.collect and entry.local_path is not None and entry.remote_path is not None)):
-            raise ValueError("File collection requires a concrete result manifest")
         # No discovery or transfer is allowed to change output membership here.
         self._files = self._files.freeze_outputs()
         try:

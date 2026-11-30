@@ -246,7 +246,9 @@ An empty InputFiles is a materialized empty set, not an unresolved declaration.
 Output discovery likewise replaces the active output declarations with OutputFiles.
 Collected members are literal paths; uncollected expressions remain only as
 footprint entries. Availability and captured versions can change without
-reopening discovery. Cache observations are still owned by the manifest.
+reopening discovery. Cache declarations and observations use one collection:
+exact paths own their pre-launch baselines immediately; remote-only observations
+are bound to expanded cache members at discovery, or retained for cleanup.
 Named primary input and stdin roles remain available for outcome interpretation
 and native request preparation.
 `runs` owns persistence and end-to-end completion; backend implementations report

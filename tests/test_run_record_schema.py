@@ -59,7 +59,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     cache = FileEntry(remote_path="/remote/cache", remote_baseline=(1, 2, 3, 4, 5, 6))
     record = replace(record, files=FileManifest(
         inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
-        initial_caches=(cache,),
+        caches=(cache,),
     ))
     saved = store.save(record)
     data = saved.to_dict()
@@ -69,14 +69,15 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert "input_versions" not in data["files"]
     assert "output_versions" not in data["files"]
     assert "cache_baselines" not in data["files"]
-    assert data["files"]["initial_caches"][0]["remote_baseline"] == cache.remote_baseline
+    assert "initial_caches" not in data["files"]
+    assert data["files"]["caches"][0]["remote_baseline"] == cache.remote_baseline
     assert set(data["files"]["inputs"]) == {"entries"}
     assert data["files"]["inputs"]["entries"][0]["version"]["path"] == str(path)
     assert data["files"]["inputs"]["entries"][0]["version"]["digest"] == record.files.input_versions[0].digest
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 11
+    assert loaded.schema_version == 12
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (

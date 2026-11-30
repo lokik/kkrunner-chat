@@ -322,15 +322,13 @@ class FileManifest:
     # are replaced by InputFiles, including when no input member exists.
     inputs: tuple[FileEntry, ...] | InputFiles = ()
     outputs: tuple[FileEntry, ...] | OutputFiles = ()
+    # Cache declarations and target observations share the same collection.
     caches: tuple[FileEntry, ...] = ()
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
     input_sync: str = FileSyncPolicy.CHANGED.value
     output_sync: str = FileSyncPolicy.CHANGED.value
-    # Concrete target cache observations made before the producer starts.
-    # Consumed when result discovery commits its concrete cache members.
-    initial_caches: tuple[FileEntry, ...] = ()
     # Terminal expansion diagnostics, never members of the collection plan.
     failed_declarations: tuple[FileEntry, ...] = ()
     captured_at: Optional[str] = None
@@ -452,15 +450,11 @@ class FileManifest:
                           entries if isinstance(entries, cls) else _file_entries(entries))
             if normalized is not entries:
                 object.__setattr__(self, name, normalized)
-        for name in ("caches", "initial_caches", "failed_declarations"):
+        for name in ("caches", "failed_declarations"):
             entries = getattr(self, name)
             normalized = _file_entries(entries)
             if normalized is not entries:
                 object.__setattr__(self, name, normalized)
-        if any(entry.local_path is not None or entry.remote_path is None
-               or entry.kind not in ("file", "directory") or entry.remote_baseline is None
-               for entry in self.initial_caches):
-            raise ValueError("Initial cache observations require concrete target paths and baselines")
         if any(entry.kind not in ("pattern", "tree")
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
@@ -517,7 +511,9 @@ class FileManifest:
         return excluded
 
     def freeze_outputs(self):
-        """Replace resolved output declarations with their immutable membership."""
+        """Commit concrete output and cache membership before collection."""
+        if any(entry.collect and entry.kind not in ("file", "directory") for entry in self.caches):
+            raise ValueError("File collection requires a concrete result manifest")
         if isinstance(self.outputs, OutputFiles):
             return self
         return replace(self, outputs=OutputFiles(self.outputs))
@@ -611,6 +607,11 @@ class FileManifest:
                 if (entry.collect and entry.kind in ("pattern", "tree")
                         and entry.availability_state == "failed"):
                     diagnostics.append(entry)
+                    if entry.remote_baseline is not None:
+                        # Keep the observed target root for explicit cleanup.
+                        yield FileEntry(remote_path=entry.remote_path,
+                                        kind="directory" if entry.remote_baseline == ("directory",) else "file",
+                                        remote_baseline=entry.remote_baseline)
                 else:
                     yield entry
 
@@ -636,7 +637,8 @@ class FileManifest:
             stdout=mapped(self.stdout, "output"), stderr=mapped(self.stderr, "output"),
             outputs=type(self.outputs)(tuple(
                 mapped(x, "output") if not results_only or x.collect else x for x in self.outputs)),
-            caches=tuple(mapped(x, "cache") for x in self.caches),
+            caches=tuple(mapped(x, "cache") if not results_only or x.local_path is not None else x
+                         for x in self.caches),
         )
         if not results_only:
             inputs = self.inputs
@@ -697,11 +699,7 @@ class FileManifest:
         path. Callers that need a namespace rather than collected results
         must see both sides of every entry.
         """
-        entries = (*self.input_entries, *self.outputs, *self.caches, *self.stream_entries)
-        if not self.initial_caches:
-            return entries
-        known = {entry.remote_path for entry in entries if entry.kind != "pattern"}
-        return (*entries, *(entry for entry in self.initial_caches if entry.remote_path not in known))
+        return (*self.input_entries, *self.outputs, *self.caches, *self.stream_entries)
 
     @property
     def concrete_entries(self):
