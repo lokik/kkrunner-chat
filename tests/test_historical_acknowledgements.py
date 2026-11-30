@@ -118,8 +118,12 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
 
 
 
-@pytest.mark.parametrize("backend", ["direct", "psij"])
-def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, monkeypatch, backend):
+@pytest.mark.parametrize("backend, message", [
+    ("direct", "The selected backend has no submission recovery"),
+    ("psij", "The selected backend has no submission recovery"),
+    ("kkrunner", "No saved submission key"),
+])
+def test_unavailable_submission_recovery_does_not_construct_client(tmp_path, monkeypatch, backend, message):
     from kkrunner.backends.config import BackendConfig
     from kkrunner.targets import SshTarget
 
@@ -127,15 +131,15 @@ def test_unsupported_submission_recovery_does_not_construct_client(tmp_path, mon
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=SshTarget("unreachable"),
-        backend=config,
+        backend=config, submission_key=None,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
     monkeypatch.setattr(manager, "client_for",
-                        lambda _: pytest.fail("Unsupported recovery needs no execution client"))
+                        lambda _: pytest.fail("Unavailable recovery needs no execution client"))
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.UNKNOWN
     assert recovered.execution.backend_id is None
-    assert "no submission recovery" in recovered.message
+    assert recovered.message == message
     assert manager.store.get(record.id) == recovered
 
 

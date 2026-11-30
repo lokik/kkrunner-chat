@@ -148,8 +148,11 @@ class RunManager:
                 return record, False
             if not owned or not record.execution.available:
                 return record, True
-            client = self.client_for(record)
+            from kkrunner.client.backend_execution import require_submission_recovery
+
             try:
+                require_submission_recovery(record.execution.backend, record.execution.submission_key)
+                client = self.client_for(record)
                 recovery = await client.recover_submission_async(
                     record.execution,
                     submitted_at=record.updated_at,
