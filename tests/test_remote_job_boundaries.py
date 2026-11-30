@@ -101,13 +101,13 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
         task = asyncio.create_task(job.execute(request=request, submit_only=True))
         await entered.wait()
         try:
-            assert job.state == job.status().state == RunState.SUBMITTING
-            assert job.status().return_code is None
+            assert job.state == job._run.record.observed_status().state == RunState.SUBMITTING
+            assert job._run.record.observed_status().return_code is None
             assert job.backend_id is None
         finally:
             release.set()
             await task
-        assert job.state == job.status().state == RunState.QUEUED
+        assert job.state == job._run.record.observed_status().state == RunState.QUEUED
         assert job.backend_id == "opaque-job"
 
     asyncio.run(exercise())
@@ -122,8 +122,8 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     assert result is job._run.record
     assert result.return_code == 0
     assert job.backend_id == "opaque-job"
-    # status() is passive; Run.refresh() explicitly invokes the backend.
-    status = job.status()
+    # The committed record is passive; Run.refresh() invokes the backend.
+    status = job._run.record.observed_status()
     assert status.state is RunState.FINISHED
     assert status.return_code == 0
     assert execution.status_calls == 0
@@ -164,7 +164,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
         finally:
             release.set()
         result = first.result(timeout=5)
-    assert job.status() == result
+    assert job._run.record is result
     assert observations == [True]
 
 
@@ -765,7 +765,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
 
     execution.status = status
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
-    before = job.status()
+    before = job._run.record.observed_status()
     observed = _refresh(job)
     assert observed.state == RunState.FINISHED
     assert observed.return_code == 0
@@ -773,7 +773,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     assert observed.file_error == final.file_error
     assert before.output_pending
     assert before.file_error is None
-    assert job.status() == observed
+    assert job._run.record.observed_status() == observed
     assert job.state == observed.state
 
 
@@ -800,7 +800,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
     execution.cancel = cancel
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
     assert job.cancel().result().return_code == 0
-    assert job.status() == ExecutionStatus(RunState.FINISHED, return_code=0)
+    assert job._run.record.observed_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
 
 
 def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):

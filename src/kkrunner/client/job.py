@@ -139,10 +139,6 @@ class Job:
         with self._lock:
             return self._run.state
 
-    def status(self):
-        with self._lock:
-            return self._run.record.observed_status()
-
     @property
     def has_output_listeners(self):
         return self._output_observers.has_listeners and not self._observation_stopped.is_set()
