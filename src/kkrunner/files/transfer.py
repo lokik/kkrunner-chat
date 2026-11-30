@@ -5,7 +5,7 @@ import os
 
 from kkrunner.files.staging import _staged_local_file, _staged_directory
 from kkrunner.files.queries import directory_entries
-from kkrunner.files.fingerprints import stat_identity
+from kkrunner.files.fingerprints import stat_identity, published_identity
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -168,9 +168,10 @@ def send_archive(directory, compression="", tree=False):
 
 
 @portable
-@depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader)
+@depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
+            stat_identity, published_identity)
 def receive_archive(directory, compression="", tree=False):
-    """Stage files and return content digests after successful publication.
+    """Stage files and return content identities after successful publication.
 
     Whole-tree transfers retain their separate directory identity policy.
     """
@@ -179,11 +180,21 @@ def receive_archive(directory, compression="", tree=False):
     import sys
     import tarfile
     from contextlib import ExitStack, contextmanager
+    from functools import partial
     from pathlib import Path
 
     seen = set()
     directories = []
-    digests = {}
+    receipts = {}
+
+    def verify_staged(name, path):
+        if stat_identity(path.stat()) != receipts[name][1]:
+            raise OSError("Staged file identity changed before publication")
+
+    def record_publication(name, before, after):
+        digest, expected = receipts[name]
+        receipts[name] = (digest, published_identity(expected, before, after))
+
     with ExitStack() as staged:
         root = (staged.enter_context(contextmanager(_staged_directory)(directory))
                 if tree else Path(directory).resolve())
@@ -222,22 +233,25 @@ def receive_archive(directory, compression="", tree=False):
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         temporary = destination
                     else:
-                        temporary = staged.enter_context(contextmanager(_staged_local_file)(destination))
+                        temporary = staged.enter_context(contextmanager(_staged_local_file)(
+                            destination, verify=partial(verify_staged, member.name),
+                            published=partial(record_publication, member.name),
+                        ))
                     digest = None if tree else hashlib.sha256()
                     with archive.extractfile(member) as incoming, temporary.open("wb") as output:
                         while chunk := incoming.read(1024 * 1024):
                             output.write(chunk)
                             if digest is not None:
                                 digest.update(chunk)
-                    if digest is not None:
-                        digests[member.name] = digest.hexdigest()
                     timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
                     os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
                     os.chmod(temporary, member.mode & 0o777)
+                    if digest is not None:
+                        receipts[member.name] = (digest.hexdigest(), stat_identity(temporary.stat()))
                 else:
                     raise RuntimeError("Incomplete file transfer")
         # Child directories first; restrictive permissions must not impede
         # extraction or traversal while restoring descendant permissions.
         for destination, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
             os.chmod(destination, mode)
-    return None if tree else digests
+    return None if tree else receipts

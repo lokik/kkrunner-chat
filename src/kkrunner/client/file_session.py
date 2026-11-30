@@ -21,7 +21,7 @@ from kkrunner.files.manifest import (
 from kkrunner.files.paths import expand_local_candidates, file_path, rooted_literal_pattern
 from kkrunner.files.queries import directory_digest, directory_digests, local_file_signature
 from kkrunner.files.streams import _close_distinct
-from kkrunner.files.versions import FileVersion, file_digest
+from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
 
@@ -398,6 +398,15 @@ class FileSession:
                 f"Declared remote output pattern no longer has any files: {declaration.remote_path}"
             )
 
+        def record_version(local, version):
+            if kind != "output":
+                return
+            path = os.path.abspath(local)
+            previous = versions.get(path)
+            if previous is not None and previous.digest != version.digest:
+                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+            versions[path] = replace(version, path=local)
+
         downloads = []
         for entry in candidates:
             local, remote = entry.local_path, entry.remote_path
@@ -409,8 +418,8 @@ class FileSession:
                     item, compare=digest,
                 )
                 available = transfer or version is not None
-                if version is not None and kind == "output":
-                    versions[local] = version
+                if version is not None:
+                    record_version(local, version)
             else:
                 signature = ((item["size"], item["mtime_ns"])
                              if item["status"] == "ok" and item["type"] == "file" else None)
@@ -423,14 +432,18 @@ class FileSession:
         if downloads:
             if declaration is None:
                 for remote, local in downloads:
-                    await transport.get_file(remote, local)
+                    version = await transport.get_file(remote, local)
+                    record_version(local, version)
                     changes[local] = ("available", None)
             else:
-                await transport.get_files(
+                received = await transport.get_files(
                     downloads, source_directory=(self._files.mapping.remote_root
                         if self._files.mapping is not None else await self.context._resolved_remote_root()),
                     destination_directory=self.context.local_root,
                 )
+                if kind == "output":
+                    for _, local in downloads:
+                        record_version(local, received[os.path.abspath(local)])
                 changes.update((local, ("available", None)) for _, local in downloads)
 
     async def _collect_directory(self, entry, *, kind, required, before):
@@ -481,7 +494,7 @@ class FileSession:
         before = {cache.file.remote_path: cache.before for cache in manifest.caches
                   if cache.file.remote_path is not None and cache.file.source_pattern is None}
         progress = {}
-        versions = {}
+        versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
         available = {entry.local_path for entry in manifest.result_files
                      if entry.availability_state == "available"}
         try:
@@ -548,7 +561,10 @@ class FileSession:
                     await collect(members, mandatory=required and kind == "output" and not declaration.optional,
                                   declaration=declaration)
         finally:
-            self._files = self._files.with_file_availabilities(progress)
+            # Persist the identities of already published regular outputs
+            # alongside partial availability, including when a later transfer fails.
+            self._files = replace(self._files.with_file_availabilities(progress),
+                                  output_versions=tuple(versions.values()))
         return versions
 
     async def _query_output_candidates(self, candidates):

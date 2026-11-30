@@ -3,10 +3,12 @@
 from contextlib import contextmanager
 
 from kkrunner.support.decorators import depends_on, portable
+from kkrunner.files.fingerprints import stat_identity
 
 
 @portable
-def _staged_local_file(destination, *, verify=None, overwrite=True):
+@depends_on(stat_identity)
+def _staged_local_file(destination, *, verify=None, overwrite=True, published=None):
     """One local staging and publication path for all stable file transfers.
 
     Internal temporary names are transport-private; the caller reserves the
@@ -23,6 +25,7 @@ def _staged_local_file(destination, *, verify=None, overwrite=True):
         yield temporary
         if verify is not None:
             verify(temporary)
+        before = stat_identity(temporary.stat()) if published is not None else None
         if overwrite:
             os.replace(temporary, destination)
         else:
@@ -38,6 +41,8 @@ def _staged_local_file(destination, *, verify=None, overwrite=True):
     else:
         if not overwrite:
             temporary.unlink(missing_ok=True)
+        if published is not None:
+            published(before, stat_identity(destination.stat()))
 
 
 staged_local_file = contextmanager(_staged_local_file)

@@ -22,6 +22,8 @@ from kkrunner.files.queries import (
     query_files,
 )
 from kkrunner.files.snapshots import snapshot_destination
+from kkrunner.files.fingerprints import file_fingerprint, published_identity
+from kkrunner.files.versions import FileVersion
 
 from kkrunner.files.staging import staged_local_file
 from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive
@@ -194,7 +196,7 @@ class SshTarget(Target):
         return digest
 
     async def get_file(self, source, destination, *, expected_digest=None, overwrite=True):
-        """Return the digest of the published file, optionally verifying identity.
+        """Return the version of the published file, optionally verifying identity.
 
         Historical retrieval verifies the received bytes before the final
         exclusive publication. It does not reopen the file to compute a hash.
@@ -210,16 +212,28 @@ class SshTarget(Target):
                 [(source.relative_to(root), path.name)],
                 source_directory=root, destination_directory=path.parent,
             )
-            digest, = receipts.values()
-            return digest
+            version, = receipts.values()
+            return version
 
         if expected_digest is None and overwrite:
             return await receive(destination)
-        with staged_local_file(destination, overwrite=overwrite) as temporary:
-            digest = await receive(temporary)
-            if expected_digest is not None and digest != expected_digest:
+
+        fingerprint = None
+
+        def verify(path):
+            if file_fingerprint(path) != version.fingerprint:
+                raise OSError("Staged file identity changed before publication")
+
+        def published(before, after):
+            nonlocal fingerprint
+            fingerprint = published_identity(version.fingerprint, before, after)
+
+        with staged_local_file(destination, overwrite=overwrite, verify=verify,
+                               published=published) as temporary:
+            version = await receive(temporary)
+            if expected_digest is not None and version.digest != expected_digest:
                 raise OSError(f"Historical result files have been overwritten: {destination}")
-        return digest
+        return FileVersion(destination, fingerprint, version.digest)
 
     async def put_directory(self, source, destination):
         source = Path(source)
@@ -378,17 +392,25 @@ class SshTarget(Target):
             with _transport_errors("file transfer"):
                 receipt = await self._transfer_tar(producer, consumer, producer_input=manifest)
         try:
-            digests = json.loads(receipt)
+            identities = json.loads(receipt)
         except (ValueError, TypeError) as exc:
             raise OSError("Invalid file transfer receipt") from exc
-        if not isinstance(digests, dict) or digests.keys() != {target for _, target in pairs}:
+        if not isinstance(identities, dict) or identities.keys() != {target for _, target in pairs}:
             raise OSError("Incomplete file transfer receipt")
-        if any(not isinstance(digest, str) or len(digest) != 64
-               or any(ch not in "0123456789abcdef" for ch in digest)
-               for digest in digests.values()):
-            raise OSError("Invalid digest in file transfer receipt")
-        return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
-                for _, target in pairs}
+        result = {}
+        for _, target in pairs:
+            identity = identities[target]
+            if not isinstance(identity, list) or len(identity) != 2:
+                raise OSError("Invalid file transfer identity")
+            digest, fingerprint = identity
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(ch not in "0123456789abcdef" for ch in digest)
+                    or not isinstance(fingerprint, list) or len(fingerprint) != 6
+                    or any(type(value) is not int for value in fingerprint)):
+                raise OSError("Invalid file transfer identity")
+            path = os.fspath(destination_root.joinpath(*PurePosixPath(target).parts))
+            result[path] = digest if upload else FileVersion(path, fingerprint, digest)
+        return result
 
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, upload=True)

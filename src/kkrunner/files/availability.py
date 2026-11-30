@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from functools import cache
 
-from kkrunner.files.versions import FileVersion
+from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.manifest import CacheEntry, FileEntry
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path, expand_local_candidates
@@ -296,8 +296,13 @@ def _snapshot_paths(paths, *, sync, previous=None):
             sync_file_data(path)
             directories.add(os.path.dirname(path))
         version = None if previous is None else previous.get(path)
-        versions.append(version.current(require_digest=True) if version is not None and version.kind == kind
-                        else FileVersion.capture(path, require_digest=True, kind=kind))
+        if version is not None and version.kind == kind:
+            current = version.current(require_digest=True)
+            if current.digest != version.digest:
+                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+            versions.append(current)
+        else:
+            versions.append(FileVersion.capture(path, require_digest=True, kind=kind))
     for directory in sorted(directories):
         fsync_directory(directory)
     return tuple(versions)
@@ -338,6 +343,8 @@ def snapshot_result_files(result_files, *, sync=True, previous=None):
         and entry.collect and entry.availability_state == "available"
         and not result_files.is_pattern(entry)
     }
+    if previous is None:
+        previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
     return replace(
         result_files,
         output_versions=_snapshot_paths(paths, sync=sync, previous=previous),
