@@ -25,7 +25,7 @@ from kkrunner.runs.base import (
     SubmissionNotStarted,
 )
 from kkrunner.runs.files import (
-    acknowledge_receipts, acknowledge_receipts_async,
+    acknowledge_receipts, acknowledge_submission_receipt_async,
 )
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, collection_failure_phase, collect_result_files,
@@ -583,7 +583,7 @@ class Run:
 
             async def accepted():
                 if manager is not None:
-                    await acknowledge_receipts_async(self._record, submission=True, client=self.client)
+                    await acknowledge_submission_receipt_async(self._record, self.client)
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:

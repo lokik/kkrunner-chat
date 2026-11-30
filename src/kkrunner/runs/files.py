@@ -44,28 +44,14 @@ def receipt_acknowledgements(record, *, submission=False, result=False):
     )
 
 
-async def acknowledge_receipts_async(record, *, submission=False, result=False, client=None, client_for=None):
-    """Best-effort receipt cleanup using one client for the requested ACKs."""
-    submission, result = receipt_acknowledgements(record, submission=submission, result=result)
-    if not (submission or result):
-        return False
-    client = _receipt_client(record, submission, client, client_for)
-    if client is None:
-        return False
-    execution = record.execution
-    # ACKs are independent and idempotent. A failed submission ACK must
-    # not prevent cleanup of an eligible outcome receipt.
+async def acknowledge_submission_receipt_async(record, client):
+    """Release an accepted live submission receipt without blocking the client loop."""
+    submission, _ = receipt_acknowledgements(record, submission=True)
     if submission:
         try:
-            await client.acknowledge_submission_async(execution)
+            await client.acknowledge_submission_async(record.execution)
         except (OSError, SubprocessError, RuntimeError):
             pass
-    if result:
-        try:
-            return await client.acknowledge_async(execution)
-        except (OSError, SubprocessError, RuntimeError, ValueError):
-            return False
-    return False
 
 
 def _receipt_client(record, submission, client, client_for):

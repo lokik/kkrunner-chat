@@ -170,18 +170,12 @@ class ExecutionClient:
         """Release a delivered receipt for an accepted native execution."""
         return self._acknowledge(execution, "acknowledge", execution.backend_id)
 
-    async def _acknowledge_async(self, execution, operation, identity):
-        if not self._can_acknowledge(execution, operation, identity):
-            return False
-        return await self._invoke(operation, identity)
-
     async def acknowledge_submission_async(self, execution):
-        """Release the receipt identified by the original execution metadata."""
-        return await self._acknowledge_async(execution, "acknowledge_submission", execution.submission_key)
-
-    async def acknowledge_async(self, execution):
-        """Release a delivered receipt for an accepted native execution."""
-        return await self._acknowledge_async(execution, "acknowledge", execution.backend_id)
+        """Release the saved submission receipt during live observation."""
+        identity = execution.submission_key
+        if not self._can_acknowledge(execution, "acknowledge_submission", identity):
+            return False
+        return await self._invoke("acknowledge_submission", identity)
 
     def _status_identities(self, executions):
         for execution in executions:

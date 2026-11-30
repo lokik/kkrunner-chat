@@ -267,7 +267,7 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
     with pytest.raises(ValueError, match="different transport or backend"):
         asyncio.run(client.acknowledge_submission_async(record.execution))
     with pytest.raises(ValueError, match="different transport or backend"):
-        asyncio.run(client.acknowledge_async(record.execution))
+        client.acknowledge(record.execution)
 
 
 
@@ -345,7 +345,6 @@ def test_live_completion_acknowledges_with_existing_client(tmp_path, monkeypatch
         return original(execution)
 
     monkeypatch.setattr(client, "acknowledge", acknowledge)
-    monkeypatch.setattr(client, "acknowledge_async", lambda *args: pytest.fail("Live result ACK requires no event loop"))
     assert run.run().return_code == 0
     assert acknowledged == [run.backend_id]
 
@@ -432,14 +431,10 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
         assert record.file_state == RunFileState.DONE
 
 
-@pytest.mark.parametrize("operation, method, field", [
-    ("acknowledge", "acknowledge_async", "backend_id"),
-    ("acknowledge_submission", "acknowledge_submission_async", "submission_key"),
-])
 @pytest.mark.parametrize("supported", [True, False])
 @pytest.mark.parametrize("present", [True, False])
-def test_acknowledgement_dispatches_only_supported_saved_identity(
-    tmp_path, monkeypatch, operation, method, field, supported, present,
+def test_async_submission_acknowledgement_dispatches_only_supported_saved_identity(
+    tmp_path, monkeypatch, supported, present,
 ):
     from dataclasses import replace
 
@@ -449,12 +444,12 @@ def test_acknowledgement_dispatches_only_supported_saved_identity(
         submission_key="submission",
     ).execution.submitted("native")
     if not present:
-        execution = replace(execution, **{field: None})
+        execution = replace(execution, submission_key=None)
     invoke = AsyncMock(return_value=True)
     monkeypatch.setattr(client, "_invoke", invoke)
-    assert asyncio.run(getattr(client, method)(execution)) is (supported and present)
+    assert asyncio.run(client.acknowledge_submission_async(execution)) is (supported and present)
     if supported and present:
-        invoke.assert_awaited_once_with(operation, getattr(execution, field))
+        invoke.assert_awaited_once_with("acknowledge_submission", execution.submission_key)
     else:
         invoke.assert_not_awaited()
 
