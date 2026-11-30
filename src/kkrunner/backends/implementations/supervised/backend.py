@@ -168,10 +168,11 @@ class SupervisedBackend(Backend):
             live_only=tuple(kind for kind, path in paths.items() if path is None) if control is not None else (),
         )
 
-        requested = dict(offsets)
-        validate_offsets(paths, requested)
+        validate_offsets(paths, offsets)
+        requires_live_replay = any(paths[kind] is None and offset is not None
+                                   for kind, offset in offsets.items())
         try:
-            return await follow_socket(path, requested, on_chunk, output=output, control=control)
+            return await follow_socket(path, offsets, on_chunk, output=output, control=control)
         except SupervisorConnectionError:
             # A completed supervisor has removed its transient socket. Replay
             # declared spools once, without the historical polling lifecycle.
@@ -188,7 +189,7 @@ class SupervisedBackend(Backend):
                 return facts
             # A numeric cursor requests exact delivery. A disconnected live-only
             # stream cannot be reconstructed, even if the other channel has a spool.
-            if any(paths[kind] is None and offset is not None for kind, offset in requested.items()):
+            if requires_live_replay:
                 raise ValueError("Live-only output cannot be recovered after observation was lost")
             if not any(path is not None for path in paths.values()):
                 raise ValueError("Output was live-only and cannot be reattached")
