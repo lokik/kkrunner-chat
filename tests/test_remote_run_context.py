@@ -223,7 +223,9 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     footprint, mapped = asyncio.run(session.submission_footprint_async())
     assert footprint.target == "/remote/work"
     assert mapped.inputs[0].remote_path == footprint.target
-    assert asyncio.run(session.submission_footprint_async()) == (footprint, mapped)
+    again, again_files = asyncio.run(session.submission_footprint_async())
+    assert again is footprint is session.working_directory
+    assert again_files is mapped
     assert calls == [str(directory)]
 
 
@@ -246,5 +248,8 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         assert request["output_files"] == [str(directory / "result-*.dat")]
         assert session.files.mapping is None
         assert session.working_directory.remote is None
+        assert session.working_directory.target == str(directory)
+        footprint, _ = asyncio.run(session.submission_footprint_async())
+        assert footprint is session.working_directory
     finally:
         session.close()

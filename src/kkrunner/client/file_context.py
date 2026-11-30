@@ -41,9 +41,6 @@ class FileContext:
 
     async def map_footprint(self, manifest, directory):
         """Map the working directory and all declared files in one observation."""
-        if self.target.is_local:
-            return manifest, os.path.abspath(directory)
-
         remote_root = await self._resolved_remote_root()
         mapped_paths = {}
 
@@ -63,7 +60,7 @@ class FileContext:
             input_sync=self.input_files.value, output_sync=self.output_files.value,
             filesystem_id=self.filesystem_id, shared_filesystem=self.shared_filesystem,
         )
-        return manifest.map_entries(mapped, mapping=mapping), mapped_path(directory)
+        return manifest.map_entries(mapped, mapping=mapping), replace(directory, remote=mapped_path(directory.local))
 
     def _unmap_path(self, path, remote_root):
         path = posixpath.normpath(os.fspath(path))
