@@ -746,7 +746,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         assert receipt["error"] is None
 
 
-@pytest.mark.parametrize("failure_point", ("socket_directory", "first_pipe", "second_pipe"))
+@pytest.mark.parametrize("failure_point", ("socket_directory", "first_pipe", "second_pipe", "popen"))
 def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, failure_point):
     """No supervisor can have started; all owned prelaunch IPC must be released."""
     import os
@@ -775,13 +775,18 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(process_operations.tempfile, "mkdtemp", directory_factory)
     monkeypatch.setattr(process_operations.os, "pipe", pipe)
-    monkeypatch.setattr(
-        process_operations.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("supervisor must not start")
-    )
+    def fail_popen(*args, **kwargs):
+        assert failure_point == "popen"
+        assert set(kwargs["pass_fds"]) == {created[0], created[3]}
+        for fd in created:
+            os.fstat(fd)
+        raise OSError("cannot allocate process")
+
+    monkeypatch.setattr(process_operations.subprocess, "Popen", fail_popen)
     with pytest.raises(SubmissionNotStarted, match="cannot allocate"):
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
     assert not directory.exists()
-    assert len(created) == {"socket_directory": 0, "first_pipe": 0, "second_pipe": 2}[failure_point]
+    assert len(created) == {"socket_directory": 0, "first_pipe": 0, "second_pipe": 2, "popen": 4}[failure_point]
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
