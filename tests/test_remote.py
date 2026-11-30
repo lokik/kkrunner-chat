@@ -1298,7 +1298,10 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
                 FileEntry(local, remote, kind="directory"), required=True,
             ))
         else:
-            asyncio.run(session._sync_directory_output(local, remote))
+            asyncio.run(session._collect_directory(
+                FileEntry(local, remote, kind="directory"), kind="output",
+                required=True, before={},
+            ))
     assert (remote / "data").read_text() == "remote"
     if kind == "file":
         assert local.read_text() == "local"
