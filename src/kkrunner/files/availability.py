@@ -160,6 +160,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     exclude = None
     new_outputs, new_caches, changes = [], [], {}
     retired = {"output": set(), "cache": set()}
+    resolved_roots = {"output": set(), "cache": set()}
     failed_patterns = {"output": [], "cache": []}
     required_paths = set()
     for kind, declaration, matches in observations:
@@ -211,6 +212,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                       _local_availability(kind, declaration, state, require_outputs))
 
         if is_directory:
+            resolved_roots[kind].add((declaration.local_path, declaration.remote_path))
             if result is not None:
                 changes[pattern] = result
                 if not remote:
@@ -226,12 +228,21 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         return not (files.is_pattern(entry)
                     and (entry.local_path, entry.remote_path) in retired[kind])
 
+    def concrete_entry(kind, entry):
+        # The root is itself a concrete result, not a recursive declaration
+        # after discovery. Its children have already been selected.
+        if (entry.kind == "directory" and not entry.discovered
+                and (entry.local_path, entry.remote_path) in resolved_roots[kind]):
+            entry = replace(entry, discovered=True)
+        if kind == "output" and entry.optional and entry.local_path in required_paths:
+            entry = replace(entry, optional=False)
+        return entry
+
     manifest = replace(
-        files, outputs=tuple(
-            replace(entry, optional=False) if entry.optional and entry.local_path in required_paths else entry
-            for entry in (*files.outputs, *new_outputs) if retained("output", entry)
-        ), caches=tuple(entry for entry in (*files.caches, *new_caches)
-                        if retained("cache", entry)),
+        files, outputs=tuple(concrete_entry("output", entry)
+                             for entry in (*files.outputs, *new_outputs) if retained("output", entry)),
+        caches=tuple(concrete_entry("cache", entry)
+                     for entry in (*files.caches, *new_caches) if retained("cache", entry)),
     ).with_file_availabilities(changes)
     # Diagnostics are not concrete paths. Append them after applying path-keyed
     # updates so a literal member cannot mask a failed declaration.

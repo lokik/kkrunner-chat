@@ -1214,7 +1214,6 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
             outputs=(
-                FileEntry(pattern, remote / "*.dat", optional=True, availability_state="available"),
                 FileEntry(local / "missing.dat", remote / "missing.dat",
                           discovered=True, optional=True, availability_state="failed"),
             ),
@@ -1227,8 +1226,8 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     fields, error = asyncio.run(collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING)))
     files = fields["files"]
     assert error is None
-    assert files.outputs[0].availability_state == "available"
-    assert files.outputs[1].availability_state == "skipped"
+    assert len(files.outputs) == 1
+    assert files.outputs[0].availability_state == "skipped"
     assert files.captured_at is not None
 
 
@@ -1251,7 +1250,6 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         stdout=FileEntry(local / "stdout", remote / "stdout",
                          availability_state="skipped"),
         outputs=(
-            FileEntry(pattern, remote / "*.dat", availability_state="available"),
             FileEntry(output, remote / output.name, discovered=True,
                       availability_state="available"),
         ),
@@ -1619,7 +1617,6 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
                                 execution=record.execution.submitted("native-job"))
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=(
-        replace(declared.outputs[0], availability_state="available"),
         FileEntry(concrete, remote / concrete.name, "pending", discovered=True),
     ))
     stale = record

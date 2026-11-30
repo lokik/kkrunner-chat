@@ -1039,3 +1039,20 @@ def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path)
     assert member.availability_state == "available"
     assert found.availability_state == "failed"
     assert found.availability_message == failed.availability_message
+
+
+def test_resolved_directory_root_is_a_concrete_member(tmp_path):
+    from dataclasses import replace
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "first").write_text("first")
+    files = FileManifest(outputs=(FileEntry(root, kind="directory"),))
+    resolved = discover_local_files(files)
+    directory, = (entry for entry in resolved.outputs if entry.kind == "directory")
+    assert resolved.discovery_kind(directory) == "directory_entry"
+    # Even if the root needs to be checked again, it cannot select new files.
+    (root / "later").write_text("later")
+    pending = replace(resolved, outputs=(replace(directory, availability_state="pending"),
+                                         *(entry for entry in resolved.outputs if entry != directory)))
+    checked = discover_local_files(pending)
+    assert checked == resolved
