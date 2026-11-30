@@ -449,7 +449,22 @@ class FileSession:
                 raise ValueError(f"Cannot identify cache directory contents: {remote}")
             if ("directory", digest) == before.get(remote):
                 return False
-        return await self._sync_directory_output(local, remote, remote_digest=digest)
+
+        if _local_directory_exists(local, role="output"):
+            if policy != FileSyncPolicy.ALWAYS:
+                if digest is None:
+                    digest = await transport.call(
+                        Operation.standalone(directory_digest), remote,
+                    )
+                local_digest = directory_digest(local)
+                if digest is not None and digest == local_digest:
+                    return True
+            if policy in (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER):
+                return False
+        if policy == FileSyncPolicy.NEVER:
+            return False
+        await transport.get_directory(remote, local)
+        return True
 
     async def _collect_remote_results(self, required):
         """Collect each concrete result once; declarations only group the work."""
@@ -548,25 +563,6 @@ class FileSession:
                 compare = True
                 observed = await self.context.target.query_files(paths, digest=True)
         return observed, compare
-
-    async def _sync_directory_output(self, local, remote, *, remote_digest=None):
-        """Synchronize an existing target directory; reuse an observed digest."""
-        policy = self.context.output_files
-        if _local_directory_exists(local, role="output"):
-            if policy != FileSyncPolicy.ALWAYS:
-                if remote_digest is None:
-                    remote_digest = await self.context.target.call(
-                        Operation.standalone(directory_digest), remote,
-                    )
-                local_digest = directory_digest(local)
-                if remote_digest is not None and remote_digest == local_digest:
-                    return True
-            if policy in (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER):
-                return False
-        if policy == FileSyncPolicy.NEVER:
-            return False
-        await self.context.target.get_directory(remote, local)
-        return True
 
     def _output_file_action(self, local, remote, required, entry, *, compare=True):
         """Return whether to transfer and the identity of a matching retained file."""
