@@ -683,3 +683,31 @@ def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
         asyncio.run(exercise())
     finally:
         target.close()
+
+
+def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monkeypatch):
+    from dataclasses import replace
+
+    target = replace(loopback, host="failed-expiry-start")
+    original = sessions.threading.Thread.start
+
+    def start(thread):
+        if thread.name == "kkrunner-ssh-expiry":
+            raise RuntimeError("expiry thread unavailable")
+        return original(thread)
+
+    # Isolate the initialization branch without disturbing a previously
+    # started registry worker or allowing it to observe the temporary state.
+    with sessions._CHANGED, monkeypatch.context() as patch:
+        patch.setattr(sessions, "_EXPIRY_THREAD", None)
+        patch.setattr(sessions.threading.Thread, "start", start)
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="expiry thread unavailable"):
+                asyncio.run(target.call(Operation.standalone(_remote_pid)))
+            assert sessions._EXPIRY_THREAD is None
+            assert target not in sessions._POOLS
+
+    try:
+        assert isinstance(asyncio.run(target.call(Operation.standalone(_remote_pid))), int)
+    finally:
+        target.close()

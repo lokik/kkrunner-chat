@@ -234,10 +234,11 @@ async def call_pooled(transport, operation, *args, **kwargs):
     global _EXPIRY_THREAD
     with _CHANGED:
         if _EXPIRY_THREAD is None:
-            _EXPIRY_THREAD = threading.Thread(
+            thread = threading.Thread(
                 target=_expire_idle, name="kkrunner-ssh-expiry", daemon=True,
             )
-            _EXPIRY_THREAD.start()
+            thread.start()
+            _EXPIRY_THREAD = thread
         pool = _POOLS.get(transport)
         if pool is None:
             pool = _POOLS[transport] = SshSessionPool(transport)
