@@ -102,7 +102,7 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     )
 
     def process(outcome):
-        manager.update(manager.store.get(record.id), ExecutionStatus(RunState.FINISHED, return_code=0))
+        manager.store.get(record.id).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         return 42
 
     assert manager.retry_postprocessing(record.id, process) == 42

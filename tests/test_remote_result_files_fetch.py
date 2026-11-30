@@ -1695,7 +1695,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     stale = record
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
-    observed = manager.update(stale, ExecutionStatus(RunState.RUNNING))
+    observed = stale.update_native(ExecutionStatus(RunState.RUNNING))
     assert observed.files == frozen
 
     # Neither a new local match nor an unconfirmed concrete copy can become

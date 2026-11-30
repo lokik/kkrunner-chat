@@ -448,11 +448,6 @@ class RunManager:
             raise RuntimeError("No run store is configured")
         return replace(record, store=self.store)
 
-    def update(self, record, status: ExecutionStatus):
-        """Apply supplied facts; never query the backend or collect files."""
-        current = self._history_reference(record).update_native(status)
-        return self._apply_file_observation(current)
-
     @staticmethod
     def _collection_pending(record):
         return record.state.is_terminal and record.file_state.is_finalizing
@@ -709,7 +704,7 @@ class RunManager:
         from kkrunner.client.backend_execution import cancel_native
 
         status = await cancel_native(execution.backend, execution.target, execution.backend_id)
-        return await run_blocking(self.update, record, status)
+        return await run_blocking(lambda: self._apply_file_observation(record.update_native(status)))
 
     def attach(
         self, run, *, process_result=None, client=None,

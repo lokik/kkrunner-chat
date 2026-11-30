@@ -149,7 +149,7 @@ def test_stale_monitor_cannot_restore_forgotten_record(tmp_path):
     with pytest.raises(FileNotFoundError):
         manager.complete(record, ExecutionStatus(RunState.FINISHED))
     with pytest.raises(FileNotFoundError):
-        manager.update(record, ExecutionStatus(RunState.FINISHED))
+        record.update_native(ExecutionStatus(RunState.FINISHED))
     assert separate_store.runs() == ()
     assert not (separate_store.directory / ".forgotten").exists()
 

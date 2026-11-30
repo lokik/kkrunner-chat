@@ -144,12 +144,12 @@ def test_native_exit_waits_for_backend_output_publication(tmp_path, monkeypatch)
             pytest.fail("Native-only observations must not acquire file ownership")
 
         patch.setattr(manager.store, "observation_lock", unexpected_lock)
-        record = manager.update(record, ExecutionStatus(RunState.RUNNING))
-        record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+        record = record.update_native(ExecutionStatus(RunState.RUNNING))
+        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert record.state is RunState.FINISHED
     assert record.file_state is RunFileState.WAITING
     assert record.is_active
-    record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert record.file_state is RunFileState.DISCOVERING
     assert record.is_active
 
@@ -160,7 +160,9 @@ def test_output_publication_failure_does_not_change_native_exit(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0, file_error="disk full"))
+    record = manager._apply_file_observation(record.update_native(
+        ExecutionStatus(RunState.FINISHED, return_code=0, file_error="disk full"),
+    ))
     assert record.state is RunState.FINISHED
     assert record.return_code == 0
     assert record.failure_phase is None
@@ -198,9 +200,9 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = save_snapshot(record, state=RunState.FINISHED,
                                 return_code=0, file_state=RunFileState.WAITING)
-    record = manager.update(record, ExecutionStatus(
+    record = manager._apply_file_observation(record.update_native(ExecutionStatus(
         RunState(facts["state"]), return_code=facts.get("return_code"), file_error=facts["file_error"],
-    ))
+    )))
     assert record.state == RunState.FINISHED
     assert record.return_code == 0
     assert record.file_state == RunFileState.FAILED
@@ -294,7 +296,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     run.close()
 
 
-@pytest.mark.parametrize("observe", ["update", "refresh"])
+@pytest.mark.parametrize("observe", ["update", "complete"])
 def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     from kkrunner.files import FileManifest, FileEntry
     from kkrunner.execution import ExecutionStatus
@@ -305,13 +307,12 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if observe == "update":
-        pending = manager.update(record, status)
+        pending = record.update_native(status)
         assert pending.file_state == RunFileState.DISCOVERING
         assert pending.files == record.files
         saved = manager.collect_files(pending)
     else:
-        from kkrunner.support.async_utils import run_coro_sync
-        saved = run_coro_sync(manager._observe_async(record, status, client=manager.client_for(record)))
+        saved = manager.complete(record, status)
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == FailurePhase.DISCOVERY
@@ -326,7 +327,7 @@ def test_late_publication_error_cannot_undo_confirmed_collection(tmp_path):
                                 state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     status = ExecutionStatus(RunState.UNKNOWN, file_error="receipt missing")
-    assert manager.update(record, status) == record
+    assert record.update_native(status) == record
 
 
 def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
@@ -653,7 +654,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
                                 file_state=RunFileState.DISCOVERING)
     # This delayed report contradicts the already confirmed native outcome.
     # It cannot establish that the collection should skip the output.
-    current = manager.update(record, ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
+    current = record.update_native(ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
     assert current.state == RunState.FINISHED
     assert current.return_code == 0
     assert current.failure_phase is None
@@ -762,7 +763,7 @@ def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp
 
     def process(outcome):
         current = peer.store.get(run.id)
-        observed = peer.update(current, ExecutionStatus(
+        observed = current.update_native(ExecutionStatus(
             RunState.FINISHED, return_code=0, message="late native diagnostic",
         ))
         assert observed.message == "late native diagnostic"

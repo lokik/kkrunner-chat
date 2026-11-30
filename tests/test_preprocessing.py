@@ -251,10 +251,10 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
     active = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job"))
     with manager.store.observation_lock(active):
-        ended = manager.update(active, ExecutionStatus(RunState.FINISHED, return_code=0))
+        ended = active.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         assert ended.state == RunState.FINISHED
         assert ended.file_state == active.file_state
-        assert manager.update(active, ExecutionStatus(RunState.CANCELLED)) == ended
+        assert active.update_native(ExecutionStatus(RunState.CANCELLED)) == ended
         assert manager.store.get(active.id) == ended
 
 

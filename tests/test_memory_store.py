@@ -489,7 +489,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         store.update(record, lambda current: pytest.fail("Missing record reached updater"))
     with pytest.raises(FileNotFoundError):
-        manager.update(record, ExecutionStatus(RunState.RUNNING))
+        record.update_native(ExecutionStatus(RunState.RUNNING))
     with pytest.raises(FileNotFoundError):
         manager.complete(record, ExecutionStatus(RunState.FAILED))
     assert store.runs() == ()
@@ -673,7 +673,7 @@ def test_unbound_native_observation_preserves_stale_snapshot_and_store(tmp_path,
     record = manager.reserve(RunRecord.new(directory=tmp_path))
     stale = RunRecord(**record.to_dict())
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    updated = manager.update(stale, ExecutionStatus(RunState.QUEUED))
+    updated = manager._history_reference(stale).update_native(ExecutionStatus(RunState.QUEUED))
     assert updated == running
     assert updated.store is store
     assert stale.store is None

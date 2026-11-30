@@ -21,7 +21,7 @@ def test_stale_observation_cannot_regress_newer_lifecycle_state(tmp_path):
     original = _record(manager, tmp_path)
     submitting = save_snapshot(original, state=RunState.SUBMITTING)
     running = submitting.update_native(ExecutionStatus(RunState.RUNNING), backend_id="123")
-    merged = manager.update(submitting, ExecutionStatus(RunState.QUEUED))
+    merged = submitting.update_native(ExecutionStatus(RunState.QUEUED))
     assert merged.state == RunState.RUNNING
     assert merged.execution.backend_id == "123"
     assert manager.store.get(original.id) == merged
@@ -32,8 +32,8 @@ def test_none_does_not_erase_known_completion_metadata(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
     stale = save_snapshot(original, state=RunState.RUNNING)
-    finished = manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0, message="complete"))
-    merged = manager.update(stale, ExecutionStatus(RunState.RUNNING))
+    finished = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, message="complete"))
+    merged = stale.update_native(ExecutionStatus(RunState.RUNNING))
     assert merged.state == RunState.FINISHED
     assert merged.return_code == 0
     assert merged.message == "complete"
@@ -45,8 +45,8 @@ def test_late_conflicting_final_state_does_not_replace_known_final_outcome(tmp_p
     manager = RunManager(RunStore(tmp_path / "runs"))
     original = _record(manager, tmp_path)
     running = save_snapshot(original, state=RunState.RUNNING)
-    manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0))
-    merged = manager.update(running, ExecutionStatus(RunState.FAILED, return_code=1))
+    running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    merged = running.update_native(ExecutionStatus(RunState.FAILED, return_code=1))
     assert merged.state == RunState.FINISHED
     assert merged.return_code == 0
 
@@ -59,13 +59,13 @@ def test_late_conflicting_final_state_does_not_replace_known_final_outcome(tmp_p
 def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expected):
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    ended = manager.update(running, ExecutionStatus(initial))
+    ended = running.update_native(ExecutionStatus(initial))
     assert ended.return_code is None
 
-    refined = manager.update(running, ExecutionStatus(observed, return_code=1))
+    refined = running.update_native(ExecutionStatus(observed, return_code=1))
     assert (refined.state, refined.return_code) == (expected, 1)
     assert manager.store.get(running.id) == refined
-    assert manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0)) == refined
+    assert running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == refined
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -94,7 +94,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
         source.write_text("new input")
         captured = capture_result_files(owned.files)
         # Another client can refine native facts but cannot collect files.
-        native = peer.update(owned, ExecutionStatus(RunState.FINISHED, return_code=7))
+        native = owned.update_native(ExecutionStatus(RunState.FINISHED, return_code=7))
         assert native.return_code == 7
         published = owned.update_files(files=captured, file_state=RunFileState.DONE)
         assert published.return_code == 7
@@ -120,7 +120,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.files.captured_at is not None
     assert len(completed.files.output_versions) == 1
-    late = manager.update(running, ExecutionStatus(RunState.RUNNING))
+    late = running.update_native(ExecutionStatus(RunState.RUNNING))
     assert late.files == completed.files
     assert late.files.output_versions == completed.files.output_versions
     assert manager.store.get(running.id).files == completed.files
@@ -132,7 +132,7 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     finished = running.update_native(ExecutionStatus(RunState.FINISHED))
     assert finished.return_code is None
 
-    progress = manager.update(running, ExecutionStatus(RunState.FINISHED))
+    progress = running.update_native(ExecutionStatus(RunState.FINISHED))
     assert progress.file_state == RunFileState.DISCOVERING
     assert progress.state == finished.state
     assert progress.return_code is None
@@ -208,7 +208,7 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path, repeat
     if repeat_identity:
         result = stale.update_native(status, backend_id="native")
     else:
-        result = manager.update(stale, status)
+        result = stale.update_native(status)
     assert result.execution == recovered.execution
 
 
@@ -231,7 +231,7 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     numeric = submitting.execution.submitted(42)
     assert numeric.backend_id == "42"
     assert numeric.submitted(42) is numeric
-    assert manager.update(running, status) == running
+    assert running.update_native(status) == running
     with pytest.raises(ValueError, match="assigned backend identity"):
         running.update_native(status, backend_id="different")
     with pytest.raises(ValueError, match="Backend identity cannot change"):
@@ -248,8 +248,8 @@ def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
     stale = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path,
         files=FileManifest(stdout=FileEntry(output)))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
-    current = manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert manager.update(stale, ExecutionStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
+    current = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
 
 
 def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, monkeypatch):
@@ -311,7 +311,7 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
                 peer.mark_failed(record)
             with pytest.raises(RuntimeError, match="live client"):
                 peer.forget(record, force=True)
-            ended = peer.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+            ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
             assert ended.state == RunState.FINISHED
             assert ended.file_state == RunFileState.DISCOVERING
             assert ended.is_active
@@ -350,10 +350,10 @@ def test_scheduler_can_requeue_running_job(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = manager.update(running, ExecutionStatus(RunState.QUEUED))
+    queued = running.update_native(ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
-    assert manager.update(running, ExecutionStatus(RunState.RUNNING)) == queued
-    resumed = manager.update(queued, ExecutionStatus(RunState.RUNNING))
+    assert running.update_native(ExecutionStatus(RunState.RUNNING)) == queued
+    resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.state == RunState.RUNNING
 
 
@@ -362,9 +362,9 @@ def test_stale_same_state_reply_does_not_replace_native_diagnostic(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    lost = manager.update(running, ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
-    current = manager.update(lost, ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
-    assert manager.update(lost, ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
+    lost = running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
+    current = lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
+    assert lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
 
 
 def test_file_only_change_does_not_invalidate_native_observation(tmp_path):
@@ -374,7 +374,7 @@ def test_file_only_change_does_not_invalidate_native_observation(tmp_path):
     running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(running, message="manual release")
-    queued = manager.update(running, ExecutionStatus(RunState.QUEUED))
+    queued = running.update_native(ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
     assert queued.file_state == released.file_state
     assert queued.file_message == released.file_message
@@ -400,10 +400,10 @@ def test_disconnected_client_cannot_replace_another_clients_newer_status(tmp_pat
     manager = RunManager(RunStore(tmp_path / "runs"))
     peer = RunManager(RunStore(manager.store.directory))
     running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = peer.update(running, ExecutionStatus(RunState.QUEUED))
+    queued = running.update_native(ExecutionStatus(RunState.QUEUED))
     # A scheduler may requeue a job. An older client losing its connection
     # has no evidence that the peer's observation was incorrect.
-    assert manager.update(running, ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
+    assert running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
 
 
 def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):
@@ -529,7 +529,7 @@ def test_manual_release_preserves_native_update_during_file_transaction(tmp_path
 
     def concurrent(reference, updater):
         monkeypatch.setattr(store, "update", original)
-        manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0))
+        running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         return original(reference, updater)
 
     monkeypatch.setattr(store, "update", concurrent)

@@ -180,7 +180,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    saved = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+    saved = manager._apply_file_observation(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert saved.state == RunState.FINISHED
     assert saved.files == files
 
