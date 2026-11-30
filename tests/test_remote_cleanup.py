@@ -449,7 +449,7 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
     assert not member.exists()
 
 
-def test_empty_remote_cleanup_does_not_contact_target():
+def test_empty_remote_cleanup_does_not_contact_target(monkeypatch):
     from kkrunner.targets import SshTarget
 
     class Offline(SshTarget):
@@ -458,6 +458,8 @@ def test_empty_remote_cleanup_does_not_contact_target():
 
     transport = Offline("unreachable")
     access = FileAccess(transport)
+    monkeypatch.setattr("kkrunner.client.file_access.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Empty cleanup needs no event loop"))
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=FileManifest())
     assert access.inspect_remote_files(record, iter(())) == ()
     assert access.delete_remote_files(record, {}) == ()
@@ -484,12 +486,14 @@ def test_remote_cleanup_checks_kinds_of_selected_paths_only(tmp_path):
     assert access.delete_remote_files(record, {str(path): _identity(preview[0])})[0]["status"] == "deleted"
     assert not path.exists()
 
-def test_remote_cleanup_rejects_missing_remote_identity(tmp_path):
+def test_remote_cleanup_rejects_missing_remote_identity(tmp_path, monkeypatch):
     transport = LoopbackSshTransport()
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
         files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "local-only")),)),
     )
+    monkeypatch.setattr("kkrunner.client.file_access.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Invalid cleanup needs no event loop"))
     with pytest.raises(ValueError, match="declared remote manifest"):
         FileAccess(transport).inspect_remote_files(record, (None,))
 

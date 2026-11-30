@@ -25,21 +25,6 @@ class FileAccess:
         if run.execution.target != self.target:
             raise ValueError("Run belongs to a different transport")
 
-    async def _snapshot_file(self, files, file, entry, destination):
-        """Observe the resolved target-side file without affecting result downloads."""
-        if files.mapping is None:
-            raise ValueError("Remote file access requires a committed file mapping")
-        mapping = files.mapping.validated()
-        remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
-        root = mapping.remote_root
-        remote = mapping.map_local(file, recorded=remote)
-        normalized = posixpath.normpath(remote)
-        if not posixpath.isabs(normalized):
-            raise ValueError(f"Remote snapshot path must be absolute: {remote}")
-        return await transport.snapshot_file(
-            self.target, normalized, destination=destination, source_directory=root,
-        )
-
     def snapshot_file(self, run, file, *, destination=None):
         execution, files = run.execution, run.files
         if execution is None or (execution.backend_id is None and files.captured_at is None):
@@ -54,7 +39,18 @@ class FileAccess:
                 root = Path(files.mapping.validated().local_root)
                 path = root / relative_local_path(path, root)
             return local_snapshot(path, destination=destination)
-        return run_on_client_loop_sync(self._snapshot_file, files, path, entry, destination)
+        if files.mapping is None:
+            raise ValueError("Remote file access requires a committed file mapping")
+        mapping = files.mapping.validated()
+        remote = entry.remote_path if os.path.abspath(entry.local_path) == path else None
+        root = mapping.remote_root
+        remote = mapping.map_local(path, recorded=remote)
+        normalized = posixpath.normpath(remote)
+        if not posixpath.isabs(normalized):
+            raise ValueError(f"Remote snapshot path must be absolute: {remote}")
+        return run_on_client_loop_sync(
+            transport.snapshot_file, self.target, normalized, destination=destination, source_directory=root,
+        )
 
     def resolve_result_files(self, run, files):
         """Map requested literal paths without observing the remote files."""
@@ -88,7 +84,7 @@ class FileAccess:
                 results[value] = exc
         return remote_root, results
 
-    async def _remote_cleanup(self, run, paths, *, expected=None):
+    def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
         self._validate_target(run)
         if not transport.requires_file_transfer(self.target, shared_filesystem=run.files.shared_filesystem):
@@ -109,19 +105,21 @@ class FileAccess:
             raise ValueError("Only distinct, declared remote manifest paths may be inspected or deleted")
         # Authorization uses the persisted names. Only the target resolves
         # those names to filesystem paths; confirmation keys remain unchanged.
-        replies = await asyncio.wait_for(
-            self.target.call_async(
-                Operation.standalone(remote_file_cleanup),
-                paths, expected=expected, kinds=declared,
-            ),
-            timeout=45 if expected is not None else 15,
-        )
-        return tuple(replies)
+        async def request():
+            return await asyncio.wait_for(
+                self.target.call_async(
+                    Operation.standalone(remote_file_cleanup),
+                    paths, expected=expected, kinds=declared,
+                ),
+                timeout=45 if expected is not None else 15,
+            )
+
+        return tuple(run_on_client_loop_sync(request))
 
     def inspect_remote_files(self, run, paths):
         """Retrieve exact remote file identities for a deletion confirmation."""
-        return run_on_client_loop_sync(self._remote_cleanup, run, paths)
+        return self._remote_cleanup(run, paths)
 
     def delete_remote_files(self, run, expected):
         """Delete explicitly approved files, reporting per-file failures."""
-        return run_on_client_loop_sync(self._remote_cleanup, run, tuple(expected), expected=expected)
+        return self._remote_cleanup(run, tuple(expected), expected=expected)

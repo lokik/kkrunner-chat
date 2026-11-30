@@ -60,7 +60,7 @@ def running_run(tmp_path, remote=False, output="result.dat"):
 def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path, remote, monkeypatch):
     from kkrunner.files import FileMapping
 
-    async def unexpected_resolution(*args, **kwargs):
+    def unexpected_resolution(*args, **kwargs):
         pytest.fail("A snapshot must use the recorded mapping without staging resolution")
 
     manager, run, local, source_root = running_run(tmp_path, remote)
@@ -532,7 +532,7 @@ def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
         )) == str(real / name)
 
 
-def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path):
+def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatch):
     manager, run, local, remote = running_run(tmp_path, remote=True)
     (remote / "result.dat").write_bytes(b"derived")
     recorded = remote / "renamed.dat"
@@ -541,6 +541,15 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path):
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=(entry,)),
     ))
+    from threading import get_ident
+    caller = get_ident()
+    original = FileMapping.map_local
+
+    def map_local(self, path, **kwargs):
+        assert get_ident() == caller
+        return original(self, path, **kwargs)
+
+    monkeypatch.setattr(FileMapping, "map_local", map_local)
     access = FileAccess(run.execution.target)
     assert access.snapshot_file(run, "result.dat") == b"recorded"
     path = str(local / "result.dat")
@@ -554,11 +563,11 @@ def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypa
     record = replace(record, files=replace(record.files, mapping=None))
     access = FileAccess(record.execution.target)
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Missing historical mapping must not trigger target I/O")
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+    monkeypatch.setattr("kkrunner.client.file_access.run_on_client_loop_sync", unexpected)
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         access.snapshot_file(record, "result.dat")
     with pytest.raises(ValueError, match="requires a committed file mapping"):
