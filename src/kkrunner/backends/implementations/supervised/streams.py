@@ -105,10 +105,6 @@ class SupervisorStreams:
         self._socket_dir = socket_dir
         self.socket_path = None
 
-    @property
-    def merged(self):
-        return "err" not in self.paths
-
     async def start(self):
         try:
             for kind, path in self.paths.items():

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
 from kkrunner.backends.implementations.supervised.mailbox import publish_outcome
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
@@ -49,12 +49,12 @@ async def _start_process(spec, stdin, streams, exited):
             exited.set_result(None)
 
     transport, protocol = await loop.subprocess_exec(
-        lambda: ExitProtocol(limit=65536, loop=loop),
+        lambda: ExitProtocol(limit=_CHUNK, loop=loop),
         *spec["argv"],
         cwd=spec["directory"],
         stdin=stdin,
         stdout=asyncio.subprocess.PIPE,
-        stderr=(asyncio.subprocess.STDOUT if streams.merged else asyncio.subprocess.PIPE),
+        stderr=(asyncio.subprocess.PIPE if "err" in streams.paths else asyncio.subprocess.STDOUT),
         start_new_session=True,
     )
     return asyncio.subprocess.Process(transport, protocol, loop)
@@ -151,18 +151,18 @@ async def _run(spec):
 
         async def pump(source, kind):
             try:
-                while data := await source.read(65536):
+                while data := await source.read(_CHUNK):
                     await streams.publish(kind, data)
             except Exception as exc:
                 if not output_error.done():
                     output_error.set_result(exc)
                 # Discard this failed channel while the independent native
                 # exit observer stops the process group.
-                while await source.read(65536):
+                while await source.read(_CHUNK):
                     pass
 
         pumps = [asyncio.create_task(pump(process.stdout, "out"))]
-        if not streams.merged:
+        if process.stderr is not None:
             pumps.append(asyncio.create_task(pump(process.stderr, "err")))
         async def finish_output():
             await exited
