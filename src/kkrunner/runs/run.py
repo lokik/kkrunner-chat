@@ -877,8 +877,6 @@ class Run:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
         with self._lock:
-            if self._loop is not None:
-                raise RuntimeError("Run already has an active caller")
             if submit_only or request is not None or self.backend_id is None:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Run was cancelled before submission")
@@ -953,19 +951,19 @@ class Run:
             if not record.state.is_terminal:
                 task = asyncio.create_task(self._cancel_and_publish())
                 self._cancel_task = task
-                task.add_done_callback(lambda task: self._cancel_completed(task, future))
+                task.add_done_callback(lambda task: self._complete_cancel(future, task.result))
                 return
         future.set_result(None)
 
-    def _cancel_completed(self, task, future):
+    def _complete_cancel(self, future, result):
         # Resolve the particular request, not whichever request is current
         # when this callback runs. A caller may immediately submit another.
         try:
-            result = task.result()
+            value = result()
         except BaseException as exc:
             future.set_exception(exc)
         else:
-            future.set_result(result)
+            future.set_result(value)
         finally:
             # Release the task at its own completion, not at observer teardown.
             # A Future callback may already have installed another request.
@@ -1020,19 +1018,14 @@ class Run:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            try:
-                future.set_result(run_coro_sync(self._cancel_and_publish()))
-            except BaseException as exc:
-                future.set_exception(exc)
-            finally:
-                with self._lock:
-                    if self._cancel_future is future:
-                        self._cancel_task = None
+            self._complete_cancel(
+                future, lambda: run_coro_sync(self._cancel_and_publish()),
+            )
         else:
             task = loop.create_task(self._cancel_and_publish())
             with self._lock:
                 self._cancel_task = task
-            task.add_done_callback(lambda task: self._cancel_completed(task, future))
+            task.add_done_callback(lambda task: self._complete_cancel(future, task.result))
         return future
 
     def _schedule(self, action):

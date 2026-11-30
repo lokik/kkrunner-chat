@@ -101,6 +101,14 @@ requested concurrently. Before native submission, cancellation only latches
 the cancellation decision; the submission caller releases its resources.
 If the caller abandons an unstarted Run instead, it must call ``close()``.
 File ownership and reservation checks between tracked runs are unchanged.
+Different Run handles may share one caller-owned asyncio event loop (for
+example, via asyncio.gather with run_async or wait_async), or execute in
+different worker threads. A Run does not create or retain a private event
+loop: its native operation temporarily remembers the active caller loop
+for thread-safe control requests. Synchronous convenience methods use a
+temporary loop. Synchronous application callbacks (including preprocessing
+and result processing) execute in the caller's operation and must not
+block a shared event loop for longer than the application can tolerate.
 Native execution facts and producer publication evidence are held only in
 the RunRecord.
 ``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed

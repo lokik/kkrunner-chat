@@ -189,6 +189,40 @@ def test_attached_job_observes_only_in_the_caller():
     assert execution.observation_calls == 1
 
 
+def test_runs_share_caller_loop_with_independent_cancellation():
+    async def scenario():
+        first, first_backend, _ = _controlled_job(already_running=True)
+        second, second_backend, _ = _controlled_job(already_running=True)
+        entered = [asyncio.Event(), asyncio.Event()]
+        for backend, ready in zip((first_backend, second_backend), entered):
+            async def observe(*args, original=backend.observe, ready=ready, **kwargs):
+                ready.set()
+                return await original(*args, **kwargs)
+            backend.observe = observe
+
+        tasks = [asyncio.create_task(run.wait_async()) for run in (first, second)]
+        try:
+            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in entered)), 5)
+            assert first._loop is second._loop is asyncio.get_running_loop()
+            future = await asyncio.to_thread(first.cancel)
+            await asyncio.wait_for(asyncio.wrap_future(future), 5)
+            assert (await asyncio.wait_for(tasks[0], 5)).state == RunState.CANCELLED
+            assert not tasks[1].done()
+            assert first._loop is None
+            assert second._loop is asyncio.get_running_loop()
+            assert first_backend.cancel_calls == 1
+            assert second_backend.cancel_calls == 0
+            await asyncio.wait_for(asyncio.wrap_future(second.cancel()), 5)
+            assert (await asyncio.wait_for(tasks[1], 5)).state == RunState.CANCELLED
+            assert second_backend.cancel_calls == 1
+        finally:
+            first_backend.cancelled.set()
+            second_backend.cancelled.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("observe", [False, True])
 @pytest.mark.parametrize("first_fails", [False, True])
 def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
