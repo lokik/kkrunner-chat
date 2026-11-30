@@ -164,7 +164,13 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
 
     monkeypatch.setattr(queries, "file_digest", observe)
     monkeypatch.setattr(queries.os, "stat", inspect)
-    results = queries.query_files(iter(paths), digest=True)
+    def sources():
+        yield paths[0]
+        # Literal requests do not need a separate materialized path list.
+        assert calls == [str(first)]
+        yield from paths[1:]
+
+    results = queries.query_files(sources(), digest=True)
     assert [item["path"] for item in results] == list(paths)
     assert calls == [str(first), str(second)]
     assert stats == list(map(str, (first, first, missing, second, second, denied)))
