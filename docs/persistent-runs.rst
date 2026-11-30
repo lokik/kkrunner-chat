@@ -38,6 +38,14 @@ Projects optionally group these runs by name and working directory.
 A repository-configured :class:`~kkrunner.RunManager` checks project membership
 when a new run is reserved; persistence does not require a project. See :doc:`projects`.
 
+Reservations use recorded file ownership only. A conflicting submission or
+historical retry raises ``DuplicateSubmissionError`` with the conflicting
+reservations. It does not query their backends or implicitly recover them.
+To reconcile stale tracked runs, call ``manager.refresh()`` explicitly (or
+pass the conflicting store-bound run records), then retry the operation.
+Create a fresh Run for a rejected submission. Temporary file reservations
+are released by their owners and cannot be refreshed.
+
 Result processing
 -------------------
 

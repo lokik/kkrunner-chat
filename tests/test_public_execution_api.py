@@ -436,11 +436,11 @@ def test_tracked_receipts_use_caller_thread(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("stale_submission", [False, True])
-def test_run_recovers_conflicting_reservation_through_native_operations(
+def test_run_requires_explicit_refresh_of_conflicting_reservation(
     tmp_path, monkeypatch, stale_submission,
 ):
-    import asyncio
     from kkrunner.files import FileManifest
+    from kkrunner.runs import DuplicateSubmissionError
 
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = ExecutionClient(backend)
@@ -481,6 +481,13 @@ def test_run_recovers_conflicting_reservation_through_native_operations(
         return original(target, operation, *args, **kwargs)
 
     monkeypatch.setattr(type(client.target), "call", invoke)
+    with pytest.raises(DuplicateSubmissionError) as error:
+        run.run()
+    assert operations == []
+    assert manager.store.get(old.id) == old
+    assert (tmp_path / "out").read_text() == "previous result\n"
+    manager.refresh(error.value.conflicts)
+    run = client.create_run(spec, tracked=manager)
     assert run.run().return_code == 0
     assert manager.store.get(old.id).state is kkrunner.RunState.FINISHED
     assert manager.store.get(run.id).state is kkrunner.RunState.FINISHED

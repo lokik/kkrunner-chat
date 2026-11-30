@@ -122,7 +122,8 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     with pytest.raises(DuplicateSubmissionError):
         manager.reserve(competing)
     assert manager.store.get(record.id).state == RunState.RUNNING
-    reserved = manager.reserve(competing, recover_conflicts=True)
+    manager.refresh((record,))
+    reserved = manager.reserve(competing)
     assert reserved.state == RunState.SUBMITTING
     completed = manager.store.get(record.id)
     assert completed.state == RunState.FINISHED
@@ -255,7 +256,10 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
         assert pending.return_code is None
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(replacement)
-    assert manager.reserve(replacement, recover_conflicts=True).state == RunState.SUBMITTING
+    with pytest.raises(DuplicateSubmissionError):
+        manager.reserve(replacement)
+    manager.refresh((pending,))
+    assert manager.reserve(replacement).state == RunState.SUBMITTING
     assert manager.store.get(original.id).state == RunState.FINISHED
 
 

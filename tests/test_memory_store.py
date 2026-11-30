@@ -117,7 +117,7 @@ def test_foreign_record_update_uses_owner(tmp_path):
 
 
 @pytest.mark.parametrize("first_memory", [False, True])
-def test_conflict_recovery_refreshes_foreign_store(tmp_path, monkeypatch, first_memory):
+def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, first_memory):
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a = RunManager(disk, conflict_stores=[memory])
     b = RunManager(memory, conflict_stores=[disk])
@@ -133,25 +133,37 @@ def test_conflict_recovery_refreshes_foreign_store(tmp_path, monkeypatch, first_
     ))
     (tmp_path / "out").write_text("completed")
     operations = []
+    original = type(client.target).call
 
     def client_for(record):
         assert record.store is first.store
         return client
 
-    async def invoke(operation, identity, *args, **kwargs):
-        operations.append(operation)
-        if operation == "recover":
+    def invoke(target, operation, *args, **kwargs):
+        name = operation.method
+        if name not in ("recover", "status", "acknowledge_submission", "acknowledge"):
+            return original(target, operation, *args, **kwargs)
+        identity = args[0]
+        operations.append(name)
+        if name == "recover":
             assert identity == "old-submission"
             return {"remote_id": "old-job", "directory": str(tmp_path)}
-        assert identity == ("old-submission" if operation == "acknowledge_submission" else "old-job")
-        if operation == "status":
-            return {"state": "finished", "return_code": 0}
-        assert operation in ("acknowledge_submission", "acknowledge")
+        if name == "status":
+            assert identity == ["old-job"]
+            return [{"state": "finished", "return_code": 0}]
+        assert name in ("acknowledge_submission", "acknowledge")
+        assert identity == ("old-submission" if name == "acknowledge_submission" else "old-job")
         return True
 
     monkeypatch.setattr(second, "client_for", client_for)
-    monkeypatch.setattr(client, "_invoke", invoke)
-    new = second.reserve(second.new_record(directory=tmp_path, files=files), recover_conflicts=True)
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    proposed = second.new_record(directory=tmp_path, files=files)
+    with pytest.raises(DuplicateSubmissionError) as error:
+        second.reserve(proposed)
+    assert operations == []
+    assert first.store.get(old.id) == old
+    second.refresh(error.value.conflicts)
+    new = second.reserve(proposed)
     assert new.store is second.store
     recovered = first.store.get(old.id)
     assert recovered.state == RunState.FINISHED
