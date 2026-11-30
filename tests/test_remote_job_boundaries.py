@@ -12,7 +12,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_job, native_run, prepare_native_submission, drive_native
+from tests._helpers import native_job, native_run, prepare_native_submission, drive_native, native_observation
 from kkrunner.runs.base import FailurePhase
 
 
@@ -39,7 +39,7 @@ class _BackendExecution:
         if not isinstance(stream_offsets, dict):
             raise TypeError("stream offsets must be a mapping")
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None):
         self.submit_calls += 1
         if self.submit_error is not None:
             # A lost reply is not a proof of non-submission.
@@ -48,7 +48,7 @@ class _BackendExecution:
         self.native_status = ExecutionStatus(RunState.QUEUED)
         return "opaque-job", self.native_status
 
-    async def observe(self, backend_id, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
         return self.native_status, None
 
@@ -64,11 +64,7 @@ class _BackendExecution:
 
 
 def _configure(job, tmp_path):
-    return prepare_native_submission(job,
-        {"directory": str(tmp_path)},
-        stream_offsets={"out": None, "err": None},
-        stream_paths=(None, None),
-    )
+    return prepare_native_submission(job, {"directory": str(tmp_path)})
 
 
 def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
@@ -98,7 +94,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
 
         job = native_job(SlowSubmission())
         request = _configure(job, tmp_path)
-        task = asyncio.create_task(job.execute(request=request, submit_only=True))
+        task = asyncio.create_task(job.execute(request=request, submit_only=True, follow_options=native_observation(job)))
         await entered.wait()
         try:
             assert job.state == job._run.record.observed_status().state == RunState.SUBMITTING
@@ -473,7 +469,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
         assert await asyncio.to_thread(release_query.wait, 5)
         return ExecutionStatus(RunState.RUNNING)
 
-    async def observe(backend_id, on_output, *, output_requested=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
         assert await asyncio.to_thread(finish.wait, 5)
         return ExecutionStatus(RunState.FAILED, return_code=7), None
 
@@ -526,15 +522,21 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
 
     async def exercise():
         binding = ManagedExecution(BackendConfig("psij"), Target(), attachment=True)
-        binding.configure_observation(stream_offsets={"out": 0, "err": None},
-                                      stream_paths=(str(path), None))
-        seen = []
-        status, error = await binding.observe("test", lambda data, kind: seen.append((kind, data)),
-                                              output_requested=OutputSubscription(False))
-        assert error is None
-        assert status.return_code == 0
-        assert b"".join(data for kind, data in seen if kind == "out") == b"saved\n"
-        assert calls == (["native wait"] if delivered == 6 else ["native wait", "file replay"])
+        for _ in range(2):
+            options = binding.configure_observation(stream_offsets={"out": 0, "err": None},
+                                                    stream_paths=(str(path), None))
+            seen = []
+            status, error = await binding.observe(
+                "test", lambda data, kind: seen.append((kind, data)),
+                output_requested=OutputSubscription(False), follow_options=options,
+            )
+            assert error is None
+            assert status.return_code == 0
+            assert b"".join(data for kind, data in seen if kind == "out") == b"saved\n"
+            assert options["stdout_offset"] == 6
+            assert options["stderr_offset"] is None
+            assert not hasattr(binding, "_follow_options")
+        assert calls == (["native wait"] if delivered == 6 else ["native wait", "file replay"]) * 2
 
     asyncio.run(exercise())
 
@@ -617,7 +619,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         cancellation = asyncio.create_task(execution.cancel("existing"))
         await entered.wait()
         job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
-        assert await job.execute() is None
+        assert await job.execute(follow_options=native_observation(job)) is None
         release.set()
         assert (await cancellation).state == RunState.RUNNING
         assert _refresh(job) == job._run.record.observed_status()
@@ -727,7 +729,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
     execution.native_status = ExecutionStatus(RunState.RUNNING)
     entered, release = Event(), Event()
 
-    async def observe(backend_id, on_output, *, output_requested=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return ExecutionStatus(RunState.UNKNOWN), None
@@ -882,7 +884,8 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 return {"state": "finished", "return_code": 0}
 
         execution = bind_execution(configured_backend(backend_name), Transport(), attachment=True)
-        status, error = await execution.observe("accepted", lambda *_: None)
+        options = execution.configure_observation(stream_offsets={}, stream_paths=(None, None))
+        status, error = await execution.observe("accepted", lambda *_: None, follow_options=options)
         assert error is None
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED

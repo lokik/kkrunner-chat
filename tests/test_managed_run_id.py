@@ -22,7 +22,6 @@ def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
     monkeypatch.setattr(SshTarget, "call", call)
     request = prepare_native_submission(
         job, {"directory": "/scratch/work", "submission_key": "stale"},
-        stream_offsets={}, stream_paths=(None, None),
     )
     assert drive_native(job, request=request, submit_only=True).state == RunState.RUNNING
     assert requests[0]["submission_key"] == job._run.record.execution.submission_key == "kkrunner-run-id"

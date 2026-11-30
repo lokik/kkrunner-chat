@@ -181,15 +181,13 @@ class Job:
             self._output_requested.set(self.has_output_listeners)
 
     def configure_observation(self, *, stream_offsets, stream_paths):
-        if self.observing:
-            raise RuntimeError("Cannot reconfigure a running observer")
-        self.execution.configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
+        return self.execution.configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
     def _observed_output(self, data, kind):
         if not self._observation_stopped.is_set():
             self._output_observers.emit_bytes(data, kind)
 
-    async def _monitor(self, request, on_submitted=None, *, submit_only=False, local_io=None):
+    async def _monitor(self, request, on_submitted=None, *, follow_options, submit_only=False, local_io=None):
         with self._lock:
             # Standalone submission does not subscribe, even if listeners
             # have been registered for a later explicit wait().
@@ -201,7 +199,7 @@ class Job:
                     identity, status = await self.execution.submit(
                         dict(request, submission_key=before.execution.submission_key),
                         self._observed_output, output_requested=self._output_requested,
-                        submit_only=submit_only, local_io=local_io,
+                        submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                     )
                 except SubmissionNotStarted as exc:
                     self._run._record_native(exc.status or ExecutionStatus(
@@ -228,6 +226,7 @@ class Job:
                 if not detached:
                     self._observer = asyncio.create_task(self.execution.observe(
                         self.backend_id, self._observed_output, output_requested=self._output_requested,
+                        follow_options=follow_options,
                     ))
             if detached:
                 self._observation_lost("Observation detached", before=before)
@@ -281,7 +280,7 @@ class Job:
                     if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
                         self._cancel_task = None
 
-    async def execute(self, *, request=None, on_submitted=None, submit_only=False, local_io=None):
+    async def execute(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Submit or observe, committing native facts to the owning RunRecord."""
         if submit_only and not self.execution.can_stop_observation:
             from kkrunner.backends.contracts import UnsupportedCapability
@@ -301,7 +300,8 @@ class Job:
             self._loop = asyncio.get_running_loop()
         completed = False
         try:
-            await self._monitor(request, on_submitted, submit_only=submit_only, local_io=local_io)
+            await self._monitor(request, on_submitted, submit_only=submit_only,
+                                local_io=local_io, follow_options=follow_options)
             completed = True
         finally:
             if not submit_only or not completed:

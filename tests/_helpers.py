@@ -41,11 +41,10 @@ def create_job_parts(client, spec, *, submission_key=None):
     return native_job(execution, client=client, files=files, submission_key=submission_key), files
 
 
-def prepare_native_submission(job, request, **observation):
+def prepare_native_submission(job, request):
     """Stage a native-only test; execute() commits the actual submission boundary."""
     from kkrunner import RunFileState
 
-    job.configure_observation(**observation)
     run = job._run
     run._record = run.record.update_files(file_state=RunFileState.PREPROCESSING)
     return request
@@ -60,7 +59,6 @@ async def open_job_parts(endpoint, execution, manifest, *, output_listener=None)
 
 def open_job(endpoint, record, **options):
     part_job, part_files = asyncio.run(open_job_parts(endpoint, record.execution, record.files, **options))
-    part_job.configure_observation(**part_files.observation())
     return part_job, part_files
 
 
@@ -98,9 +96,18 @@ def save_snapshot(record, **fields):
     return record.store.update(record, lambda current: replace(current, updated_at=now, **fields))
 
 
+def native_observation(job):
+    session = job._run._file_session
+    return job.configure_observation(**(
+        session.observation() if session is not None
+        else dict(stream_offsets={}, stream_paths=(None, None))
+    ))
+
+
 def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
     session = job._run._file_session
     local_io = session.local_call_io if request is not None and session is not None and session.is_local else None
-    asyncio.run(job.execute(request=request, submit_only=submit_only, local_io=local_io))
+    asyncio.run(job.execute(request=request, submit_only=submit_only, local_io=local_io,
+                            follow_options=native_observation(job)))
     return job._run.record

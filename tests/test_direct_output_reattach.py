@@ -48,8 +48,8 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         assert part_files.spec is None
         assert part_files.files == files
         assert part_files.stream_paths == (str(output), None)
-        part_job.configure_observation(**part_files.observation())
-        asyncio.run(asyncio.wait_for(part_job.execute(), timeout=3))
+        options = part_job.configure_observation(**part_files.observation())
+        asyncio.run(asyncio.wait_for(part_job.execute(follow_options=options), timeout=3))
         record = part_job._run.record
         assert record.state.value == "unknown"
         assert "identity" in record.message

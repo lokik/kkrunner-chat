@@ -82,7 +82,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     asyncio.run(files.prepare_submission_async())
     job = _managed_job()
 
-    async def disconnected(backend_id, _on_output, *, output_requested=None):
+    async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None):
         raise ConnectionError("remote FOLLOW interrupted")
 
     async def unavailable(backend_id):

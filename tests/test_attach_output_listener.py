@@ -41,7 +41,7 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
 
 @pytest.fixture
 def replay_observer(monkeypatch):
-    async def observe(self, backend_id, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None):
         on_output(b"replayed output\n", "out")
         await asyncio.sleep(0)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -96,7 +96,6 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
-        part_job.configure_observation(**part_files.observation())
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
     finally:
@@ -113,7 +112,6 @@ def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, 
     try:
         assert not part_job.observing
         assert events == []
-        part_job.configure_observation(**part_files.observation())
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
     finally:
