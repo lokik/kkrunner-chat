@@ -187,13 +187,10 @@ def captured_outcome(files, status):
             current = version is not None and version.is_current()
         if not current:
             outcome.input_file = None
-    streams = {name: os.path.abspath(path) for name in ("output_file", "error_file")
-               if (path := getattr(outcome, name)) is not None}
-    if streams:
-        captured = set(streams.values()).intersection(os.path.abspath(v.path) for v in files.output_versions)
-        for name, path in streams.items():
-            if path not in captured:
-                setattr(outcome, name, None)
+    if files.stdout is None or files.stdout.version is None:
+        outcome.output_file = None
+    if files.stderr is None or files.stderr.version is None:
+        outcome.error_file = None
     return outcome
 
 

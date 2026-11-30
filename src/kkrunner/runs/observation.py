@@ -51,23 +51,17 @@ async def follow_record(record, on_output, *, from_start=False):
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
             streams = {}
-            for path, kind in zip(record.files.stream_paths(), ("out", "err")):
-                if path is not None:
-                    streams.setdefault(os.path.abspath(path), kind)
-            if streams:
-                # Replay only the named streams, not every captured result.
-                versions = {path: version for version in record.files.output_versions
-                            if (path := os.path.abspath(version.path)) in streams}
-                selected = [(path, kind, versions[path]) for path, kind in streams.items()
-                            if path in versions]
-                # Validate the entire replay selection before emitting any bytes.
-                for path, _, version in selected:
-                    if not version.is_current():
-                        raise ValueError(f"Captured output has changed or is unavailable: {path}")
-                for path, kind, _ in selected:
-                    with open(path, "rb") as source:
-                        while data := source.read(65536):
-                            on_output(data, kind)
+            for entry, kind in ((record.files.stdout, "out"), (record.files.stderr, "err")):
+                if entry is not None and entry.version is not None:
+                    streams.setdefault(os.path.abspath(entry.local_path), (kind, entry.version))
+            # Validate the entire replay selection before emitting any bytes.
+            for path, (_, version) in streams.items():
+                if not version.is_current():
+                    raise ValueError(f"Captured output has changed or is unavailable: {path}")
+            for path, (kind, _) in streams.items():
+                with open(path, "rb") as source:
+                    while data := source.read(65536):
+                        on_output(data, kind)
         return record_facts(record)
 
     execution = record.execution

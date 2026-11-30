@@ -238,8 +238,8 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=True,
         files=FileManifest(
-            captured_at="captured", output_versions=(FileVersion.capture(stream),),
-            stdout=FileEntry(stream),
+            captured_at="captured",
+            stdout=FileEntry(stream, version=FileVersion.capture(stream)),
         ),
         file_state=SimpleNamespace(value="ready"), return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
@@ -295,19 +295,19 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
     other.write_bytes(b"not a stream")
     from kkrunner.files import FileEntry, FileManifest, FileVersion
 
-    versions = [FileVersion.capture(other), FileVersion.capture(out)]
+    other_entry = FileEntry(other, version=FileVersion.capture(other))
+    out_entry = FileEntry(out, version=FileVersion.capture(out))
+    err_entry = FileEntry(err, version=None if streams == "uncaptured" else FileVersion.capture(err))
     other.write_bytes(b"overwritten non-stream result")
-    if streams != "uncaptured":
-        versions.append(FileVersion.capture(err))
     if streams == "stale":
         err.write_bytes(b"overwritten stderr")
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
         files=FileManifest(
-            # Captured version order must not dictate replay order.
-            captured_at="captured", output_versions=tuple(reversed(versions)),
-            stdout=None if streams in ("none", "stderr-only") else FileEntry(out),
-            stderr=None if streams == "none" else FileEntry(out if streams == "shared" else err),
+            captured_at="captured",
+            outputs=(other_entry,),
+            stdout=None if streams in ("none", "stderr-only") else out_entry,
+            stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry,
         ),
         file_state=RunFileState.DONE, return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
