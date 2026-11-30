@@ -188,18 +188,17 @@ class SshSessionPool:
         """Called under the registry lock, before an idle pool can expire."""
         cancelled = threading.Event()
         self._pending[cancelled] = None
-        try:
-            future = self._executor.submit(self._invoke, operation, args, kwargs, cancelled)
-        except BaseException:
-            del self._pending[cancelled]
-            _CHANGED.notify()
-            raise
 
-        def done(_):
+        def done(_=None):
             with _CHANGED:
                 del self._pending[cancelled]
                 _CHANGED.notify()
 
+        try:
+            future = self._executor.submit(self._invoke, operation, args, kwargs, cancelled)
+        except BaseException:
+            done()
+            raise
         future.add_done_callback(done)
         return future, cancelled
 

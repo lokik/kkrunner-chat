@@ -615,3 +615,34 @@ def test_idle_deadline_uses_target_configuration(loopback, timeout):
         asyncio.run(exercise())
     finally:
         target.close()
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_pool_submission_releases_registration_on_failure_or_immediate_completion(monkeypatch, reject):
+    from concurrent.futures import Future
+
+    pool = sessions.SshSessionPool(LoopbackTransport())
+    future = Future()
+    future.set_result(42)
+    tokens = []
+
+    def submit(function, operation, args, kwargs, token):
+        tokens.append(token)
+        assert pool._pending == {token: None}
+        if reject:
+            raise RuntimeError("executor rejected submission")
+        return future
+
+    monkeypatch.setattr(pool._executor, "submit", submit)
+    try:
+        with sessions._CHANGED:
+            if reject:
+                with pytest.raises(RuntimeError, match="executor rejected submission"):
+                    pool._submit(Operation.standalone(_remote_pid), (), {})
+            else:
+                returned, token = pool._submit(Operation.standalone(_remote_pid), (), {})
+                assert returned is future and token is tokens[0]
+            assert len(tokens) == 1
+            assert not pool._pending
+    finally:
+        pool._shutdown()
