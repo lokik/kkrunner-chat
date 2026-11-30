@@ -37,6 +37,48 @@ def test_record_owner_and_serialization(tmp_path, memory):
         store.update(saved, lambda r: r)
 
 
+def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path):
+    from threading import Event
+    from kkrunner.support.file_locks import FileLock
+
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    first, second = (store.save(manager.new_record(directory=tmp_path)) for _ in range(2))
+    entered, release = Event(), Event()
+
+    def hold_update(current):
+        entered.set()
+        assert release.wait(10)
+        return replace(current, message="first update")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        held = pool.submit(store.update, first, hold_update)
+        try:
+            assert entered.wait(5)
+            # The transaction must still exclude a second writer of this ID.
+            contender = FileLock(store._run_lock_path(first.id))
+            assert not contender.acquire(blocking=False)
+            independent = pool.submit(store.update, second,
+                                      lambda current: replace(current, message="second update"))
+            updated = independent.result(timeout=5)
+            assert updated.message == "second update"
+            assert store.get(second.id) == updated
+        finally:
+            release.set()
+        assert held.result(timeout=5).message == "first update"
+
+
+def test_disk_submission_lock_does_not_block_independent_record_updates(tmp_path):
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunManager(store).new_record(directory=tmp_path))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with store.submission_lock():
+            future = pool.submit(store.update, record,
+                                 lambda current: replace(current, message="native progress"))
+            assert future.result(timeout=5).message == "native progress"
+
+
 def test_atomic_conflicts_between_stores(tmp_path):
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a = RunManager(disk, conflict_stores=[memory])

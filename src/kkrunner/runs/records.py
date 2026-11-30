@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from heapq import nlargest, nsmallest
 from pathlib import Path
-from threading import RLock
 from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -417,7 +416,12 @@ def validate_update(latest, updated):
 
 
 class RunStore:
-    """Active records and date-sharded terminal history, with one file per run."""
+    """Active records and date-sharded terminal history, with one file per run.
+
+    File locks serialize individual record transactions and reservation
+    transactions across threads and processes. History listings are
+    observations, not atomic snapshots of the entire store.
+    """
 
     durable = True
 
@@ -427,7 +431,6 @@ class RunStore:
             root = os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
             directory = Path(root) / "kkrunner" / "runs"
         self.directory = Path(directory).expanduser().resolve()
-        self._lock = RLock()
 
     @property
     def lock_key(self):
@@ -563,7 +566,7 @@ class RunStore:
     @contextmanager
     def submission_lock(self):
         durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
-        with self._lock, FileLock(self.directory / ".submit.lock"):
+        with FileLock(self.directory / ".submit.lock"):
             if not self._layout_marker.is_file():
                 if any(self._day_directories()):
                     raise CorruptRunRecord(
@@ -578,7 +581,7 @@ class RunStore:
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
         self._ensure_layout()
-        with self._lock, FileLock(self._run_lock_path(record.id)):
+        with FileLock(self._run_lock_path(record.id)):
             try:
                 self._path_for_id(record.id)
             except FileNotFoundError:
@@ -652,7 +655,7 @@ class RunStore:
         lock_path = self._run_lock_path(run_id)
         if not self.directory.is_dir():
             raise FileNotFoundError(run_id)
-        with self._lock, FileLock(lock_path):
+        with FileLock(lock_path):
             path = self._path_for_id(run_id, check_history=check_history)
             yield path, self._decode(path)
 
@@ -692,62 +695,61 @@ class RunStore:
 
         if active is True and self.directory.is_dir():
             self._ensure_layout()
-        with self._lock:
-            if active is True:
-                return select_history(
-                    self._records_in_directory(self._active_directory, on_error=on_error),
-                    active=True, limit=limit, newest=newest,
-                )
+        if active is True:
+            return select_history(
+                self._records_in_directory(self._active_directory, on_error=on_error),
+                active=True, limit=limit, newest=newest,
+            )
 
-            # Terminal entries can remain in active/ after an interrupted move.
-            # Merge both namespaces by creation date, retaining the existing
-            # limit optimization for dated history.
-            by_day = {}
-            for record in self._records_in_directory(
-                self._active_directory, on_error=on_error,
-            ):
-                by_day.setdefault(self._bucket(record.created_at), []).append(record)
-            days = {day.name: day for day in self._day_directories()}
-            records = []
-            seen = set()
-            for name in sorted(days.keys() | by_day.keys(), reverse=newest):
-                entries = {record.id: record for record in by_day.get(name, ())}
-                if name in days:
-                    for record in self._records_in_directory(
-                        days[name], on_error=on_error,
-                    ):
-                        if record.id not in entries:
-                            entries[record.id] = record
-                            continue
-                        # The active snapshot preceded the dated snapshot.
-                        # Resolve a moving record before applying the state
-                        # filter or returning it, not after discarding its
-                        # second (potentially terminal) observation.
-                        try:
-                            entries[record.id] = self._read_record(record.id, check_history=True)
-                        except FileNotFoundError:
-                            del entries[record.id]
-                        except CorruptRunRecord as exc:
-                            if on_error is None:
-                                raise
-                            on_error(exc)
-                for record in sorted(entries.values(), key=lambda item: item.created_at, reverse=newest):
-                    # An identity repeated across different date shards is
-                    # invalid. Check the current persisted locations.
-                    if record.id in seen:
-                        try:
-                            self._read_record(record.id, check_history=True)
-                        except FileNotFoundError:
-                            pass
-                        except CorruptRunRecord as exc:
-                            if on_error is None:
-                                raise
-                            on_error(exc)
+        # Terminal entries can remain in active/ after an interrupted move.
+        # Merge both namespaces by creation date, retaining the existing
+        # limit optimization for dated history.
+        by_day = {}
+        for record in self._records_in_directory(
+            self._active_directory, on_error=on_error,
+        ):
+            by_day.setdefault(self._bucket(record.created_at), []).append(record)
+        days = {day.name: day for day in self._day_directories()}
+        records = []
+        seen = set()
+        for name in sorted(days.keys() | by_day.keys(), reverse=newest):
+            entries = {record.id: record for record in by_day.get(name, ())}
+            if name in days:
+                for record in self._records_in_directory(
+                    days[name], on_error=on_error,
+                ):
+                    if record.id not in entries:
+                        entries[record.id] = record
                         continue
-                    seen.add(record.id)
-                    if active is False and record.is_active:
-                        continue
-                    records.append(record)
-                    if limit is not None and len(records) >= limit:
-                        return tuple(records)
-            return tuple(records)
+                    # The active snapshot preceded the dated snapshot.
+                    # Resolve a moving record before applying the state
+                    # filter or returning it, not after discarding its
+                    # second (potentially terminal) observation.
+                    try:
+                        entries[record.id] = self._read_record(record.id, check_history=True)
+                    except FileNotFoundError:
+                        del entries[record.id]
+                    except CorruptRunRecord as exc:
+                        if on_error is None:
+                            raise
+                        on_error(exc)
+            for record in sorted(entries.values(), key=lambda item: item.created_at, reverse=newest):
+                # An identity repeated across different date shards is
+                # invalid. Check the current persisted locations.
+                if record.id in seen:
+                    try:
+                        self._read_record(record.id, check_history=True)
+                    except FileNotFoundError:
+                        pass
+                    except CorruptRunRecord as exc:
+                        if on_error is None:
+                            raise
+                        on_error(exc)
+                    continue
+                seen.add(record.id)
+                if active is False and record.is_active:
+                    continue
+                records.append(record)
+                if limit is not None and len(records) >= limit:
+                    return tuple(records)
+        return tuple(records)
