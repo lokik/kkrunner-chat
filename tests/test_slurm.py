@@ -507,6 +507,7 @@ def test_failed_slurm_waiter_worker_start_leaves_no_registration(monkeypatch):
     original = waits.Thread.start
 
     def fail(thread):
+        assert target not in waits._groups
         raise RuntimeError("thread unavailable")
 
     monkeypatch.setattr(waits.Thread, "start", fail)
@@ -702,3 +703,29 @@ def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, inva
     assert all(fact["state"] == "unknown" and fact["return_code"] is None for fact in facts)
     diagnostic = "cardinality mismatch" if invalid == "cardinality" else "not-a-state"
     assert all(diagnostic in fact["error"] for fact in facts)
+
+
+def test_slurm_worker_is_published_only_after_start(monkeypatch):
+    target = LocalTarget()
+    original = waits.Thread.start
+    started = []
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+
+    def start(thread):
+        assert target not in waits._groups
+        started.append(thread.name)
+        original(thread)
+
+    async def call(self, operation, ids):
+        with waits._condition:
+            group = waits._groups[target]
+            assert len(group.pending) == 1
+        return [status_reply(RunState.FINISHED, 0) for _ in ids]
+
+    monkeypatch.setattr(waits.Thread, "start", start)
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(target, handle()), 2))
+    assert facts["state"] == "finished"
+    assert started == ["kkrunner-slurm-wait"]
+    with waits._condition:
+        assert target not in waits._groups
