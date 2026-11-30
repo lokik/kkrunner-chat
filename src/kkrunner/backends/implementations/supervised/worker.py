@@ -101,16 +101,19 @@ async def _run(spec, remote_id):
                 output_error = exc
                 streams.request_stop()
 
+        native_facts = None
+
         def native_exit(code, stopped):
-            nonlocal outcome
-            outcome = process_exit_reply(code, cancelled=stopped and output_error is None)
-            _set_active_state(active, dict(outcome, output_pending=True))
+            nonlocal native_facts
+            native_facts = process_exit_reply(code, cancelled=stopped and output_error is None)
+            _set_active_state(active, dict(native_facts, output_pending=True))
 
         owns_pipes = True
         await collect_piped_process(
             process, exited, streams.stop_requested, streams.publish,
             on_exit=native_exit, on_output_error=report_output_error, chunk_size=_CHUNK,
         )
+        outcome = native_facts
     except Exception as exc:
         if process is not None and process.returncode is None and not owns_pipes:
             await stop_process_group(process.pid, exited)
