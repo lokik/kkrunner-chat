@@ -23,16 +23,16 @@ async def follow_framed_command(process, on_output, *, on_started=None):
             diagnostics.extend(data[:max(0, 65536 - len(diagnostics))])
 
     async def receive():
+        nonlocal on_started
         terminal = None
-        accepted = False
         async for kind, data in read_stream_frames(process.stdout):
             if kind == "terminal":
                 terminal = data
             elif kind == "started":
-                if accepted or on_started is None:
+                if on_started is None:
                     raise StreamProtocolError("Unexpected execution-start frame")
-                accepted = True
                 on_started(data)
+                on_started = None
             else:
                 on_output(data, kind)
         if terminal is None:
