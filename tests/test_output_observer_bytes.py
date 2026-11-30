@@ -130,17 +130,15 @@ def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monke
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        job._native_active = True
-        loop = asyncio.get_running_loop()
-        subscription = job._output_requested = OutputSubscription(False)
+        subscription = job._output_requested = OutputSubscription(lambda: job._has_output_listeners)
         changes = []
-        original_set = subscription.set
+        original_notify = subscription.notify
 
-        def set_enabled(enabled):
-            changes.append(enabled)
-            original_set(enabled)
+        def notify():
+            changes.append(subscription.enabled)
+            original_notify()
 
-        monkeypatch.setattr(subscription, "set", set_enabled)
+        monkeypatch.setattr(subscription, "notify", notify)
 
         def listener(text, kind):
             if text == "last":
@@ -177,9 +175,7 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        job._native_active = True
-        loop = asyncio.get_running_loop()
-        subscription = job._output_requested = OutputSubscription(False)
+        subscription = job._output_requested = OutputSubscription(lambda: job._has_output_listeners)
         changes = []
 
         def listener(text, kind):
@@ -188,23 +184,27 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
         def other(text, kind):
             pass
 
-        original_set = subscription.set
+        original_notify = subscription.notify
 
-        def record(enabled):
-            assert asyncio.get_running_loop() is loop
-            changes.append(enabled)
-            original_set(enabled)
+        def record():
+            changes.append(subscription.enabled)
+            original_notify()
 
-        subscription.set = record
-        for action, callback, expected in (
-            (job.add_output_listener, listener, [True]),
-            (job.add_output_listener, other, [True]),
-            (job.remove_output_listener, listener, [True]),
-            (job.remove_output_listener, other, [True, False]),
-        ):
-            await asyncio.to_thread(action, callback)
-            await asyncio.sleep(0)
-            assert changes == expected
+        subscription.notify = record
+        waiting = asyncio.create_task(subscription.wait_for_change(False))
+        await asyncio.sleep(0)
+        await asyncio.to_thread(job.add_output_listener, listener)
+        assert await asyncio.wait_for(waiting, 5) is True
+
+        waiting = asyncio.create_task(subscription.wait_for_change(True))
+        await asyncio.sleep(0)
+        await asyncio.to_thread(job.add_output_listener, other)
+        await asyncio.to_thread(job.remove_output_listener, listener)
+        assert not waiting.done()
+        await asyncio.to_thread(job.remove_output_listener, other)
+        assert await asyncio.wait_for(waiting, 5) is False
+        assert changes == [True, False]
+        assert subscription._waiting is None
 
     from kkrunner.support.client_loop import run_on_client_loop_sync
 

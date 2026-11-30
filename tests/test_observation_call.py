@@ -76,7 +76,7 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
         loop = asyncio.get_running_loop()
         terminal, completion = loop.create_future(), loop.create_future()
         changing, released = asyncio.Event(), asyncio.Event()
-        subscription = OutputSubscription(True)
+        subscription = OutputSubscription(lambda: True)
         call._task = terminal
         commands = []
 
@@ -116,7 +116,7 @@ def test_completion_control_failure_does_not_cancel_invocation():
         completion.set_result({"state": "finished"})
         with pytest.raises(OSError, match="cannot send completion"):
             await asyncio.wait_for(call.wait(
-                OutputSubscription(True), completion=lambda: completion,
+                OutputSubscription(lambda: True), completion=lambda: completion,
             ), 1)
         assert not call._task.done()
         call._task.cancel()
@@ -132,7 +132,7 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
         loop = asyncio.get_running_loop()
         call._task, completion = loop.create_future(), loop.create_future()
         call._send_control = AsyncMock()
-        subscription = OutputSubscription(True)
+        subscription = OutputSubscription(lambda: True)
         waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -140,7 +140,7 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
         call._task.set_result(facts)
         assert await asyncio.wait_for(waiting, 1) is facts
         assert completion.cancelled()
-        assert not subscription._changed._waiters
+        assert subscription._waiting is None
         call._send_control.assert_not_awaited()
 
     asyncio.run(exercise())
@@ -218,7 +218,7 @@ def test_cancelled_output_wait_does_not_cancel_invocation():
     async def exercise():
         call = _Call()
         call._task = asyncio.get_running_loop().create_future()
-        subscription = OutputSubscription(True)
+        subscription = OutputSubscription(lambda: True)
         waiting = asyncio.create_task(call.wait(subscription))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -226,7 +226,7 @@ def test_cancelled_output_wait_does_not_cancel_invocation():
         with pytest.raises(asyncio.CancelledError):
             await waiting
         assert not call._task.done()
-        assert not subscription._changed._waiters
+        assert subscription._waiting is None
         call._task.set_result({"state": "finished"})
         assert await call.wait() == {"state": "finished"}
 
@@ -351,7 +351,7 @@ def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
 
         monkeypatch.setattr(asyncio, "create_task", unexpected)
         completion = AsyncMock()
-        subscription = OutputSubscription(True)
+        subscription = OutputSubscription(lambda: True)
         if outcome == "finished":
             assert await call.wait(subscription, completion=completion) is facts
         elif outcome == "failed":

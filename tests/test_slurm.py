@@ -388,7 +388,7 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         SlurmBackend, LocalTarget(), handle(), lambda chunk, kind: data.append(chunk),
-        subscription=None if output is None else OutputSubscription(output),
+        subscription=None if output is None else OutputSubscription(lambda: output),
         stdout_path=str(path), stderr_path=None,
         stdout_offset=0, stderr_offset=None,
     ), 2)
@@ -846,7 +846,7 @@ def test_slurm_file_observation_is_standalone_portable_rpc(monkeypatch, tmp_path
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         SlurmBackend, target, handle(), lambda chunk, kind: data.append((kind, chunk)),
-        stdout_path=str(path), subscription=OutputSubscription(True),
+        stdout_path=str(path), subscription=OutputSubscription(lambda: True),
     ), 5)
     assert observed == [handle()]
     assert facts["state"] == "finished"

@@ -620,13 +620,16 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
     path = tmp_path / "out"
     path.write_bytes(b"saved\n")
     calls = []
+    enabled = initially_enabled
 
     class Target(LocalTarget):
         async def follow(self, operation, identity, on_output, *, subscription=None, **options):
+            nonlocal enabled
             if operation.backend is not None:
                 calls.append("native wait")
                 assert subscription.enabled is initially_enabled
-                subscription.set(True)
+                enabled = True
+                subscription.notify()
                 assert options["stdout_offset"] == 0
                 if delivered:
                     on_output(b"saved\n"[:delivered], "out")
@@ -638,14 +641,16 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
             )
 
     async def exercise():
+        nonlocal enabled
         binding = ExecutionBinding(BackendConfig("psij"), Target())
         for _ in range(2):
+            enabled = initially_enabled
             options = dict(stdout_offset=0, stderr_offset=None,
                            stdout_path=str(path), stderr_path=None)
             seen = []
             status, error = await binding.observe(
                 "test", lambda data, kind: seen.append((kind, data)),
-                output_requested=OutputSubscription(initially_enabled), follow_options=options, detached=True,
+                output_requested=OutputSubscription(lambda: enabled), follow_options=options, detached=True,
             )
             assert error is None
             assert status.return_code == 0
@@ -1055,7 +1060,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
     from kkrunner.client.contracts import OutputSubscription
 
     async def scenario():
-        subscription = OutputSubscription(True)
+        subscription = OutputSubscription(lambda: True)
         received = []
 
         class Transport:
@@ -1172,7 +1177,7 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             "saved", lambda data, kind: seen.append(data), detached=True,
             follow_options=dict(stdout_path=str(path), stderr_path=None,
                                 stdout_offset=0, stderr_offset=None),
-            output_requested=OutputSubscription(requested),
+            output_requested=OutputSubscription(lambda: requested),
         )
         assert status.return_code == 0
         assert error is None

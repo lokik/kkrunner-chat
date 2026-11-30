@@ -6,19 +6,33 @@ import asyncio
 
 
 class OutputSubscription:
-    """The desired output subscription on one Job's asyncio loop."""
+    """Read the current subscription; wake only a live output waiter."""
 
     def __init__(self, enabled):
-        self.enabled = enabled
-        self._changed = asyncio.Event()
+        self._enabled = enabled
+        self._waiting = None
 
-    def set(self, enabled):
-        if enabled != self.enabled:
-            self.enabled = enabled
-            self._changed.set()
+    @property
+    def enabled(self):
+        return self._enabled()
+
+    def notify(self):
+        """A registration changed, possibly on a different caller thread."""
+        waiting = self._waiting
+        if waiting is not None:
+            loop, changed = waiting
+            loop.call_soon_threadsafe(changed.set)
 
     async def wait_for_change(self, previous):
-        while self.enabled == previous:
-            self._changed.clear()
-            await self._changed.wait()
-        return self.enabled
+        # Register before reading the predicate. Changes made before a waiter
+        # exists are already reflected in enabled; changes after registration
+        # wake this event, including while its first predicate is being read.
+        changed = asyncio.Event()
+        self._waiting = (asyncio.get_running_loop(), changed)
+        try:
+            while (enabled := self.enabled) == previous:
+                await changed.wait()
+                changed.clear()
+            return enabled
+        finally:
+            self._waiting = None
