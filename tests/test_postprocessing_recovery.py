@@ -498,7 +498,6 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
 @pytest.mark.parametrize("committed", [False, True])
 def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatch, committed):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import manager as manager_module
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
@@ -512,7 +511,7 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
         file_message="original error", files=capture_result_files(record.files),
     )
-    dispatch = manager_module.run_on_client_loop_sync
+    dispatch = manager._reserve_sync
     decode = manager.store._decode
     rollback_reads = []
 
@@ -528,7 +527,7 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
         monkeypatch.setattr(manager.store, "_decode", counted)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(manager_module, "run_on_client_loop_sync", interrupt)
+    monkeypatch.setattr(manager, "_reserve_sync", interrupt)
     with pytest.raises(KeyboardInterrupt):
         manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
     assert len(rollback_reads) == 1
