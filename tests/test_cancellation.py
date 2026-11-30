@@ -848,6 +848,58 @@ def test_native_submission_transaction_runs_on_caller_thread(monkeypatch):
     assert job.state == RunState.QUEUED
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+def test_prelaunch_failure_drains_queued_cancellation_before_scope_release(committed, error_type, monkeypatch):
+    job, execution, request = _controlled_job()
+    entered, release = Event(), Event()
+    begin = job._begin_native_submission
+    failure = error_type("submission checkpoint failed")
+    closed, flushed = [], []
+
+    def fail(prelaunch=None):
+        if committed:
+            begin(prelaunch)
+        entered.set()
+        assert release.wait(5)
+        raise failure
+
+    def close():
+        assert job._native_scope == "closing"
+        assert job._cancel_future is None
+        assert pending.done()
+        closed.append(True)
+        return None, None
+
+    monkeypatch.setattr(job, "_begin_native_submission", fail)
+    monkeypatch.setattr(execution, "close", close)
+    monkeypatch.setattr(job._output_observers, "finish_bytes",
+                        lambda: flushed.append(True))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        submission = pool.submit(drive_native, job, request=request, submit_only=True)
+        try:
+            assert entered.wait(5)
+            cancellation = _queued_cancel(pool, job, monkeypatch)
+            pending = job._cancel_future
+            assert pending is not None and not pending.done()
+        finally:
+            release.set()
+        with pytest.raises(error_type) as caught:
+            submission.result(timeout=5)
+        assert caught.value is failure
+        if error_type is KeyboardInterrupt:
+            assert cancellation.result(timeout=5) is None
+            assert job.state == RunState.CANCELLED
+        else:
+            with pytest.raises(RuntimeError, match="No execution reference"):
+                cancellation.result(timeout=5)
+            assert job.state == (RunState.SUBMITTING if committed else RunState.NEW)
+    assert closed == [True]
+    assert not flushed
+    assert job._native_scope is None
+    assert not execution.entered.is_set()
+
+
 def test_interrupted_submission_transaction_never_calls_native_backend(monkeypatch):
     job, execution, request = _controlled_job()
     begin = job._begin_native_submission

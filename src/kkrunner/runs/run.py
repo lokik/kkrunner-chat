@@ -898,35 +898,33 @@ class Run:
             prelaunch = self._cancel_future if starting else None
             self._native_scope = "open"
         try:
-            if starting:
-                try:
-                    self._begin_native_submission(prelaunch)
-                except (KeyboardInterrupt, asyncio.CancelledError):
-                    # No producer has been called, even if the store write
-                    # succeeded before the caller was interrupted.
-                    self._record_native(ExecutionStatus(
-                        RunState.CANCELLED, message="Cancelled before backend submission",
-                    ))
-                    raise
-            completed = False
             try:
-                try:
-                    self._monitor_native(request, on_submitted, submit_only=submit_only,
-                                         local_io=local_io, follow_options=follow_options)
-                finally:
-                    self._close_native()
-                completed = True
-            finally:
-                if not submit_only or not completed:
+                if starting:
                     try:
-                        if not self._observation_stopped.is_set():
-                            self._output_observers.finish_bytes()
-                    except BaseException as exc:
-                        _logger.warning("Output decoder cleanup failed: %s", exc)
+                        self._begin_native_submission(prelaunch)
+                    except (KeyboardInterrupt, asyncio.CancelledError):
+                        # No producer has been called, even if the store write
+                        # succeeded before the caller was interrupted.
+                        self._record_native(ExecutionStatus(
+                            RunState.CANCELLED, message="Cancelled before backend submission",
+                        ))
+                        raise
+                self._monitor_native(request, on_submitted, submit_only=submit_only,
+                                     local_io=local_io, follow_options=follow_options)
+            finally:
+                # The scope owns pending cancellation from its registration,
+                # not just from the first invocation of the backend.
+                self._close_native()
         finally:
-            with self._control_lock:
-                self._native_scope = None
-                self._control_lock.notify_all()
+            try:
+                if not submit_only and not self._observation_stopped.is_set():
+                    self._output_observers.finish_bytes()
+            except BaseException as exc:
+                _logger.warning("Output decoder cleanup failed: %s", exc)
+            finally:
+                with self._control_lock:
+                    self._native_scope = None
+                    self._control_lock.notify_all()
 
     def _begin_native_submission(self, prelaunch=None):
         # A request registered before the native scope owns the local
