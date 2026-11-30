@@ -673,17 +673,18 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     if present:
         (local / "part-one.dat").write_text("input")
     calls = []
-    expand = FileContext.expand_input
+    expand = FileContext.expand_inputs
 
-    def observe(context, entry, remote_root):
-        calls.append(entry.remote_path)
-        return expand(context, entry, remote_root)
+    def observe(context, entries, remote_root):
+        calls.append(tuple(entries))
+        return expand(context, entries, remote_root)
 
-    monkeypatch.setattr(FileContext, "expand_input", observe)
+    monkeypatch.setattr(FileContext, "expand_inputs", observe)
     executor, spec, _, remote_root = _text_run(
         tmp_path, declared_input_files=(
             FileSpec(local / "part-*.dat", optional=True),
             local / "alias" / "part-*.dat",
+            local / "part-o*.dat",
         ),
     )
     session = executor.file_session(spec)
@@ -696,7 +697,8 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
         else:
             with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
                 asyncio.run(session.prepare_submission_async(sync=False))
-        assert calls == [str(remote_root / "calculation" / "part-*.dat")]
+        assert calls == [(str(remote_root / "calculation" / "part-*.dat"),
+                          str(remote_root / "calculation" / "part-o*.dat"))]
     finally:
         session.close()
 

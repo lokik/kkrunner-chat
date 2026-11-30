@@ -685,11 +685,12 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     context = FileContext(_LoopbackSshTransport(), StagingSpec(local_root=root, remote_root="/remote"))
     entry = FileEntry(root / pattern, "/remote/" + pattern)
     with pytest.raises(ValueError, match="symbolic-link alias"):
-        context.expand_input(entry, "/remote")
+        context.expand_inputs({entry.remote_path: entry}, "/remote")
 
-    concrete = context.expand_input(
-        FileEntry(root / "actual/*.dat", "/remote/actual/*.dat"), "/remote",
-    )
+    actual_entry = FileEntry(root / "actual/*.dat", "/remote/actual/*.dat")
+    concrete = context.expand_inputs(
+        {actual_entry.remote_path: actual_entry}, "/remote",
+    )[actual_entry.remote_path]
     assert [(item.local_path, item.remote_path) for item in concrete] == [
         (str(actual / "one.dat"), "/remote/actual/one.dat"),
     ]
@@ -819,3 +820,37 @@ def test_grouped_query_observes_overlapping_members_once(tmp_path, monkeypatch):
     assert groups["*.dat"] == groups["./*.dat"]
     assert groups["a.*"] == groups["*.dat"][:1]
     assert len(observations) == 2
+
+
+
+def test_mapped_input_patterns_observe_overlapping_paths_once(tmp_path, monkeypatch):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.staging import StagingSpec
+    from kkrunner.files.manifest import FileEntry
+
+    root = tmp_path.resolve()
+    for name in ("part-a.dat", "part-b.dat"):
+        (root / name).write_bytes(b"input")
+    observed = []
+    original = queries.stat_identity
+
+    def observe(info):
+        observed.append(info.st_ino)
+        return original(info)
+
+    monkeypatch.setattr(queries, "stat_identity", observe)
+    context = FileContext(_LoopbackSshTransport(), StagingSpec(
+        local_root=root, remote_root="/remote",
+    ))
+    entries = {
+        "/remote/" + pattern: FileEntry(root / pattern, "/remote/" + pattern)
+        for pattern in ("part-*.dat", "part-a*.dat", "missing-*")
+    }
+    groups = context.expand_inputs(entries, "/remote")
+    assert len(observed) == 2
+    assert {pattern: [entry.remote_path for entry in members]
+            for pattern, members in groups.items()} == {
+        "/remote/part-*.dat": ["/remote/part-a.dat", "/remote/part-b.dat"],
+        "/remote/part-a*.dat": ["/remote/part-a.dat"],
+        "/remote/missing-*": [],
+    }

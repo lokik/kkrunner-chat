@@ -88,11 +88,20 @@ class FileSession:
         longer determines delivery grouping.
         """
         plan = {}
-        expanded = {}
-        for role, entries in (
+        roles = (
             ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
             ("cache", () if self.is_local else manifest.cache_entries),
-        ):
+        )
+        expanded = {}
+        if not self.is_local:
+            patterns = {}
+            for _, entries in roles:
+                for entry in entries:
+                    if entry is not None and manifest.is_pattern(entry):
+                        patterns.setdefault(entry.remote_path, entry)
+            if patterns:
+                expanded = self.context.expand_inputs(patterns, manifest.mapping.remote_root)
+        for role, entries in roles:
             for entry in entries:
                 if entry is None:
                     continue
@@ -103,16 +112,11 @@ class FileSession:
                 if pattern:
                     pattern_path = entry.local_path if self.is_local else entry.remote_path
                     if pattern_path not in expanded:
-                        if self.is_local:
-                            expanded[pattern_path] = tuple(
-                                replace(entry, local_path=path, availability_state="available")
-                                for path in expand_local_candidates(entry.local_path)
-                                if os.path.isfile(path)
-                            )
-                        else:
-                            expanded[pattern_path] = self.context.expand_input(
-                                entry, manifest.mapping.remote_root,
-                            )
+                        expanded[pattern_path] = tuple(
+                            replace(entry, local_path=path, availability_state="available")
+                            for path in expand_local_candidates(entry.local_path)
+                            if os.path.isfile(path)
+                        )
                     members = expanded[pattern_path]
                     if not self.is_local and required and not members:
                         raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
