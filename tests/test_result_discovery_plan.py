@@ -1,4 +1,4 @@
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputDeclarations, OutputFiles
 """The same result declaration policy applies before local or remote capture."""
 from pathlib import Path
 
@@ -42,6 +42,8 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
 
     result = record_result_patterns(files, observations, remote_to_local=mapping,
                                     require_outputs=require_outputs)
+    assert isinstance(result.outputs, OutputFiles)
+    assert result.freeze_outputs() is result
     member, = [entry for entry in result.outputs if entry.local_path == str(local / "first-one.dat")]
     assert member.kind == "file"
     assert member.availability_state == ("pending" if remote else "available")
@@ -113,3 +115,26 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     assert member.write
     assert member.availability_state == "available"
     assert not member.optional
+
+
+@pytest.mark.parametrize("kind", ["file", "pattern"])
+def test_collection_and_capture_require_materialized_outputs(tmp_path, monkeypatch, kind):
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.targets import LocalTarget
+
+    entry = FileEntry(tmp_path / "result", kind=kind)
+    files = FileManifest(outputs=OutputDeclarations((entry,)))
+    session = FileSession(LocalTarget(), files)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Neither collection nor capture may materialize declarations")
+
+    monkeypatch.setattr(FileManifest, "freeze_outputs", unexpected)
+    with pytest.raises(ValueError, match="materialized output membership"):
+        session.finalize(status)
+    with pytest.raises(ValueError, match="materialized output membership"):
+        snapshot_result_files(files, sync=False)
+    assert session.files is files

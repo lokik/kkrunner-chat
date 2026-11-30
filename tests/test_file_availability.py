@@ -789,10 +789,10 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
     uncollected = tmp_path / "scratch.dat"
     for path in (stream, result, skipped, uncollected):
         path.write_text(path.name)
-    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern", availability_state="skipped")
+    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern", collect=False)
     named = FileEntry(stream, availability_state="available")
     manifest = FileManifest(
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             pattern,
             FileEntry(result, availability_state="available"),
             FileEntry(skipped, availability_state="skipped"),
