@@ -1688,7 +1688,8 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
 
 @pytest.mark.parametrize("policy", ("always", "missing", "changed"))
 @pytest.mark.parametrize("baseline_exists", (False, True))
-def test_cache_directory_uses_member_baseline(tmp_path, policy, baseline_exists):
+@pytest.mark.parametrize("changed", [False, True])
+def test_cache_directory_uses_member_baseline(tmp_path, policy, baseline_exists, changed):
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
     from kkrunner.files.fingerprints import file_fingerprint
@@ -1702,14 +1703,18 @@ def test_cache_directory_uses_member_baseline(tmp_path, policy, baseline_exists)
     if baseline_exists:
         caches += (CacheEntry(FileEntry(remote_path=remote / "data"),
                               tuple(file_fingerprint(remote / "data"))),)
+    if changed:
+        (remote / "data").write_bytes(b"changed cache")
     files = FileManifest(caches=caches, mapping=mapping)
     session = FileSession(FileContext(_OperationLoopbackTransport(), mapping), None, files=files,
                           directory=WorkingDirectory(str(tmp_path), str(tmp_path)))
     asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0), sync=False))
-    if baseline_exists:
+    if baseline_exists and not changed:
         assert not local.exists()
     else:
-        assert (local / "data").read_bytes() == b"cache"
+        assert (local / "data").read_bytes() == (b"changed cache" if changed else b"cache")
+        root = next(cache.file for cache in session.files.caches if cache.file.local_path == str(local))
+        assert root.availability_state == "available"
 
 def test_cache_directory_collects_only_changed_members(tmp_path):
     from kkrunner.execution import ExecutionStatus
