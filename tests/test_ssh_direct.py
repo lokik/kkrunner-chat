@@ -1,5 +1,6 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts
 
 import asyncio
@@ -10,7 +11,8 @@ from threading import Event
 import pytest
 
 from kkrunner import ExecutionSpec, Run, RunState
-from kkrunner.client import LocalTarget, ExecutionClient, SshTarget, StagingSpec
+from kkrunner.client import LocalTarget, ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.files.queries import query_files
 from kkrunner.files.transfer import send_archive, receive_and_publish_archive
 from kkrunner.backends import DirectBackend
@@ -55,12 +57,14 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
               "print(Path('input.dat').read_text(), flush=True); "
               "print('error', file=sys.stderr, flush=True); "
               "Path('answer.dat').write_text('42')"),
+        file_plan=FilePlan(
         directory=str(directory),
         input_files=("input.dat",),
         output_file=str(directory / "stdout.txt"),
         error_file=str(directory / "stderr.txt"),
         output_files=(str(directory / "answer.dat"),),
-        staging=StagingSpec(local_root=str(local), remote_root=str(remote)),
+        mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
+    ),
     )
     run = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).create_run(spec, tracked=False)
     assert run.spec is spec
@@ -71,8 +75,8 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
     assert run.state == RunState.FINISHED
     assert run.backend_id is not None  # live session identity, not a durable reattach token
     assert run.spec is spec
-    assert run.spec.output_file == str(directory / "stdout.txt")
-    assert run.spec.error_file == str(directory / "stderr.txt")
+    assert run.spec.file_plan.output_file == str(directory / "stdout.txt")
+    assert run.spec.file_plan.error_file == str(directory / "stderr.txt")
     assert (directory / "stdout.txt").read_text() == "hello\n"
     assert (directory / "stderr.txt").read_text() == "error\n"
     assert (directory / "answer.dat").read_text() == "42"
@@ -82,7 +86,7 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
 
 
 def test_direct_ssh_persistence_is_separate_from_job_mechanism(tmp_path):
-    spec = ExecutionSpec(argv=("true",), directory=str(tmp_path))
+    spec = ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path)))
     backend = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
     part_job, part_files = create_native_run_parts(backend, spec, submission_key="client-submission-key")
     from kkrunner.runs.run import Run
@@ -98,9 +102,11 @@ def test_direct_ssh_cancellation_stops_remote_process(tmp_path):
     spec = ExecutionSpec(
         argv=(sys.executable, "-u", "-c",
               "import time; print('ready', flush=True); time.sleep(30)"),
+        file_plan=FilePlan(
         directory=str(local),
         output_file=str(local / "stdout.txt"),
-        staging=StagingSpec(local_root=str(local), remote_root=str(remote)),
+        mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
+    ),
     )
     run = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).create_run(spec, tracked=False)
     ready = Event()
@@ -133,9 +139,9 @@ def test_direct_ssh_query_source_reports_metadata(tmp_path):
 def test_direct_ssh_uses_same_job_type_as_local_direct(tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.runs.run import Run
-    local = create_native_run_parts(ExecutionClient(DirectBackend), ExecutionSpec(argv=("true",), directory=str(tmp_path)))[0]
+    local = create_native_run_parts(ExecutionClient(DirectBackend), ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path))))[0]
     remote = create_native_run_parts(ExecutionClient(DirectBackend, target=LoopbackSshTransport()), 
-        ExecutionSpec(argv=("true",), directory=str(tmp_path))
+        ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path)))
     )[0]
     assert type(local) is Run
     assert type(remote) is Run
@@ -147,10 +153,12 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     root.mkdir()
     spec = ExecutionSpec(
         argv=(sys.executable, "-c", "print('never launched')"),
+        file_plan=FilePlan(
         directory=root,
         output_file=str(root / "combined.log"),
         error_file=str(root / "combined.log"),
-        staging=StagingSpec(local_root=str(root), remote_root=str(tmp_path / "remote")),
+        mapping=FileMapping(local_root=str(root), remote_root=str(tmp_path / "remote")),
+    ),
     )
     run = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).create_run(spec, tracked=False)
     with pytest.raises(Exception, match="distinct output files"):
@@ -218,7 +226,10 @@ def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
 
 def test_direct_local_cancel_after_termination_does_not_relabel_success(tmp_path):
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(argv=(sys.executable, "-c", "print('finished')"), directory=str(tmp_path)), tracked=False,
+        ExecutionSpec(
+            argv=(sys.executable, "-c", "print('finished')"),
+            file_plan=FilePlan(directory=str(tmp_path)),
+        ), tracked=False,
     )
     assert run.run().return_code == 0
     run.cancel()
@@ -229,7 +240,7 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
     """Binding a direct backend to SSH never mutates the user's declaration."""
     from kkrunner.client.backend_execution import ExecutionBinding
 
-    spec = ExecutionSpec(argv=("true",), directory=tmp_path)
+    spec = ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=tmp_path))
     client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
     part_job, part_files = create_native_run_parts(client, spec)
     assert isinstance(part_job._binding, ExecutionBinding)
@@ -249,13 +260,16 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         tree.mkdir(parents=True)
         (tree / "data.dat").write_text(name)
     spec = ExecutionSpec(
-        ("true",), directory=local,
+        ("true",),
+        file_plan=FilePlan(
+        directory=local,
         input_files=(FileSpec("input[1]", kind="directory"),),
         cache_files=(FileSpec("cache[1]", kind="directory"),),
         output_files=("**/*.dat",),
-        staging=StagingSpec(local_root=local, remote_root=remote),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+    ),
     )
-    session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
+    session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
@@ -274,12 +288,10 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
 def test_remote_file_session_still_rejects_anonymous_named_file_roles(tmp_path, role):
     from io import BytesIO
 
-    spec = ExecutionSpec(
-        ("true",), directory=tmp_path, **{role: BytesIO()},
-    )
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{role: BytesIO()}))
     client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
     with pytest.raises(ValueError, match="Remote execution requires named files"):
-        client.file_session(spec)
+        client.file_session(spec.file_plan)
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
@@ -298,12 +310,15 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     name = "optional[1]" if kind == "directory" else "optional.dat"
     missing = output / name
     spec = ExecutionSpec(
-        ("true",), directory=local,
+        ("true",),
+        file_plan=FilePlan(
+        directory=local,
         input_files=(FileSpec("results/" + name, kind=kind, optional=True),),
         output_files=(FileSpec("results", kind="directory"),),
-        staging=StagingSpec(local_root=local, remote_root=remote),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+    ),
     )
-    session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
+    session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
     assert not missing.exists()
     assert str(missing) in request["protected_files"]
@@ -333,8 +348,12 @@ def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
     argv = ((sys.executable, "-c", "from pathlib import Path; Path('result.dat').write_text('new')")
             if valid else (str(remote / "missing-program"),))
     spec = ExecutionSpec(
-        argv, directory=local, output_files=("result.dat",),
-        staging=StagingSpec(local_root=local, remote_root=remote),
+        argv,
+        file_plan=FilePlan(
+        directory=local,
+        output_files=("result.dat",),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+    ),
     )
     run = ExecutionClient(DirectBackend, target=Target()).create_run(spec)
     if valid:
@@ -368,8 +387,12 @@ def test_direct_ssh_prepares_mpi_inside_execution_stream(tmp_path, valid):
         (sys.executable, "-c", "print('serial')"),
         mpi_argv=((sys.executable, "-c", "print('parallel')") if valid
                   else (str(remote / "missing-mpi-program"),)),
-        mpi=launcher, directory=local, output_file="out",
-        staging=StagingSpec(local_root=local, remote_root=remote),
+        mpi=launcher,
+        file_plan=FilePlan(
+        directory=local,
+        output_file="out",
+        mapping=FileMapping(local_root=local, remote_root=remote),
+    ),
     )
     run = ExecutionClient(DirectBackend, target=Target()).create_run(spec)
     if valid:

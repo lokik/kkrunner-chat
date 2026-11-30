@@ -79,13 +79,12 @@ while ``submit()`` followed by ``wait()`` separates those steps.
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, Run
+   from kkrunner import ExecutionSpec, FilePlan, Run
 
    workspace = tempfile.TemporaryDirectory()
    spec = ExecutionSpec(
        [sys.executable, "-c", "print(42)"],
-       directory=workspace.name,
-       output_file="stdout.txt",
+       file_plan=FilePlan(directory=workspace.name, output_file="stdout.txt"),
    )
    runner = Run.create(spec)
    outcome = runner.run()

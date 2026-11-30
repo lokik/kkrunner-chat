@@ -1,9 +1,11 @@
+from kkrunner import FilePlan
 import asyncio
 
 import pytest
 
 from kkrunner import RunFileState
-from kkrunner.client import StagingSpec, ExecutionClient, SshTarget
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.client.file_session import FileSession
 from kkrunner.files.manifest import FileManifest, FileMapping
 
@@ -16,10 +18,11 @@ class _Transport:
 
 def test_independent_staging_declarations_share_target(tmp_path):
     target = SshTarget("cluster")
-    first = StagingSpec(local_root=tmp_path, remote_root="/scratch/one", input_sync="always").canonicalized(target)
-    second = StagingSpec(local_root=tmp_path, remote_root="/scratch/two", input_sync="missing").canonicalized(target)
-    a = asyncio.run(first.resolve_mapping(target))
-    b = asyncio.run(second.resolve_mapping(target))
+    from kkrunner import FilePlan
+    first = FilePlan(mapping=FileMapping(tmp_path, "/scratch/one"), input_sync="always")
+    second = FilePlan(mapping=FileMapping(tmp_path, "/scratch/two"), input_sync="missing")
+    a = asyncio.run(first.mapping.canonicalized(target).resolve(target))
+    b = asyncio.run(second.mapping.canonicalized(target).resolve(target))
     assert a.local_root == b.local_root == str(tmp_path.resolve())
     assert a.remote_root == "/scratch/one"
     assert b.remote_root == "/scratch/two"
@@ -86,7 +89,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
 
 def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     endpoint = ExecutionClient(target=SshTarget("cluster"))
-    staging = StagingSpec(local_root=tmp_path, remote_root="/scratch/../work").canonicalized(endpoint.target)
+    mapping = FileMapping(local_root=tmp_path, remote_root="/scratch/../work").canonicalized(endpoint.target)
     calls = []
 
     async def remote_home(self):
@@ -96,7 +99,7 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     monkeypatch.setattr(SshTarget, "home_directory", remote_home)
     directory = tmp_path / "calculation"
     directory.mkdir()
-    mapping = asyncio.run(staging.resolve_mapping(endpoint.target))
+    mapping = asyncio.run(mapping.resolve(endpoint.target))
     assert mapping.remote_root == "/work"
     assert mapping.map_local(directory) == "/work/calculation"
     assert mapping.map_remote("/work/calculation") == directory
@@ -118,7 +121,7 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
 )
 def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatch, root, expected):
     endpoint = ExecutionClient(target=SshTarget("cluster"))
-    staging = StagingSpec(local_root=tmp_path, remote_root=root).canonicalized(endpoint.target)
+    mapping = FileMapping(local_root=tmp_path, remote_root=root).canonicalized(endpoint.target)
     calls = []
 
     from types import SimpleNamespace
@@ -128,8 +131,8 @@ def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatc
         return SimpleNamespace(stdout=b"/home/user")
 
     monkeypatch.setattr(SshTarget, "run", run)
-    assert asyncio.run(staging.resolve_mapping(endpoint.target)).remote_root == expected
-    assert asyncio.run(staging.resolve_mapping(endpoint.target)).remote_root == expected
+    assert asyncio.run(mapping.resolve(endpoint.target)).remote_root == expected
+    assert asyncio.run(mapping.resolve(endpoint.target)).remote_root == expected
     assert calls == [("sh", "-c", 'printf "%s" "$HOME"')]
 
 
@@ -195,9 +198,9 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     directory = tmp_path / "work"
     directory.mkdir()
     target = SshTarget("cluster")
-    staging = StagingSpec(local_root=tmp_path, remote_root="/remote").canonicalized(target)
+    mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
-    session = FileSession(target, files, WorkingDirectory(directory), staging=staging)
+    session = FileSession(target, files, WorkingDirectory(directory), mapping=mapping)
     original = FileMapping.map_local
     calls = []
 
@@ -222,17 +225,21 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     directory = tmp_path / "work"
     directory.mkdir()
     spec = ExecutionSpec(
-        ("unused",), directory=directory, output_file="stdout.txt",
+        ("unused",),
+        file_plan=FilePlan(
+        directory=directory,
+        output_file="stdout.txt",
         output_files=("result-*.dat",),
-        staging=StagingSpec(local_root=tmp_path / "unrelated", remote_root="/remote"),
+        mapping=FileMapping(local_root=tmp_path / "unrelated", remote_root="/remote"),
+    ),
     )
-    session = ExecutionClient(target=LocalTarget()).file_session(spec)
+    session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
     assert session.files.mapping is None
-    assert session._staging is None
+    assert session._mapping is None
     assert session.working_directory.remote is None
     assert session.working_directory.target == str(directory)
     footprint, _ = asyncio.run(session.submission_footprint_async())
@@ -294,14 +301,14 @@ def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
     root.mkdir()
     outside.mkdir()
     target = SshTarget("cluster")
-    staging = StagingSpec(local_root=root, remote_root="/remote").canonicalized(target)
-    mapping = asyncio.run(staging.resolve_mapping(target))
+    mapping = FileMapping(local_root=root, remote_root="/remote").canonicalized(target)
+    mapping = asyncio.run(mapping.resolve(target))
     root.rmdir()
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
         FileSession.from_attachment(target, FileManifest(mapping=mapping))
     # A new staging request may intentionally choose the same alias.
-    assert StagingSpec(local_root=root).canonicalized(target).local_root == str(outside.resolve())
+    assert FileMapping(local_root=root).canonicalized(target).local_root == str(outside.resolve())
 
 
 def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_path):
@@ -338,7 +345,7 @@ def test_collector_uses_committed_mapping_without_staging(tmp_path):
     session = FileSession.from_attachment(target, files)
     assert session.files is files
     assert session.target is target
-    assert session._staging is None
+    assert session._mapping is None
     assert session.input_policy.value == "missing"
     assert session.output_policy.value == "always"
     assert not hasattr(session, "context")
@@ -365,12 +372,11 @@ def test_one_mapping_has_independent_run_policies(tmp_path):
 
 def test_submission_commits_mapping_and_policies_together(tmp_path):
     client = ExecutionClient(target=SshTarget("cluster"))
-    from kkrunner import ExecutionSpec
-    mapping_options = dict(local_root=tmp_path, remote_root="/remote")
+    mapping = FileMapping(tmp_path, "/remote")
     first, second = (
-        client.file_session(ExecutionSpec(
-            ("true",), directory=tmp_path,
-            staging=StagingSpec(**mapping_options, input_sync=policy, output_sync=policy),
+        client.file_session(FilePlan(
+            directory=tmp_path, mapping=mapping,
+            input_sync=policy, output_sync=policy,
         )) for policy in ("missing", "never")
     )
     _, a = asyncio.run(first.submission_footprint_async())
@@ -378,3 +384,27 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
     assert a.mapping == b.mapping
     assert a.input_sync == a.output_sync == "missing"
     assert b.input_sync == b.output_sync == "never"
+
+
+def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
+    from kkrunner import FilePlan, FileSpec
+
+    mapping = FileMapping(tmp_path, "/remote")
+    plan = FilePlan(
+        mapping=mapping, directory=tmp_path, input_file="main.inp", stdin="stdin",
+        input_files="extra.inp", output_file="stdout", error_file="stderr",
+        output_files=(FileSpec("result*.dat", kind="pattern"),),
+        cache_files="cache", input_sync="missing", output_sync="always",
+    )
+    client = ExecutionClient(target=SshTarget("cluster"))
+    session = client.file_session(plan)
+    directory, files = asyncio.run(session.submission_footprint_async())
+    assert directory.target == "/remote"
+    assert files.mapping == mapping
+    assert (files.input_sync, files.output_sync) == ("missing", "always")
+    assert {entry.remote_path for entry in files.entries} == {
+        "/remote/main.inp", "/remote/stdin", "/remote/extra.inp", "/remote/stdout",
+        "/remote/stderr", "/remote/result*.dat", "/remote/cache",
+    }
+    assert session._mapping is None
+    assert not hasattr(plan, "argv")

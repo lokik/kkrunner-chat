@@ -99,17 +99,17 @@ def _file_pair_evidence(local, remote, info):
 class FileSession:
     """Work with the mapped files of one staging or collection operation."""
 
-    def __init__(self, target, files, directory, *, staging=None):
+    def __init__(self, target, files, directory, *, mapping=None):
         self.target = target
         if files.mapping is not None:
-            if staging is not None:
-                raise ValueError("A committed mapping cannot have a new staging declaration")
-            mapping = files.mapping.validated()
-            if mapping is not files.mapping:
-                files = replace(files, mapping=mapping)
+            if mapping is not None:
+                raise ValueError("A committed mapping cannot have a new mapping declaration")
+            committed = files.mapping.validated()
+            if committed is not files.mapping:
+                files = replace(files, mapping=committed)
         self._files = files
         self._directory = directory
-        self._staging = staging
+        self._mapping = mapping
 
     @property
     def input_policy(self):
@@ -657,12 +657,12 @@ class FileSession:
         # after staging; native request preparation still uses its local manifest.
         return replace(manifest, inputs=(), input_members=members, initial_caches=initial_caches)
 
-    def _flush_declared_handles(self, spec):
+    def _flush_declared_handles(self, plan):
         """Use live descriptors only after the caller has reserved their paths."""
         seen = set()
-        for value in (spec.input_file, spec.stdin, spec.output_file,
-                      spec.error_file, *spec.input_files, *spec.output_files,
-                      *spec.cache_files):
+        for value in (plan.input_file, plan.stdin, plan.output_file,
+                      plan.error_file, *plan.input_files, *plan.output_files,
+                      *plan.cache_files):
             if value is None or isinstance(value, (str, bytes, os.PathLike, int)) or id(value) in seen:
                 continue
             seen.add(id(value))
@@ -684,21 +684,19 @@ class FileSession:
         if self._directory is None:
             raise RuntimeError("Result collection cannot prepare a submission")
         if not self.is_local and self._directory.remote is None:
-            if self._staging is None:
+            if self._mapping is None:
                 raise RuntimeError("Submission requires a file mapping declaration")
-            mapping = await self._staging.resolve_mapping(self.target)
+            mapping = await self._mapping.resolve(self.target)
             transfer = file_transport.requires_file_transfer(
                 self.target, shared_filesystem=mapping.shared_filesystem,
             )
-            files = replace(
-                self._files,
-                input_sync=self._staging.input_sync if transfer else FileSyncPolicy.NEVER.value,
-                output_sync=self._staging.output_sync if transfer else FileSyncPolicy.NEVER.value,
+            files = self._files if transfer else replace(
+                self._files, input_sync=FileSyncPolicy.NEVER.value, output_sync=FileSyncPolicy.NEVER.value,
             )
             self._files, self._directory = await run_blocking(
                 mapping.map_footprint, files, self._directory,
             )
-        self._staging = None
+        self._mapping = None
         return self.working_directory, self._files
 
     async def prepare_submission_async(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
@@ -707,11 +705,11 @@ class FileSession:
         try:
             directory, manifest = await self.submission_footprint_async()
             if self.is_local:
-                require_named_files(spec, manifest, allow_live_streams=allow_live_streams)
+                require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
             elif (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
-            await run_blocking(self._flush_declared_handles, spec)
+            await run_blocking(self._flush_declared_handles, spec.file_plan)
             if not self.is_local:
                 await self.target.run(("mkdir", "-p", "--", directory.target))
 

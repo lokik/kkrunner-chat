@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
@@ -14,7 +15,8 @@ from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, FileMapping
-from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.runs.conflicts import submission_conflicts
 
 
@@ -31,15 +33,17 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     manager = RunManager(RunStore(tmp_path / "runs"))
     spec = ExecutionSpec(
         ["unused"],
+        file_plan=FilePlan(
         directory=tmp_path / "case",
         output_file=tmp_path / "case/stdout",
-        staging=StagingSpec(local_root=tmp_path),
+        mapping=FileMapping(local_root=tmp_path),
+    ),
     )
     first = client.create_run(spec, tracked=manager)
     assert first.record.execution.directory.remote is None
     assert first.record.files.stdout.remote_path is None
     assert calls == []
-    with_session = client.file_session(spec)
+    with_session = client.file_session(spec.file_plan)
     directory, files = asyncio.run(with_session.submission_footprint_async())
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     manager.reserve(resolved)
@@ -136,9 +140,11 @@ def test_local_alias_and_canonical_wildcard_conflict(tmp_path):
     alias.symlink_to(actual, target_is_directory=True)
     manager = RunManager(RunStore(tmp_path / "runs"))
     def record(path, *, output):
-        return manager.new_record(directory=tmp_path, files=FileManifest.from_spec(
-            ExecutionSpec(argv=(), directory=tmp_path,
-                          **({"output_files": (path,)} if output else {"input_files": (path,)}))))
+        return manager.new_record(directory=tmp_path, files=FileManifest.from_plan(
+            ExecutionSpec(
+                argv=(),
+                file_plan=FilePlan(directory=tmp_path, **({"output_files": (path,)} if output else {"input_files": (path,)})),
+            ).file_plan))
     assert submission_conflicts(record(alias / "*.dat", output=True),
                                 record(actual / "result.dat", output=False))
 

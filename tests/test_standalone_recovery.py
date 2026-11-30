@@ -1,12 +1,14 @@
 """Behavioral contracts introduced by the extraction, without application imports."""
 
+from kkrunner import FilePlan
 from ._helpers import use_test_client
 
 from ._helpers import save_snapshot
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
-from kkrunner.client import ExecutionClient, StagingSpec
+from kkrunner.client import ExecutionClient
+from kkrunner.files import FileMapping
 import json
 import subprocess
 import sys
@@ -184,8 +186,7 @@ def test_managed_execution_needs_no_result_processor(tmp_path, monkeypatch):
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(
             [sys.executable, "-c", "print(42)"],
-            directory=tmp_path,
-            output_file=tmp_path / "stdout.txt",
+            file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
         ), tracked=manager,
     )
     assert isinstance(run.run(), ExecutionOutcome)
@@ -200,8 +201,7 @@ def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(
             [sys.executable, "-c", "print(42)"],
-            directory=tmp_path,
-            output_file=tmp_path / "stdout.txt",
+            file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
         ), tracked=manager,
         processing_required=True,
     )
@@ -225,8 +225,7 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(
             [sys.executable, "-c", "import time; time.sleep(.4); print(42)"],
-            directory=tmp_path,
-            output_file=tmp_path / "stdout.txt",
+            file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
         ), tracked=manager,
     )
     run.submit()
@@ -260,9 +259,7 @@ manager = RunManager(RunStore(root / "runs"))
 run = ExecutionClient(SupervisedBackend).create_run(
     ExecutionSpec(
         (sys.executable, "-u", "-c", sys.argv[2]),
-        directory=root,
-        output_file=root / "stdout.txt",
-        output_files=(root / "answer.txt",),
+        file_plan=FilePlan(directory=root, output_file=root / "stdout.txt", output_files=(root / "answer.txt",)),
     ),
     tracked=manager, detached=True,
 )
@@ -390,10 +387,12 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     run = executor.create_run(
         ExecutionSpec(
             [sys.executable, "-c", "from pathlib import Path; Path('answer.txt').write_text('42'); print('done')"],
+            file_plan=FilePlan(
             directory=local,
             output_file=local / "stdout",
             output_files=(local / "answer.txt",),
-            staging=StagingSpec(local_root=local, remote_root=remote),
+            mapping=FileMapping(local_root=local, remote_root=remote),
+        ),
         ), tracked=manager,
     )
     with pytest.raises(OSError, match="interrupted download"):

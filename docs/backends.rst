@@ -129,19 +129,21 @@ configured with ``SshTarget(python_command=("python3.12",))``.
 
 .. code-block:: python
 
-   from kkrunner import Run, ExecutionSpec
+   from kkrunner import Run, ExecutionSpec, FilePlan
    from kkrunner.backends import DirectBackend
    from kkrunner.client import ExecutionClient, SshTarget
-   from kkrunner.client import StagingSpec
+   from kkrunner.files import FileMapping
 
    client = ExecutionClient(DirectBackend, target=SshTarget("alice@cluster.example"))
    spec = ExecutionSpec(
        argv=("python3", "-c", "print('hello', flush=True)"),
-       directory="/home/alice/work/job",
-       output_file="/home/alice/work/job/output.txt",
-       staging=StagingSpec(
-           local_root="/home/alice/work",
-           remote_root="/scratch/alice/runs",
+       file_plan=FilePlan(
+           directory="/home/alice/work/job",
+           output_file="/home/alice/work/job/output.txt",
+           mapping=FileMapping(
+               local_root="/home/alice/work",
+               remote_root="/scratch/alice/runs",
+           ),
        ),
    )
    result = client.create_run(spec, tracked=False).run()
@@ -219,7 +221,7 @@ Target identity and reuse
 :class:`~kkrunner.client.LocalTarget` contain immutable connection settings. :class:`~kkrunner.backends.BackendConfig` stores
 the separate backend selection. :class:`~kkrunner.client.ClientPool` keys clients
 by both values and reconstructs supported clients after restart. Per-run launch
-policy belongs in ``StagingSpec`` and must not split the transport's identity.
+policy belongs in ``FileMapping`` and must not split the transport's identity.
 Close explicitly owned pools when their application scope ends.
 
 .. _backend-recovery:
@@ -297,7 +299,7 @@ MPI
 
 .. code-block:: python
 
-   from kkrunner import ExecutionSpec
+   from kkrunner import ExecutionSpec, FilePlan
    from kkrunner.execution import MpiSpec
 
    spec = ExecutionSpec(["serial-program"], mpi_argv=["mpi-program"], mpi=MpiSpec.from_value(4))

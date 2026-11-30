@@ -1,4 +1,5 @@
 """Guarded remote deletion operates on exact persisted files, without a remote install."""
+from kkrunner import FilePlan
 import asyncio
 import sys
 from types import SimpleNamespace
@@ -336,13 +337,16 @@ def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
     from kkrunner import ExecutionSpec
 
     spec = ExecutionSpec(
-        ["true"], directory=str(tmp_path),
+        ["true"],
+        file_plan=FilePlan(
+        directory=str(tmp_path),
         output_files=(
             FileSpec("tau", kind="directory"),
             FileSpec("filename.dir"),
         ),
+    ),
     )
-    manifest = FileManifest.from_spec(spec)
+    manifest = FileManifest.from_plan(spec.file_plan)
     kinds = {entry.local_path: entry.kind for entry in manifest.outputs}
     assert kinds[str(tmp_path / "tau")] == "directory"
     assert kinds[str(tmp_path / "filename.dir")] == "file"

@@ -1,5 +1,6 @@
 """Public result-file terminology and client ownership."""
 
+from kkrunner import FilePlan
 from ._helpers import discover_and_collect
 
 import asyncio
@@ -83,11 +84,16 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     with source.open("w+") as stream:
         stream.write("launch input")
         spec = ExecutionSpec(
-            argv=(sys.executable,), directory=tmp_path,
-            stdin=stream, input_files=(FileSpec(tau, kind="directory"),),
-            output_file=output, cache_files=(cache,),
+            argv=(sys.executable,),
+            file_plan=FilePlan(
+            directory=tmp_path,
+            stdin=stream,
+            input_files=(FileSpec(tau, kind="directory"),),
+            output_file=output,
+            cache_files=(cache,),
+        ),
         )
-        part_files = ExecutionClient(DirectBackend).file_session(spec)
+        part_files = ExecutionClient(DirectBackend).file_session(spec.file_plan)
         asyncio.run(part_files.prepare_submission_async(spec=spec, allow_live_streams=True))
         before = part_files.files
         assert source.read_text() == "launch input"

@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from ._helpers import use_test_client
 
 from subprocess import CalledProcessError
@@ -95,9 +96,7 @@ class _Executor(ExecutionClient):
 def _spec(tmp_path, *, dataset="case"):
     return ExecutionSpec(
         argv=("test-executable",),
-        directory=str(tmp_path),
-        input_file=None,
-        output_file=str(tmp_path / f"{dataset}.out"),
+        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=str(tmp_path / f"{dataset}.out")),
     )
 
 def _manager(tmp_path):

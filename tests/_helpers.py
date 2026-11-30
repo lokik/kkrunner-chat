@@ -31,7 +31,7 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
             client.status_async = status_async
     if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
-        files = client.file_session(spec)
+        files = client.file_session(spec.file_plan)
     if record is None:
         record = RunRecord.new(
             directory=files.working_directory,
@@ -44,15 +44,15 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    staging = None if spec is None else spec.staging.canonicalized(client.target)
+    mapping = None if spec is None else spec.file_plan.mapping.canonicalized(client.target)
     return Run(execution, client=client, record=record, spec=spec,
-               submission_staging=staging, initial_status=initial_status, **options)
+               submission_mapping=mapping, initial_status=initial_status, **options)
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):
     from kkrunner.client.backend_execution import ExecutionBinding
 
-    execution, files = ExecutionBinding(client.backend, client.target), client.file_session(spec)
+    execution, files = ExecutionBinding(client.backend, client.target), client.file_session(spec.file_plan)
     return native_run(execution, client=client, files=files, spec=spec, submission_key=submission_key,
                       detached=client.default_detached), files
 
@@ -91,8 +91,8 @@ def local_execution_request(spec):
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
-    directory = WorkingDirectory(spec.directory)
-    return target_request(spec, directory, FileManifest.from_spec(spec, directory=directory.local))
+    directory = WorkingDirectory(spec.file_plan.directory)
+    return target_request(spec, directory, FileManifest.from_plan(spec.file_plan, directory=directory.local))
 
 
 def use_test_client(manager, client):

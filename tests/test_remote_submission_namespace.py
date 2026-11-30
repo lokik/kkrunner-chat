@@ -1,9 +1,11 @@
+from kkrunner import FilePlan
 import asyncio
 
 import pytest
 
 from kkrunner import ExecutionSpec
-from kkrunner.client import StagingSpec, ExecutionClient, SshTarget
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 
 
 class _Transport:
@@ -27,10 +29,12 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
     options = {} if remote_root is None else {"remote_root": remote_root}
     spec = ExecutionSpec(
         argv=("true",),
+        file_plan=FilePlan(
         input_file=None,
         output_file=None,
         directory=directory,
-        staging=StagingSpec(local_root=tmp_path, **options),
+        mapping=FileMapping(local_root=tmp_path, **options),
+    ),
     )
     calls = []
 
@@ -40,7 +44,7 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
         return "/home/user"
 
     monkeypatch.setattr(SshTarget, "resolve_path", resolve)
-    working, files = asyncio.run(executor.file_session(spec).submission_footprint_async())
+    working, files = asyncio.run(executor.file_session(spec.file_plan).submission_footprint_async())
     assert working.target == expected
     assert files.mapping.remote_root == (remote_root if remote_root not in (None, "~") else "/home/user")
     assert calls == (["~"] if remote_root in (None, "~") else [])
@@ -57,11 +61,14 @@ def test_mapping_and_submission_directory_share_local_path_resolution(tmp_path, 
     directory.mkdir(parents=True)
     (local_root / "case-alias").symlink_to(directory, target_is_directory=True)
     executor = ExecutionClient(target=SshTarget('cluster'))
-    launch = StagingSpec(local_root=local_root, remote_root="/scratch/project")
-    spec = ExecutionSpec(argv=("true",), directory=local_root / name, input_file=None, output_file=None, staging=launch)
+    launch = FileMapping(local_root=local_root, remote_root="/scratch/project")
+    spec = ExecutionSpec(
+        argv=("true",),
+        file_plan=FilePlan(directory=local_root / name, input_file=None, output_file=None, mapping=launch),
+    )
 
     expected = "/scratch/project" + suffix
-    working, files = asyncio.run(executor.file_session(spec).submission_footprint_async())
+    working, files = asyncio.run(executor.file_session(spec.file_plan).submission_footprint_async())
     assert working.target == expected
     assert files.mapping.map_local(local_root / name) == expected
 
@@ -73,9 +80,10 @@ def test_mapping_and_submission_directory_reject_symlink_escaping_root(tmp_path)
     outside.mkdir()
     (local_root / "escape").symlink_to(outside, target_is_directory=True)
     executor = ExecutionClient(target=SshTarget('cluster'))
-    launch = StagingSpec(local_root=local_root, remote_root="/scratch/project")
+    launch = FileMapping(local_root=local_root, remote_root="/scratch/project")
     spec = ExecutionSpec(
-        argv=("true",), directory=local_root / "escape", input_file=None, output_file=None, staging=launch
+        argv=("true",),
+        file_plan=FilePlan(directory=local_root / "escape", input_file=None, output_file=None, mapping=launch),
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        asyncio.run(executor.file_session(spec).submission_footprint_async())
+        asyncio.run(executor.file_session(spec.file_plan).submission_footprint_async())

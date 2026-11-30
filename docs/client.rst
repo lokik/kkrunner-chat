@@ -135,8 +135,7 @@ When process termination is verified, Direct can report FINISHED with
 ``return_code=None``. File reservations follow the file lifecycle. Code that
 requires a successful native execution must check for return code zero.
 
-FileMapping owns the projection of paths and manifests. The staging
-declaration freezes the local root and resolves the target root before
+FileMapping owns the projection of paths and manifests. The configured mapping freezes the local root and resolves the target root before
 reservation, without transferring files or opening output files.
 FileSession uses the committed mapping and transfer policies directly and adds
 transfer results and cache baselines after staging. The recorded FileMapping
@@ -158,22 +157,23 @@ conflict protection without disk history.
 Execution intent and staging
 ----------------------------
 
-``ExecutionSpec.mpi`` is a :class:`~kkrunner.execution.MpiSpec`. File mapping
-and synchronization are a separate :class:`~kkrunner.client.StagingSpec` in
-``ExecutionSpec.staging``. For example:
+``ExecutionSpec.mpi`` is a :class:`~kkrunner.execution.MpiSpec`. FilePlan defines the file declarations, mapping and independent transfer
+policies. ExecutionSpec owns a FilePlan and adds the command and MPI options.
+For example:
 
 .. code-block:: python
 
-   from kkrunner import ExecutionSpec
-   from kkrunner.client import StagingSpec
+   from kkrunner import ExecutionSpec, FileMapping, FilePlan
    from kkrunner.execution import MpiSpec
 
    spec = ExecutionSpec(
        ["serial-program"],
        mpi_argv=["mpi-program"],
        mpi=MpiSpec.from_value(4),
-       directory="/home/user/work/run",
-       staging=StagingSpec(local_root="/home/user/work", remote_root="/scratch/runs"),
+       file_plan=FilePlan(
+           directory="/home/user/work/run",
+           mapping=FileMapping(local_root="/home/user/work", remote_root="/scratch/runs"),
+       ),
    )
 
 The client projects this declaration to an ``ExecutionRequest`` with target
@@ -183,7 +183,7 @@ Shared state/MPI values live in ``kkrunner.execution`` without importing the
 client, targets, file manifests or run monitoring. There is no second native
 specification object alongside the JSON request.
 
-``StagingSpec.filesystem_id`` identifies the target storage namespace for file
+``FileMapping.filesystem_id`` identifies the target storage namespace for file
 reservations and is persisted with ``FileMapping``. It does not belong to SSH
 connection settings: one connection can reach multiple filesystems and several
 connections can reach the same storage. Local copying onto the same file,

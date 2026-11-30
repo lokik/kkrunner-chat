@@ -1,5 +1,6 @@
 """Shared Run lifecycle across local and remote targets."""
 
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native
 
 import asyncio
@@ -14,7 +15,10 @@ from kkrunner.runs.run import Run
 
 
 def test_direct_local_and_direct_remote_share_job_class(tmp_path):
-    spec = ExecutionSpec((sys.executable, "-c", "print('ready')"), directory=str(tmp_path))
+    spec = ExecutionSpec(
+        (sys.executable, "-c", "print('ready')"),
+        file_plan=FilePlan(directory=str(tmp_path)),
+    )
     local = create_native_run_parts(ExecutionClient(DirectBackend), spec)[0]
     remote = create_native_run_parts(ExecutionClient(DirectBackend, target=SshTarget("cluster")), spec)[0]
     assert type(local) is type(remote) is Run
@@ -24,7 +28,7 @@ def test_direct_local_and_direct_remote_share_job_class(tmp_path):
 
 
 def test_direct_cancel_before_submit_is_final(tmp_path):
-    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=str(tmp_path))
+    spec = ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path)))
     job = create_native_run_parts(ExecutionClient(DirectBackend), spec)[0]
     job.cancel()
     assert job.state is RunState.CANCELLED
@@ -35,7 +39,10 @@ def test_direct_cancel_before_submit_is_final(tmp_path):
 
 def test_direct_failed_launch_retains_launch_failure(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted, FailurePhase
-    spec = ExecutionSpec(("this-command-does-not-exist-kkrunner",), directory=str(tmp_path))
+    spec = ExecutionSpec(
+        ("this-command-does-not-exist-kkrunner",),
+        file_plan=FilePlan(directory=str(tmp_path)),
+    )
     part_job, part_files = create_native_run_parts(ExecutionClient(DirectBackend), spec)
     request = asyncio.run(part_files.prepare_submission_async(spec=spec))
     prepare_native_submission(part_job, request)

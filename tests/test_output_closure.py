@@ -1,5 +1,6 @@
 """Application output streams belong to the active submission, not file sessions."""
 
+from kkrunner import FilePlan
 from tests._helpers import native_run, drive_native
 
 import asyncio
@@ -35,7 +36,10 @@ class _TrackedOutput:
 def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acquire, monkeypatch):
     stdout = _TrackedOutput(str(tmp_path / "stdout.out"))
     stderr = stdout if merged else _TrackedOutput(str(tmp_path / "stderr.err"))
-    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=stdout, error_file=stderr)
+    spec = ExecutionSpec(
+        ("true",),
+        file_plan=FilePlan(directory=tmp_path, output_file=stdout, error_file=stderr),
+    )
     run = ExecutionClient(backend).create_run(spec)
     assert stdout.close_calls == stderr.close_calls == 0
 
@@ -63,7 +67,8 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
     second = _TrackedOutput(str(tmp_path / "err"))
     stderr = {"handle": second, "path": str(tmp_path / "err"), "absent": None}[other]
     spec = ExecutionSpec(
-        ("true",), directory=tmp_path, output_file=first, error_file=stderr,
+        ("true",),
+        file_plan=FilePlan(directory=tmp_path, output_file=first, error_file=stderr),
     )
     run = ExecutionClient(SupervisedBackend).create_run(spec)
 
@@ -94,8 +99,11 @@ def _managed_job():
 
 def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch):
     output = _TrackedOutput(str(tmp_path / "output.out"))
-    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output, error_file=output)
-    files = ExecutionClient().file_session(spec)
+    spec = ExecutionSpec(
+        ("true",),
+        file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
+    )
+    files = ExecutionClient().file_session(spec.file_plan)
     asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
     job = _managed_job()
 
@@ -174,7 +182,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
 def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):
     error = OSError("cannot close output")
     output = _TrackedOutput(str(tmp_path / "out.txt"), error=error)
-    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
     client = ExecutionClient(SupervisedBackend)
     run = client.create_run(spec)
     job = run
@@ -206,7 +214,8 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
 
     output = _TrackedOutput(str(tmp_path / "out"))
     spec = ExecutionSpec(
-        ("true",), directory=tmp_path, output_file=output, error_file=output,
+        ("true",),
+        file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
     run = ExecutionClient(backend).create_run(spec)
 
@@ -261,8 +270,8 @@ def test_failed_new_output_replacement_leaves_original_artifact(tmp_path, monkey
 def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path = tmp_path / "out"
     output = _TrackedOutput(str(path))
-    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
-    session = ExecutionClient().file_session(spec)
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
+    session = ExecutionClient().file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -279,7 +288,8 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_submission_releases_session_before_attempting_close(tmp_path, monkeypatch, remote):
-    from kkrunner.client import SshTarget, StagingSpec
+    from kkrunner.client import SshTarget
+    from kkrunner.files import FileMapping
     from kkrunner.client.file_session import FileSession
 
     target = SshTarget("cluster") if remote else None
@@ -287,8 +297,12 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     output = _TrackedOutput(str(tmp_path / "out"), error=error)
     run = ExecutionClient(SupervisedBackend, target=target).create_run(
         ExecutionSpec(
-            ("true",), directory=tmp_path, output_file=output,
-            staging=StagingSpec(local_root=tmp_path, remote_root="/remote"),
+            ("true",),
+            file_plan=FilePlan(
+            directory=tmp_path,
+            output_file=output,
+            mapping=FileMapping(local_root=tmp_path, remote_root="/remote"),
+        ),
         ),
         detached=True,
     )

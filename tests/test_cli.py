@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 import argparse
 import json
 from types import SimpleNamespace
@@ -209,8 +210,10 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "mailbox"))
     store = RunStore(tmp_path / "runs")
     run = Run.create(
-        ExecutionSpec([sys.executable, "-c", "print('saved output')"],
-                      directory=tmp_path, output_file="stdout"),
+        ExecutionSpec(
+            [sys.executable, "-c", "print('saved output')"],
+            file_plan=FilePlan(directory=tmp_path, output_file="stdout"),
+        ),
         backend=SupervisedBackend, tracked=RunManager(store),
     )
     run.submit()

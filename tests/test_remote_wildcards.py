@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 import asyncio
 
 import pytest
@@ -478,7 +479,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         tmp_path, declared_input_files=("file*.dat",),
         declared_output_files=("*.dat",),
     )
-    session = client.file_session(spec)
+    session = client.file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
@@ -514,9 +515,12 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
                         else "import sys; print('literal stream', file=sys.stderr)"),
     )
     source = workdir / "stdout[1].log"
-    spec = replace(spec, output_file=None, output_files=(), **({"error_file": source} if role == "error_file" else {}))
+    plan = replace(spec.file_plan, output_file=None, output_files=(), **(
+        {"error_file": source} if role == "error_file" else {}
+    ))
     if role == "output_file":
-        spec = replace(spec, output_file=source)
+        plan = replace(plan, output_file=source)
+    spec = replace(spec, file_plan=plan)
     (workdir / "stdout1.log").write_text("unrelated")
     run = _processed_run(client, spec)
     assert run.run().return_code == 0
@@ -531,7 +535,8 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
-    from kkrunner.client import SshTarget, StagingSpec
+    from kkrunner.client import SshTarget
+    from kkrunner.files import FileMapping
     from kkrunner.files.manifest import FileEntry
     from kkrunner.files.queries import discover_members
 
@@ -569,7 +574,7 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
 
 def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
     from kkrunner.targets import SshTarget
-    from kkrunner.client import StagingSpec
+    from kkrunner.files import FileMapping
 
     root = tmp_path.resolve() / "local"
     root.mkdir()
@@ -719,7 +724,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
             local / "part-o*.dat",
         ),
     )
-    session = executor.file_session(spec)
+    session = executor.file_session(spec.file_plan)
     if present:
         asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
         member = local / "part-one.dat"
@@ -758,7 +763,8 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
 @pytest.mark.parametrize("remote", [False, True])
 def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
+    from kkrunner.client import ExecutionClient, LocalTarget
+    from kkrunner.files import FileMapping
 
     local = tmp_path / "local"
     local.mkdir()
@@ -767,10 +773,14 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     pattern = local / "file*.dat"
     target = _OperationLoopbackTransport() if remote else LocalTarget()
     spec = ExecutionSpec(
-        argv=("ignored",), directory=local, input_files=(pattern,),
-        staging=StagingSpec(local_root=local, remote_root=tmp_path / "remote"),
+        argv=("ignored",),
+        file_plan=FilePlan(
+        directory=local,
+        input_files=(pattern,),
+        mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
+    ),
     )
-    session = ExecutionClient(target=target).file_session(spec)
+    session = ExecutionClient(target=target).file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
     files = session.files
     member, = files.input_members

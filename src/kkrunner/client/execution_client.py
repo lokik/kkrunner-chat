@@ -10,7 +10,7 @@ from kkrunner.client.backend_execution import (
 )
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_session import FileSession
-from kkrunner.client.staging import StagingSpec
+from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.support.client_loop import run_on_client_loop
 
 
@@ -52,7 +52,8 @@ class ExecutionClient:
     def run(
         self, argv, *, directory=".", input_file=None, output_file=None,
         stdin=None, error_file=None, input_files=(), output_files=(), cache_files=(),
-        mpi_argv=None, mpi=None, staging=None, mpi_uses_stdin=True,
+        mpi_argv=None, mpi=None, mapping=FileMapping(),
+        input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED, mpi_uses_stdin=True,
         tracked=False, detached=None, project_id=None, process_result=None, output_listener=None,
     ):
         """Run a command and wait; Direct attached displays unredirected output."""
@@ -60,7 +61,8 @@ class ExecutionClient:
             argv, directory=directory, input_file=input_file, output_file=output_file,
             stdin=stdin, error_file=error_file, input_files=input_files,
             output_files=output_files, cache_files=cache_files, mpi_argv=mpi_argv,
-            mpi=mpi, staging=staging, mpi_uses_stdin=mpi_uses_stdin,
+            mpi=mpi, mapping=mapping, input_sync=input_sync, output_sync=output_sync,
+            mpi_uses_stdin=mpi_uses_stdin,
             tracked=tracked, detached=detached, project_id=project_id, process_result=process_result,
             output_listener=output_listener,
         )
@@ -69,7 +71,8 @@ class ExecutionClient:
     def submit(
         self, argv, *, directory=".", input_file=None, output_file=None,
         stdin=None, error_file=None, input_files=(), output_files=(), cache_files=(),
-        mpi_argv=None, mpi=None, staging=None, mpi_uses_stdin=True,
+        mpi_argv=None, mpi=None, mapping=FileMapping(),
+        input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED, mpi_uses_stdin=True,
         tracked=False, detached=None, project_id=None, process_result=None, output_listener=None,
     ):
         """Submit a command and return its Run; managed output requires a listener."""
@@ -77,7 +80,8 @@ class ExecutionClient:
             argv, directory=directory, input_file=input_file, output_file=output_file,
             stdin=stdin, error_file=error_file, input_files=input_files,
             output_files=output_files, cache_files=cache_files, mpi_argv=mpi_argv,
-            mpi=mpi, staging=staging, mpi_uses_stdin=mpi_uses_stdin,
+            mpi=mpi, mapping=mapping, input_sync=input_sync, output_sync=output_sync,
+            mpi_uses_stdin=mpi_uses_stdin,
             tracked=tracked, detached=detached, project_id=project_id, process_result=process_result,
             output_listener=output_listener,
         )
@@ -86,29 +90,32 @@ class ExecutionClient:
 
     def _command_run(
         self, argv, *, directory, input_file, output_file, stdin, error_file,
-        input_files, output_files, cache_files, mpi_argv, mpi, staging,
+        input_files, output_files, cache_files, mpi_argv, mpi, mapping, input_sync, output_sync,
         mpi_uses_stdin, tracked, detached, project_id, process_result, output_listener,
     ):
         import sys
 
+        from kkrunner.files.plan import FilePlan
         from kkrunner.runs.base import ExecutionSpec
 
-        spec = ExecutionSpec(
-            argv, directory=directory, input_file=input_file, output_file=output_file,
+        plan = FilePlan(
+            directory=directory, input_file=input_file, output_file=output_file,
             stdin=stdin, error_file=error_file, input_files=input_files,
-            output_files=output_files, cache_files=cache_files, mpi_argv=mpi_argv,
-            mpi=mpi, staging=StagingSpec() if staging is None else staging, mpi_uses_stdin=mpi_uses_stdin,
+            output_files=output_files, cache_files=cache_files,
+            mapping=mapping, input_sync=input_sync, output_sync=output_sync,
         )
+        spec = ExecutionSpec(argv, file_plan=plan, mpi_argv=mpi_argv,
+                             mpi=mpi, mpi_uses_stdin=mpi_uses_stdin)
         # Managed jobs and detached Direct do not implicitly subscribe to
         # files. Only a native attached Direct session has console streams.
         effective_detached = self.backend.implementation.default_detached if detached is None else detached
         if (output_listener is None and hasattr(self.backend.implementation, "stream")
-                and not effective_detached and (spec.output_file is None or spec.error_file is None)):
+                and not effective_detached and (plan.output_file is None or plan.error_file is None)):
             def output_listener(text, kind):
-                if kind == "out" and spec.output_file is None:
+                if kind == "out" and plan.output_file is None:
                     sys.stdout.write(text)
                     sys.stdout.flush()
-                elif kind == "err" and spec.error_file is None:
+                elif kind == "err" and plan.error_file is None:
                     sys.stderr.write(text)
                     sys.stderr.flush()
 
@@ -220,19 +227,19 @@ class ExecutionClient:
             raise RuntimeError("Recovered submission has no valid remote_id")
         return state
 
-    def _submission_files(self, spec):
+    def _submission_files(self, plan):
         from kkrunner.client.execution_request import require_named_files
         from kkrunner.files.manifest import FileManifest
         from kkrunner.runs.model import WorkingDirectory
 
-        directory = WorkingDirectory(spec.directory)
-        files = FileManifest.from_spec(spec, directory=directory.local)
+        directory = WorkingDirectory(plan.directory)
+        files = FileManifest.from_plan(plan, directory=directory.local)
         if not self.target.is_local:
-            require_named_files(spec, files, message="Remote execution requires named files")
+            require_named_files(plan, files, message="Remote execution requires named files")
         return directory, files
 
-    def file_session(self, spec):
-        """Create a standalone file session for explicit file operations."""
-        directory, files = self._submission_files(spec)
+    def file_session(self, plan):
+        """Create a standalone file session from a file declaration."""
+        directory, files = self._submission_files(plan)
         return FileSession(self.target, files, directory,
-                           staging=spec.staging.canonicalized(self.target))
+                           mapping=plan.mapping.canonicalized(self.target))

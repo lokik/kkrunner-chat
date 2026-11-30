@@ -1,5 +1,6 @@
 """Framed FOLLOW transport keeps native output and SSH diagnostics separate."""
 
+from kkrunner import FilePlan
 import asyncio
 import sys
 
@@ -7,7 +8,8 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import SupervisedBackend
-from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.targets.implementations.ssh.follow import follow_framed_command
 from kkrunner.execution import RunState
 from kkrunner.remote.stream import (
@@ -209,10 +211,12 @@ def test_ssh_diagnostic_is_not_written_into_calculation_output(tmp_path):
     client = ExecutionClient(SupervisedBackend, target=_DiagnosticTransport())
     spec = ExecutionSpec(
         argv=(sys.executable, "-c", "import sys; print('stdout'); print('stderr', file=sys.stderr)"),
+        file_plan=FilePlan(
         directory=workdir,
         output_file=workdir / "output.txt",
         error_file=workdir / "output.err",
-        staging=StagingSpec(local_root=local_root, remote_root=remote_root),
+        mapping=FileMapping(local_root=local_root, remote_root=remote_root),
+    ),
     )
     assert client.create_run(spec, tracked=False).run().return_code == 0
     assert (workdir / "output.txt").read_bytes() == b"stdout\n"
@@ -238,8 +242,7 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
         argv=(sys.executable, "-c",
               "from pathlib import Path; import sys; Path('started').touch(); "
               "print('first'); print('warning', file=sys.stderr)"),
-        directory=workdir,
-        staging=StagingSpec(local_root=local_root, remote_root=remote_root),
+        file_plan=FilePlan(directory=workdir, mapping=FileMapping(local_root=local_root, remote_root=remote_root)),
     )
     seen = {"out": [], "err": []}
     run = client.create_run(spec, tracked=False,
@@ -260,7 +263,7 @@ def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkey
     client = ExecutionClient(SupervisedBackend, target=_DiagnosticTransport())
     run = client.create_run(ExecutionSpec(
         [str(remote / "missing-executable")],
-        directory=local, staging=StagingSpec(local_root=local, remote_root=remote),
+        file_plan=FilePlan(directory=local, mapping=FileMapping(local_root=local, remote_root=remote)),
     ), tracked=False)
     with pytest.raises(SubmissionNotStarted, match="Executable not found"):
         run.submit()

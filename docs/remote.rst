@@ -10,9 +10,10 @@ No separate agent endpoint or persistent agent service is required.
 .. code-block:: python
 
    from pathlib import Path
-   from kkrunner import ExecutionSpec, RunManager, RunStore
+   from kkrunner import ExecutionSpec, FilePlan, RunManager, RunStore
    from kkrunner.backends import SupervisedBackend
-   from kkrunner.client import ExecutionClient, StagingSpec
+   from kkrunner.client import ExecutionClient
+   from kkrunner import FileMapping
    from kkrunner.targets import SshTarget
 
    directory = Path("remote-example").absolute()
@@ -20,8 +21,11 @@ No separate agent endpoint or persistent agent service is required.
    manager = RunManager(RunStore(directory / "runs"))
    client = ExecutionClient(SupervisedBackend, target=SshTarget("user@cluster"))
    spec = ExecutionSpec(
-       ["python3", "-c", "print(42)"], directory=directory, output_file="stdout.txt",
-       staging=StagingSpec(local_root=directory, remote_root="/absolute/remote/work"),
+       ["python3", "-c", "print(42)"],
+       file_plan=FilePlan(
+           directory=directory, output_file="stdout.txt",
+           mapping=FileMapping(local_root=directory, remote_root="/absolute/remote/work"),
+       ),
    )
    run = client.create_run(spec, tracked=manager)
    run.run()
@@ -47,16 +51,16 @@ connection:
 
 .. code-block:: python
 
-   staging = StagingSpec(
+   mapping = FileMapping(
        local_root=directory,
        remote_root="/absolute/remote/work",
        filesystem_id="cluster-home",
    )
-   # Pass staging=staging when constructing ExecutionSpec.
+   # Pass mapping=mapping when constructing FilePlan.
 
-A consistent ``StagingSpec.filesystem_id`` declares that aliases or shared mounts name the
+A consistent ``FileMapping.filesystem_id`` declares that aliases or shared mounts name the
 same target filesystem, independently of backend and SSH options. Workspace
-mapping belongs to each run's ``StagingSpec``. The target directory and complete
+mapping belongs to each run's ``FilePlan.mapping``. The target directory and complete
 file footprint are resolved before reservation; uploads, output opening and
 submission start after reservation. Declare every read, write and cache;
 undeclared executable side effects cannot be protected by file reservations.

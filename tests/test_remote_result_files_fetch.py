@@ -1982,10 +1982,10 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     async def unexpected_query(*args, **kwargs):
         pytest.fail("Mapping literal paths requires no remote file observation")
 
-    from kkrunner.client.staging import StagingSpec
+    from kkrunner.files import FileMapping
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    monkeypatch.setattr(StagingSpec, "resolve_mapping", unexpected_query)
+    monkeypatch.setattr(FileMapping, "resolve", unexpected_query)
     paths = tuple(local / name for name in names)
     source_directory, resolved = FileAccess(target).resolve_result_files(record, paths)
     assert source_directory == str(remote)

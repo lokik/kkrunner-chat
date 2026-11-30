@@ -1,6 +1,7 @@
 """Administrative project reassignment for completed run records."""
 from __future__ import annotations
 
+from kkrunner import FilePlan
 from ._helpers import save_snapshot
 from kkrunner.execution import ExecutionStatus
 
@@ -140,7 +141,7 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
         projects.reassign_runs((run.id,), second.id)
 
     run = ExecutionClient().create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, project_id=first.id, preprocess=preprocess,
     )
     run.run()

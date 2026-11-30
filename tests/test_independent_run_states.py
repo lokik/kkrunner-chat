@@ -1,5 +1,6 @@
 """The execution outcome and client file lifecycle are independent."""
 
+from kkrunner import FilePlan
 import asyncio
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
@@ -41,7 +42,10 @@ def test_processor_receives_native_outcome(tmp_path, tracked, code):
     manager = RunManager(MemoryRunStore()) if tracked else False
     states = []
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", f"raise SystemExit({code})"), directory=tmp_path),
+        ExecutionSpec(
+            (sys.executable, "-c", f"raise SystemExit({code})"),
+            file_plan=FilePlan(directory=tmp_path),
+        ),
         tracked=manager, process_result=lambda outcome: states.append((outcome.state, outcome.return_code)),
     )
     run.run()
@@ -64,7 +68,7 @@ def test_processor_failure_does_not_change_successful_execution(tmp_path, tracke
         raise ValueError("Cannot parse output")
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=fail,
     )
     with pytest.raises(ValueError, match="Cannot parse"):
@@ -100,8 +104,10 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
     entered, release = Event(), Event()
     processed = []
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(20)"),
-                      directory=tmp_path, output_file="output"),
+        ExecutionSpec(
+            (sys.executable, "-c", "import time; print('partial', flush=True); time.sleep(20)"),
+            file_plan=FilePlan(directory=tmp_path, output_file="output"),
+        ),
         tracked=first, detached=True,
         process_result=lambda outcome: processed.append(outcome.state),
     )
@@ -229,7 +235,7 @@ def test_cannot_finalize_files_of_running_execution(tmp_path):
 def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
     manager = RunManager(MemoryRunStore())
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, detached=True,
     )
     run.submit()
@@ -247,7 +253,7 @@ def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
 
 def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
     )
     job = run
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
@@ -271,7 +277,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=False,
     )
     job = run
@@ -439,7 +445,10 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
     output.write_text("unrelated old output")
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path, output_file=output),
+        ExecutionSpec(
+            (sys.executable, "-c", "pass"),
+            file_plan=FilePlan(directory=tmp_path, output_file=output),
+        ),
         tracked=manager, process_result=(lambda outcome: outcome) if process else None,
     )
 
@@ -474,8 +483,10 @@ def test_normal_completion_does_not_import_local_files(tmp_path, monkeypatch, tr
     monkeypatch.setattr(availability, "capture_result_files", unexpected)
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
-                      output_file="out"),
+        ExecutionSpec(
+            (sys.executable, "-c", "print('output')"),
+            file_plan=FilePlan(directory=tmp_path, output_file="out"),
+        ),
         tracked=manager,
     )
     result = run.run()
@@ -513,8 +524,10 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     from kkrunner.client.file_session import FileSession
 
     manager = RunManager(MemoryRunStore()) if tracked else False
-    spec = ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
-                         output_file="out")
+    spec = ExecutionSpec(
+        (sys.executable, "-c", "print('output')"),
+        file_plan=FilePlan(directory=tmp_path, output_file="out"),
+    )
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=manager, detached=True)
     assert not hasattr(run, "_file_session")
     sessions = []
@@ -557,8 +570,10 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     original = str(tmp_path / "part-one.dat")
     unrelated = str(tmp_path / "part-later.dat")
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path,
-                      output_files=(FileSpec(pattern),)),
+        ExecutionSpec(
+            (sys.executable, "-c", "pass"),
+            file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec(pattern),)),
+        ),
         tracked=first, detached=True,
     )
     run.submit()
@@ -680,7 +695,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=fail_close)
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient(SupervisedBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path, output_file=output), tracked=manager,
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output)), tracked=manager,
     )
     binding = run._binding
 
@@ -712,8 +727,10 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
 def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tracked):
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = ExecutionClient().create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path,
-                      output_files=("missing.dat",)),
+        ExecutionSpec(
+            (sys.executable, "-c", "pass"),
+            file_plan=FilePlan(directory=tmp_path, output_files=("missing.dat",)),
+        ),
         tracked=manager,
     )
     with pytest.raises(OSError, match="missing"):
@@ -776,7 +793,7 @@ def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp
         return outcome.return_code
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=first, process_result=process,
     )
     assert run.run() == 0
@@ -842,8 +859,10 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     live_dir.mkdir()
     saved_dir.mkdir()
     code = "pass" if missing else "open('result', 'w').write('result')"
-    spec = ExecutionSpec((sys.executable, "-c", code), directory=live_dir,
-                         output_files=("result",))
+    spec = ExecutionSpec(
+        (sys.executable, "-c", code),
+        file_plan=FilePlan(directory=live_dir, output_files=("result",)),
+    )
     live = ExecutionClient(DirectBackend).create_run(
         spec, tracked=manager, processing_required=processing_required,
     )
@@ -857,11 +876,11 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     else:
         live.run()
 
-    saved_spec = replace(spec, directory=str(saved_dir))
+    saved_spec = replace(spec, file_plan=replace(spec.file_plan, directory=str(saved_dir)))
     if not missing:
         (saved_dir / "result").write_text("result")
     record = manager.store.save(manager.new_record(
-        directory=saved_dir, files=FileManifest.from_spec(saved_spec),
+        directory=saved_dir, files=FileManifest.from_plan(saved_spec.file_plan),
         processing_required=processing_required,
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
@@ -1046,7 +1065,7 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
 
     manager = RunManager(MemoryRunStore())
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager,
     )
     failure = OSError("raw transfer exception")
@@ -1087,7 +1106,7 @@ def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tra
 
     monkeypatch.setattr(FileSession, "finalize_async", observe)
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=False if store is None else RunManager(store),
     )
     assert run.run().return_code == 0
@@ -1112,8 +1131,10 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     monkeypatch.setattr(versions, "file_digest", observe)
     manager = RunManager(MemoryRunStore()) if mode == "tracked" else False
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
-                      input_file=source, output_file=output),
+        ExecutionSpec(
+            (sys.executable, "-c", "print('output')"),
+            file_plan=FilePlan(directory=tmp_path, input_file=source, output_file=output),
+        ),
         tracked=manager, process_result=(lambda outcome: outcome) if mode == "processor" else None,
     )
 
@@ -1151,8 +1172,10 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
 
     monkeypatch.setattr(versions, "directory_digest", observe)
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file()"),
-                      directory=tmp_path, input_files=(FileSpec("tree", kind="directory"),)),
+        ExecutionSpec(
+            (sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file()"),
+            file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("tree", kind="directory"),)),
+        ),
         tracked=False,
     )
 
@@ -1199,7 +1222,10 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     manager = RunManager(MemoryRunStore()) if tracked else False
     output = tmp_path / "out"
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path, output_file=output),
+        ExecutionSpec(
+            (sys.executable, "-c", "print('output')"),
+            file_plan=FilePlan(directory=tmp_path, output_file=output),
+        ),
         tracked=manager, detached=detached,
     )
     if detached:

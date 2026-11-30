@@ -14,14 +14,14 @@ import os
 from kkrunner.files.paths import file_path
 
 
-def require_named_files(spec, files, *, allow_live_streams=False,
+def require_named_files(plan, files, *, allow_live_streams=False,
                         message="A named file or path is required"):
     """Validate the named-file boundary, optionally permitting live local streams."""
     for value, entry, live in (
-        (spec.input_file, files.input, False),
-        (spec.stdin, files.stdin, allow_live_streams),
-        (spec.output_file, files.stdout, allow_live_streams),
-        (spec.error_file, files.stderr, allow_live_streams),
+        (plan.input_file, files.input, False),
+        (plan.stdin, files.stdin, allow_live_streams),
+        (plan.output_file, files.stdout, allow_live_streams),
+        (plan.error_file, files.stderr, allow_live_streams),
     ):
         if value is not None and not live and (entry is None or entry.local_path is None):
             raise ValueError(message)
@@ -30,7 +30,7 @@ def require_named_files(spec, files, *, allow_live_streams=False,
 def target_request(spec, directory, files, *, selected_entries=None, allow_live_streams=False):
     """Project manifest roles using the prepared working directory and file paths."""
     if directory.remote is None:
-        require_named_files(spec, files, allow_live_streams=allow_live_streams)
+        require_named_files(spec.file_plan, files, allow_live_streams=allow_live_streams)
 
     def path(entry):
         return os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
@@ -75,10 +75,10 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
     return request
 
 
-def local_call_io(spec, directory, detached=False):
+def local_call_io(plan, directory, detached=False):
     """Borrow native local streams directly from the immutable declaration."""
     files = {
-        kind: value for kind, value in (("out", spec.output_file), ("err", spec.error_file))
+        kind: value for kind, value in (("out", plan.output_file), ("err", plan.error_file))
         if value is not None and not isinstance(value, (str, bytes, os.PathLike))
     }
     if detached:
@@ -88,7 +88,7 @@ def local_call_io(spec, directory, detached=False):
                 os.fstat(value.fileno())
             except (AttributeError, OSError, ValueError, TypeError) as exc:
                 raise ValueError("Detached output requires a named file with a file descriptor") from exc
-    stdin = spec.stdin
+    stdin = plan.stdin
     if isinstance(stdin, (str, bytes, os.PathLike)):
         stdin = None
     return files, stdin

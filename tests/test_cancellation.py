@@ -1,5 +1,6 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
+from kkrunner import FilePlan
 from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
@@ -82,7 +83,7 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path):
     path = tmp_path / "input"
     path.write_text("data")
     run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), directory=tmp_path, input_file=path),
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=path)),
     )
     assert run.cancel().result(timeout=5) is None
     assert run.state is RunState.CANCELLED
@@ -103,7 +104,10 @@ def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path
         assert path.read_text() == "data"
 
     run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), directory=tmp_path, input_file=FileSpec(path, write=True)), preprocess=preprocess,
+        ExecutionSpec(
+            ("true",),
+            file_plan=FilePlan(directory=tmp_path, input_file=FileSpec(path, write=True)),
+        ), preprocess=preprocess,
     )
     with ThreadPoolExecutor(max_workers=1) as pool:
         outcome = pool.submit(run.run)
@@ -403,8 +407,8 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
 
     execution = _ControlledExecution()
     client = ExecutionClient()
-    spec = ExecutionSpec(("program",), directory=tmp_path)
-    run = native_run(execution, client.file_session(spec), client=client, spec=spec)
+    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
+    run = native_run(execution, client.file_session(spec.file_plan), client=client, spec=spec)
     entered, release = Event(), Event()
     original = run._execute_native
 
@@ -437,8 +441,8 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
 
     execution = _ControlledExecution()
     client = ExecutionClient()
-    spec = ExecutionSpec(("program",), directory=tmp_path)
-    run = native_run(execution, client.file_session(spec), client=client, spec=spec)
+    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
+    run = native_run(execution, client.file_session(spec.file_plan), client=client, spec=spec)
     entered, release = Event(), Event()
     original = run._monitor_native
 

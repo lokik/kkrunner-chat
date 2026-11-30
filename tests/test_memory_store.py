@@ -1,4 +1,5 @@
 """Memory and disk stores share identity rules, not persistence."""
+from kkrunner import FilePlan
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
@@ -189,7 +190,7 @@ def test_run_exposes_actual_detached_policy(tmp_path, detached):
     from kkrunner import ExecutionSpec, Run
     from kkrunner.client import ExecutionClient
     client = ExecutionClient()
-    spec = ExecutionSpec(["unused"], directory=tmp_path)
+    spec = ExecutionSpec(["unused"], file_plan=FilePlan(directory=tmp_path))
     run = client.create_run(spec, tracked=RunManager(MemoryRunStore()), detached=detached)
     assert run.detached is detached
     assert run.record.detached is detached
@@ -333,7 +334,7 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
          "import pathlib,time; gate=pathlib.Path(%r); deadline=time.monotonic()+8; "
          "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
          "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),
-        directory=str(tmp_path), output_file=str(tmp_path / "out"),
+        file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "out")),
     )
     disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=b,

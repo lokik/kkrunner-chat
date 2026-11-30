@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 import importlib.metadata as md
 import importlib.util
 import json
@@ -11,7 +12,8 @@ from pathlib import Path
 import kkrunner
 from kkrunner import ExecutionSpec, ProcessingPending, RunManager, RunState, RunFileState
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.projects import ProjectRepository
 
 assert not os.environ.get("PYTHONPATH")
@@ -26,8 +28,7 @@ root = Path(tempfile.mkdtemp(prefix="kkrunner-distribution-"))
 raw = ExecutionClient(DirectBackend).create_run(
     ExecutionSpec(
         [sys.executable, "-c", "print(42)"],
-        directory=root,
-        output_file="raw.out",
+        file_plan=FilePlan(directory=root, output_file="raw.out"),
     ), tracked=False)
 assert raw.run().return_code == 0
 assert (root / "raw.out").read_text() == "42\n"
@@ -38,8 +39,7 @@ manager = RunManager(project_repository=projects)
 run = ExecutionClient(SupervisedBackend).create_run(
     ExecutionSpec(
         [sys.executable, "-c", "print(43)"],
-        directory=root,
-        output_file="managed.out",
+        file_plan=FilePlan(directory=root, output_file="managed.out"),
     ), tracked=manager, project_id=project.id,
     processing_required=True,
 )
@@ -75,9 +75,11 @@ client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
 run = client.create_run(
     ExecutionSpec(
         [sys.executable, "-c", "print(44)"],
+        file_plan=FilePlan(
         directory=local,
         output_file="remote.out",
-        staging=StagingSpec(local_root=local, remote_root=remote),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+    ),
     ), tracked=False)
 assert run.run().return_code == 0
 assert (local / "remote.out").read_text() == "44\n"

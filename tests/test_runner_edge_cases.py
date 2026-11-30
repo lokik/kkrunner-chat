@@ -1,5 +1,6 @@
 """Early cancellation is a client lifecycle state, not a backend operation."""
 
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, drive_native
 
 import pytest
@@ -11,7 +12,7 @@ from kkrunner.runs.base import SubmissionNotStarted
 
 
 def test_managed_cancel_before_submit_never_contacts_backend(tmp_path, monkeypatch):
-    spec = ExecutionSpec(argv=(), directory=str(tmp_path))
+    spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=str(tmp_path)))
     job = create_native_run_parts(ExecutionClient(SupervisedBackend), spec)[0]
 
     def unexpected_cancel(*args, **kwargs):

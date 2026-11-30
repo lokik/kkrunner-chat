@@ -1,5 +1,6 @@
 """Backend contract invariants, independent of backend implementation."""
 
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, native_run
 
 import pytest
@@ -61,7 +62,7 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert not hasattr(backend, "create_run_parts")
         endpoint = ExecutionClient(backend)
         assert not hasattr(endpoint, "create_run_parts")
-        spec = ExecutionSpec(("true",), directory=str(tmp_path))
+        spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
         run = endpoint.create_run(spec)
         assert not hasattr(run, "_file_session")
         assert not isinstance(run._binding, Run)
@@ -90,13 +91,17 @@ def test_direct_reattachment_does_not_imply_submission_recovery():
 
 def test_local_and_ssh_managed_endpoints_use_one_client_job_class(tmp_path):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
+    from kkrunner.client import ExecutionClient, SshTarget
+    from kkrunner.files import FileMapping
     from kkrunner.runs.run import Run
     from kkrunner.runs.base import ExecutionSpec
 
     spec = ExecutionSpec(
-        ("true",), directory=str(tmp_path),
-        staging=StagingSpec(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
+        ("true",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
+        mapping=FileMapping(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
+    ),
     )
     local = create_native_run_parts(ExecutionClient(SupervisedBackend), spec)[0]
     remote = create_native_run_parts(ExecutionClient(SupervisedBackend, target=SshTarget("example")), spec)[0]
@@ -112,7 +117,7 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
     from kkrunner.runs.base import ExecutionSpec
 
     client = ExecutionClient(PsijBackend)
-    spec = ExecutionSpec(("true",), directory=str(tmp_path))
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
     assert client.create_run(spec, detached=True).detached
     with pytest.raises(ValueError, match="fixed by the selected backend"):
         client.create_run(spec, detached=False)
@@ -323,7 +328,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     from kkrunner import ExecutionSpec
 
     run = native_run(ExecutionBinding(client.backend, client.target), client=client,
-                     spec=ExecutionSpec(("true",), directory=tmp_path), backend_id="opaque",
+                     spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id="opaque",
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
     async def check():

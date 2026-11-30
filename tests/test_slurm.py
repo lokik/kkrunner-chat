@@ -1,5 +1,6 @@
 """Native Slurm submission, batch status, recovery and observation."""
 
+from kkrunner import FilePlan
 import asyncio
 import io
 import shlex
@@ -36,7 +37,8 @@ def handle(native_id="123", cluster=None, *, job_name=None):
 
 def request_at(tmp_path, **kwargs):
     return local_execution_request(ExecutionSpec(
-        ("program", "argument with spaces", "'quoted'"), directory=str(tmp_path), **kwargs,
+        ("program", "argument with spaces", "'quoted'"),
+        file_plan=FilePlan(directory=str(tmp_path), **kwargs),
     ))
 
 
@@ -75,7 +77,8 @@ def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
     from kkrunner.backends.support.messages import normalize_request
 
     request = normalize_request(local_execution_request(ExecutionSpec(
-        (sys.executable, "-c", "import sys; sys.exit(7)"), directory=tmp_path,
+        (sys.executable, "-c", "import sys; sys.exit(7)"),
+        file_plan=FilePlan(directory=tmp_path),
     )))
     _, script = _submission(request, {"cluster": None}, "kkrunner:test")
     assert subprocess.run(["/bin/sh"], input=script, text=True).returncode == 7

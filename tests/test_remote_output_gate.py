@@ -1,5 +1,6 @@
 """Backend outcome and client file delivery have independent lifecycles."""
 
+from kkrunner import FilePlan
 import asyncio
 import subprocess
 
@@ -10,7 +11,8 @@ from ._helpers import native_run, save_snapshot
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient, StagingSpec
+from kkrunner.client import ExecutionClient
+from kkrunner.files import FileMapping
 from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.client.file_session import FileSession
 from kkrunner.targets import LocalTarget
@@ -66,7 +68,7 @@ class _Transport(LoopbackFileTransfer):
 def _session(tmp_path, transport, spec, *, files=None):
     client = ExecutionClient(SupervisedBackend, target=transport)
     return client, FileSession(
-        client.target, files, WorkingDirectory(spec.directory, tmp_path),
+        client.target, files, WorkingDirectory(spec.file_plan.directory, tmp_path),
     )
 
 
@@ -75,7 +77,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     remote = tmp_path / "authoritative.out"
     remote.write_bytes(b"streamed\n")
     destination.write_bytes(b"old local output")
-    spec = ExecutionSpec(argv=(), output_file=destination, directory=tmp_path)
+    spec = ExecutionSpec(argv=(), file_plan=FilePlan(output_file=destination, directory=tmp_path))
     files = FileManifest(
         stdout=FileEntry(str(destination), str(remote), availability_state="pending"),
         mapping=FileMapping(str(tmp_path), str(tmp_path)),
@@ -215,15 +217,16 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     for path in (local / "out", local / "result.dat", remote / "out", remote / "result.dat"):
         path.write_text("not produced by this run")
     spec = ExecutionSpec(
-        argv=(), directory=local, output_file="out", output_files=("result.dat",),
+        argv=(),
+        file_plan=FilePlan(directory=local, output_file="out", output_files=("result.dat",)),
     )
     client = ExecutionClient(target=LocalTarget() if storage == "local" else _Transport())
-    staging = StagingSpec(
+    mapping = FileMapping(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ).canonicalized(client.target)
-    directory = WorkingDirectory(spec.directory)
-    session = FileSession(client.target, FileManifest.from_spec(spec, directory=directory.local),
-                          directory, staging=staging)
+    directory = WorkingDirectory(spec.file_plan.directory)
+    session = FileSession(client.target, FileManifest.from_plan(spec.file_plan, directory=directory.local),
+                          directory, mapping=mapping)
     asyncio.run(session.submission_footprint_async())
 
     async def unexpected_transfer(*args, **kwargs):
@@ -261,10 +264,10 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
 
     destination = tmp_path / "out"
     destination.write_bytes(b"old local output")
-    spec = ExecutionSpec(argv=(), directory=tmp_path, output_file=destination)
+    spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
     client = ExecutionClient(SupervisedBackend)
     files = FileManifest(stdout=FileEntry(str(destination), availability_state="pending"))
-    session = FileSession(client.target, files, WorkingDirectory(spec.directory))
+    session = FileSession(client.target, files, WorkingDirectory(spec.file_plan.directory))
     execution = ExecutionBinding(
         client.backend, client.target,
     )

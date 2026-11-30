@@ -1,5 +1,6 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+from kkrunner import FilePlan
 from ._helpers import discover_and_collect
 
 import asyncio
@@ -12,7 +13,8 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, FileSpec
-from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
+from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.files import FileMapping
 from kkrunner.files.manifest import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
@@ -43,19 +45,24 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (local / "in").write_text("input")
     (local / "tree").mkdir()
     (local / "tree" / "data").write_text("data")
-    staging = StagingSpec(
-        local_root=local, remote_root=remote, shared_filesystem=True,
-        input_sync="always", output_sync="always",
-    )
-    assert staging.input_sync == staging.output_sync == "never"
+    mapping = FileMapping(local_root=local, remote_root=remote, shared_filesystem=True)
     spec = ExecutionSpec(
-        ("true", str(local / "in")), directory=str(local), input_file=local / "in",
-        output_file=local / "stdout", error_file=local / "stderr",
+        ("true", str(local / "in")),
+        file_plan=FilePlan(
+        directory=str(local),
+        input_file=local / "in",
+        output_file=local / "stdout",
+        error_file=local / "stderr",
         input_files=(FileSpec(local / "tree", kind="directory"),),
         output_files=(local / "*.dat", FileSpec(local / "outdir", kind="directory")),
-        cache_files=(local / "cache",), staging=staging,
+        cache_files=(local / "cache",),
+        mapping=mapping,
+        input_sync="always",
+        output_sync="always",
+    ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec)
+    assert spec.file_plan.input_sync == spec.file_plan.output_sync == "never"
+    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
@@ -84,20 +91,28 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
 
 def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     spec = ExecutionSpec(
-        ("true",), directory=str(tmp_path), input_file=tmp_path / "missing",
-        staging=StagingSpec(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
+        ("true",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
+        input_file=tmp_path / "missing",
+        mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
+    ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec)
+    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
         asyncio.run(session.prepare_submission_async(spec=spec))
 
 
 def test_shared_missing_required_output_is_not_skipped(tmp_path):
     spec = ExecutionSpec(
-        ("true",), directory=str(tmp_path), output_file=tmp_path / "missing",
-        staging=StagingSpec(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
+        ("true",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
+        output_file=tmp_path / "missing",
+        mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
+    ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec)
+    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
         asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
@@ -206,10 +221,14 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
 
     monkeypatch.setattr(availability, "sync_file_data", synchronize)
     spec = ExecutionSpec(
-        ("true",), directory=local, input_files=("input*.dat",),
-        staging=StagingSpec(local_root=local, remote_root=remote, shared_filesystem=True),
+        ("true",),
+        file_plan=FilePlan(
+        directory=local,
+        input_files=("input*.dat",),
+        mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True),
+    ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec)
+    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     assert tuple(version.path for version in session.files.input_versions) == (original,)
     assert session.files.input_versions[0].is_current()
@@ -217,24 +236,24 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
     assert later.exists()
 
 
-@pytest.mark.parametrize("kind", ["staging", "mapping"])
 @pytest.mark.parametrize("field,value,error", [
     ("shared_filesystem", 1, TypeError),
     ("filesystem_id", "", ValueError),
 ])
-def test_mapping_policy_rejects_invalid_shared_fields(tmp_path, kind, field, value, error):
+def test_mapping_rejects_invalid_shared_fields(tmp_path, field, value, error):
     from kkrunner.files.manifest import FileMapping
 
-    cls = StagingSpec if kind == "staging" else FileMapping
     with pytest.raises(error):
-        cls(local_root=tmp_path, remote_root="/remote", **{field: value})
+        FileMapping(local_root=tmp_path, remote_root="/remote", **{field: value})
 
 
 @pytest.mark.parametrize("field", ["input_sync", "output_sync"])
-@pytest.mark.parametrize("kind", ["staging", "manifest"])
+@pytest.mark.parametrize("kind", ["plan", "manifest"])
 def test_invalid_sync_policy_is_rejected_by_calculation_declaration(kind, field):
     from kkrunner.files.manifest import FileManifest
 
-    cls = StagingSpec if kind == "staging" else FileManifest
+    from kkrunner import FilePlan
+
+    cls = FilePlan if kind == "plan" else FileManifest
     with pytest.raises(ValueError, match=f"Invalid {field}"):
         cls(**{field: "invalid"})

@@ -164,24 +164,52 @@ def _normalize_sync_policy(files, *, shared_filesystem):
 
 @dataclass(frozen=True)
 class FileMapping:
-    """Resolved filesystem namespace, independent of any calculation policy."""
+    """Filesystem namespace, independent of any calculation policy.
 
-    local_root: str
-    remote_root: str
+    Configured roots may be omitted or symbolic. A committed mapping has
+    canonical absolute roots and must pass validated() on historical use.
+    """
+
+    local_root: str | None = None
+    remote_root: str | None = None
     filesystem_id: Optional[str] = None
     shared_filesystem: bool = False
 
     def __post_init__(self):
-        object.__setattr__(self, "local_root", os.fspath(self.local_root))
-        object.__setattr__(self, "remote_root", os.fspath(self.remote_root))
+        for name in ("local_root", "remote_root"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, os.fspath(value))
         _validate_mapping(self)
+
+    def canonicalized(self, target):
+        """Freeze the configured local root before preprocessing."""
+        if target.is_local:
+            return self
+        local = Path(self.local_root or Path.home()).expanduser().resolve()
+        return replace(self, local_root=os.fspath(local))
+
+    async def resolve(self, target):
+        """Resolve the target root using the already frozen local root."""
+        root = self.remote_root if self.remote_root is not None else "~"
+        if posixpath.isabs(root):
+            root = posixpath.normpath(root)
+        else:
+            if root != "~" and not root.startswith("~/"):
+                root = "~/" + root
+            root = await target.resolve_path(root)
+        if not posixpath.isabs(root):
+            raise ValueError(f"Resolved remote root must be absolute: {root}")
+        return replace(self, remote_root=posixpath.normpath(root))
 
     def validated(self):
         """Check an established namespace without adopting a retargeted root."""
+        if self.local_root is None:
+            raise ValueError("Recorded local root must be canonical and absolute")
         local = Path(self.local_root)
         if local.resolve() != local:
             raise ValueError(f"Recorded local root is no longer canonical: {local}")
-        if not posixpath.isabs(self.remote_root):
+        if self.remote_root is None or not posixpath.isabs(self.remote_root):
             raise ValueError(f"Recorded remote root must be absolute: {self.remote_root}")
         remote = posixpath.normpath(self.remote_root)
         return self if remote == self.remote_root else replace(self, remote_root=remote)
@@ -253,11 +281,11 @@ class FileManifest:
     input: Optional[FileEntry] = None
 
     @classmethod
-    def from_spec(cls, spec, *, directory=None):
+    def from_plan(cls, plan, *, directory=None):
         """Build file declarations relative to the selected local working directory.
 
         A file session supplies its already established absolute directory.
-        Standalone manifest construction selects the directory from the spec.
+        Standalone manifest construction selects the directory from the plan.
         """
         import os
 
@@ -265,7 +293,7 @@ class FileManifest:
         from kkrunner.files.file_spec import FileSpec
 
         if directory is None:
-            directory = os.path.abspath(spec.directory)
+            directory = os.path.abspath(plan.directory)
         elif not os.path.isabs(directory):
             raise ValueError("Manifest working directory must be absolute")
 
@@ -290,12 +318,12 @@ class FileManifest:
             return FileEntry(local_path=path, kind=kind, write=writable,
                              availability_state="pending" if result or stream else None)
 
-        primary = declared_entry(spec.input_file, literal=True)
+        primary = declared_entry(plan.input_file, literal=True)
         if primary is not None and primary.optional:
             raise ValueError(f"Primary input {primary.local_path} cannot be declared optional")
 
         inputs = {}
-        for entry in (primary, *(declared_entry(value, required=True) for value in spec.input_files)):
+        for entry in (primary, *(declared_entry(value, required=True) for value in plan.input_files)):
             if entry is None:
                 continue
             if not entry.collect:
@@ -310,15 +338,15 @@ class FileManifest:
                 entry = replace(entry, write=previous.write or entry.write)
             inputs[key] = entry
 
-        for value in (spec.output_file, spec.error_file):
+        for value in (plan.output_file, plan.error_file):
             if isinstance(value, FileSpec) and not value.collect:
                 raise ValueError("collect=False is not supported for output streams")
-        stdout = declared_entry(spec.output_file, stream=True)
-        stderr = declared_entry(spec.error_file, stream=True)
+        stdout = declared_entry(plan.output_file, stream=True)
+        stderr = declared_entry(plan.error_file, stream=True)
         stream_keys = {entry._local_identity() for entry in (stdout, stderr) if entry is not None}
 
         outputs = {}
-        for value in spec.output_files:
+        for value in plan.output_files:
             entry = declared_entry(value, required=True, result=True)
             if entry is None:
                 continue
@@ -331,7 +359,7 @@ class FileManifest:
                 raise ValueError(f"Duplicate file declaration: output {entry.local_path}")
             outputs[key] = entry
 
-        stdin = declared_entry(spec.stdin, literal=True)
+        stdin = declared_entry(plan.stdin, literal=True)
         read_keys = set(inputs)
         if stdin is not None:
             read_keys.add(stdin._local_identity())
@@ -340,7 +368,7 @@ class FileManifest:
             raise ValueError("Duplicate file declaration: input/output collision")
 
         caches = {}
-        for value in spec.cache_files:
+        for value in plan.cache_files:
             entry = declared_entry(value, required=True, result=True)
             if entry is None:
                 continue
@@ -357,6 +385,7 @@ class FileManifest:
             caches=tuple(caches.values()),
             stdin=stdin,
             stdout=stdout, stderr=stderr,
+            input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
 
     def __post_init__(self):

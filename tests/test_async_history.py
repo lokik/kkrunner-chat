@@ -1,5 +1,6 @@
 """History I/O must not monopolize an asyncio loop or abandon file ownership."""
 
+from kkrunner import FilePlan
 import asyncio
 from functools import partial
 from threading import Event
@@ -146,8 +147,7 @@ def test_cancelled_conflict_check_does_not_start_recovery(tmp_path, monkeypatch)
     from kkrunner.files import FileManifest
 
     manager = RunManager(MemoryRunStore())
-    files = FileManifest.from_spec(ExecutionSpec(("true",), directory=tmp_path,
-                                                output_file="out"))
+    files = FileManifest.from_plan(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file="out")).file_plan)
     manager.reserve(manager.new_record(directory=tmp_path, files=files), preprocessing=True)
     record = manager.new_record(directory=tmp_path, files=files)
     entered, release = Event(), Event()

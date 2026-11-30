@@ -3,6 +3,7 @@
 Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
+from kkrunner import FilePlan
 import asyncio
 import sys
 from types import SimpleNamespace
@@ -241,21 +242,21 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
 
     client = ExecutionClient(target="cluster" if isinstance(files, _Files) else None)
     if files is None:
-        files = client.file_session(ExecutionSpec(("true",)))
+        files = client.file_session(ExecutionSpec(("true",)).file_plan)
     initial_status = None
     backend_id = None
     if job.state != RunState.NEW:
         backend_id = "existing"
         initial_status = ExecutionStatus(job.state, return_code=job.return_code,
                                          failure_phase=job.failure_phase, message=job.failure_message)
-    spec = ExecutionSpec(("true",), directory=files.working_directory.local) if backend_id is None else None
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=files.working_directory.local)) if backend_id is None else None
     if isinstance(files, _Files):
         from dataclasses import replace
         from types import SimpleNamespace
         from kkrunner.client.file_session import FileSession
 
         handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
-        spec = replace(spec, output_file=handle)
+        spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
 
         async def prepare(session, **kwargs):
             return await files.prepare_submission_async(**kwargs)
@@ -271,7 +272,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 
     client = ExecutionClient()
     execution = _BackendExecution()
-    files = client.file_session(ExecutionSpec(("true",), directory=tmp_path))
+    files = client.file_session(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)).file_plan)
     run = native_run(execution, files, client=client, backend_id="existing",
                      initial_status=ExecutionStatus(RunState.RUNNING))
     if finalized:
@@ -421,16 +422,20 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
     from kkrunner.client import ExecutionClient
 
     spec = ExecutionSpec(
-        argv=("true",), directory=str(tmp_path),
-        output_file="stdout.txt", error_file="stderr.txt",
+        argv=("true",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
+        output_file="stdout.txt",
+        error_file="stderr.txt",
         output_files=("other-result.dat",),
+    ),
     )
     for name in ("stdout.txt", "stderr.txt", "other-result.dat"):
         (tmp_path / name).write_text("authoritative output")
     job = _FinishedExecution([])
     job.state = RunState.FINISHED
     job.delivery_error = OSError("FOLLOW stream truncated")
-    files = ExecutionClient(DirectBackend).file_session(spec)
+    files = ExecutionClient(DirectBackend).file_session(spec.file_plan)
     run = _run_with_job(job, files)
     run.wait()
     assert run.state is RunState.FINISHED
@@ -1024,7 +1029,10 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
         return outcome
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path, output_file="out"),
+        ExecutionSpec(
+            (sys.executable, "-c", "print('output')"),
+            file_plan=FilePlan(directory=tmp_path, output_file="out"),
+        ),
         process_result=postprocess if process else None,
     )
     observed = []
