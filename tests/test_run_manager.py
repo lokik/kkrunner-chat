@@ -383,7 +383,9 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
         assert reads == []
     else:
         snapshot = ready if source == "processing" else completed
-        assert manager.refresh((snapshot,)) == (current,)
+        refreshed = manager.refresh((snapshot, snapshot))
+        assert refreshed == (current, current)
+        assert refreshed[0] is refreshed[1]
         assert reads == [record.id]
 
 
@@ -455,3 +457,20 @@ def test_refresh_without_native_identity_resolves_collection_history_once(tmp_pa
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monkeypatch, memory):
+    from dataclasses import replace
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    stale = replace(record, created_at="2000-01-01T00:00:00+00:00")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get", lambda *_: pytest.fail("Validate identities before reading"))
+        patch.setattr(manager, "client_for", lambda *_: pytest.fail("No backend query"))
+        with pytest.raises(ValueError, match="different persistent identity"):
+            manager.refresh((stale, record))
+    assert store.get(record.id) == record
