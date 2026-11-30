@@ -281,7 +281,7 @@ def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, mon
         target=target, backend=client.backend, submission_key="submission",
     )
 
-    async def home(self):
+    def home(self):
         pytest.fail("Recovery must not resolve the already saved directory")
 
     def invoke(self, operation, key, options, *, submitted_at):

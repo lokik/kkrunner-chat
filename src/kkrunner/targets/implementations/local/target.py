@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 from dataclasses import dataclass
 from typing import Literal
 
 from kkrunner.targets.contracts import Operation
-from ...base import Target, _completed_process
+from ...base import Target
 
 
 @dataclass(frozen=True)
@@ -67,11 +68,6 @@ class LocalTarget(Target):
             stderr=asyncio.subprocess.PIPE,
         )
 
-    async def run(self, argv, *, cwd=None, input=None, check=True):
-        argv = tuple(os.fspath(arg) for arg in argv)
-        process = await self.start(
-            argv,
-            cwd=cwd,
-            stdin=asyncio.subprocess.PIPE if input is not None else None,
-        )
-        return await _completed_process(process, argv, input=input, check=check)
+    def run(self, argv, *, cwd=None, input=None, check=True):
+        return subprocess.run(tuple(os.fspath(arg) for arg in argv), cwd=cwd,
+                              input=input, capture_output=True, check=check)

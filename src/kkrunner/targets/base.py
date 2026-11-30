@@ -1,4 +1,4 @@
-"""Low-level asynchronous command and RPC targets."""
+"""Low-level command and RPC targets."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from kkrunner.targets.contracts import Operation
 class Target:
     """Run commands and invoke operations on one target machine.
 
-    Operations are asynchronous because remote execution is mostly I/O.
-    Binary streams transport data without interpreting its contents.
+    Commands and standalone RPCs execute synchronously by default.
+    Async observation and binary streams support concurrent I/O.
     Raw command execution via run() retains its subprocess contract.
     """
 
@@ -53,26 +53,26 @@ class Target:
     async def follow(self, operation, identity, on_output, **options):
         raise NotImplementedError
 
-    async def run(self, argv, *, cwd=None, input=None, check=True):
+    def run(self, argv, *, cwd=None, input=None, check=True):
         raise NotImplementedError
 
-    async def home_directory(self):
+    def home_directory(self):
         """Return the absolute home directory on this target."""
         if self.is_local:
             return str(Path.home())
-        result = await self.run(("sh", "-c", 'printf "%s" "$HOME"'))
+        result = self.run(("sh", "-c", 'printf "%s" "$HOME"'))
         home = result.stdout.decode("utf8").strip()
         if not home or not posixpath.isabs(home):
             raise RuntimeError("Could not determine absolute remote home directory")
         return posixpath.normpath(home)
 
-    async def resolve_path(self, path):
+    def resolve_path(self, path):
         """Resolve an already-target-side path, without mapping it again."""
         if self.is_local:
             return os.path.abspath(path)
         path = os.fspath(path)
         if path == "~" or path.startswith("~/"):
-            home = await self.home_directory()
+            home = self.home_directory()
             return home if path == "~" else posixpath.normpath(posixpath.join(home, path[2:]))
         return posixpath.normpath(path)
 

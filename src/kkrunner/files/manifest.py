@@ -197,8 +197,7 @@ class FileMapping:
         else:
             if root != "~" and not root.startswith("~/"):
                 root = "~/" + root
-            from kkrunner.support.client_loop import run_on_client_loop_sync
-            root = run_on_client_loop_sync(target.resolve_path, root)
+            root = target.resolve_path(root)
         if not posixpath.isabs(root):
             raise ValueError(f"Resolved remote root must be absolute: {root}")
         return replace(self, remote_root=posixpath.normpath(root))

@@ -91,7 +91,7 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     mapping = FileMapping(local_root=tmp_path, remote_root="/scratch/../work").canonicalized(endpoint.target)
     calls = []
 
-    async def remote_home(self):
+    def remote_home(self):
         calls.append("home")
         raise AssertionError("Absolute remote roots must not query remote HOME")
 
@@ -125,7 +125,7 @@ def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatc
 
     from types import SimpleNamespace
 
-    async def run(self, argv, **kwargs):
+    def run(self, argv, **kwargs):
         calls.append(argv)
         return SimpleNamespace(stdout=b"/home/user")
 

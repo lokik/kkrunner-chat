@@ -81,7 +81,7 @@ def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch)
         calls.append((operation.method, args, kwargs))
         return {"remote_id": "opaque-job"}
 
-    async def resolve_path(*args, **kwargs):
+    def resolve_path(*args, **kwargs):
         pytest.fail("Recovery must use the persisted target directory")
 
     monkeypatch.setattr(type(executor.target), "resolve_path", resolve_path)

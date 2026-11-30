@@ -681,7 +681,7 @@ class FileSession:
                 raise ValueError("Remote stdout and stderr must have distinct output files")
             self._flush_declared_handles(spec.file_plan)
             if not self.is_local:
-                run_on_client_loop_sync(self.target.run, ("mkdir", "-p", "--", directory.target))
+                self.target.run(("mkdir", "-p", "--", directory.target))
 
             plan, input_targets = self._resolve_inputs(manifest)
             remote_root = None if self.is_local else manifest.mapping.remote_root

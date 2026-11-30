@@ -35,10 +35,11 @@ async def _download_one(target, source, destination, *, source_directory=None,
 
 def test_local_transport_run_start_and_files(tmp_path):
 
+    transport = LocalTarget()
+    result = transport.run((sys.executable, "-c", "print('ok')"))
+    assert result.stdout == b"ok\n"
+
     async def run_test():
-        transport = LocalTarget()
-        result = await transport.run((sys.executable, "-c", "print('ok')"))
-        assert result.stdout == b"ok\n"
         command = await transport.start(
             (sys.executable, "-c", "import sys; print('stream'); print('err', file=sys.stderr)")
         )
@@ -563,45 +564,34 @@ def test_ssh_client_compression_roundtrips_from_transport():
 @pytest.mark.parametrize("check", (False, True))
 @pytest.mark.parametrize("send_input", (False, True))
 @pytest.mark.parametrize("returncode", (0, 7))
-def test_transport_run_uses_start_and_preserves_completion(factory, check, send_input, returncode):
+def test_transport_run_is_synchronous_and_preserves_completion(factory, check, send_input, returncode, monkeypatch):
+    transport = factory()
+    argv = (
+        sys.executable,
+        "-c",
+        f"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('diagnostic'); sys.exit({returncode})",
+    )
+    monkeypatch.setattr(type(transport), "start",
+                        lambda *a, **k: pytest.fail("A synchronous command must not start an async process"))
 
-    class Observed(factory):
-        def __init__(self):
-            super().__init__()
-            self.started = []
-
-        async def start(self, argv, *, cwd=None, stdin=None):
-            self.started.append((tuple(argv), cwd, stdin))
-            return await super().start(argv, cwd=cwd, stdin=stdin)
-
-    transport = Observed()
-
-    async def execute():
-        return await transport.run(
-            (
-                sys.executable,
-                "-c",
-                f"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('diagnostic'); sys.exit({returncode})",
-            ),
-            input=b"payload" if send_input else None,
-            check=check,
-        )
+    def execute():
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return transport.run(argv, input=b"payload" if send_input else None, check=check)
 
     if check and returncode:
         with pytest.raises(subprocess.CalledProcessError) as error:
-            asyncio.run(execute())
+            execute()
         assert error.value.returncode == returncode
-        assert error.value.cmd == transport.started[0][0]
+        assert error.value.cmd == argv
         assert error.value.output == (b"payload" if send_input else b"")
         assert error.value.stderr == b"diagnostic"
     else:
-        result = asyncio.run(execute())
+        result = execute()
         assert result.returncode == returncode
-        assert result.args == transport.started[0][0]
+        assert result.args == argv
         assert result.stdout == (b"payload" if send_input else b"")
         assert result.stderr == b"diagnostic"
-    assert len(transport.started) == 1
-    assert transport.started[0][2] == (asyncio.subprocess.PIPE if send_input else None)
 
 
 def test_ssh_upload_reports_connection_failure(tmp_path):
@@ -1072,10 +1062,10 @@ def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monk
     if failure_phase == "discovery":
         original = SshTarget.run
 
-        async def run(self, argv, *, cwd=None, input=None, check=True):
+        def run(self, argv, *, cwd=None, input=None, check=True):
             if input is not None and json.loads(input)["args"][0] == [str(remote / bad.name)]:
                 raise subprocess.CalledProcessError(255, argv, stderr=b"connection lost")
-            return await original(self, argv, cwd=cwd, input=input, check=check)
+            return original(self, argv, cwd=cwd, input=input, check=check)
 
         monkeypatch.setattr(SshTarget, "run", run)
 
@@ -1103,22 +1093,19 @@ def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monk
 def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monkeypatch):
     queries = []
 
-    async def home(self):
+    def home(self):
         queries.append(self.host)
         return "/remote/home"
 
     monkeypatch.setattr(SshTarget, "home_directory", home)
 
-    async def check():
-        target = SshTarget("cluster")
-        assert await target.resolve_path("/work/../data") == "/data"
-        assert await target.resolve_path("relative/../job") == "job"
-        assert queries == []
-        assert await target.resolve_path("~/work/../job") == "/remote/home/job"
-        assert queries == ["cluster"]
-        assert await LocalTarget().resolve_path(tmp_path / "sub/../job") == str(tmp_path / "job")
-
-    asyncio.run(check())
+    target = SshTarget("cluster")
+    assert target.resolve_path("/work/../data") == "/data"
+    assert target.resolve_path("relative/../job") == "job"
+    assert queries == []
+    assert target.resolve_path("~/work/../job") == "/remote/home/job"
+    assert queries == ["cluster"]
+    assert LocalTarget().resolve_path(tmp_path / "sub/../job") == str(tmp_path / "job")
 
 
 @pytest.mark.parametrize("overwrite", [True, False])
