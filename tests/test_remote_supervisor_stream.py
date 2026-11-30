@@ -45,7 +45,7 @@ def test_supervisor_live_replay_and_terminal(tmp_path, _socket_path):
             await streams.publish("err", b"warning\n")
             offsets = {"out": 0, "err": 0}
             out, err = io.BytesIO(), io.BytesIO()
-            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err))
+            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err, paths=stream_paths(output, error)))
             await asyncio.sleep(0.05)
             await streams.publish("out", b"after\n")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
@@ -118,7 +118,7 @@ def test_supervisor_follow_resumes_from_offset(tmp_path, _socket_path):
             await streams.publish("err", b"12345")
             offsets = {"out": 3, "err": 2}
             out, err = io.BytesIO(), io.BytesIO()
-            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err))
+            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err, paths=stream_paths(tmp_path / "out", tmp_path / "err")))
             await asyncio.sleep(0.05)
             await asyncio.wait_for(streams.finish({"state": "failed", "return_code": 7}), 2)
             result = await asyncio.wait_for(follower, 2)
@@ -143,7 +143,7 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path, _socket_path):
             await streams.publish("out", b"stderr")
             offsets = {"out": 0}
             out = io.BytesIO()
-            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, None))
+            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, None, paths=stream_paths(target, target)))
             await asyncio.sleep(0.05)
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             await asyncio.wait_for(follower, 2)
@@ -324,7 +324,8 @@ def test_supervisor_rejects_offsets_outside_spool(tmp_path, _socket_path):
         try:
             await streams.publish("out", b"a")
             with pytest.raises((asyncio.IncompleteReadError, ConnectionError)):
-                await follow_socket(streams.socket_path, {"out": 2, "err": 0}, None, None)
+                await follow_socket(streams.socket_path, {"out": 2, "err": 0}, None, None,
+                                    paths=stream_paths(tmp_path / "out", tmp_path / "err"))
         finally:
             await streams.finish()
 
@@ -470,7 +471,7 @@ def test_none_streams_live_only_without_spool_files(tmp_path, _socket_path):
         try:
             out, err = io.BytesIO(), io.BytesIO()
             task = asyncio.create_task(
-                follow_socket(streams.socket_path, {"out": 0, "err": 0}, out, err)
+                follow_socket(streams.socket_path, {"out": 0, "err": 0}, out, err, paths=stream_paths(None, None))
             )
             await asyncio.sleep(0.05)
             await streams.publish("out", b"observed")
@@ -498,7 +499,7 @@ def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path, _socket_path):
             await streams.publish("out", b"old")
             offsets = {"out": None, "err": None}
             out, err = io.BytesIO(), io.BytesIO()
-            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err))
+            follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err, paths=stream_paths(None, None)))
             await asyncio.sleep(0.05)
             await streams.publish("out", b"new")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
@@ -832,7 +833,8 @@ def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_socket_pa
         try:
             await streams.publish("out", b"already gone")
             with pytest.raises((asyncio.IncompleteReadError, ConnectionError)):
-                await follow_socket(streams.socket_path, {"out": 0, "err": 0}, None, None)
+                await follow_socket(streams.socket_path, {"out": 0, "err": 0}, None, None,
+                                    paths=stream_paths(None, None))
         finally:
             await streams.finish()
 
@@ -863,7 +865,7 @@ def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initia
             out, err = AsyncSink(), AsyncSink()
             follower = asyncio.create_task(follow_socket(
                 None if initial else streams.socket_path, offsets,
-                out, err, connection=connection,
+                out, err, paths=stream_paths(tmp_path / "stdout", tmp_path / "stderr"), connection=connection,
             ))
             await asyncio.wait_for(_wait_registered(streams), 2)
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 5)
@@ -912,6 +914,51 @@ def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, mo
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("controlled, named, offset, allowed", [
+    (True, False, 5, True),
+    (True, False, 1, False),
+    (True, True, 5, False),
+    (False, False, 5, False),
+    (False, True, 5, False),
+])
+def test_follow_socket_allows_only_controlled_forward_live_cursor_gaps(
+    _socket_path, controlled, named, offset, allowed,
+):
+    from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
+
+    async def check():
+        path = _socket_path()
+        offsets = {"out": 3}
+        out = io.BytesIO()
+
+        async def send(reader, writer):
+            try:
+                await reader.readline()
+                writer.write(MAGIC + frame("out", offset, b"data"))
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with await asyncio.start_unix_server(send, path):
+            following = follow_socket(
+                path, offsets, out, None, paths={"out": "saved" if named else None},
+                control=asyncio.StreamReader() if controlled else None,
+            )
+            if allowed:
+                with pytest.raises(SupervisorConnectionError):
+                    await asyncio.wait_for(following, 2)
+                assert offsets["out"] == offset + 4
+                assert out.getvalue() == b"data"
+            else:
+                with pytest.raises(ValueError, match="offset mismatch"):
+                    await asyncio.wait_for(following, 2)
+                assert offsets["out"] == 3
+                assert out.getvalue() == b""
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("failure", ["write", "flush", "offset", None])
 def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
     from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
@@ -944,7 +991,7 @@ def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
                 await writer.wait_closed()
 
         async with await asyncio.start_unix_server(send, path):
-            following = follow_socket(path, offsets, Sink(), None)
+            following = follow_socket(path, offsets, Sink(), None, paths={"out": "saved"})
             if failure == "offset":
                 with pytest.raises(ValueError, match="offset mismatch"):
                     await asyncio.wait_for(following, 2)

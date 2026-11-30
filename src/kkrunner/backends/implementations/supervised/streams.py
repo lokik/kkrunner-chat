@@ -368,7 +368,7 @@ class SupervisorStreams:
         _close_distinct(channel.spool for channel in self.channels.values())
 
 
-async def follow_socket(path, offsets, stdout, stderr, *, live_only=(),
+async def follow_socket(path, offsets, stdout, stderr, *, paths,
                         connection=None, output=True, control=None):
     """Deliver FOLLOW output and commit its cursors after successful writes."""
     sinks = {"out": stdout, "err": stderr}
@@ -416,7 +416,8 @@ async def follow_socket(path, offsets, stdout, stderr, *, live_only=(),
                         data.pop("output_drained", None)
                     return data
                 previous = offsets[kind]
-                if previous is not None and offset != previous and not (kind in live_only and offset > previous):
+                if (previous is not None and offset != previous
+                        and not (control is not None and paths[kind] is None and offset > previous)):
                     raise ValueError("Supervisor FOLLOW offset mismatch")
                 await deliver_output(sinks[kind], data)
                 offsets[kind] = offset + len(data)
