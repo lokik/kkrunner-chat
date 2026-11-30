@@ -73,7 +73,8 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert job.status().state is run.record.state
         assert job.execution.backend is endpoint.backend
         assert job.execution.target is endpoint.target
-        assert all(hasattr(job, name) for name in ("submit", "wait", "cancel", "status", "backend_id"))
+        assert all(hasattr(job, name) for name in ("execute", "cancel", "status"))
+        assert not any(hasattr(job, name) for name in ("submit", "wait", "run"))
 
     assert DirectBackend.execution_mode == "direct"
     assert SupervisedBackend.execution_mode == PsijBackend.execution_mode == "managed"

@@ -1,8 +1,5 @@
 """Completion behavior on caller-owned execution handles."""
 
-from tests._helpers import create_job_parts, prepare_native_submission
-
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import sys
 from threading import Event
@@ -14,21 +11,26 @@ from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.client import ExecutionClient
 
 
-def test_job_wait_repeats_submission_failure(tmp_path):
-    job, files = create_job_parts(ExecutionClient(), 
-        ExecutionSpec([str(tmp_path / "missing-executable")], directory=tmp_path),
+def test_run_wait_repeats_submission_failure(tmp_path, monkeypatch):
+    run = ExecutionClient().create_run(
+        ExecutionSpec(["program"], directory=tmp_path),
     )
+    failure = SubmissionNotStarted("submission rejected")
+
+    async def reject(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(run._job.execution, "submit", reject)
     try:
-        request = asyncio.run(files.prepare_submission_async())
-        prepare_native_submission(job, request, **files.observation())
         with pytest.raises(SubmissionNotStarted) as original:
-            job.run()
+            run.run()
         with pytest.raises(SubmissionNotStarted) as repeated:
-            job.wait()
+            run.wait()
         assert repeated.value is original.value
-        assert job.state == RunState.FAILED
+        assert run.exception is original.value
+        assert run.state == RunState.FAILED
     finally:
-        files.close()
+        run.close()
 
 
 def test_result_is_not_published_before_completion_callback_finishes(tmp_path):

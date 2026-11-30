@@ -1,6 +1,6 @@
 """Output listeners on reopened jobs must be installed before observation."""
 
-from tests._helpers import open_job_parts
+from tests._helpers import open_job_parts, drive_native
 
 import asyncio
 from dataclasses import replace
@@ -97,7 +97,7 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
     ))
     try:
         part_job.configure_observation(**part_files.observation())
-        assert part_job.wait().return_code == 0
+        assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
     finally:
         part_files.close()
@@ -114,7 +114,7 @@ def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, 
         assert not part_job.observing
         assert events == []
         part_job.configure_observation(**part_files.observation())
-        assert part_job.wait().return_code == 0
+        assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
     finally:
         part_files.close()

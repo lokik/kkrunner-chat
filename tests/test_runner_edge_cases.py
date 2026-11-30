@@ -1,6 +1,6 @@
 """Early cancellation is a client lifecycle state, not a backend operation."""
 
-from tests._helpers import create_job_parts
+from tests._helpers import create_job_parts, drive_native
 
 import pytest
 
@@ -20,6 +20,6 @@ def test_managed_cancel_before_submit_never_contacts_backend(tmp_path, monkeypat
     monkeypatch.setattr(SupervisedBackend, "cancel", staticmethod(unexpected_cancel))
     assert job.cancel().result() is None
     assert job.state is RunState.CANCELLED
-    assert job.wait().return_code is None
+    assert job.status().return_code is None
     with pytest.raises(SubmissionNotStarted, match="cancelled before submission"):
-        job.submit()
+        drive_native(job, submit_only=True)

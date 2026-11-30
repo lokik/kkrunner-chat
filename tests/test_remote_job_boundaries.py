@@ -12,7 +12,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, Run, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_job, prepare_native_submission
+from tests._helpers import native_job, prepare_native_submission, drive_native
 from kkrunner.runs.base import FailurePhase
 
 
@@ -73,11 +73,11 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     job = native_job(execution, initial_status=execution.native_status)
     _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
-        job.submit()
+        drive_native(job, submit_only=True)
     assert job.state == RunState.SUBMITTING
     assert job.backend_id is None
     with pytest.raises(RuntimeError, match="prepared"):
-        job.submit()
+        drive_native(job, submit_only=True)
     assert execution.submit_calls == 1
 
 
@@ -93,7 +93,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
 
         job = native_job(SlowSubmission())
         _configure(job, tmp_path)
-        task = asyncio.create_task(job.submit_async())
+        task = asyncio.create_task(job.execute(submit_only=True))
         await entered.wait()
         try:
             assert job.state == job.status().state == RunState.SUBMITTING
@@ -112,8 +112,8 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
     job = native_job(execution, initial_status=execution.native_status)
     _configure(job, tmp_path)
-    job.submit()
-    result = job.wait()
+    drive_native(job, submit_only=True)
+    result = drive_native(job)
     assert isinstance(result, ExecutionStatus)
     assert result.return_code == 0
     assert job.backend_id == "opaque-job"
@@ -151,15 +151,15 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     monkeypatch.setattr(execution, "observe", observe)
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(job.run)
+        first = pool.submit(drive_native, job)
         try:
             assert closing.wait(5)
             with pytest.raises(RuntimeError, match="active caller"):
-                job.wait()
+                drive_native(job)
         finally:
             release.set()
         result = first.result(timeout=5)
-    assert job.wait() == result
+    assert job.status() == result
     assert observations == [True]
 
 
@@ -404,7 +404,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
         job.stop_observation()
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(job.wait)
+        future = pool.submit(drive_native, job)
         if when == "observing":
             assert started.wait(5)
             job.stop_observation()
@@ -437,13 +437,13 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     execution.status = status
     execution.observe = observe
     _configure(job, tmp_path)
-    job.submit()
+    drive_native(job, submit_only=True)
     query = Thread(target=lambda: refreshed.append(job.refresh_status()), daemon=True)
     query.start()
     try:
         assert entered.wait(5)
         finish.set()
-        assert job.wait().return_code == 7
+        assert drive_native(job).return_code == 7
     finally:
         finish.set()
         release_query.set()
@@ -513,7 +513,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         BackendConfig("direct"), Transport(), backend_id="existing",
     )
     job = native_job(execution, initial_status=ExecutionStatus(RunState.FINISHED, return_code=0))
-    result = job.wait()
+    result = drive_native(job)
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
     if reply is None:
@@ -541,7 +541,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         cancellation = asyncio.create_task(execution.cancel())
         await entered.wait()
         job = native_job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
-        result = await job.wait_async()
+        result = await job.execute()
         release.set()
         assert (await cancellation).state == RunState.RUNNING
         assert job.refresh_status() == result
@@ -667,7 +667,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
     job = native_job(execution, initial_status=execution.native_status)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(job.wait)
+        future = pool.submit(drive_native, job)
         try:
             assert entered.wait(5)
             assert job.refresh_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -741,7 +741,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
 
     execution.observe = observe
     job = native_job(execution, initial_status=execution.native_status)
-    assert job.wait() == ExecutionStatus(RunState.CANCELLED, return_code=-15)
+    assert drive_native(job) == ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
 
 def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
@@ -785,7 +785,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
     execution = ManagedExecution(BackendConfig("direct"), Target(), backend_id="existing")
     job = native_job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
     job.stop_observation()
-    job.wait()
+    drive_native(job)
     assert job.state == RunState.UNKNOWN
     assert job.refresh_status().state == RunState.UNKNOWN
 

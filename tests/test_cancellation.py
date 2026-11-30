@@ -1,6 +1,6 @@
 """Cancellation races at the current Job/Run ownership boundary."""
 
-from tests._helpers import native_job, prepare_native_submission
+from tests._helpers import native_job, prepare_native_submission, drive_native
 
 import asyncio
 from threading import Event, Thread
@@ -104,7 +104,7 @@ def test_cancel_during_submit_is_dispatched_after_submission():
 
     def submit():
         try:
-            job.run()
+            drive_native(job)
         except BaseException as exc:
             errors.append(exc)
 
@@ -121,7 +121,6 @@ def test_cancel_during_submit_is_dispatched_after_submission():
     assert not thread.is_alive()
     assert not errors
     assert future.result(timeout=5) is None
-    job.wait()
     assert job.state is RunState.CANCELLED
     assert job.cancel().result(timeout=5) is None
     assert execution.cancel_calls == 1
@@ -143,8 +142,10 @@ def test_attached_job_observes_only_in_the_caller():
     job, execution = _controlled_job(already_running=True)
     assert execution.observation_calls == 0
     execution.cancelled.set()
-    assert job.wait().state == RunState.CANCELLED
-    assert job.wait().state == RunState.CANCELLED
+    run = job._run
+    result = run.wait()
+    assert result.state == RunState.CANCELLED
+    assert run.wait() is result
     assert execution.observation_calls == 1
 
 
@@ -168,7 +169,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
 
     execution.cancel = cancel
     async def scenario():
-        observation = asyncio.create_task(job.wait_async()) if observe else None
+        observation = asyncio.create_task(job.execute()) if observe else None
         try:
             if observation is not None:
                 await asyncio.sleep(0)
@@ -187,7 +188,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
             assert execution.cancel_calls == 2
             if observation is not None:
                 assert (await observation).state == RunState.CANCELLED
-                await job.cancel_async()
+                await asyncio.wrap_future(job.cancel())
                 assert execution.cancel_calls == 2
         finally:
             release.set()
@@ -213,7 +214,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
 
     execution.observe = observe
     execution.close = close
-    thread = Thread(target=job.wait, daemon=True)
+    thread = Thread(target=drive_native, args=(job,), daemon=True)
     thread.start()
     try:
         assert closing.wait(5)
@@ -223,7 +224,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
             future.result(timeout=5)
         thread.join(5)
         assert not thread.is_alive()
-        assert job.wait().state == RunState.UNKNOWN
+        assert job.state == RunState.UNKNOWN
         assert execution.cancel_calls == 0
         job.cancel().result(timeout=5)
         assert execution.cancel_calls == 1
@@ -242,7 +243,7 @@ def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
 
 def test_cancel_during_submission_survives_detaching_observation():
     job, execution = _controlled_job()
-    thread = Thread(target=job.run, daemon=True)
+    thread = Thread(target=drive_native, args=(job,), daemon=True)
     thread.start()
     try:
         assert execution.entered.wait(5)
@@ -252,7 +253,7 @@ def test_cancel_during_submission_survives_detaching_observation():
         future.result(timeout=5)
         thread.join(5)
         assert not thread.is_alive()
-        assert job.wait().state == RunState.UNKNOWN
+        assert job.state == RunState.UNKNOWN
         assert execution.cancel_calls == 1
         assert execution.observation_calls == 0
     finally:
@@ -267,7 +268,7 @@ def test_cancel_during_uncertain_submission_does_not_claim_success():
 
     def submit():
         try:
-            job.submit()
+            drive_native(job, submit_only=True)
         except BaseException as exc:
             errors.append(exc)
 
@@ -314,7 +315,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         observation = None
         try:
             await asyncio.wait_for(entered.wait(), 5)
-            observation = asyncio.create_task(job.wait_async())
+            observation = asyncio.create_task(job.execute())
             await asyncio.wait_for(observed.wait(), 5)
             assert not closed
             assert not observation.done()
@@ -338,14 +339,14 @@ def test_cancel_between_record_submission_and_native_caller(tmp_path, monkeypatc
               client=client)
     job = run._job
     entered, release = Event(), Event()
-    original = job.run_async
+    original = job.execute
 
     async def run_async(**kwargs):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return await original(**kwargs)
 
-    monkeypatch.setattr(job, "run_async", run_async)
+    monkeypatch.setattr(job, "execute", run_async)
     execution.release.set()
     with ThreadPoolExecutor(max_workers=1) as pool:
         outcome = pool.submit(run.run)

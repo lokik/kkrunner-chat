@@ -90,8 +90,13 @@ independent query when supported or the live call's last facts otherwise.
 ``Run.refresh()`` refreshes and returns the current RunState, whether or not
 the Run is tracked. Use ``run.record`` for its record (stored only if tracked) and
 ``run.file_state`` for independent collection and processing progress.
-Each Job is constructed by its owning Run. Native execution facts are held
-only in the RunRecord; Job retains only observer-specific publication information.
+Each Job is constructed by its owning Run and drives one native operation
+through its internal asynchronous ``execute()`` method. Only Run caches
+client completion and exceptions. Native execution facts are held in the
+RunRecord; Job retains observer-specific publication information.
+``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed
+record, not a second live snapshot. FileSession uses a working manifest while
+staging or collecting and publishes it at the existing operation boundaries.
 A terminal native status can arrive while files are still waiting for
 publication. Refreshing an untracked Run updates native facts. The caller
 drives the untracked Run's completion with ``run()`` or ``wait()``.

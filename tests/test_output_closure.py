@@ -1,6 +1,6 @@
 """Output streams belong to FileSession, not backend Job state."""
 
-from tests._helpers import native_job
+from tests._helpers import native_job, drive_native
 
 import asyncio
 
@@ -90,7 +90,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
 
     monkeypatch.setattr(job.execution, "observe", disconnected)
     monkeypatch.setattr(job.execution, "status", unavailable)
-    job.wait()
+    drive_native(job)
     assert job.state is RunState.UNKNOWN
     assert output.close_calls == 0
     files.close()
@@ -122,14 +122,12 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
     if monitor_fails:
         # Task cancellation is not guaranteed to preserve exception identity.
         with pytest.raises(asyncio.CancelledError):
-            job.wait()
+            drive_native(job)
         assert job.state is RunState.UNKNOWN
-        with pytest.raises(asyncio.CancelledError):
-            job.wait()
     else:
-        result = job.wait()
+        result = drive_native(job)
         assert result.state is RunState.FINISHED
-        assert job.wait() == result
+        assert job.status() == result
     assert calls == ["observe", "finish"]
     if finish_fails:
         assert job.output_error is errors[1]
@@ -148,13 +146,12 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
 
     monkeypatch.setattr(job.execution, "observe", finished)
     monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
-    result = job.wait()
-    assert job.wait() == result
+    result = drive_native(job)
+    assert job.status() == result
     assert job.state is RunState.FINISHED
     assert job.status().return_code == 0
     assert job.status().failure_phase is None
     assert job.output_error is error
-    assert job.exception is None
 
 
 def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):

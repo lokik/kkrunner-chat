@@ -73,3 +73,8 @@ def save_snapshot(record, **fields):
     if "file_state" in fields and fields["file_state"].is_terminal:
         fields.setdefault("finished_at", now)
     return record.store.update(record, lambda current: replace(current, updated_at=now, **fields))
+
+
+def drive_native(job, *, submit_only=False):
+    """Synchronous test driver for one native operation, not a second Run API."""
+    return asyncio.run(job.execute(submit_only=submit_only))

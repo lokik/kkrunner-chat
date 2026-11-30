@@ -1,6 +1,6 @@
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
-from tests._helpers import create_job_parts, native_job, prepare_native_submission
+from tests._helpers import create_job_parts, native_job, prepare_native_submission, drive_native
 
 import asyncio
 from tests._helpers import open_job
@@ -82,11 +82,11 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
 def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     executor = ExecutionClient(SupervisedBackend)
     runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    runner.submit()
+    drive_native(runner, submit_only=True)
     handle = runner.backend_id
     assert decode_handle(handle)["kind"] == "kkrunner"
     assert recover_submission(RUN_ID)["remote_id"] == handle
-    assert runner.wait().return_code == 0
+    assert drive_native(runner).return_code == 0
     assert runner.state == RunState.FINISHED
     assert not ProcessIdentity.from_dict({"pid": 1, "start_time": 0, "time_basis": "epoch"}).is_running()
     assert (tmp_path / "out.txt").read_text() == "output\n"
@@ -108,7 +108,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     seen = []
     attached, files = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
     assert files.spec is None
-    assert attached.wait().return_code == 0
+    assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)
     assert runner.state == RunState.FINISHED
@@ -120,16 +120,16 @@ def test_project_file_objects_are_not_serialized(tmp_path):
     with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
         spec = replace(spec, output_files=(extra,), cache_files=(cache,))
         runner = _managed_job(spec, submission_key=RUN_ID)
-        runner.submit()
-        assert runner.wait().return_code == 0
+        drive_native(runner, submit_only=True)
+        assert drive_native(runner).return_code == 0
 
 
 def test_process_failure_preserves_execution_phase(tmp_path):
     runner = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
     )
-    runner.submit()
-    assert runner.wait().return_code == 7
+    drive_native(runner, submit_only=True)
+    assert drive_native(runner).return_code == 7
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.EXECUTION
 
@@ -139,11 +139,11 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
         _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")),
         submission_key=RUN_ID,
     )
-    runner.submit()
+    drive_native(runner, submit_only=True)
     started = time.monotonic()
     runner.cancel()
     assert time.monotonic() - started < 2
-    runner.wait()
+    drive_native(runner)
     assert runner.state == RunState.CANCELLED
     assert SupervisedBackend.status(runner.backend_id)["state"] == "cancelled"
 
@@ -182,7 +182,7 @@ def test_missing_executable_does_not_modify_existing_stdout(tmp_path):
     out.write_bytes(b"previous")
     runner = _managed_job(_spec(tmp_path, (str(tmp_path / "missing-program"),)), submission_key=RUN_ID)
     with pytest.raises(SubmissionNotStarted, match="Executable not found"):
-        runner.submit()
+        drive_native(runner, submit_only=True)
     # Failed pre-launch validation does not initiate a calculation or touch files.
     assert out.read_bytes() == b"previous"
 
@@ -193,8 +193,8 @@ def test_failed_execution_replaces_stale_stdout(tmp_path):
     runner = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
     )
-    runner.submit()
-    runner.wait()
+    drive_native(runner, submit_only=True)
+    drive_native(runner)
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.EXECUTION
     assert out.read_bytes() == b""
@@ -211,7 +211,7 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     runner = _managed_job(spec, submission_key=RUN_ID)
     seen = []
     runner.add_output_listener(lambda text, kind: seen.append((text, kind)))
-    assert runner.run().return_code == 0
+    assert drive_native(runner).return_code == 0
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
@@ -240,8 +240,8 @@ def test_untracked_supervised_run_retains_backend_outcome_without_submission_tic
 
 def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
     runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    runner.submit()
-    runner.wait()
+    drive_native(runner, submit_only=True)
+    drive_native(runner)
     assert SupervisedBackend.acknowledge_submission(RUN_ID)
     assert ExecutionClient(SupervisedBackend).status(
         _record(tmp_path, runner.backend_id).execution
@@ -259,7 +259,7 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
     monkeypatch.setattr(process_operations.subprocess, "Popen", failed_launch)
     runner = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     with pytest.raises(SubmissionNotStarted, match="cannot spawn supervisor"):
-        runner.submit()
+        drive_native(runner, submit_only=True)
     assert runner.backend_id is None
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.SUBMISSION
@@ -457,7 +457,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
 
     monkeypatch.setattr(runner.execution, "observe", follow)
     monkeypatch.setattr(runner.execution, "status", status)
-    runner.wait()
+    drive_native(runner)
     assert runner.state is RunState.FINISHED
     assert isinstance(runner.output_error, StreamProtocolError)
 
@@ -511,7 +511,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
 
     monkeypatch.setattr(job.execution, "observe", follow)
     monkeypatch.setattr(job.execution, "status", never_poll)
-    job.wait()
+    drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.status().return_code == 0
 
@@ -521,7 +521,7 @@ def test_initial_supervised_named_streams_are_not_delivered_twice(tmp_path):
     runner = _managed_job(spec)
     seen = {"out": [], "err": []}
     runner.add_output_listener(lambda text, kind: seen[kind].append(text))
-    assert runner.run().return_code == 0
+    assert drive_native(runner).return_code == 0
     assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {"out": "out\n", "err": "err\n"}
     assert (tmp_path / "out.txt").read_text() == "out\n"
     assert (tmp_path / "err.txt").read_text() == "err\n"
@@ -553,7 +553,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(job.execution, "observe", observe)
-    job.wait()
+    drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.status().return_code == 0
     assert job.output_error is None
@@ -573,7 +573,7 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
     monkeypatch.setattr(job.execution, "status", forbidden_status)
-    job.wait()
+    drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.status().return_code == 0
     assert job.status().failure_phase is None

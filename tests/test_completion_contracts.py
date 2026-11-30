@@ -200,15 +200,6 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
     return run, manager
 
 
-def _accept_job(job, *, identity="native-1", state=RunState.FINISHED):
-    """Simulate backend acceptance without replacing the client Job itself."""
-    from kkrunner.execution import ExecutionStatus
-    job.execution.backend_id = identity
-    job._apply_status(ExecutionStatus(
-        state, return_code=0 if state == RunState.FINISHED else None,
-    ))
-
-
 def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
@@ -218,8 +209,8 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     observed = []
 
     async def submit(request, on_output, *, output_requested=None, submit_only=False):
-        _accept_job(job)
-        return job.status()
+        job.execution.backend_id = "native-1"
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     async def observe(on_output, *, output_requested=None):
         observed.append(manager.store.get(run.id))
@@ -245,8 +236,8 @@ def test_observation_interrupted_after_acceptance_is_not_submission_failure(tmp_
     run.callback = callbacks.append
 
     async def submit(*args, **kwargs):
-        _accept_job(run._job, state=RunState.RUNNING)
-        return run._job.status()
+        run._job.execution.backend_id = "native-1"
+        return ExecutionStatus(RunState.RUNNING)
 
     async def observe(*args, **kwargs):
         assert manager.store.get(run.id).execution.backend_id == "native-1"
@@ -283,7 +274,7 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
     monkeypatch.setattr(run._job.execution, "observe", observe)
     with pytest.raises(ObservationUnavailable, match="no execution identity"):
         run.run()
-    assert not run._started
+    assert run.backend_id is None
     saved = manager.store.get(run.id)
     assert saved.state == RunState.SUBMITTING
     assert saved.execution.backend_id is None
@@ -293,7 +284,7 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
     async def accepted_but_reply_lost(*args, **kwargs):
-        _accept_job(run._job)
+        run._job.execution.backend_id = "native-1"
         raise ConnectionError("client could not start observer")
 
     def unexpected_config(_client):
@@ -390,7 +381,7 @@ def test_uncertain_submission_relinquishes_application_resources(tmp_path, monke
     run._owned_resources = resources
 
     async def accepted_but_reply_lost(*args, **kwargs):
-        _accept_job(run._job)
+        run._job.execution.backend_id = "native-1"
         raise ConnectionError("lost reply")
 
     monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
@@ -596,3 +587,42 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     error_path = stdout if layout == "merged" else stderr
     assert outcome.error_file == (str(error_path) if layout != "none" and error_path.name in captured else None)
     assert outcome.return_code == 0
+
+
+def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(tmp_path, monkeypatch):
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+
+    async def failed_reply(*args, **kwargs):
+        run._job.execution.backend_id = "native-1"
+        run._job._apply_status(ExecutionStatus(RunState.FINISHED, return_code=0))
+        raise ConnectionError("reply lost after confirmed exit")
+
+    monkeypatch.setattr(run._job.execution, "submit", failed_reply)
+    with pytest.raises(ConnectionError, match="reply lost"):
+        run.submit()
+    saved = manager.store.get(run.id)
+    assert saved.state == run.state == RunState.FINISHED
+    assert saved.return_code == run.return_code == 0
+    assert saved.execution.backend_id == run.backend_id == "native-1"
+
+
+def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, monkeypatch):
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+
+    async def lost_reply(*args, **kwargs):
+        raise ConnectionError("reply lost")
+
+    monkeypatch.setattr(run._job.execution, "submit", lost_reply)
+    with pytest.raises(ConnectionError):
+        run.submit()
+
+    def refresh(records):
+        record, = records
+        saved = save_snapshot(record, state=RunState.RUNNING,
+                              execution=record.execution.submitted("recovered"))
+        return (saved,)
+
+    monkeypatch.setattr(manager, "refresh", refresh)
+    assert run.refresh() == RunState.RUNNING
+    assert run.backend_id == run._job.execution.backend_id == "recovered"
+    assert run.files is run.record.files

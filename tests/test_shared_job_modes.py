@@ -1,6 +1,6 @@
 """Shared Job lifecycle across local and remote targets."""
 
-from tests._helpers import create_job_parts, prepare_native_submission
+from tests._helpers import create_job_parts, prepare_native_submission, drive_native
 
 import asyncio
 import sys
@@ -28,9 +28,9 @@ def test_direct_cancel_before_submit_is_final(tmp_path):
     job = create_job_parts(ExecutionClient(DirectBackend), spec)[0]
     job.cancel()
     assert job.state is RunState.CANCELLED
-    assert job.wait().return_code is None
+    assert job.status().return_code is None
     with pytest.raises(RuntimeError, match="cancelled"):
-        job.run()
+        drive_native(job)
 
 
 def test_direct_failed_launch_retains_launch_failure(tmp_path):
@@ -41,6 +41,6 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
     prepare_native_submission(part_job, request, **part_files.observation())
     job = part_job
     with pytest.raises(SubmissionNotStarted):
-        job.run()
+        drive_native(job)
     assert job.state is RunState.FAILED
     assert job.status().failure_phase is FailurePhase.LAUNCH
