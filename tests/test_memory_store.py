@@ -694,7 +694,7 @@ def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_fil
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, memory):
-    from kkrunner.runs import manager as manager_module
+    from kkrunner.client.file_session import FileSession
 
     disk, transient = RunStore(tmp_path / "runs"), MemoryRunStore()
     owner, other = (transient, disk) if memory else (disk, transient)
@@ -708,15 +708,14 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.COLLECTING)
     unrelated = other.save(manager.new_record(directory=tmp_path, run_id="same"))
-    collect = manager_module.collect_result_files
+    finalize = FileSession.finalize_async
     calls = []
 
-    async def observe(source, status, **kwargs):
-        calls.append(kwargs["sync"])
-        assert source.store is owner
-        return await collect(source, status, **kwargs)
+    async def observe(session, status, *, on_resolved=None, sync=True):
+        calls.append(sync)
+        return await finalize(session, status, on_resolved=on_resolved, sync=sync)
 
-    monkeypatch.setattr(manager_module, "collect_result_files", observe)
+    monkeypatch.setattr(FileSession, "finalize_async", observe)
     completed = manager.collect_files(record)
     assert calls == [owner.durable]
     assert completed.file_state == RunFileState.DONE

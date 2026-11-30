@@ -257,6 +257,11 @@ class RunRecord:
         return not self.file_state.is_terminal
 
     @property
+    def durable(self):
+        """Whether the owning history requires durable file publication."""
+        return self.store is not None and self.store.durable
+
+    @property
     def key(self):
         """Process-local identity, including the owning storage namespace."""
         return (None if self.store is None else self.store.lock_key, self.id)

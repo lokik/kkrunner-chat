@@ -1035,3 +1035,28 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     assert saved.file_message == "classified collection diagnostic"
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
+
+
+
+@pytest.mark.parametrize("tracking", ["none", "memory", "disk"])
+def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tracking):
+    from kkrunner.client.file_session import FileSession
+
+    store = None if tracking == "none" else (
+        MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "runs")
+    )
+    finalize = FileSession.finalize_async
+    calls = []
+
+    async def observe(session, status, *, on_resolved=None, sync=True):
+        calls.append(sync)
+        return await finalize(session, status, on_resolved=on_resolved, sync=sync)
+
+    monkeypatch.setattr(FileSession, "finalize_async", observe)
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        tracked=False if store is None else RunManager(store),
+    )
+    assert run.run().return_code == 0
+    assert calls == [tracking == "disk"]
+    assert run.record.durable is (tracking == "disk")
