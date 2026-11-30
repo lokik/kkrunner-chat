@@ -11,6 +11,7 @@ import asyncio
 import ctypes
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from kkrunner.support.decorators import depends_on, portable
@@ -20,95 +21,62 @@ from kkrunner.support.decorators import depends_on, portable
 _WATCH_MASK = 0x00000002 | 0x00000004 | 0x00000008 | 0x00000080 | 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800
 
 
-class GrowingFileTail:
-    """Read only new bytes, and await changes without busy-polling.
+@contextmanager
+def output_notifications(paths):
+    """Provide an optional inotify event; own only the directory watches."""
+    loop = asyncio.get_running_loop()
+    if sys.platform != "linux" or not hasattr(loop, "add_reader"):
+        yield None
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    init = getattr(libc, "inotify_init1", None)
+    add_watch = getattr(libc, "inotify_add_watch", None)
+    if init is None or add_watch is None:
+        yield None
+        return
+    init.argtypes = [ctypes.c_int]
+    init.restype = ctypes.c_int
+    add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    add_watch.restype = ctypes.c_int
+    fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
+    if fd < 0:
+        yield None
+        return
+    changed = asyncio.Event()
+    registered = False
 
-    Opened files belong to logical channels, not pathnames. Renaming or
-    replacing a pathname never changes the inode being observed.
-    None as an initial offset means start at current EOF (live-only observation).
-    """
+    def notify():
+        try:
+            while os.read(fd, 65536):
+                pass
+        except BlockingIOError:
+            pass
+        changed.set()
 
-    def __init__(self, paths, *, offsets=None, poll_interval=1.0, chunk_size=65536,
-                 sources=None):
-        if poll_interval <= 0:
-            raise ValueError("poll_interval must be positive")
-        self.paths = dict(paths)
-        self.offsets = offsets if offsets is not None else {kind: 0 for kind in self.paths}
-        self.poll_interval = poll_interval
-        self.chunk_size = chunk_size
-        self._owns_sources = sources is None
-        self._sources = {} if sources is None else sources
-        self._fd = None
-        self._loop = None
-        self._changed = asyncio.Event()
-
-    async def __aenter__(self):
-        self._loop = asyncio.get_running_loop()
-        if sys.platform != "linux" or not hasattr(self._loop, "add_reader"):
-            return self
-        libc = ctypes.CDLL(None, use_errno=True)
-        init = getattr(libc, "inotify_init1", None)
-        add_watch = getattr(libc, "inotify_add_watch", None)
-        if init is None or add_watch is None:
-            return self
-        init.argtypes = [ctypes.c_int]
-        init.restype = ctypes.c_int
-        add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-        add_watch.restype = ctypes.c_int
-        fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
-        if fd < 0:
-            return self
+    try:
         try:
             directories = {os.path.abspath(os.fspath(Path(path).parent))
-                           for path in self.paths.values() if path is not None}
+                           for path in paths.values() if path is not None}
             watched = False
             for directory in directories:
                 if add_watch(fd, os.fsencode(directory), _WATCH_MASK) >= 0:
                     watched = True
-            if not watched:
-                os.close(fd)
-                return self
-            self._loop.add_reader(fd, self._notify)
+            if watched:
+                loop.add_reader(fd, notify)
+                registered = True
         except (OSError, NotImplementedError):
-            os.close(fd)
-        else:
-            self._fd = fd
-        return self
-
-    async def __aexit__(self, *_):
-        if self._fd is not None:
-            self._loop.remove_reader(self._fd)
-            os.close(self._fd)
-            self._fd = None
-        if self._owns_sources:
-            close_output_sources(self._sources)
-
-    def _notify(self):
-        try:
-            while True:
-                if not os.read(self._fd, 65536):
-                    break
-        except BlockingIOError:
             pass
-        self._changed.set()
-
-    def snapshot_sizes(self):
-        """Freeze bytes already present when job completion is observed."""
-        return output_sizes(self.paths, self._sources)
-
-    def read_available(self, *, max_sizes=None):
-        """Yield bounded chunks, committing their cursors as they are consumed."""
-        return read_output_chunks(
-            self.paths, self.offsets, self._sources,
-            max_sizes=max_sizes, chunk_size=self.chunk_size,
-        )
-
-    async def wait_for_change(self, *, wakeup=None, stop=None):
-        """Wake on file changes, completion, unsubscribe, or a filesystem timeout."""
-        await wait_for_output_change(
-            self.poll_interval, wakeup=wakeup, stop=stop,
-            changed=self._changed if self._fd is not None else None,
-        )
+        if not registered:
+            os.close(fd)
+            fd = None
+        yield changed if registered else None
+    finally:
+        if fd is not None:
+            try:
+                if registered:
+                    loop.remove_reader(fd)
+            finally:
+                os.close(fd)
 
 
 @portable
@@ -267,13 +235,23 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
     Return native facts and whether the requested output was drained.
     Stop cooperatively between complete read batches.
     """
-    async with GrowingFileTail(paths, offsets=offsets, poll_interval=poll_interval,
-                               sources=sources) as tail:
-        return await follow_file_output(
-            tail.paths, on_chunk, terminal, offsets=tail.offsets, sources=tail._sources,
-            poll_interval=tail.poll_interval, stop=stop, wakeup=wakeup,
-            changed=tail._changed if tail._fd is not None else None,
-        )
+    if poll_interval <= 0:
+        raise ValueError("poll_interval must be positive")
+    paths = dict(paths)
+    if offsets is None:
+        offsets = dict.fromkeys(paths, 0)
+    owned = sources is None
+    if owned:
+        sources = {}
+    try:
+        with output_notifications(paths) as changed:
+            return await follow_file_output(
+                paths, on_chunk, terminal, offsets=offsets, sources=sources,
+                poll_interval=poll_interval, stop=stop, wakeup=wakeup, changed=changed,
+            )
+    finally:
+        if owned:
+            close_output_sources(sources)
 
 
 @portable
