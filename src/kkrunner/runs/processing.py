@@ -33,7 +33,7 @@ def collection_fields(files, *, status, processing_required, transfers_files,
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-async def collect_result_files(record, *, session=None, on_resolved=None, sync=True,
+async def collect_result_files(record, *, session=None, on_resolved=None,
                                retrieve_ended=True):
     """Plan and collect confirmed output under the caller's file ownership.
 
@@ -84,7 +84,7 @@ async def collect_result_files(record, *, session=None, on_resolved=None, sync=T
             files = files.fail_pending_files(str(exc))
     if session is not None:
         try:
-            await session.finalize_async(status, on_resolved=on_resolved, sync=sync)
+            await session.finalize_async(status, on_resolved=on_resolved, sync=record.durable)
         except Exception as exc:
             error = exc
         files = session.files

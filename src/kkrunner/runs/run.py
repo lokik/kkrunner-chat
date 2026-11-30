@@ -214,10 +214,6 @@ class Run:
     def file_message(self):
         return self._record.file_message
 
-    @property
-    def _durable(self):
-        return self._record.store is not None and self._record.store.durable
-
     def _set_file_state(self, state, *, files=None):
         with self._lock:
             self._record = self._record.update_files(file_state=state, files=files)
@@ -326,7 +322,6 @@ class Run:
                 fields, error = await collect_result_files(
                     self._record, session=self._file_session,
                     on_resolved=persist_plan,
-                    sync=self._durable,
                 )
                 state = fields["file_state"]
                 if state == RunFileState.FAILED:
@@ -496,7 +491,7 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # Only disk-backed history requires a durability barrier.
             request = await self._file_session.prepare_submission_async(
-                sync=self._durable,
+                sync=self._record.durable,
             )
             if self._record.store is None:
                 with self._lock:
@@ -609,7 +604,7 @@ class Run:
             self._release_resources(preserve=True, suppress_errors=True)
             raise
         preserve = record.store is not None and (
-            record.store.durable or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING)
+            record.durable or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING)
         )
         cleanup_error = None
         try:

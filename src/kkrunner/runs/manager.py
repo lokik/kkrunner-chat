@@ -453,7 +453,7 @@ class RunManager:
             return record, False
         fields, _ = await collect_result_files(
             record, on_resolved=lambda manifest: record.update_files(files=manifest),
-            sync=record.store.durable, retrieve_ended=retrieve_ended,
+            retrieve_ended=retrieve_ended,
         )
         current = self._publish_collection(record, fields)
         return current, current.file_state != RunFileState.COLLECTING
