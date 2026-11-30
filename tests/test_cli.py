@@ -125,6 +125,8 @@ assert not any(name == "kkrunner" or name.startswith("kkrunner.") for name in sy
 @pytest.mark.parametrize("from_start", [False, True])
 @pytest.mark.parametrize("kind", ["psij", "direct", "ps"])
 def test_client_handle_uses_standard_target_operations(monkeypatch, host, action, from_start, kind):
+    import asyncio
+    from kkrunner.support.client_loop import run_on_client_loop_sync
     from kkrunner_cli import client
     from kkrunner.backends import DirectBackend, PsijBackend
     from kkrunner.remote.handles import encode_handle
@@ -148,11 +150,17 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
                   "ps": "ps:42:Sun_Nov_29_17-00-00_2026:42"}[kind]
         backend = DirectBackend
 
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    shared_loop = run_on_client_loop_sync(current_loop)
+
     class FakeTarget:
         def __init__(self, *args, **kwargs):
             seen.append(("target", args, kwargs))
 
         async def call(self, operation, identity):
+            assert asyncio.get_running_loop() is shared_loop
             assert operation.backend is backend
             seen.append((operation.method, identity))
             if operation.method == "status":
@@ -160,6 +168,7 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
             return {"state": "running"}
 
         async def follow(self, operation, identity, callback, **options):
+            assert asyncio.get_running_loop() is shared_loop
             assert operation.backend is backend
             assert operation.method == "follow"
             assert callback is client._emit_output
@@ -417,3 +426,46 @@ def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch
     assert result["state"] == "unknown"
     assert result["error"] == "Cannot query execution status: disconnected"
     assert json.loads(capsys.readouterr().out) == result
+
+
+@pytest.mark.parametrize("action", ["status", "follow"])
+def test_cli_persisted_observation_uses_shared_loop(monkeypatch, action):
+    import asyncio
+    from kkrunner.runs import observation
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+    from kkrunner_cli import client
+
+    async def current_loop():
+        return asyncio.get_running_loop()
+
+    shared = run_on_client_loop_sync(current_loop)
+    record = object()
+    monkeypatch.setattr(client, "_record", lambda args: record)
+
+    async def observe(actual, *args, **kwargs):
+        assert actual is record
+        assert asyncio.get_running_loop() is shared
+        return {"state": "finished"}
+
+    monkeypatch.setattr(observation, action + "_record", observe)
+    assert client._persisted(SimpleNamespace(host=None, action=action, stdout_path=None,
+                                               stderr_path=None, from_start=True)) == {"state": "finished"}
+
+
+def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
+    from kkrunner.client import slurm
+    from kkrunner.remote.handles import encode_handle
+    from kkrunner_cli.client import main
+
+    identity = encode_handle({"kind": "slurm", "native_id": "123",
+                              "cluster": None, "name": "test"})
+    seen = []
+
+    async def status(target, identities):
+        seen.extend(identities)
+        return [{"state": "running"}]
+
+    monkeypatch.setattr(slurm, "status_slurm", status)
+    assert main(["status", "--remote-id", identity]) == {"state": "running"}
+    assert seen == [identity]
+    assert json.loads(capsys.readouterr().out) == {"state": "running"}
