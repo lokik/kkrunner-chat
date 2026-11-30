@@ -500,3 +500,30 @@ def test_status_matches_padded_native_identity_and_rejects_malformed_rows(monkey
         ("finished", 0) if accounting else ("running", None)
     )
     assert calls == (["squeue", "scontrol", "sacct"] if accounting else ["squeue"])
+
+
+def test_failed_slurm_waiter_worker_start_leaves_no_registration(monkeypatch):
+    target = LocalTarget()
+    original = waits.Thread.start
+
+    def fail(thread):
+        raise RuntimeError("thread unavailable")
+
+    monkeypatch.setattr(waits.Thread, "start", fail)
+    with pytest.raises(RuntimeError, match="thread unavailable"):
+        asyncio.run(waits.wait_slurm(target, handle()))
+    with waits._condition:
+        assert target not in waits._groups
+
+    monkeypatch.setattr(waits.Thread, "start", original)
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+
+    async def call(self, operation, ids):
+        assert ids == [handle()]
+        return [status_reply(RunState.FINISHED, 0)]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(target, handle()), 2))
+    assert facts["state"] == "finished"
+    with waits._condition:
+        assert target not in waits._groups
