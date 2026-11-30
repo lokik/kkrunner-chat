@@ -149,37 +149,54 @@ def directory_entries(root):
 
 
 @portable
-@depends_on(directory_entries)
+@depends_on(directory_entries, stat_identity)
 def directory_digest(root):
     """Content digest of a tree, including dotfiles and empty directories.
 
     Return None for missing or nonregular trees, including symlinks.
+    Reject detected changes during traversal; this is not an atomic snapshot.
     Propagate filesystem read failures. Portable to SSH without dependencies.
     """
+    import errno
     import hashlib
     import os
     import stat
 
     root = os.fspath(root)
     try:
-        mode = os.lstat(root).st_mode
+        info = os.lstat(root)
     except (FileNotFoundError, NotADirectoryError):
         return None
-    if not stat.S_ISDIR(mode):
+    if not stat.S_ISDIR(info.st_mode):
         return None
+    observations = [(root, stat_identity(info))]
     digest = hashlib.sha256()
     for name, kind, info in directory_entries(root):
         if kind not in ("file", "directory"):
             return None
+        path = os.path.join(root, name)
+        identity = stat_identity(info)
+        observations.append((path, identity))
         relative = os.fsencode(name)
         digest.update(b"D" if kind == "directory" else b"F")
         digest.update(len(relative).to_bytes(8, "big"))
         digest.update(relative)
         if kind == "file":
             digest.update(info.st_size.to_bytes(8, "big"))
-            with open(os.path.join(root, name), "rb") as stream:
+            with open(path, "rb") as stream:
+                if stat_identity(os.fstat(stream.fileno())) != identity:
+                    raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path)
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(block)
+    # Checking only the root misses rewrites and membership changes deeper
+    # in the tree. Recheck metadata, not content, of the observed members.
+    for path, identity in reversed(observations):
+        try:
+            current = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path) from exc
+        if stat_identity(current) != identity:
+            raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path)
     return digest.hexdigest()
 
 
