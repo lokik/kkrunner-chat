@@ -610,7 +610,8 @@ def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path)
     assert not manager.conflicts(reader(second))
 
 
-def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("historical_directory", ["/work", None])
+def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_path, monkeypatch, historical_directory):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileMapping
     from kkrunner.runs import files as run_files
@@ -621,7 +622,7 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
     source = "/work/source"
     destination = str(tmp_path / "result")
     record = manager.store.save(manager.new_record(
-        directory=tmp_path, remote_directory="/work", target=target,
+        directory=tmp_path, remote_directory=historical_directory, target=target,
         files=FileManifest(mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs")),
     ))
 
