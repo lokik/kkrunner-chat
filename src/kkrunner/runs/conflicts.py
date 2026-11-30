@@ -77,7 +77,7 @@ def _entry_references(entries, directory, *, remote, local_root=None):
             # Unmapped target declarations follow the local working directory.
             path = os.path.relpath(os.path.join(local_root, entry.local_path), local_root)
         if path is not None:
-            yield entry, FileReference(os.path.normpath(os.path.join(directory, path)),
+            yield entry, FileReference(os.path.normpath(path if os.path.isabs(path) else os.path.join(directory, path)),
                                        entry.is_pattern(), entry.kind in ("directory", "tree"))
 
 
