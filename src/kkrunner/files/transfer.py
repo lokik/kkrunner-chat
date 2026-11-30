@@ -156,19 +156,21 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
 @depends_on(_discard_temporary)
 def discard_archive(receipts):
     """Discard any received files that have not been published."""
-    for temporary, _, _, _ in receipts.values():
-        _discard_temporary(temporary)
-    receipts.clear()
+    for name, receipt in list(receipts.items()):
+        if not isinstance(receipt, str) and receipt[0] is not None:
+            _discard_temporary(receipt[0])
+            del receipts[name]
 
 
 @portable
 @depends_on(transfer_path, _temporary_path, _discard_temporary, discard_archive, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, names, digest=True, failures=None):
+def receive_archive(directory, compression="", *, stream, names, digest=True, best_effort=False):
     """Receive and verify an archive, returning private staged files.
 
     No destination is replaced here. On success the caller owns the returned
-    files; on failure the receiver discards them. An optional failure
-    mapping receives rejected members only after the archive is verified.
+    files; on failure the receiver discards them. In best-effort mode,
+    rejected members are error strings in the same map, returned only
+    after the entire archive has been verified.
     """
     import hashlib
     import json
@@ -180,7 +182,6 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
         digest = set(digest)
     expected = set(names)
     receipts = {}
-    local_failures = {}
     root = Path(directory).resolve()
 
     try:
@@ -204,21 +205,23 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
                             for message in rejected.values()
                         ) or not rejected.keys() <= expected:
                             raise ValueError("Invalid archive member failures")
-                        if rejected and failures is None:
+                        if rejected and not best_effort:
                             raise ValueError("Unexpected archive member failures")
-                        rejected.update(local_failures)
                         if receipts.keys() | rejected.keys() != expected:
                             raise ValueError("Missing expected files")
                         # A source can change after its TAR member was written.
-                        for name in receipts.keys() & rejected.keys():
-                            discard_archive({name: receipts.pop(name)})
-                        if failures is not None:
-                            failures.update(rejected)
+                        for name, message in rejected.items():
+                            receipt = receipts.get(name)
+                            if isinstance(receipt, str):
+                                continue  # Preserve the local staging error.
+                            if receipt is not None:
+                                _discard_temporary(receipt[0])
+                            receipts[name] = message
                         break
                     name = member.name
                     if name not in expected:
                         raise ValueError(f"Unexpected member in file transfer: {name}")
-                    if name in receipts or name in local_failures:
+                    if name in receipts:
                         raise ValueError(f"Duplicate transfer destination: {name}")
                     if not member.isreg():
                         raise ValueError(f"Not a regular archive member: {name}")
@@ -253,12 +256,12 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
                             hasher.hexdigest() if hasher is not None else None,
                         )
                     except OSError as exc:
-                        if reading or failures is None:
+                        if reading or not best_effort:
                             raise
-                        receipt = receipts.pop(name, None)
+                        receipt = receipts.get(name)
                         if receipt is not None:
                             _discard_temporary(receipt[0])
-                        local_failures[name] = str(exc)
+                        receipts[name] = str(exc)
                 else:
                     raise RuntimeError("Incomplete file transfer")
     except BaseException:
@@ -268,28 +271,27 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
 
 
 @portable
-@depends_on(_publish_staged_file, discard_archive)
-def publish_archive(receipts, *, conditions=None, published=None, failures=None):
-    """Consume received stages, recording each installed file's identity.
+@depends_on(_publish_staged_file, _discard_temporary, discard_archive)
+def publish_archive(receipts, *, conditions=None, best_effort=False):
+    """Replace each stage with its final identity or a member error in place.
 
-    Each received entry is an immutable (temporary, destination, fingerprint,
-    digest) tuple. The owned mapping is consumed even on failure. An optional
-    result mapping preserves successful publications if a later one fails.
-    Conditions map member names to (overwrite, expected digest); unspecified
-    members use ordinary replacement without a recorded digest requirement.
-    Without a failure mapping, publication is fail-fast. With one, source
-    failures and individual publication failures do not block other files.
+    A file receipt is (temporary, destination, fingerprint, digest);
+    publication removes the temporary path (sets it to None).
+    Conditions map member names to (overwrite, expected digest).
+    Unpublished stages are discarded even on failure; committed receipts
+    remain in the map.
     """
-    if published is None:
-        published = {}
     try:
-        known = receipts.keys() if failures is None else receipts.keys() | failures.keys()
-        if conditions is not None and not conditions.keys() <= known:
+        if conditions is not None and not conditions.keys() <= receipts.keys():
             raise ValueError("Publication condition for a file outside the transfer")
         # Preserve reverse-order publication.
-        while receipts:
-            name = next(reversed(receipts))
-            temporary, destination, fingerprint, digest = receipts[name]
+        for name in reversed(receipts):
+            receipt = receipts[name]
+            if isinstance(receipt, str):
+                continue
+            temporary, destination, fingerprint, digest = receipt
+            if temporary is None:
+                continue
             overwrite, expected_digest = (
                 (True, None) if conditions is None else conditions.get(name, (True, None))
             )
@@ -300,16 +302,15 @@ def publish_archive(receipts, *, conditions=None, published=None, failures=None)
                     temporary, destination, overwrite=overwrite, fingerprint=fingerprint,
                 )
             except OSError as exc:
-                if failures is None:
+                if not best_effort:
                     raise
-                failures[name] = str(exc)
-                discard_archive({name: receipts.pop(name)})
+                _discard_temporary(temporary)
+                receipts[name] = str(exc)
             else:
-                del receipts[name]
-                published[name] = (final, digest)
+                receipts[name] = (None, destination, final, digest)
     finally:
         discard_archive(receipts)
-    return published
+    return receipts
 
 
 @portable
@@ -317,4 +318,4 @@ def publish_archive(receipts, *, conditions=None, published=None, failures=None)
 def receive_and_publish_archive(directory, compression="", *, stream, names, digest=True):
     """Remote upload orchestration: receive and publish within one RPC."""
     receipts = receive_archive(directory, compression, stream=stream, names=names, digest=digest)
-    return {name: digest for name, (_, digest) in publish_archive(receipts).items()}
+    return {name: digest for name, (_, _, _, digest) in publish_archive(receipts).items()}
