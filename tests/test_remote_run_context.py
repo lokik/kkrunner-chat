@@ -325,7 +325,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     session = FileSession.from_attachment(target, files)
     assert session.working_directory is None
     # An exact declaration needs no pattern discovery or working directory.
-    assert asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0))) is files
+    assert session.discover(ExecutionStatus(RunState.FINISHED, return_code=0)) is files
 
 
 def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
