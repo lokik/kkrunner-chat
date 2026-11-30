@@ -598,7 +598,7 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
     assert cache.read_text() == "restart"
 
 
-@pytest.mark.parametrize("failure", ("stream_start", "handshake", "startup_cleanup"))
+@pytest.mark.parametrize("failure", ("stream_start", "active_state", "handshake", "startup_cleanup"))
 def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tmp_path, monkeypatch, failure, worker_socket_path):
     import asyncio
     import os
@@ -624,6 +624,12 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
             raise OSError("failed to initialize socket")
 
         monkeypatch.setattr(remote_process_worker.SupervisorStreams, "start", broken_start)
+    elif failure == "active_state":
+        def fail_active(active, facts):
+            assert active.parent.exists()
+            raise OSError("socket active state publication failed")
+
+        monkeypatch.setattr(remote_process_worker, "_set_active_state", fail_active)
     elif failure == "startup_cleanup":
         original_finish = remote_process_worker.SupervisorStreams.finish
 
@@ -652,6 +658,10 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         assert outcome["failure_phase"] == FailurePhase.LAUNCH.value
         assert outcome["return_code"] == 127
         assert "socket" in outcome["error"].lower() or "pipe" in outcome["error"].lower()
+        if failure != "stream_start":
+            assert not os.path.exists(os.path.dirname(worker_socket_path))
+        if failure == "active_state":
+            assert "active state publication failed" in outcome["error"]
         if failure == "startup_cleanup":
             assert "socket bind failed" in outcome["error"]
             assert "cleanup failed" in outcome["error"]
