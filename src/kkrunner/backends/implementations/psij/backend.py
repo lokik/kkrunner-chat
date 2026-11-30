@@ -161,9 +161,9 @@ class PsijBackend(Backend):
             job.set_job_status_callback(status_changed)
             status_changed(job, job.status)
             return await controlled_named_files(
-                {"out": stdout_path, "err": stderr_path}, {"out": stdout, "err": stderr},
-                {"out": stdout_offset, "err": stderr_offset}, finished, max(poll_interval, 1.0),
-                output=output, control=control, reader=follow_growing_files,
+                finished, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+                stdout_offset=stdout_offset, stderr_offset=stderr_offset,
+                poll_interval=max(poll_interval, 1.0), output=output, control=control, reader=follow_growing_files,
             )
         finally:
             finished.cancel()
