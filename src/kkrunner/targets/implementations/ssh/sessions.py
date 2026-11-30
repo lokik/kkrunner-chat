@@ -111,6 +111,9 @@ class _Session:
                 except (OSError, ValueError):
                     pass
 
+_CANCELLED = object()
+
+
 class SshSessionPool:
     """Bounded SSH/Python workers for one target configuration.
 
@@ -124,42 +127,45 @@ class SshSessionPool:
         # so deadlines are ordered from oldest to newest.
         self._idle = deque()
         # A token exists from submission through Future completion (including
-        # queued calls and interpreter startup). Its value is the leased session.
+        # queued calls and interpreter startup). Its value is None before or
+        # after a lease, the leased session, or _CANCELLED after interruption.
         self._pending = {}
         self._executor = ThreadPoolExecutor(
             max_workers=transport.pool_size, thread_name_prefix="kkrunner-ssh",
         )
 
-    def _invoke(self, operation, args, kwargs, cancelled):
+    def _invoke(self, operation, args, kwargs, token):
         function = ssh_function(operation)
         symbol, definitions = portable_bundle(function)
         session = None
         reusable = False
         try:
             with _CHANGED:
-                if cancelled.is_set():
+                if self._pending[token] is _CANCELLED:
                     raise CancelledError()
                 if self._idle:
                     _, session = self._idle.pop()
-                    self._pending[cancelled] = session
+                    self._pending[token] = session
                     _CHANGED.notify()
 
             if session is None:
                 session = _Session(self.target)
                 with _CHANGED:
-                    if cancelled.is_set():
+                    if self._pending[token] is _CANCELLED:
                         session.abort()
                         raise CancelledError()
-                    self._pending[cancelled] = session
+                    self._pending[token] = session
                 try:
                     session.handshake()
                 except Exception as exc:
-                    if cancelled.is_set():
-                        raise CancelledError() from exc
+                    with _CHANGED:
+                        if self._pending[token] is _CANCELLED:
+                            raise CancelledError() from exc
                     raise
 
-            if cancelled.is_set():
-                raise CancelledError()
+            with _CHANGED:
+                if self._pending[token] is _CANCELLED:
+                    raise CancelledError()
             # Invalid local arguments cannot damage an idle interpreter.
             # Only retire the lease if the actual exchange fails.
             reusable = True
@@ -174,10 +180,11 @@ class SshSessionPool:
             with _CHANGED:
                 # Release the lease atomically with returning the interpreter
                 # to the pool. Cancellation must never abort its next user.
-                self._pending[cancelled] = None
-                if reusable and not cancelled.is_set():
-                    self._idle.append((time.monotonic() + self.target.pool_idle_seconds, session))
-                    session = None
+                if self._pending[token] is not _CANCELLED:
+                    self._pending[token] = None
+                    if reusable:
+                        self._idle.append((time.monotonic() + self.target.pool_idle_seconds, session))
+                        session = None
             if session is not None:
                 session.close()
         # Application errors do not poison a healthy interpreter.
@@ -185,26 +192,30 @@ class SshSessionPool:
 
     def _submit(self, operation, args, kwargs):
         """Called under the registry lock, before an idle pool can expire."""
-        cancelled = threading.Event()
-        self._pending[cancelled] = None
+        token = object()
+        self._pending[token] = None
 
         def done(_=None):
             with _CHANGED:
-                del self._pending[cancelled]
+                del self._pending[token]
                 _CHANGED.notify()
 
         try:
-            future = self._executor.submit(self._invoke, operation, args, kwargs, cancelled)
+            future = self._executor.submit(self._invoke, operation, args, kwargs, token)
         except BaseException:
             done()
             raise
         future.add_done_callback(done)
-        return future, cancelled
+        return future, token
 
     def _cancel(self, token):
         """Cancel one request under the registry lock, without releasing its lease."""
-        token.set()
-        session = self._pending.get(token)
+        if token not in self._pending:
+            return
+        session = self._pending[token]
+        if session is _CANCELLED:
+            return
+        self._pending[token] = _CANCELLED
         if session is not None:
             session.abort()
 
