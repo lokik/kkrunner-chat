@@ -31,19 +31,18 @@ class _Session:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=-1,
         )
-        self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
-        self._stderr_reader.start()
-        handshake = Future()
-
-        def read_handshake():
-            try:
-                greeting = self.process.stdout.readline()
-            except BaseException as exc:
-                greeting = exc
-            handshake.set_result(greeting)
-
-        threading.Thread(target=read_handshake, daemon=True).start()
         try:
+            handshake = Future()
+
+            def read_handshake():
+                try:
+                    greeting = self.process.stdout.readline()
+                except BaseException as exc:
+                    greeting = exc
+                handshake.set_result(greeting)
+
+            threading.Thread(target=self._drain_stderr, daemon=True).start()
+            threading.Thread(target=read_handshake, daemon=True).start()
             deadline = time.monotonic() + 60
             while not wait((handshake,), timeout=0.1).done:
                 if cancelled is not None and cancelled.is_set():
