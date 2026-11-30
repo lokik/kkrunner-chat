@@ -730,7 +730,8 @@ def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_p
 
 
 @pytest.mark.parametrize("controlled", [False, True])
-def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_path, controlled):
+@pytest.mark.parametrize("failure", ["write", "flush"])
+def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_path, controlled, failure):
     from kkrunner.support.growing_file_tail import controlled_named_files
 
     async def check():
@@ -739,11 +740,14 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
         facts = {"state": "finished", "return_code": 0}
 
         class Sink:
-            def write(self, data):
-                raise OSError("receiver unavailable")
+            async def write(self, data):
+                await asyncio.sleep(0)
+                if failure == "write":
+                    raise OSError("receiver unavailable")
 
             def flush(self):
-                pass
+                if failure == "flush":
+                    raise OSError("receiver unavailable")
 
         result = await asyncio.wait_for(controlled_named_files(
             facts, Sink(), None, stdout_path=path, stderr_path=None,

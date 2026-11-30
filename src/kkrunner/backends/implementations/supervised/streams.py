@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from kkrunner.files.streams import open_new_output
+from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.durability import fsync_directory
 
 MAGIC = b"A2SFOLL1"
@@ -390,11 +390,7 @@ def output_callback(stdout, stderr, offsets, *, live_only=()):
         previous = offsets[kind]
         if previous is not None and offset != previous and not (kind in live_only and offset > previous):
             raise ValueError("Supervisor FOLLOW offset mismatch")
-        sink = streams[kind]
-        result = sink.write(data)
-        if inspect.isawaitable(result):
-            await result
-        sink.flush()
+        await deliver_output(streams[kind], data)
         offsets[kind] = offset + len(data)
 
     return on_chunk

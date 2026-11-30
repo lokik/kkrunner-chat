@@ -34,6 +34,17 @@ def open_new_output(path, mode="wb", *, buffering=-1):
         return stream
 
 
+@portable
+async def deliver_output(sink, data):
+    """Deliver a chunk completely before the caller advances its cursor."""
+    import inspect
+
+    pending = sink.write(data)
+    if inspect.isawaitable(pending):
+        await pending
+    sink.flush()
+
+
 def _close_distinct(resources, *, suppress_errors=False):
     """Close distinct resources with an idempotent close() contract."""
     seen = set()
