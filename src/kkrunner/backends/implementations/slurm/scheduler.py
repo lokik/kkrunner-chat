@@ -7,7 +7,8 @@ import re
 import subprocess
 from datetime import datetime
 
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+from kkrunner.backends.support.scheduler import scheduler_status
+from kkrunner.execution import ExecutionStatus, RunState
 
 
 _SLURM_STATE_MAP = {
@@ -114,11 +115,7 @@ def _slurm_time(value):
 def _facts(state, code=None, message=None):
     state = _slurm_state(state)
     return_code = _slurm_exit_code(code) if state.is_terminal else None
-    if state == RunState.FINISHED and return_code not in (None, 0):
-        state = RunState.FAILED
-    return ExecutionStatus(state, return_code,
-                           FailurePhase.EXECUTION if state == RunState.FAILED else None,
-                           message=message)
+    return scheduler_status(state, return_code, message)
 
 
 def _queue_rows(cluster):
