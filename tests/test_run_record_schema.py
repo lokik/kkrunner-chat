@@ -7,13 +7,15 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner.runs import CorruptRunRecord, ExecutionMetadata, RunRecord, WorkingDirectory
+from kkrunner.runs.records import _RUN_RECORD_SCHEMA_VERSION
 from kkrunner.targets import LocalTarget
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
-@pytest.mark.parametrize("schema_version", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+@pytest.mark.parametrize("schema_version", [*range(_RUN_RECORD_SCHEMA_VERSION), None,
+                                            float(_RUN_RECORD_SCHEMA_VERSION), str(_RUN_RECORD_SCHEMA_VERSION)])
 def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"

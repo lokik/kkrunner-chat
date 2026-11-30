@@ -500,7 +500,7 @@ class RunStore:
             if not isinstance(data, dict):
                 raise TypeError("Run record must be a JSON object")
             version = data.get("schema_version")
-            if version != _RUN_RECORD_SCHEMA_VERSION:
+            if type(version) is not int or version != _RUN_RECORD_SCHEMA_VERSION:
                 raise ValueError(
                     f"unsupported schema version {version!r}; expected {_RUN_RECORD_SCHEMA_VERSION}. "
                     "Finish or recover existing runs with their original KKRunner version, "
