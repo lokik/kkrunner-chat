@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from kkrunner.client.execution_request import target_request
+from kkrunner.files import FileEntry
 from tests._helpers import local_execution_request
 from kkrunner.runs.base import ExecutionSpec
 from kkrunner.runs.model import WorkingDirectory
 
 
-def mapped_request(spec, *, staged_paths=None):
+def mapped_request(spec, *, selected_entries=None):
     """Exercise the actual remote manifest mapping without staging or SSH I/O."""
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.staging import StagingSpec
@@ -29,7 +30,7 @@ def mapped_request(spec, *, staged_paths=None):
         files, directory = await context.map_footprint(
             FileManifest.from_spec(spec, directory=directory.local), directory,
         )
-        return target_request(spec, directory, files, staged_paths=staged_paths)
+        return target_request(spec, directory, files, selected_entries=selected_entries)
 
     return asyncio.run(resolve())
 
@@ -62,7 +63,9 @@ def test_remote_paths_are_never_guessed(tmp_path):
         mpi_argv=("parallel", str(tmp_path / "input.dat")),
         input_file="input.dat", output_file="output.dat",
     )
-    target = mapped_request(spec, staged_paths={"/remote/job/input.dat": str(tmp_path / "input.dat")})
+    target = mapped_request(spec, selected_entries=(
+        FileEntry(tmp_path / "input.dat", "/remote/job/input.dat"),
+    ))
     assert target["input_file"] == "/remote/job/input.dat"
     assert target["output_file"] == "/remote/job/output.dat"
     assert target["argv"] == ["true", "/remote/job/input.dat", "unmapped.dat"]
@@ -71,8 +74,8 @@ def test_remote_paths_are_never_guessed(tmp_path):
     assert spec.input_file == "input.dat"
 
 
-@pytest.mark.parametrize("staged", [None, {}, {"/remote/job/input1.dat": "input1.dat"}])
-def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(tmp_path, staged):
+@pytest.mark.parametrize("selection", [None, (), ("input1.dat",)])
+def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(tmp_path, selection):
     from kkrunner import FileSpec
 
     spec = ExecutionSpec(
@@ -80,12 +83,15 @@ def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(
         input_files=("input*.dat", "fixed.dat"),
         cache_files=("cache*.dat", FileSpec("cache[1]", kind="directory")),
     )
-    request = mapped_request(spec, staged_paths=staged)
+    selected = None if selection is None else (
+        FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection
+    )
+    request = mapped_request(spec, selected_entries=selected)
     assert request["protected_files"] == [
-        *(staged or {}), "/remote/job/fixed.dat", "/remote/job/cache[1]",
+        *("/remote/job/" + name for name in selection or ()), "/remote/job/fixed.dat", "/remote/job/cache[1]",
     ]
     assert request["protected_patterns"] == [
-        *(["/remote/job/input*.dat"] if staged is None else []),
+        *(["/remote/job/input*.dat"] if selection is None else []),
         "/remote/job/cache*.dat",
     ]
 
@@ -568,9 +574,9 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     session = FileSession(context, FileManifest.from_spec(spec, directory=directory.local), directory)
     directory, files = asyncio.run(session.submission_footprint_async())
     monkeypatch.chdir(other)
-    request = target_request(spec, directory, files, staged_paths={
-        "/remote/work/input.dat": str(work / "input.dat"),
-    })
+    request = target_request(spec, directory, files, selected_entries=(
+        FileEntry(work / "input.dat", "/remote/work/input.dat"),
+    ))
     assert request["directory"] == "/remote/work"
     assert request["argv"] == ["program", "/remote/work/input.dat", "unmapped.dat"]
     assert request["mpi_argv"] == ["parallel", "/remote/work/input.dat"]
@@ -610,9 +616,9 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
         )
     }
     mapped_directory, files = asyncio.run(session.submission_footprint_async())
-    request = target_request(spec, mapped_directory, files, staged_paths={
-        "/remote/first/work/input.dat": str(first / "work" / "input.dat"),
-    })
+    request = target_request(spec, mapped_directory, files, selected_entries=(
+        FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
+    ))
     assert request["directory"] == "/remote/first/work"
     assert request["argv"] == ["program", "/remote/first/work/input.dat"]
     assert request["input_file"] == request["stdin"] == "/remote/first/work/input.dat"
@@ -980,3 +986,24 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     # A stale pre-launch manifest cannot bring the declarations back.
     merged = session.files.merge_result(declared)
     assert merged.inputs == merged.input_members == ()
+
+
+def test_native_request_consumes_concrete_selection_once(tmp_path):
+    spec = ExecutionSpec(
+        ("program", "input.dat", "restart.dat", "absent.dat"), directory=tmp_path,
+        mpi_argv=("parallel", "restart.dat"),
+        input_files=("*.dat", "absent.dat"), cache_files=("restart*",),
+    )
+    selected = iter((
+        FileEntry(tmp_path / "input.dat", "/remote/job/input.dat"),
+        FileEntry(tmp_path / "restart.dat", "/remote/job/restart.dat"),
+    ))
+    request = mapped_request(spec, selected_entries=selected)
+    assert request["argv"] == [
+        "program", "/remote/job/input.dat", "/remote/job/restart.dat", "absent.dat",
+    ]
+    assert request["mpi_argv"] == ["parallel", "/remote/job/restart.dat"]
+    assert request["protected_files"] == [
+        "/remote/job/input.dat", "/remote/job/restart.dat", "/remote/job/absent.dat",
+    ]
+    assert request["protected_patterns"] == ["/remote/job/restart*"]
