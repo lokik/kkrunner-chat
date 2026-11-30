@@ -22,7 +22,6 @@ from kkrunner.files.queries import (
     query_files,
 )
 from kkrunner.files.snapshots import snapshot_destination
-from kkrunner.files.fingerprints import file_fingerprint, published_identity
 from kkrunner.files.versions import FileVersion
 
 from kkrunner.files.staging import staged_local_file
@@ -220,15 +219,12 @@ class SshTarget(Target):
 
         fingerprint = None
 
-        def verify(path):
-            if file_fingerprint(path) != version.fingerprint:
-                raise OSError("Staged file identity changed before publication")
-
-        def published(before, after):
+        def published(identity):
             nonlocal fingerprint
-            fingerprint = published_identity(version.fingerprint, before, after)
+            fingerprint = identity
 
-        with staged_local_file(destination, overwrite=overwrite, verify=verify,
+        with staged_local_file(destination, overwrite=overwrite,
+                               expected_identity=lambda: version.fingerprint,
                                published=published) as temporary:
             version = await receive(temporary)
             if expected_digest is not None and version.digest != expected_digest:

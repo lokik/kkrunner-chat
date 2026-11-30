@@ -7,7 +7,7 @@ from pathlib import Path
 
 from kkrunner.targets import LocalTarget
 from kkrunner.files.queries import file_digest, local_file_signature
-from kkrunner.files.fingerprints import file_fingerprint, published_identity
+from kkrunner.files.fingerprints import file_fingerprint
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.staging import staged_directory, staged_local_file
 from kkrunner.files.transfer import relative_file_pairs, transfer_path
@@ -38,15 +38,12 @@ class LoopbackFileTransfer(LocalTarget):
             pass  # A new destination will be published by atomic replacement.
         fingerprint = None
 
-        def verify(path):
-            if file_fingerprint(path) != expected:
-                raise OSError("Staged file identity changed before publication")
-
-        def published(before, after):
+        def published(identity):
             nonlocal fingerprint
-            fingerprint = published_identity(expected, before, after)
+            fingerprint = identity
 
-        with staged_local_file(destination, overwrite=overwrite, verify=verify,
+        with staged_local_file(destination, overwrite=overwrite,
+                               expected_identity=lambda: expected,
                                published=published) as temporary:
             await asyncio.to_thread(shutil.copyfile, source, temporary)
             digest = file_digest(temporary)

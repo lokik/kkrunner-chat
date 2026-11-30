@@ -633,6 +633,31 @@ def test_local_staging_verifies_before_atomic_publication(tmp_path, existing):
     assert not list(tmp_path.glob(".*.tmp"))
 
 
+def test_staged_identity_is_observed_once_before_and_after_publication(tmp_path, monkeypatch):
+    from kkrunner.files.fingerprints import file_fingerprint
+    from kkrunner.files.staging import staged_local_file
+
+    destination = tmp_path / "artifact"
+    observed = []
+    published = []
+    stat = Path.stat
+
+    def observe(path, *args, **kwargs):
+        if path in (temporary, destination):
+            observed.append(path)
+        return stat(path, *args, **kwargs)
+
+    with staged_local_file(destination, expected_identity=lambda: expected,
+                           published=published.append) as temporary:
+        temporary.write_bytes(b"new")
+        expected = file_fingerprint(temporary)
+        monkeypatch.setattr(Path, "stat", observe)
+
+    assert observed == [temporary, destination]
+    monkeypatch.undo()
+    assert published == [file_fingerprint(destination)]
+
+
 def test_local_staging_does_not_replace_concurrent_destination(tmp_path):
     from kkrunner.files.staging import staged_local_file
 
