@@ -1,7 +1,6 @@
 """Native Slurm operations. No PSI/J, agent, job wrapper files or exit receipts."""
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 import shlex
@@ -153,13 +152,8 @@ class SlurmBackend(Backend):
                      poll_interval=0.2, stdout_path=None, stderr_path=None, output=True, control=None):
         """Tail named files; the client supplies the shared scheduler completion."""
         decode_handle(remote_id, expected_kind="slurm")
-        if control is None:
-            raise ValueError("Slurm follow requires client-managed completion")
-        finished = asyncio.get_running_loop().create_future()
-
         return await controlled_named_files(
             {"out": stdout_path, "err": stderr_path}, {"out": stdout, "err": stderr},
             {"out": stdout_offset, "err": stderr_offset},
-            finished, poll_interval, output=output, control=control,
-            complete=finished.set_result,
+            None, poll_interval, output=output, control=control,
         )

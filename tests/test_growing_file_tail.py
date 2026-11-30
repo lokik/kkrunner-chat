@@ -895,3 +895,49 @@ def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
         assert not tail._changed.is_set()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("output", [False, True])
+def test_client_managed_completion_owns_its_future(tmp_path, output):
+    import io
+    import json
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def check():
+        path = tmp_path / "out"
+        path.write_bytes(b"output")
+        sink = io.BytesIO()
+        control = asyncio.StreamReader()
+        facts = {"state": "finished", "return_code": 7}
+        control.feed_data(b"complete " + json.dumps(facts).encode() + b"\n")
+        reply = await asyncio.wait_for(controlled_named_files(
+            {"out": path}, {"out": sink}, {"out": 0},
+            None, .02, output=output, control=control,
+        ), 2)
+        assert reply == {**facts, "output_drained": output}
+        assert sink.getvalue() == (b"output" if output else b"")
+
+    asyncio.run(check())
+
+
+def test_client_managed_completion_requires_control_channel():
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    with pytest.raises(ValueError, match="requires a control channel"):
+        asyncio.run(controlled_named_files({}, {}, {}, None, .02, output=False, control=None))
+
+
+def test_native_completion_rejects_client_completion_command():
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def check():
+        control = asyncio.StreamReader()
+        control.feed_data(b'complete {"state":"finished"}\n')
+        native = asyncio.get_running_loop().create_future()
+        with pytest.raises(ValueError, match="Unknown observation control command"):
+            await asyncio.wait_for(controlled_named_files(
+                {}, {}, {}, native, .02, output=False, control=control,
+            ), 2)
+        assert native.cancelled()
+
+    asyncio.run(check())
