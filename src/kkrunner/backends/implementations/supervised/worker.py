@@ -96,6 +96,7 @@ async def _run(spec, remote_id):
     detached = spec["detached"]
     outcome = None
     file_error = None
+    output_error = None
     process = None
     initial_socket = None
     active = Path(spec["socket_path"]).with_name("active")
@@ -137,7 +138,6 @@ async def _run(spec, remote_id):
                 except OSError as exc:
                     file_error = f"Failed to close process input: {exc}"
         cancelled = False
-        output_error = None
 
         def report_output_error(exc):
             nonlocal output_error
@@ -189,8 +189,6 @@ async def _run(spec, remote_id):
                     cancelled = True
                 await _stop_process_group(process.pid, exited)
             outcome = await completion
-            if output_error is not None:
-                file_error = f"Failed to write process output: {output_error}"
         finally:
             tasks = [completion, *pumps]
             for task in tasks:
@@ -208,6 +206,8 @@ async def _run(spec, remote_id):
     finally:
         if initial_socket is not None:
             initial_socket.close()
+        if output_error is not None:
+            file_error = f"Failed to write process output: {output_error}"
         try:
             streams.sync()
         except OSError as exc:
