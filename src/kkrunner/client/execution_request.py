@@ -30,11 +30,14 @@ def require_named_files(spec, files, *, allow_live_streams=False,
 def local_request(spec, directory, files, *, allow_live_streams=False):
     """Build the local request using the already resolved file manifest."""
     require_named_files(spec, files, allow_live_streams=allow_live_streams)
-    return target_request(spec, directory, files, path=lambda entry: os.fsdecode(entry.local_path))
+    return target_request(spec, directory, files)
 
 
-def target_request(spec, directory, files, *, path, staged_paths=None):
-    """Project manifest roles to the wire request using the selected target paths."""
+def target_request(spec, directory, files, *, staged_paths=None):
+    """Project manifest roles using the prepared working directory and file paths."""
+    def path(entry):
+        return os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
+
     protected = dict.fromkeys(staged_paths or ())
     patterns = {}
     # Staged input patterns already contribute exact members. Cache patterns
@@ -50,7 +53,7 @@ def target_request(spec, directory, files, *, path, staged_paths=None):
     def arguments(argv):
         if not staged:
             return list(argv)
-        return [staged.get(file_path(arg, spec.directory), arg) for arg in argv]
+        return [staged.get(file_path(arg, directory.local), arg) for arg in argv]
 
     outputs, directories = [], []
     for entry in files.outputs:
@@ -64,7 +67,7 @@ def target_request(spec, directory, files, *, path, staged_paths=None):
         "mpi_argv": None if spec.mpi_argv is None else arguments(spec.mpi_argv),
         "mpi_uses_stdin": spec.mpi_uses_stdin,
         "mpi": spec.mpi.to_dict(),
-        "directory": directory,
+        "directory": directory.target,
         "input_file": None if files.input is None else path(files.input),
         "stdin": None if files.stdin is None else path(files.stdin),
         "output_file": None if files.stdout is None else path(files.stdout),

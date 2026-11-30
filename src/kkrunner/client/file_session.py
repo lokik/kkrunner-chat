@@ -738,7 +738,7 @@ class FileSession:
             directory, manifest = await self.submission_footprint_async()
             if self.is_local:
                 request = local_request(
-                    self.spec, directory.local, manifest,
+                    self.spec, directory, manifest,
                     allow_live_streams=self._allow_live_streams,
                 )
             elif (manifest.stdout is not None and manifest.stderr is not None
@@ -756,8 +756,7 @@ class FileSession:
             caches, versions = await self._capture_staged_files(manifest, plan, used, sync=sync)
             if not self.is_local:
                 request = target_request(
-                    self.spec, directory.target, manifest,
-                    path=lambda entry: entry.remote_path,
+                    self.spec, directory, manifest,
                     staged_paths={target: plan[target][0].local_path for target in used},
                 )
             self._files = replace(manifest, caches=caches, input_versions=versions)
@@ -775,7 +774,7 @@ class FileSession:
             for value in (self.spec.output_file, self.spec.error_file):
                 if value is None or isinstance(value, (str, bytes, os.PathLike)):
                     continue
-                file_path(value, self.spec.directory, required=True)
+                file_path(value, self._directory.local, required=True)
                 try:
                     os.fstat(value.fileno())
                 except (AttributeError, OSError, ValueError, TypeError) as exc:
