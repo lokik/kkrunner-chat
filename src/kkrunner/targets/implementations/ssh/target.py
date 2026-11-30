@@ -1,37 +1,21 @@
-"""SSH invocation, streaming and remote file transport."""
+"""SSH invocation and binary stream transport."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import io
-import tempfile
 import os
-import posixpath
 import shlex
 import subprocess
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
-from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 from typing import Literal, Tuple
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.queries import (
-    _sources,
-    checked_files,
-    query_files,
-)
-from kkrunner.files.snapshots import open_snapshot, snapshot_destination
-from kkrunner.files.versions import FileVersion
-
-from kkrunner.files.staging import staged_local_file
-from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive, transfer_path
 from ...base import Target, _completed_process
 from ...rpc import operation_payload, operation_result
 from .rpc import operation_command
-from .source import portable_bundle
 
 
 @contextmanager
@@ -47,7 +31,7 @@ def _transport_errors(operation):
         raise OSError(message) from exc
 
 
-class _ArchivePipeReader(io.FileIO):
+class _StreamPipeReader(io.FileIO):
     """Distinguish a real end of the SSH stream from early parser failure."""
 
     eof = False
@@ -157,26 +141,6 @@ class SshTarget(Target):
                 object.__setattr__(self, "_home_directory_cache", await super().home_directory())
         return self._home_directory_cache
 
-    async def _archive_compression(self):
-        """Negotiate with the configured target Python, once per transport."""
-        if self.compression is None:
-            return ""
-        if self._compression_mode is None:
-            requested = ("zstd", "gz") if self.compression == "auto" else (self.compression,)
-            local = archive_compressions(requested)
-            common = (set(local).intersection(
-                await self.call(Operation.standalone(archive_compressions), local),
-            ) if local else set())
-            for name in requested:
-                if name in common:
-                    object.__setattr__(self, "_compression_mode", "zst" if name == "zstd" else name)
-                    break
-            else:
-                raise ValueError(
-                    f"Archive compression {self.compression!r} is not supported on both hosts"
-                )
-        return self._compression_mode
-
     def _command(self, argv, cwd=None):
         command = shlex.join([os.fspath(arg) for arg in argv])
         if cwd is not None:
@@ -200,88 +164,44 @@ class SshTarget(Target):
         )
         return await _completed_process(process, command, input=input, check=check)
 
-    async def put_file(self, source, destination):
-        """Use the same archive receiver and staging as a multi-file upload."""
-        source = Path(source).resolve()
-        if not source.is_file():
-            raise FileNotFoundError(source)
-        destination = PurePosixPath(destination)
-        receipts = await self.put_files(
-            [(source.name, destination.name)],
-            source_directory=source.parent, destination_directory=destination.parent,
-        )
-        digest, = receipts.values()
-        return digest
+    def _stream_command(self, operation, *, input_stream):
+        return self._command(operation_command(operation, python=self.python_command,
+                                               stream="input" if input_stream else "output"))
 
-    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
-                       digest=True):
-        """Return the version of the published file, optionally verifying identity.
+    async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
+        """Call a remote operation with one binary stream argument.
 
-        Historical retrieval verifies the received bytes before the final
-        exclusive publication. It does not reopen the file to compute a hash.
+        Input calls return the remote JSON value. Output calls return the
+        local consumer's value after successful completion of the remote writer.
         """
-        source = PurePosixPath(posixpath.normpath(os.fspath(source)))
-        destination = Path(destination)
-        # Exact absolute names have no caller-supplied source root. The
-        # directory of an explicit symlink is not a confinement boundary.
-        if source_directory is None:
-            root = PurePosixPath(source.anchor) if source.is_absolute() else source.parent
-            member = source.relative_to(root)
+        if (stream_from is None) == (stream_to is None):
+            raise ValueError("Choose exactly one stream direction")
+        if "stream" in kwargs:
+            raise TypeError("The stream argument is supplied by the transport")
+        upload = stream_from is not None
+        payload = operation_payload(args, kwargs).encode("utf-8") + b"\n"
+        command = self._stream_command(operation, input_stream=upload)
+        if upload:
+            def local(*, stream):
+                stream.write(payload)
+                return stream_from(stream=stream)
         else:
-            root = PurePosixPath(posixpath.normpath(os.fspath(source_directory)))
-            if not root.is_absolute():
-                raise ValueError("A confined source directory must be absolute")
-            member = source.relative_to(root) if source.is_absolute() else source
-            if not member.parts or ".." in member.parts:
-                raise ValueError(f"File is outside transfer directory: {source}")
-
-        receipts = await self._transfer_files(
-            [(member, destination.name)], root, destination.parent,
-            upload=False, expected_digest=expected_digest, overwrite=overwrite, digest=digest,
-        )
-        version, = receipts.values()
-        if expected_digest is not None or not overwrite:
-            # Preserve the explicit historical pathname's namespace.
-            return FileVersion(destination, version.fingerprint, version.digest)
-        return version
-
-    async def snapshot_file(self, source, *, destination=None, source_directory=None):
-        entrypoint, definitions = portable_bundle(open_snapshot)
-        root = None if source_directory is None else os.fsdecode(source_directory)
-        script = "".join(code for _, code in definitions) + (
-            f"\nimport shutil, sys\nwith {entrypoint}(sys.argv[1], {root!r}) as source:\n"
-            "    shutil.copyfileobj(source, sys.stdout.buffer)\n"
-        )
-        command = self._command((*self.python_command, "-c", script, os.fsdecode(source)))
-        scope = nullcontext(asyncio.subprocess.PIPE) if destination is None else snapshot_destination(destination)
-        with scope as out, _transport_errors(f"snapshot {source}"):
-            process = await asyncio.create_subprocess_exec(
-                *command, stdout=out, stderr=asyncio.subprocess.PIPE,
+            local = stream_to
+        with _transport_errors("stream operation"):
+            return await self._exchange_stream(
+                command, local, upload=upload, payload=None if upload else payload,
             )
-            result = await _completed_process(process, command)
-            if destination is None:
-                return result.stdout
-        return Path(destination)
 
-    async def query_files(self, sources, *, root=None, digest=False):
-        results = await self.call(
-            Operation.standalone(query_files),
-            [os.fsdecode(path) for path in _sources(sources)],
-            root=None if root is None else os.fsdecode(root),
-            digest=digest,
-        )
-        return checked_files(results)
-
-    async def _transfer_tar(self, command, local, *, upload, producer_input=None):
-        """Connect the local blocking archive function directly to one SSH process."""
+    async def _exchange_stream(self, command, local, *, upload, payload=None):
+        """Connect a local blocking stream callback directly to one SSH process."""
         read_fd, write_fd = os.pipe()
-        raw_reader = _ArchivePipeReader(read_fd, "rb")
+        raw_reader = _StreamPipeReader(read_fd, "rb")
         with io.BufferedReader(raw_reader) as reader, os.fdopen(write_fd, "wb") as writer:
             stream, child = (writer, reader) if upload else (reader, writer)
             process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=child if upload else (
-                    asyncio.subprocess.DEVNULL if producer_input is None else producer_input
+                    asyncio.subprocess.DEVNULL if payload is None else asyncio.subprocess.PIPE
                 ),
                 stdout=asyncio.subprocess.PIPE if upload else child,
                 stderr=asyncio.subprocess.PIPE,
@@ -293,13 +213,13 @@ class SshTarget(Target):
                     return local(stream=stream)
 
             worker = asyncio.create_task(asyncio.to_thread(work))
-            remote = asyncio.create_task(process.communicate())
+            remote = asyncio.create_task(process.communicate(payload))
             try:
                 try:
                     result = await asyncio.shield(worker)
                 except Exception as exc:
                     # If the channel ended, its native exit status explains
-                    # a truncated archive or refused input. Otherwise stop
+                    # an incomplete stream or refused input. Otherwise stop
                     # SSH in the finally block and preserve the local error.
                     if raw_reader.eof or (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError))):
                         _, stderr = await asyncio.shield(remote)
@@ -309,7 +229,7 @@ class SshTarget(Target):
                             ) from exc
                     if isinstance(exc, OSError):
                         raise
-                    raise OSError(f"Local archive transfer failed: {exc}") from exc
+                    raise OSError(f"Local stream operation failed: {exc}") from exc
                 stdout, stderr = await asyncio.shield(remote)
                 if process.returncode:
                     raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
@@ -318,7 +238,7 @@ class SshTarget(Target):
                 try:
                     return json.loads(stdout)
                 except (ValueError, TypeError) as exc:
-                    raise OSError("Invalid archive transfer receipt") from exc
+                    raise OSError("Invalid stream operation reply") from exc
             finally:
                 if process.returncode is None:
                     try:
@@ -326,7 +246,7 @@ class SshTarget(Target):
                     except ProcessLookupError:
                         pass
                 # Killing SSH releases pipe I/O. The local worker must finish
-                # before its caller can discard or publish any staging paths.
+                # before its caller can discard or publish any resources used by the callback.
                 cleanup = asyncio.gather(worker, remote, return_exceptions=True)
                 cancelled = False
                 while not cleanup.done():
@@ -336,96 +256,3 @@ class SshTarget(Target):
                         cancelled = True
                 if cancelled:
                     raise asyncio.CancelledError
-
-    def _archive_command(self, function, directory, compression):
-        """Build the remote entry point; local calls use ordinary Python objects."""
-        entrypoint, definitions = portable_bundle(function)
-        arguments = "stream=sys.stdin.buffer"
-        if function is send_archive:
-            arguments = "stream=sys.stdout.buffer, files=json.load(sys.stdin.buffer)"
-        script = "".join(source for _, source in definitions) + (
-            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], {arguments})\n"
-            "if result is not None:\n    json.dump(result, sys.stdout)\n"
-        )
-        return self._command((*self.python_command, "-c", script, os.fspath(directory),
-                              compression))
-
-    async def _transfer_files(self, files, source_directory, destination_directory, *, upload,
-                              expected_digest=None, overwrite=True, published=None, digest=True):
-        if expected_digest is not None and not digest:
-            raise ValueError("Expected digest requires content hashing")
-        local = Path(source_directory if upload else destination_directory).expanduser().resolve()
-        remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
-        source_root, destination_root = (local, remote) if upload else (remote, local)
-        source_path, destination_path = (Path, PurePosixPath) if upload else (PurePosixPath, Path)
-        pairs = relative_file_pairs(
-            files, source_root, destination_root,
-            source_path=source_path, destination_path=destination_path,
-        )
-        if (expected_digest is not None or not overwrite) and (upload or len(pairs) != 1):
-            raise ValueError("Verified or exclusive publication requires one local destination")
-        if not pairs:
-            return {}
-        compression = await self._archive_compression()
-        if upload:
-            command = self._archive_command(receive_archive, destination_root, compression)
-            local = partial(send_archive, source_root, compression=compression, files=pairs)
-            with _transport_errors("file transfer"):
-                digests = await self._transfer_tar(command, local, upload=True)
-            if not isinstance(digests, dict) or digests.keys() != {target for _, target in pairs}:
-                raise OSError("Incomplete file transfer receipt")
-            if any(not isinstance(digest, str) or len(digest) != 64
-                   or any(ch not in "0123456789abcdef" for ch in digest)
-                   for digest in digests.values()):
-                raise OSError("Invalid file transfer digest")
-            return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
-                    for _, target in pairs}
-
-        # The caller owns publication and the local receiver writes into its
-        # staging receipts directly. Only the remote producer needs JSON.
-        receipts = {}
-        versions = {} if published is None else published
-
-        @contextmanager
-        def stage(receipt):
-            with staged_local_file(receipt.destination, overwrite=overwrite, receipt=receipt) as temporary:
-                yield temporary
-            # The context has completed atomic publication and verified the
-            # final fingerprint. Extraction alone cannot publish a receipt.
-            versions[os.fspath(receipt.destination)] = FileVersion(
-                receipt.destination, receipt.fingerprint, receipt.digest,
-            )
-
-        with ExitStack() as stages:
-            for source, target in pairs:
-                destination = transfer_path(destination_root, target, source=False)
-                received = SimpleNamespace(source=source, destination=destination,
-                                           fingerprint=None, digest=None)
-                temporary = stages.enter_context(stage(received))
-                receipts[temporary.relative_to(destination_root).as_posix()] = received
-            command = self._archive_command(send_archive, source_root, compression)
-            local = partial(receive_archive, destination_root, compression=compression,
-                            publish=False, staged_receipts=receipts, digest=digest)
-            with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
-                json.dump([(receipt.source, name) for name, receipt in receipts.items()],
-                          manifest)
-                manifest.seek(0)
-                with _transport_errors("file transfer"):
-                    await self._transfer_tar(
-                        command, local, upload=False, producer_input=manifest,
-                    )
-            if expected_digest is not None:
-                received, = receipts.values()
-                if received.digest != expected_digest:
-                    raise OSError(f"Historical result files have been overwritten: {received.destination}")
-        return {os.fspath(receipt.destination): versions[os.fspath(receipt.destination)]
-                for receipt in receipts.values()}
-
-    async def put_files(self, files, source_directory, destination_directory):
-        return await self._transfer_files(files, source_directory, destination_directory, upload=True)
-
-    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
-        return await self._transfer_files(files, source_directory, destination_directory,
-                                          upload=False, published=published, digest=digest)
-
-

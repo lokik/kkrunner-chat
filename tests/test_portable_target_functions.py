@@ -113,7 +113,7 @@ def test_remote_function_requires_portable_marker():
     with pytest.raises(TypeError, match="@portable"):
         _operation_script(nested)
 
-@pytest.mark.parametrize("mode", ("json", "framed"))
+@pytest.mark.parametrize("mode", ("json", "framed", "input", "output"))
 def test_remote_bootstraps_are_source_only_and_compile(mode):
     """Target bootstrap modules must not be imported by the remote script."""
     from kkrunner.targets.implementations.ssh import bootstrap, rpc
@@ -121,6 +121,8 @@ def test_remote_bootstraps_are_source_only_and_compile(mode):
     implementation = {
         "json": bootstrap._json_call,
         "framed": bootstrap._framed_call,
+        "input": bootstrap._stream_call,
+        "output": bootstrap._stream_call,
     }[mode]
     assert implementation.__module__ == "kkrunner.targets.implementations.ssh.bootstrap"
     assert implementation.__kkrunner_portable__ is True
@@ -129,6 +131,7 @@ def test_remote_bootstraps_are_source_only_and_compile(mode):
         Operation.standalone(query_files),
         python=(sys.executable,),
         framed="execute" if mode == "framed" else None,
+        stream=mode if mode in ("input", "output") else None,
     )
     script = command[-1]
     from kkrunner.targets.implementations.ssh.source import portable_bundle

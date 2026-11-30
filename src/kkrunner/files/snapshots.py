@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from itertools import chain
 import os
 from pathlib import Path
-from kkrunner.support.decorators import portable
+from kkrunner.support.decorators import depends_on, portable
 from kkrunner.files.staging import staged_local_file
 
 from kkrunner.files.manifest import FileEntry
@@ -97,6 +97,16 @@ def open_snapshot(path, source_directory=None):
     except BaseException:
         os.close(fd)
         raise
+
+
+@portable
+@depends_on(open_snapshot)
+def stream_snapshot(path, source_directory=None, *, stream):
+    """Write an observational snapshot to an arbitrary binary stream."""
+    import shutil
+
+    with open_snapshot(path, source_directory) as source:
+        shutil.copyfileobj(source, stream)
 
 
 def local_snapshot(path, *, destination=None, source_directory=None):
