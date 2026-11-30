@@ -638,7 +638,7 @@ class FileSession:
         if capture_caches:
             exact, signatures, cache_directories = await self._cache_observations(manifest)
         transport = self.context.target
-        digests = {target: used[target] for target in paths if used[target] is not None}
+        digests = {target: digest for target, digest in used.items() if digest is not None}
         files = [target for target, (_, kind) in paths.items()
                  if kind == "file" and target not in digests]
         if files:
@@ -647,7 +647,7 @@ class FileSession:
         directories = list(dict.fromkeys((
             *(target for target, (_, kind) in paths.items()
               if kind == "directory" and target not in digests),
-            *cache_directories,
+            *(target for target in cache_directories if target not in digests),
         )))
         if directories:
             digests.update(await transport.call(Operation.standalone(directory_digests), directories))

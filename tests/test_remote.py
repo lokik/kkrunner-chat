@@ -1389,6 +1389,47 @@ def test_retained_input_directory_digest_is_reused_only_without_later_overlap(tm
         session.close()
 
 
+def test_retained_cache_and_input_trees_reuse_staging_digests(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files.queries import directory_digest, directory_digests
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    names = ("input-only", "both", "cache-only")
+    for root in (local, remote):
+        for name in names:
+            tree = root / name
+            tree.mkdir(parents=True)
+            (tree / "data").write_text(name)
+    calls = []
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digest:
+                calls.append((args[0],))
+            elif operation.resolve() is directory_digests:
+                calls.append(tuple(args[0]))
+            return await super().call(operation, *args, **kwargs)
+
+    inputs = tuple(FileSpec(name, kind="directory") for name in names[:2])
+    caches = tuple(FileSpec(name, kind="directory") for name in names[1:])
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local, input_files=inputs, cache_files=caches,
+        staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED,
+                        output_files=FileSyncPolicy.CHANGED),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert calls == [(str(remote / name),) for name in names]
+        assert {version.path.name: version.digest for version in session.files.input_versions} == {
+            name: directory_digest(remote / name) for name in names[:2]
+        }
+        assert {Path(cache.file.remote_path).name: cache.before for cache in session.files.caches} == {
+            name: ("directory", directory_digest(remote / name)) for name in names[1:]
+        }
+    finally:
+        session.close()
+
+
 def test_input_comparison_after_directory_staging_uses_published_tree(tmp_path):
     from kkrunner import FileSpec
 
