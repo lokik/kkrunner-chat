@@ -132,9 +132,14 @@ class FileSession:
         if policy == FileSyncPolicy.NEVER:
             for target, (entry, required, _, _) in plan.items():
                 if not self.context.transfers_files:
+                    # Local named inputs retain their existing missing-file
+                    # contract; shared remote inputs require local presence.
+                    if self.is_local and entry.availability_state == "available":
+                        used[target] = None
+                        continue
                     exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-                    if not exists(entry.local_path):
-                        if required:
+                    if entry.local_path is None or not exists(entry.local_path):
+                        if required and not self.is_local:
                             raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
                         continue
                 used[target] = None
@@ -613,40 +618,34 @@ class FileSession:
         # MISSING can preserve a stale copy which must not become an artifact.
         return False, version if local_digest == remote_digest else None
 
-    async def _prepare_request(self, remote_directory, manifest, *, sync):
+    @staticmethod
+    def _sync_upload_sources(plan):
+        """Synchronize local upload sources before contacting the target."""
         from kkrunner.support.durability import fsync_directory, sync_file_data
 
-        plan = self._resolve_inputs(manifest)
-        if sync:
-            directories = set()
-            for entry, _, is_input, _ in plan.values():
-                if is_input and entry.kind == "file" and os.path.isfile(entry.local_path):
-                    sync_file_data(entry.local_path)
-                    directories.add(os.path.dirname(entry.local_path))
-            for directory in sorted(directories):
-                fsync_directory(directory)
+        directories = set()
+        for entry, _, is_input, _ in plan.values():
+            if is_input and entry.kind == "file" and os.path.isfile(entry.local_path):
+                sync_file_data(entry.local_path)
+                directories.add(os.path.dirname(entry.local_path))
+        for directory in sorted(directories):
+            fsync_directory(directory)
 
-        used = await self._stage_inputs(plan, manifest.mapping.remote_root)
-        caches, versions = await self._capture_staged_files(manifest, plan, used)
-        request = target_request(
-            self.spec, remote_directory, manifest,
-            path=lambda entry: entry.remote_path,
-            staged_paths={target: plan[target][0].local_path for target in used},
-        )
-        return request, replace(manifest, caches=caches, input_versions=versions)
-
-    async def _capture_staged_files(self, manifest, plan, used):
+    async def _capture_staged_files(self, manifest, plan, used, *, sync):
         """Capture input provenance and cache baselines at one staging boundary."""
         paths = {
             target: (plan[target][0].local_path, plan[target][0].kind)
             for target in used if plan[target][2]
         }
         if not self.context.transfers_files:
-            # Shared input staging already selected and validated exact members.
-            # Do not expand the original declarations again after synchronization.
-            versions = tuple(FileVersion.capture(local, kind=kind, require_digest=True)
-                             for local, kind in sorted(paths.values()))
-            return manifest.caches, versions
+            from kkrunner.files.availability import snapshot_paths
+
+            # Both local and shared staging have already selected the exact
+            # members. The capture owns durability and strict validation.
+            return manifest.caches, snapshot_paths(
+                {os.path.abspath(local): kind for local, kind in paths.values()},
+                sync=sync,
+            )
 
         capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
         cache_directories = ()
@@ -700,35 +699,38 @@ class FileSession:
             value.flush()
 
     async def _prepare_async(self, *, sync):
-        from kkrunner.files.availability import snapshot_file_entries
-
-        if self.is_local:
-            directory, manifest = await self.submission_footprint_async()
-            request = local_request(
-                self.spec, directory.local, manifest,
-                allow_live_streams=self._allow_live_streams,
-            )
-            try:
-                self._flush_declared_handles()
-                plan = self._resolve_inputs(manifest)
-                versions = snapshot_file_entries(
-                    (entry for entry, _, is_input, _ in plan.values() if is_input),
-                    sync=sync,
-                )
-                return request, replace(manifest, input_versions=versions)
-            except OSError as exc:
-                raise SubmissionNotStarted(str(exc)) from exc
-
         try:
             directory, manifest = await self.submission_footprint_async()
-            if (manifest.stdout is not None and manifest.stderr is not None
+            if self.is_local:
+                request = local_request(
+                    self.spec, directory.local, manifest,
+                    allow_live_streams=self._allow_live_streams,
+                )
+            elif (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
             self._flush_declared_handles()
-            await self.context.target.run(("mkdir", "-p", "--", directory.target))
-            return await self._prepare_request(directory.target, manifest, sync=sync)
+            if not self.is_local:
+                await self.context.target.run(("mkdir", "-p", "--", directory.target))
+
+            plan = self._resolve_inputs(manifest)
+            if sync and self.context.transfers_files:
+                self._sync_upload_sources(plan)
+            remote_root = None if self.is_local else manifest.mapping.remote_root
+            used = await self._stage_inputs(plan, remote_root)
+            caches, versions = await self._capture_staged_files(manifest, plan, used, sync=sync)
+            if not self.is_local:
+                request = target_request(
+                    self.spec, directory.target, manifest,
+                    path=lambda entry: entry.remote_path,
+                    staged_paths={target: plan[target][0].local_path for target in used},
+                )
+            return request, replace(manifest, caches=caches, input_versions=versions)
         except Exception as exc:
-            # No native calculation has been launched.
+            # Preserve local validation errors; remote preparation reports
+            # failure before a native calculation has been launched.
+            if self.is_local and not isinstance(exc, OSError):
+                raise
             raise SubmissionNotStarted(str(exc)) from exc
 
     @classmethod
