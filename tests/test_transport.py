@@ -1599,3 +1599,32 @@ def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
 
     with pytest.raises(OSError, match="file transfer"):
         asyncio.run(Target(compression=None).put_files(("file",), source, destination))
+
+
+def test_ssh_download_stages_keep_source_and_destination_in_one_receipt(tmp_path):
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+
+    class Target(_LoopbackSshTransport):
+        async def _transfer_tar(self, command, local, *, upload, producer_input=None):
+            assert not upload
+            receipts = local.keywords["staged_receipts"]
+            pairs = json.load(producer_input)
+            producer_input.seek(0)
+            assert pairs == [[receipt.source, name] for name, receipt in receipts.items()]
+            assert [receipt.destination for receipt in receipts.values()] == [
+                destination / "first", destination / "nested" / "second",
+            ]
+            return await super()._transfer_tar(
+                command, local, upload=upload, producer_input=producer_input,
+            )
+
+    versions = asyncio.run(Target(compression=None).get_files(
+        (("file", "first"), ("file", "nested/second")), source, destination,
+    ))
+    assert list(versions) == [str(destination / "first"), str(destination / "nested" / "second")]
+    for version in versions.values():
+        assert version.digest == hashlib.sha256(b"payload").hexdigest()
+        assert version.is_current()
+        assert version.path.read_bytes() == b"payload"
