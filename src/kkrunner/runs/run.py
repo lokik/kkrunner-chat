@@ -1,7 +1,7 @@
 """One client-side Run lifecycle, with optional durable RunRecord storage.
 
 Backend jobs own execution; Run owns observation completion and application
-postprocessing.  RunManager is the sole authority for durable state changes.
+postprocessing.  RunRecord is the authority for committed execution and file facts.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
     process_captured_outcome,
 )
-from kkrunner.runs.records import RunRecord, _changed_record, _native_changes
+from kkrunner.runs.records import RunRecord, _changed_record
 from kkrunner.runs.stores import resolve_record
 
 
@@ -75,7 +75,6 @@ class Run:
         self._closed = False
         self._file_session = file_session
         self.client = client
-        self.detached = record.detached
         self.manager = manager
         self._record = record
         if preprocess is not None and not callable(preprocess):
@@ -87,7 +86,6 @@ class Run:
         self._exception = None
         self._result_exception = None
         self._settled = False
-        self._started = False
         # One lock for the client lifecycle and its native operations.
         self._lock = RLock()
         self._observation_lock = observation_lock
@@ -183,7 +181,11 @@ class Run:
 
     @property
     def backend_id(self):
-        return self._job.backend_id
+        return self._record.execution.backend_id
+
+    @property
+    def detached(self):
+        return self._record.detached
 
     @property
     def execution(self):
@@ -191,13 +193,11 @@ class Run:
 
     @property
     def files(self):
-        if not self._record.is_active or self._record.files.captured_at is not None:
-            return self._record.files
-        return self._file_session.files
+        return self._record.files
 
     @property
     def exception(self):
-        return self._exception or self._job.exception
+        return self._exception
 
     @property
     def failure_phase(self):
@@ -238,16 +238,7 @@ class Run:
 
     def _record_native(self, status, *, before=None, backend_id=None):
         with self._lock:
-            record = self._record
-            observed = record if before is None else before
-            if backend_id == record.execution.backend_id:
-                backend_id = None
-            # A missing submit reply is not proof of an absent calculation.
-            # Keep the recoverable submission boundary until identity is known.
-            if (record.state == RunState.SUBMITTING and record.execution.backend_id is None
-                    and backend_id is None and status.state == RunState.UNKNOWN):
-                status = replace(status, state=RunState.SUBMITTING)
-            self._record = record.update_native(status, before=observed, backend_id=backend_id)
+            self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
     def _failed_files(self, phase, exc):
@@ -268,6 +259,13 @@ class Run:
     async def _finish_async(self, *, on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
+        accepted = on_submitted is None
+
+        async def mark_accepted():
+            nonlocal accepted
+            accepted = True
+            await on_submitted()
+
         try:
             record = self._record
             if on_submitted is None and not record.is_active:
@@ -285,16 +283,15 @@ class Run:
                 status = ExecutionStatus.from_record(record)
             else:
                 try:
-                    if on_submitted is None:
-                        await self._job.wait_async()
-                    else:
-                        await self._job.run_async(on_submitted=on_submitted)
+                    status = await self._job.execute(
+                        on_submitted=mark_accepted if on_submitted is not None else None,
+                    )
                 except BaseException as exc:
-                    if on_submitted is not None and not self._started:
+                    if not accepted:
                         raise
                     self._exception = exc
-                status = self._job.status()
-            self.result = ExecutionOutcome.from_files(self._file_session.files, status)
+                    status = self._job.status()
+            self.result = ExecutionOutcome.from_files(self.files, status)
             if not status.state.is_terminal:
                 if self._exception is not None:
                     self.result = None
@@ -349,13 +346,13 @@ class Run:
                 return
             completion = dict(file_state=RunFileState.POSTPROCESSED)
         except BaseException as exc:
-            if on_submitted is not None and not self._started:
+            if not accepted:
                 raise
             self._exception = exc
             if self.state.is_terminal:
                 completion = self._failed_files(collection_failure_phase(not self._file_session.files_are_local), exc)
         finally:
-            if on_submitted is None or self._started:
+            if accepted:
                 await self._settle_async(completion)
 
     async def _settle_async(self, completion):
@@ -451,7 +448,7 @@ class Run:
                 raise RuntimeError("Run is closed")
             if self._settled and isinstance(self._exception, asyncio.CancelledError):
                 raise self._exception
-            if self._busy or self._started or self._settled:
+            if self._busy or self._settled:
                 raise RuntimeError("Run already submitted")
             if self._record.state != RunState.NEW or self._record.file_state != RunFileState.NEW:
                 raise RuntimeError(f"Run is already {self._record.state.value}")
@@ -522,7 +519,6 @@ class Run:
                 submitted = True
 
             async def accepted():
-                self._started = True
                 if manager is not None:
                     await manager._acknowledge_receipts_async(self._record, submission=True, client=self.client)
                 if on_submitted is not None:
@@ -536,7 +532,7 @@ class Run:
             if observe:
                 await self._finish_async(on_submitted=accepted)
             else:
-                await self._job.submit_async(on_submitted=accepted)
+                await self._job.execute(on_submitted=accepted, submit_only=True)
                 self._file_session.close()
                 self._release_observation()
         except BaseException as exc:
@@ -564,11 +560,6 @@ class Run:
                     # local cleanup failure after acceptance cannot invalidate
                     # an already observed execution state.
                     self._release_resources(preserve=True, suppress_errors=True)
-                    if not self._started:
-                        backend_id = self.backend_id
-                        state = RunState.SUBMITTING if backend_id is None else RunState.UNKNOWN
-                        with self._lock:
-                            self._record_native(ExecutionStatus(state, message=str(exc)), backend_id=backend_id)
 
             finally:
                 self._release_observation()
@@ -664,6 +655,7 @@ class Run:
                 if self._record.store is not None:
                     with self._lock:
                         self._record = resolve_record(self._record, self._record.store)
+                        self._job.adopt_identity(self._record)
                     if self._record.is_active and (
                         self._record.files != self._file_session.files
                         or self._record.execution.directory != self._file_session.working_directory
@@ -680,7 +672,6 @@ class Run:
                 if (not self._record.state.is_terminal
                         or self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)):
                     self._job.configure_observation(**self._file_session.observation())
-                self._started = True
                 await self._finish_async()
             except BaseException:
                 if not self._settled:
@@ -710,9 +701,8 @@ class Run:
         """Stage, observe and finalize in the caller's asyncio loop."""
         if self._settled:
             return self._result_or_raise()
-        if self._started or self.state != RunState.NEW:
-            if self.backend_id is not None:
-                return await self.wait_async()
+        if self.backend_id is not None:
+            return await self.wait_async()
         self._begin_submission()
         try:
             await self._submit_impl(validate_inputs, on_submitted=on_submitted)
@@ -730,6 +720,7 @@ class Run:
             with self._lock:
                 self._record = (refreshed if self._record is record else
                                 resolve_record(record, record.store))
+                self._job.adopt_identity(self._record)
         elif self.backend_id is not None:
             self._job.refresh_status()
         return self.state
@@ -757,7 +748,7 @@ class Run:
         result = self._job.cancel()
         with self._lock:
             cancelled_before_submit = (
-                not self._busy and not self._started and not self._settled
+                not self._busy and not self._settled
                 and self.backend_id is None and self.state == RunState.CANCELLED
             )
             if cancelled_before_submit:
@@ -777,7 +768,7 @@ class Run:
         def persist(source):
             try:
                 status = source.result()
-                if status is not None and status.publication_observed and self._started:
+                if status is not None and status.publication_observed and self.backend_id is not None:
                     with self._lock:
                         record = self._record
                         if record.store is not None:

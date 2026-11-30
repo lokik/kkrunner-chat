@@ -361,7 +361,9 @@ than pretending that a lost client will terminate the job.
 A backend accepts a serializable execution request or an opaque job handle.
 The same handle is used locally and over SSH, including PSI/J; the client does
 not unpack it into a scheduler ID and reconstruct it from transport options.
-A client `Job` exposes `backend_id` without interpreting the handle. Native scheduler IDs remain native backend facts.
+A `Run` exposes its committed `backend_id` from RunRecord without interpreting
+the handle. A native binding can temporarily know a newly accepted handle before
+the record commit. Native scheduler IDs remain native backend facts.
 
 Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.
@@ -369,6 +371,8 @@ Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
 `ExecutionClient` creates or reopens the native binding and FileSession.
 The owning `Run` constructs the Job; backends never manufacture client Jobs.
+Only `Run` caches client completion and exceptions. `Job` returns the outcome
+of the active native operation or propagates its exception to `Run`.
 
 `BackendCapability.REATTACH` explicitly describes native reattachment. Manager
 checks this capability rather than inferring support from the presence of a

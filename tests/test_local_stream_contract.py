@@ -1,6 +1,6 @@
 """Direct local streams, cancellation and immutable declarations."""
 
-from tests._helpers import create_job_parts, prepare_native_submission
+from tests._helpers import create_job_parts, prepare_native_submission, drive_native
 
 import asyncio
 import os
@@ -115,7 +115,7 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     request = asyncio.run(part_files.prepare_submission_async())
     prepare_native_submission(part_job, request, **part_files.observation())
     try:
-        assert part_job.run().return_code == 0
+        assert drive_native(part_job).return_code == 0
         assert part_job.state is RunState.FINISHED
     finally:
         part_files.close()

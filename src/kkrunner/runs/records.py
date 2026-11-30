@@ -188,10 +188,10 @@ class RunRecord:
         ))
 
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
-                     file_message=None, status=None):
-        """Publish file progress while the caller owns the file lifecycle."""
+                     file_message=None):
+        """Publish only file progress while the caller owns the file lifecycle."""
         def update(latest):
-            changes = {} if status is None else _native_changes(self, latest, status)
+            changes = {}
             if files is not None:
                 changes["files"] = latest.files.merge_result(files)
             if file_state is not None:

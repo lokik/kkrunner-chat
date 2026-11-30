@@ -1,7 +1,6 @@
 from tests._helpers import native_job
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunState
-from kkrunner.backends import PsijBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client.backend_execution import ManagedExecution
 from kkrunner.targets import LocalTarget
@@ -18,7 +17,7 @@ def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
 
     execution.observe = fail
     execution.status = fail
-    asyncio.run(job.wait_async())
+    asyncio.run(job.execute())
     assert isinstance(job.output_error, ValueError)
     assert job.state == RunState.UNKNOWN
     assert job.status().failure_phase is None

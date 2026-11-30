@@ -60,7 +60,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     observed = None
     observation_entered = Event()
 
-    async def wait_for_backend():
+    async def wait_for_backend(**kwargs):
         nonlocal observed
         observed = run.record
         observation_entered.set()
@@ -75,7 +75,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         ), before=observed)
         complete.set()
 
-    job.wait_async = wait_for_backend
+    job.execute = wait_for_backend
     job.observation_entered = observation_entered
     job.finish = finish
     return run, job, manager, client
@@ -370,7 +370,7 @@ def test_application_cleanup_does_not_hold_native_lock(tmp_path):
 
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
     run, job, manager, _ = _run(tmp_path)
-    job.wait_async = Job.wait_async.__get__(job)
+    job.execute = Job.execute.__get__(job)
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0)

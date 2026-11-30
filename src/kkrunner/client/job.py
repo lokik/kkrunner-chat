@@ -1,6 +1,7 @@
 """Generic client handle for a backend execution.
 
-Job owns client submission/observation state and listeners. Its backend binding
+Job owns active native operations and listeners; Run owns client completion.
+Its backend binding
 owns execution semantics; the transport owns invocation resources. No process
 identity, return-code interpretation or backend-mode selection lives here.
 """
@@ -98,8 +99,6 @@ class Job:
         self._run = run
         self._publication = (None, None)
         self._lock = run._lock
-        self._settled = False
-        self._exception = None
         self._loop = None
         self._request = None
         self._cancel_future = None
@@ -112,7 +111,7 @@ class Job:
 
     @property
     def backend_id(self):
-        return self.execution.backend_id
+        return self._run.backend_id
 
     @property
     def observing(self):
@@ -128,10 +127,6 @@ class Job:
         """Last observed state; inspecting a Job never performs I/O."""
         with self._lock:
             return self._run.state
-
-    @property
-    def exception(self):
-        return self._exception
 
     def status(self):
         with self._lock:
@@ -155,9 +150,7 @@ class Job:
                 return before
         observed = _run_sync(self.execution.status())
         with self._lock:
-            if observed is not None and (
-                observed.state.is_terminal or observed.file_error is not None or self.status() == before
-            ):
+            if observed is not None:
                 self._apply_status(observed, before=record)
             return self.status()
 
@@ -165,17 +158,34 @@ class Job:
         with self._lock:
             current = self.status()
             # Only RunRecord merges native facts. Publication belongs to this observer.
-            committed = self._run._record_native(status, before=before, backend_id=self.backend_id)
+            committed = self._run._record_native(
+                status, before=before, backend_id=self.execution.backend_id,
+            )
+            self.adopt_identity(committed)
             if not current.state.is_terminal or current.output_pending:
                 if status.state.is_terminal or status.file_error is not None:
                     self._publication = (status.output_pending, status.file_error)
                 elif ExecutionStatus.from_record(committed) == status:
                     self._publication = (None, None)
 
+    def adopt_identity(self, record):
+        """Use a recovered committed identity for native operations."""
+        identity = record.execution.backend_id
+        if identity is not None:
+            current = self.execution.backend_id
+            if current is not None and current != identity:
+                raise ValueError("Native binding disagrees with the committed backend identity")
+            if current is None:
+                self.execution.backend_id = identity
+
     def _observation_lost(self, message, *, before=None):
         with self._lock:
             if not self.state.is_terminal:
-                self._apply_status(replace(self.status(), state=RunState.UNKNOWN,
+                # A lost submission reply without an identity remains recoverable.
+                state = (RunState.SUBMITTING
+                         if self.state == RunState.SUBMITTING and self.execution.backend_id is None
+                         else RunState.UNKNOWN)
+                self._apply_status(replace(self.status(), state=state,
                                            failure_phase=None, message=message), before=before)
 
     def add_output_listener(self, callback):
@@ -194,12 +204,12 @@ class Job:
             )
 
     def configure_observation(self, *, stream_offsets, stream_paths):
-        if self.observing or self._settled:
-            raise RuntimeError("Cannot reconfigure a running or settled observer")
+        if self.observing:
+            raise RuntimeError("Cannot reconfigure a running observer")
         self.execution.configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
     def configure_submission(self, request, **observation):
-        if self.state != RunState.NEW or self._request is not None or self.backend_id is not None:
+        if self.state != RunState.NEW or self._request is not None or self.execution.backend_id is not None:
             raise RuntimeError("Job submission is already configured")
         self.configure_observation(**observation)
         self._request = request
@@ -211,17 +221,6 @@ class Job:
             finally:
                 # A failed last callback is removed by OutputObservers.
                 self._update_output_subscription()
-
-    def submit(self):
-        """Submit independently, without observing the accepted calculation."""
-        return _run_sync(self.submit_async())
-
-    async def submit_async(self, *, on_submitted=None):
-        if not self.execution.can_stop_observation:
-            from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("This execution requires run() or run_async()")
-        await self._execute(on_submitted=on_submitted, submit_only=True)
-        return self.status()
 
     async def _monitor(self, on_submitted=None, *, submit_only=False):
         with self._lock:
@@ -315,30 +314,32 @@ class Job:
                     if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
                         self._cancel_task = None
 
-    async def _execute(self, *, on_submitted=None, submit_only=False):
+    async def execute(self, *, on_submitted=None, submit_only=False):
+        """Drive one native submission and/or observation in the caller's loop."""
+        if submit_only and not self.execution.can_stop_observation:
+            from kkrunner.backends.contracts import UnsupportedCapability
+            raise UnsupportedCapability("This execution requires run() or run_async()")
         with self._lock:
-            if not submit_only and self._settled:
-                return self._result()
             if self._loop is not None:
                 raise RuntimeError("Job already has an active caller")
-            if submit_only or self.backend_id is None:
+            if submit_only or self._request is not None or self.execution.backend_id is None:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Job was cancelled before submission")
-                if self.state != RunState.SUBMITTING or self._request is None or self.backend_id is not None:
+                if (self.state != RunState.SUBMITTING or self._request is None
+                        or self.execution.backend_id is not None):
                     raise RuntimeError("Job is not prepared for submission")
             self._loop = asyncio.get_running_loop()
+        completed = False
         try:
             await self._monitor(on_submitted, submit_only=submit_only)
-        except BaseException as exc:
-            self._exception = exc
+            completed = True
         finally:
-            if not submit_only or self._exception is not None:
+            if not submit_only or not completed:
                 try:
                     if not self._observation_stopped.is_set():
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
                     self._output_error = self._output_error or exc
-                self._settled = True
             with self._lock:
                 self._loop = None
                 future = self._cancel_future if self._cancel_task is None else None
@@ -350,18 +351,13 @@ class Job:
                     future.set_exception(RuntimeError(
                         "Observation ended before cancellation was dispatched"
                     ))
-        return self._result()
-
-    def _result(self):
-        if self._exception is not None:
-            raise self._exception
         return self.status()
 
     def _ensure_cancel_task(self, *, starting=False):
         with self._lock:
             future = self._cancel_future
             if (future is None or future.done() or self._cancel_task is not None
-                    or self.backend_id is None or (not starting and self._observer is None)):
+                    or self.execution.backend_id is None or (not starting and self._observer is None)):
                 return
             if not self.state.is_terminal:
                 task = asyncio.create_task(self.execution.cancel())
@@ -411,7 +407,7 @@ class Job:
             if self._loop is not None:
                 self._schedule(self._ensure_cancel_task)
                 return future
-            if self.backend_id is None:
+            if self.execution.backend_id is None:
                 # The Run has committed SUBMITTING but its caller may not have
                 # entered the native loop yet. Dispatch once identity is known.
                 if self.state == RunState.SUBMITTING and self._request is not None:
@@ -434,9 +430,6 @@ class Job:
             task.add_done_callback(lambda task: self._cancel_completed(task, future))
         return future
 
-    async def cancel_async(self):
-        return await asyncio.wrap_future(self.cancel())
-
     def _schedule(self, action):
         loop = self._loop
         if loop is not None:
@@ -455,27 +448,3 @@ class Job:
         self._schedule(self._update_output_subscription)
         if observer is not None and self.execution.can_stop_observation:
             self._schedule(observer.cancel)
-
-    def wait(self):
-        """Explicitly observe an accepted execution in the caller's thread."""
-        if self._settled:
-            return self._result()
-        return _run_sync(self.wait_async())
-
-    async def wait_async(self):
-        if self._settled:
-            return self._result()
-        if self.state == RunState.CANCELLED and self.backend_id is None:
-            return self.status()
-        if self.backend_id is None:
-            raise RuntimeError("Job has not been submitted")
-        return await self._execute()
-
-    def run(self):
-        return _run_sync(self.run_async())
-
-    async def run_async(self, *, on_submitted=None):
-        """Drive native submission and observation in the caller's event loop."""
-        if self._settled:
-            return self._result()
-        return await self._execute(on_submitted=on_submitted)
