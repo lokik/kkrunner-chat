@@ -97,3 +97,44 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
         assert status.return_code == -15
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("backend, submit_only, operation", [
+    ("direct", False, "stream"),
+    ("direct", True, "stream"),
+    ("kkrunner", False, "submit_and_follow"),
+    ("kkrunner", True, "submit"),
+    ("psij", False, "submit"),
+    ("slurm", False, "submit"),
+])
+def test_submission_selects_declared_native_operation(backend, submit_only, operation):
+    calls = []
+    facts = {"remote_id": "accepted", "state": "running"}
+
+    class Call:
+        async def submission(self):
+            return facts
+
+    class Target:
+        async def open_call(self, op, request, on_output, **options):
+            calls.append(op.method)
+            assert op.method != "submit"
+            return Call()
+
+        async def call(self, op, request):
+            calls.append(op.method)
+            assert op.method == "submit"
+            return facts
+
+    async def exercise():
+        binding = ExecutionBinding(configured_backend(backend), Target())
+        options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
+        identity, status = await binding.submit(
+            {}, lambda *_: None, detached=True, follow_options=options,
+            submit_only=submit_only,
+        )
+        assert identity == "accepted"
+        assert status.state is RunState.RUNNING
+        assert calls == [operation]
+
+    asyncio.run(exercise())
