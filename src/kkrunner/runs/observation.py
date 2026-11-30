@@ -4,6 +4,7 @@ import os
 from functools import partial
 
 from kkrunner.backends.support.messages import status_reply
+from kkrunner.files.streams import select_stream_paths
 from kkrunner.targets.contracts import Operation
 
 
@@ -50,15 +51,17 @@ async def follow_record(record, on_output, *, from_start=False):
     """
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
-            streams = {}
-            for entry, kind in ((record.files.stdout, "out"), (record.files.stderr, "err")):
-                if entry is not None and entry.version is not None:
-                    streams.setdefault(os.path.abspath(entry.local_path), (kind, entry.version))
+            entries = {kind: entry for kind, entry in (
+                ("out", record.files.stdout), ("err", record.files.stderr),
+            ) if entry is not None and entry.version is not None}
+            paths = select_stream_paths({
+                kind: os.path.abspath(entry.local_path) for kind, entry in entries.items()
+            })
             # Validate the entire replay selection before emitting any bytes.
-            for path, (_, version) in streams.items():
-                if not version.is_current():
+            for kind, path in paths.items():
+                if not entries[kind].version.is_current():
                     raise ValueError(f"Captured output has changed or is unavailable: {path}")
-            for path, (kind, _) in streams.items():
+            for kind, path in paths.items():
                 with open(path, "rb") as source:
                     while data := source.read(65536):
                         on_output(data, kind)

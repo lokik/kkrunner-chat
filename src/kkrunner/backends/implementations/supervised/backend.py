@@ -22,7 +22,6 @@ from kkrunner.backends.implementations.supervised.streams import (
     CANCEL_ACK,
     SupervisorConnectionError,
     follow_socket,
-    stream_paths,
     validate_offsets,
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV
@@ -37,6 +36,7 @@ from kkrunner.backends.support.messages import (
 )
 from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 from kkrunner.files.availability import prepare_target_outputs
+from kkrunner.files.streams import select_stream_paths
 from kkrunner.remote.handles import decode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 
@@ -151,7 +151,9 @@ class SupervisedBackend(Backend):
     ):
         """Wait for a supervisor; request output only when explicitly selected."""
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        paths = stream_paths(stdout_path, stderr_path)
+        paths = select_stream_paths(
+            {"out": stdout_path, "err": stderr_path}, include_unnamed=True,
+        )
         offsets = {kind: offset for kind, offset in (("out", stdout_offset), ("err", stderr_offset))
                    if kind in paths}
 
@@ -249,7 +251,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
 
         output_path = request["output_file"]
         error_path = request["error_file"]
-        channels = stream_paths(output_path, error_path)
+        channels = select_stream_paths(
+            {"out": output_path, "err": error_path}, include_unnamed=True,
+        )
         prepare_target_outputs(request)
         # Clearing a declared directory output may also remove stream parents.
         for parent in dict.fromkeys(Path(path).parent for path in channels.values() if path is not None):

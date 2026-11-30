@@ -1140,17 +1140,20 @@ def test_known_completion_cannot_be_replaced_by_client_command(tmp_path):
     asyncio.run(check())
 
 
-def test_merged_stream_is_opened_and_delivered_only_once(tmp_path, notification_mode):
+@pytest.mark.parametrize("alias", [False, True])
+def test_merged_stream_is_opened_and_delivered_only_once(tmp_path, notification_mode, alias):
     import io
     from kkrunner.support.growing_file_tail import observe_file_subscription
 
     async def check():
         path = tmp_path / "merged"
         path.write_bytes(b"merged output")
+        (tmp_path / "subdir").mkdir()
+        other = str(tmp_path / "subdir" / ".." / "merged") if alias else str(path)
         out, err = io.BytesIO(), io.BytesIO()
         offsets = {"out": 0, "err": 0}
         assert await observe_file_subscription(
-            _completed(0), {"out": path, "err": str(path)}, {"out": out, "err": err},
+            _completed(0), {"out": path, "err": other}, {"out": out, "err": err},
             offsets, None, output=True, poll_interval=.02,
         ) == (0, True, None)
         assert out.getvalue() == b"merged output"
@@ -1237,3 +1240,17 @@ def test_replay_does_not_open_a_path_created_after_completion_snapshot(tmp_path,
         assert errors.getvalue() == b""
 
     asyncio.run(check())
+
+
+def test_stream_projection_keeps_independent_unnamed_channels_and_first_named_role(tmp_path):
+    from kkrunner.files.streams import select_stream_paths
+
+    named = tmp_path / "output"
+    alias = str(tmp_path / "subdir" / ".." / "output")
+    paths = {"out": named, "err": alias}
+    assert select_stream_paths(paths) == {"out": str(named)}
+    assert select_stream_paths(paths, include_unnamed=True) == {"out": str(named)}
+    assert select_stream_paths({"out": None, "err": named}) == {"err": str(named)}
+    assert select_stream_paths({"out": None, "err": None}, include_unnamed=True) == {
+        "out": None, "err": None,
+    }

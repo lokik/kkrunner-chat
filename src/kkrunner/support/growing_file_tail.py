@@ -7,7 +7,7 @@ filesystems). Ordinary file EOF is not a waitable event, even under asyncio.
 
 from __future__ import annotations
 
-from kkrunner.files.streams import deliver_output
+from kkrunner.files.streams import deliver_output, select_stream_paths
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -174,13 +174,12 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes)
+@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes, select_stream_paths)
 async def follow_growing_files(paths, emit, completion, *, offsets, sources, poll_interval,
                                stop=None):
     """Drain output using borrowed sources and optional filesystem notifications."""
     import asyncio
     import inspect
-    import os
 
     if poll_interval <= 0:
         raise ValueError("poll_interval must be positive")
@@ -190,17 +189,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
     if not active():
         return False
-    # Select logical streams once per subscription, preserving the first role
-    # for merged stdout/stderr and the declared order even for late files.
-    selected = {}
-    seen = set()
-    for kind, path in paths.items():
-        if path is not None:
-            path = os.fspath(path)
-            if path not in seen:
-                selected[kind] = path
-                seen.add(path)
-    paths = selected
+    paths = select_stream_paths(paths)
     with output_notifications(paths) as changed:
         limits = None
         if active() and completion.done():
