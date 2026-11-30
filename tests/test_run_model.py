@@ -543,3 +543,40 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     assert not hasattr(run, "_file_session")
     assert run._staging_context is None
     assert run.spec is spec
+
+
+
+@pytest.mark.parametrize("role, group", [
+    ("input_files", "inputs"), ("output_files", "outputs"), ("cache_files", "caches"),
+])
+def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, group):
+    from kkrunner import ExecutionSpec, FileSpec
+
+    literal = FileSpec("result[1].dat")
+    pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
+    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (literal, pattern)})
+    files = FileManifest.from_spec(spec)
+    entries = getattr(files, group)
+    assert [entry.kind for entry in entries] == ["file", "pattern"]
+    assert entries[0].local_path == entries[1].local_path
+    assert FileManifest(**asdict(files)) == files
+
+
+@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
+def test_file_and_tree_declarations_still_conflict(tmp_path, role):
+    from kkrunner import ExecutionSpec, FileSpec
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (
+        FileSpec("same"), FileSpec("same", kind="directory"),
+    )})
+    with pytest.raises(ValueError, match="Duplicate file declaration|Conflicting file kinds"):
+        FileManifest.from_spec(spec)
+
+
+def test_directory_output_conflicts_with_named_stream(tmp_path):
+    from kkrunner import ExecutionSpec, FileSpec
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, output_file="same",
+                         output_files=(FileSpec("same", kind="directory"),))
+    with pytest.raises(ValueError, match="output stream collision"):
+        FileManifest.from_spec(spec)
