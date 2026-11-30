@@ -570,7 +570,6 @@ class FileSession:
             # alongside partial availability, including when a later transfer fails.
             self._files = replace(self._files.with_file_availabilities(progress),
                                   output_versions=tuple(versions.values()))
-        return versions
 
     async def _query_output_candidates(self, candidates):
         """Hash a batch only when a local comparison can affect its decision."""
@@ -830,7 +829,6 @@ class FileSession:
                 return self._files
             required = status.state == RunState.FINISHED and status.return_code == 0
             local = self.files_are_local
-            versions = None
             if local:
                 from kkrunner.files.availability import local_manifest
                 self._files = local_manifest(self._files, status)
@@ -838,7 +836,7 @@ class FileSession:
                 await self._resolve_result_patterns(
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
-                versions = await self._collect_remote_results(required)
+                await self._collect_remote_results(required)
                 # A previously discovered wildcard child may have disappeared
                 # before a retry. Only a synchronization decision can publish it.
                 self._files = self._files.skip_pending_files()
@@ -848,7 +846,7 @@ class FileSession:
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = snapshot_result_files(self._files, sync=sync, previous=versions)
+            self._files = snapshot_result_files(self._files, sync=sync)
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_files(str(exc))
