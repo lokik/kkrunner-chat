@@ -98,7 +98,7 @@ async def collect_result_files(record, *, session=None, on_resolved=None,
         try:
             await session.finalize_async(
                 status, on_resolved=on_resolved, sync=record.durable,
-                digest_regular_files=record.requires_file_digests or session.spec is None,
+                digest_regular_files=record.requires_file_digests,
             )
         except Exception as exc:
             error = exc
