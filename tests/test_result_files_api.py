@@ -101,7 +101,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     assert result.input_versions == before.input_versions
     assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
     assert result.output_versions[0].is_current()
-    assert result.caches[0].file.availability_state == "available"
+    assert result.caches[0].availability_state == "available"
     assert cache.read_text() == "new cache"
 
 

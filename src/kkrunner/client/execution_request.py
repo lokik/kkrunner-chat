@@ -39,7 +39,7 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
     patterns = {}
     # Staged input patterns already contribute exact members. Cache patterns
     # also protect pre-existing target-side files that were not uploaded.
-    for entries, protect_patterns in ((files.inputs, staged_paths is None), (files.cache_entries, True)):
+    for entries, protect_patterns in ((files.inputs, staged_paths is None), (files.caches, True)):
         for entry in entries:
             if not files.is_pattern(entry):
                 protected[path(entry)] = None

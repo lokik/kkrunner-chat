@@ -183,7 +183,7 @@ def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
     )
     runner = _processed_run(executor, spec)
     runner.run()
-    entries = {entry.file.local_path: entry.file for entry in runner.files.caches}
+    entries = {entry.local_path: entry for entry in runner.files.caches}
     assert exact.read_text() == "before"
     assert unchanged.read_text() == "unchanged"
     assert (workdir / "generated-new.dat").read_text() == "new"
@@ -228,7 +228,7 @@ def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path):
     remote_b = remote_root / "calculation" / "restart-b.dat"
     assert sum((src == remote_a for src, _ in transport.downloads)) == 1
     assert sum((src == remote_b for src, _ in transport.downloads)) == 1
-    entries = {item.file.local_path: item.file for item in runner.files.caches}
+    entries = {item.local_path: item for item in runner.files.caches}
     assert entries[str(exact)].availability_state == "available"
     assert entries[str(pattern)].availability_state == "available"
     assert exact.read_text() == "new"
@@ -351,7 +351,7 @@ def test_remote_collects_exact_cache_created_during_run(tmp_path):
     remote_cache = remote_root / "calculation" / "fresh-cache.dat"
     assert all((source != cache_file for source, _ in transport.uploads))
     assert sum((source == remote_cache for source, _ in transport.downloads)) == 1
-    entries = {entry.file.local_path: entry.file for entry in runner.files.caches}
+    entries = {entry.local_path: entry for entry in runner.files.caches}
     assert entries[str(cache_file)].availability_state == "available"
 
 
@@ -476,7 +476,7 @@ def test_mapped_wildcard_retains_original_declaration(tmp_path, kind):
     )
     run = _processed_run(executor, spec)
     assert run.run().return_code == 0
-    entries = run.files.outputs if kind == "output" else tuple(cache.file for cache in run.files.caches)
+    entries = run.files.outputs if kind == "output" else run.files.caches
     declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
     assert declared[str(pattern)].availability_state == "available"
     assert str(workdir / "part-*.dat") not in declared
@@ -795,7 +795,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     from kkrunner.runs.model import WorkingDirectory
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
-    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -807,7 +807,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     files = FileManifest(stdout=stream, stderr=stream, outputs=(
         output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", collect=False),
         FileEntry(local / "unmapped-*.dat"),
-    ), caches=(CacheEntry(cache), CacheEntry(FileEntry(remote_path=remote / "cache-old.dat"))),
+    ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")),
         mapping=FileMapping(local, remote))
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
     session = FileSession(context, files, WorkingDirectory(local, remote))

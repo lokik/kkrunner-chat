@@ -255,4 +255,4 @@ def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
     assert {version.path for version in files.output_versions} == {result}
     assert matching_file(files, tmp_path / "input-alias.dat") is None
     assert matching_file(files, tmp_path / "cache-alias.dat") is None
-    assert any(entry.local_path == str(cache) for entry in files.cache_entries)
+    assert any(entry.local_path == str(cache) for entry in files.caches)

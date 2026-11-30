@@ -445,16 +445,13 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         for name in ("one.pot", "two.pot", "three.cache"):
             (local / name).write_bytes(b"cache")
         asyncio.run(files.prepare_submission_async(spec=spec))
-        caches = {cache.file.remote_path: cache.before for cache in files.files.caches}
+        caches = files.files.cache_baselines
         assert calls == [
             ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
              str(remote)),
         ]
         assert caches == {
-            str(remote / "*.pot"): None,
-            str(remote / "*.cache"): None,
             str(remote / "exact"): queries.stat_identity((remote / "exact").stat()),
-            str(remote / "missing"): None,
             **{str(remote / name): queries.stat_identity((remote / name).stat())
                for name in ("one.pot", "two.pot", "three.cache")},
         }
@@ -500,8 +497,8 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         asyncio.run(session.prepare_submission_async(spec=spec))
         calls.clear()
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert set(names) <= {Path(cache.file.remote_path).name
-                              for cache in files.caches if cache.file.remote_path is not None}
+        assert set(names) <= {Path(cache.remote_path).name
+                              for cache in files.caches if cache.remote_path is not None}
         # Discovery freezes membership without historical cache hashing.
         assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
             (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),

@@ -37,7 +37,7 @@ def test_different_run_staging_policies_share_one_endpoint(tmp_path):
 
 def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkeypatch):
     from kkrunner import RunState
-    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.records import RunRecord
 
@@ -59,12 +59,13 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         ),
         mapping=FileMapping(str(local), str(remote)),
         caches=(
-            CacheEntry(entry("cache.dat"), (2, 3)),
-            CacheEntry(entry("restart-*.pot")),
-            CacheEntry(entry("restart-a.pot", discovered=True)),
-            CacheEntry(FileEntry(remote_path=str(remote / "remote-only.dat")), (5, 7)),
-            CacheEntry(FileEntry(str(local / "local-only-cache.dat"))),
+            entry("cache.dat"),
+            entry("restart-*.pot"),
+            entry("restart-a.pot", discovered=True),
+            FileEntry(remote_path=str(remote / "remote-only.dat")),
+            FileEntry(str(local / "local-only-cache.dat")),
         ),
+        cache_baselines={str(remote / "cache.dat"): (2, 3), str(remote / "remote-only.dat"): (5, 7)},
     )
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     context = FileContext(endpoint.target, StagingSpec(local_root=local, remote_root=remote))
@@ -86,8 +87,8 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
     try:
         assert runner.working_directory is run.execution.directory
         assert runner.files == files
-        assert runner.files.caches[0].before == (2, 3)
-        assert runner.files.caches[3].before == (5, 7)
+        assert runner.files.cache_baselines == {str(remote / "cache.dat"): (2, 3),
+                                                str(remote / "remote-only.dat"): (5, 7)}
     finally:
         runner.close()
 

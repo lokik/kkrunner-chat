@@ -116,7 +116,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.inputs[0].kind == "directory" and manifest.inputs[0].optional
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
     assert manifest.outputs[1].kind == "directory" and not manifest.outputs[1].collect
-    assert manifest.caches[0].file.optional
+    assert manifest.caches[0].optional
     assert all(entry.availability_state is None for entry in manifest.input_entries)
     assert manifest.outputs[1].availability_state is None
     assert all(entry.availability_state == "pending" for entry in manifest.result_files)
@@ -464,19 +464,19 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
 
 def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path):
     from dataclasses import replace
-    from kkrunner.files import CacheEntry, FileEntry, FileManifest, FileVersion
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
 
     # JSON-style declarations and mutable collections still normalize.
     manifest = FileManifest(
         inputs=[{"local_path": str(tmp_path / "input")}],
         outputs=({"local_path": str(tmp_path / "output")},),
-        caches=[{"file": {"local_path": str(tmp_path / "cache")}}],
+        caches=[{"local_path": str(tmp_path / "cache")}],
         input_versions=[{"path": str(tmp_path / "input"), "fingerprint": None}],
         output_versions=({"path": str(tmp_path / "output"), "fingerprint": None},),
     )
     updated = replace(manifest, remote_patterns_resolved=True)
     for name, cls in (("inputs", FileEntry), ("outputs", FileEntry),
-                      ("caches", CacheEntry), ("input_versions", FileVersion),
+                      ("caches", FileEntry), ("input_versions", FileVersion),
                       ("output_versions", FileVersion)):
         entries = getattr(manifest, name)
         assert type(entries) is tuple
@@ -488,7 +488,7 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
 
 
 def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_path):
-    from kkrunner.files import CacheEntry, FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FileManifest
 
     stream = FileEntry(tmp_path / "log")
     output = FileEntry(tmp_path / "result")
@@ -498,7 +498,7 @@ def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_
         stdout=stream, stderr=stream,
         outputs=(output, replacement, FileEntry(tmp_path / "scratch", collect=False),
                  FileEntry(remote_path="/remote/only")),
-        caches=(CacheEntry(cache),),
+        caches=(cache,),
     )
     assert manifest.output_files == (stream.local_path, output.local_path)
     assert manifest.result_files == (replacement, output, cache)

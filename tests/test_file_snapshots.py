@@ -10,7 +10,7 @@ from kkrunner import RunFileState, RunState, RunStore
 from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.files import transport as file_transport
 from kkrunner.runs import RunManager
 
@@ -42,7 +42,7 @@ def running_run(tmp_path, remote=False, output="result.dat"):
     manager = RunManager(RunStore(tmp_path / "history"))
     files = FileManifest(
         outputs=(FileEntry(str(local / output), str(target / output) if remote else None),),
-        caches=(CacheEntry(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None)),),
+        caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),),
         inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
         mapping=mapping,
     )
@@ -377,7 +377,7 @@ def test_snapshot_destination_uses_literal_file_and_directory_identity(tmp_path)
     manifest = FileManifest(
         stdout=FileEntry(stream),
         outputs=(FileEntry(source),),
-        caches=(CacheEntry(FileEntry(tree, kind="directory")),),
+        caches=(FileEntry(tree, kind="directory"),),
     )
     for forbidden in (stream, tree, tree / ".hidden" / "data"):
         with pytest.raises(ValueError, match="overlaps"):
@@ -409,14 +409,14 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
         inputs=(FileEntry(tmp_path / "input.dat"),),
         outputs=(FileEntry(tmp_path / "unrelated*.txt"), FileEntry(tmp_path / "*.dat"),
                  FileEntry(tmp_path / "*.*")),
-        caches=(CacheEntry(FileEntry(tmp_path / "cache*.dat")),),
+        caches=(FileEntry(tmp_path / "cache*.dat"),),
     )
     assert matching_file(manifest, tmp_path / "input.dat") is None
-    assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.caches[0].file
+    assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.caches[0]
     assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs[1]
     # A cache still takes precedence over all matching output patterns when
     # its namespace excludes those outputs, including later output patterns.
-    assert matching_file(manifest, tmp_path / "cache-2.dat") is manifest.caches[0].file
+    assert matching_file(manifest, tmp_path / "cache-2.dat") is manifest.caches[0]
     assert matching_file(manifest, tmp_path / "another.txt") is manifest.outputs[2]
 
 
@@ -445,8 +445,8 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     ignored_pattern = FileEntry(tmp_path / "ignored*.txt", collect=False)
     manifest = FileManifest(
         stdout=stream, outputs=(pattern, exact, skipped, ignored_pattern),
-        caches=(CacheEntry(cache_pattern), CacheEntry(cached),
-                CacheEntry(FileEntry(remote_path="/remote/only"))),
+        caches=(cache_pattern, cached,
+                FileEntry(remote_path="/remote/only")),
     )
     assert matching_file(manifest, stream.local_path) is stream
     assert matching_file(manifest, exact.local_path) is exact

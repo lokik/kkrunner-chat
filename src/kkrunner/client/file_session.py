@@ -15,7 +15,6 @@ from pathlib import Path, PurePosixPath
 from kkrunner.client.execution_request import target_request
 from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import (
-    CacheEntry,
     FileEntry,
     FileSyncPolicy,
 )
@@ -75,7 +74,7 @@ class FileSession:
             (role, entry, manifest.discovery_kind(entry))
             for role, entries in (
                 ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
-                ("cache", () if self.is_local else manifest.cache_entries),
+                ("cache", () if self.is_local else manifest.caches),
             )
             for entry in entries if entry is not None
         ]
@@ -303,8 +302,7 @@ class FileSession:
         exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
         trees = set()
-        for cache in manifest.caches:
-            entry = cache.file
+        for entry in manifest.caches:
             (patterns if manifest.is_pattern(entry) else exact).append(entry.remote_path)
             if entry.kind == "directory":
                 trees.add(PurePosixPath(entry.remote_path))
@@ -501,8 +499,7 @@ class FileSession:
         """Observe and transfer concrete results once per role."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
-        before = {cache.file.remote_path: cache.before for cache in manifest.caches
-                  if cache.file.remote_path is not None and cache.before is not None}
+        before = manifest.cache_baselines
         progress = {}
         versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
 
@@ -631,7 +628,7 @@ class FileSession:
 
             # Both local and shared staging have already selected the exact
             # members. The capture owns durability and strict validation.
-            return manifest.caches, snapshot_paths(
+            return manifest.caches, manifest.cache_baselines, snapshot_paths(
                 {os.path.abspath(item.entry.local_path)
                  for item in inputs.values()
                  if item.entry.kind == "file"},
@@ -651,20 +648,21 @@ class FileSession:
                     inputs[item["path"]].digest = item["digest"]
 
         caches = manifest.caches
+        baselines = manifest.cache_baselines
         if capture_caches:
+            baselines = signatures
             caches = (
-                *(replace(cache, before=signatures.get(cache.file.remote_path))
-                  if cache.file.remote_path in exact else cache for cache in caches),
-                *(CacheEntry(FileEntry(remote_path=remote,
-                                      kind="directory" if before == ("directory",) else "file"), before)
-                  for remote, before in signatures.items() if remote not in exact),
+                *caches,
+                *(FileEntry(remote_path=remote,
+                            kind="directory" if before == ("directory",) else "file")
+                  for remote, before in baselines.items() if remote not in exact),
             )
 
         versions = tuple(
             FileVersion(item.entry.local_path, fingerprint=None, digest=item.digest)
             for item in inputs.values() if item.entry.kind == "file" and item.digest is not None
         )
-        return caches, versions
+        return caches, baselines, versions
 
     def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
@@ -729,7 +727,7 @@ class FileSession:
             await self._stage_inputs(
                 plan, remote_root, digest_inputs=digest_inputs,
             )
-            caches, versions = await self._capture_staged_files(
+            caches, baselines, versions = await self._capture_staged_files(
                 manifest, plan, sync=sync, digest_inputs=digest_inputs,
             )
             if not self.is_local:
@@ -753,7 +751,7 @@ class FileSession:
                             if path not in known)
             self._files = replace(manifest, input=presence(manifest.input), stdin=presence(manifest.stdin),
                                   inputs=(*map(presence, manifest.inputs), *members),
-                                  caches=caches, input_versions=versions)
+                                  caches=caches, cache_baselines=baselines, input_versions=versions)
             return request
         except Exception as exc:
             # Preserve local validation errors; remote preparation reports

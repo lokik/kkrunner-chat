@@ -165,7 +165,6 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
 
 def test_processing_reserves_cache_members_without_content_versions(tmp_path):
     from kkrunner import RunState
-    from kkrunner.files.manifest import CacheEntry
 
     cache = tmp_path / "cache[1].dat"
     cache.write_text("mutable")
@@ -174,7 +173,7 @@ def test_processing_reserves_cache_members_without_content_versions(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     processing = replace(
         manager.new_record(directory=tmp_path, files=FileManifest(
-            caches=(CacheEntry(declaration), CacheEntry(member)),
+            caches=(declaration, member),
             captured_at="2026-10-17T12:34:56+00:00",
         ), processing_required=True),
         state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
