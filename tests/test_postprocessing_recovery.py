@@ -8,7 +8,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner.files.availability import capture_result_files
-from kkrunner import RunFileState
+from kkrunner import ProcessingPending, RunFileState
 from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.runs import FailurePhase
@@ -430,3 +430,37 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         assert claimed.files == ready.files
         assert claimed.project_id == "new-project"
         assert store.get(ready.id) == claimed
+
+
+@pytest.mark.parametrize("error_type", [ValueError, ProcessingPending])
+def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, error_type):
+    from kkrunner.backends import DirectBackend
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    error = error_type("processor failed after claim")
+    attempts = []
+
+    def fail(outcome):
+        current = manager.store.get(run.id)
+        assert current.file_state == RunFileState.POSTPROCESSING
+        assert current.files.captured_at is not None
+        attempts.append(current.files)
+        raise error
+
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(("true",), directory=tmp_path),
+        tracked=manager, process_result=fail,
+    )
+    for attempt in (run.run, lambda: manager.retry_postprocessing(run.id, fail)):
+        with pytest.raises(error_type) as caught:
+            attempt()
+        assert caught.value is error
+        saved = manager.store.get(run.id)
+        assert saved.state == RunState.FINISHED
+        assert saved.file_state == RunFileState.FAILED
+        assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
+        assert saved.file_message == str(error)
+        assert saved.finished_at is not None
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert manager.retry_postprocessing(run.id, lambda outcome: None) is None
+    assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSED

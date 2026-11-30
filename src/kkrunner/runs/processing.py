@@ -198,15 +198,21 @@ def captured_outcome(files, status):
 
 
 def process_captured_outcome(record, process_result):
-    """Process the claimed manifest and verify its files after the callback.
+    """Return the result, completion fields and error of one claimed attempt.
 
-    The caller owns the file reservation and has already checked the captured
-    artifacts. Other observers may change native facts or project membership,
-    not the captured file manifest.
+    The caller owns the reservation and has verified the captured files.
+    Every exception after the claim is a processor failure, even a
+    ProcessingPending raised by application code. The owner publishes the
+    fields before releasing its reservation.
     """
     from kkrunner.files.versions import FileState
 
-    result = process_result(captured_outcome(record.files, record))
-    if any(v.state() is not FileState.CURRENT for v in record.files.output_versions):
-        raise RuntimeError("Historical artifacts changed during postprocessing")
-    return result
+    try:
+        result = process_result(captured_outcome(record.files, record))
+        if any(v.state() is not FileState.CURRENT for v in record.files.output_versions):
+            raise RuntimeError("Historical artifacts changed during postprocessing")
+    except BaseException as exc:
+        return None, dict(file_state=RunFileState.FAILED,
+                          file_failure_phase=FailurePhase.POSTPROCESSING,
+                          file_message=str(exc)), exc
+    return result, dict(file_state=RunFileState.POSTPROCESSED), None
