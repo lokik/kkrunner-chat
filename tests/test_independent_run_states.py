@@ -1005,3 +1005,33 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
         assert result is current
         assert not acknowledge
     assert store.get(record.id) == record
+
+
+def test_live_collection_keeps_classified_failure_and_original_exception(tmp_path, monkeypatch):
+    import importlib
+    run_module = importlib.import_module("kkrunner.runs.run")
+
+    manager = RunManager(MemoryRunStore())
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        tracked=manager,
+    )
+    failure = OSError("raw transfer exception")
+
+    async def collect(record, **kwargs):
+        return dict(
+            files=record.files, file_state=RunFileState.FAILED,
+            file_failure_phase=FailurePhase.FILES,
+            file_message="classified collection diagnostic",
+        ), failure
+
+    monkeypatch.setattr(run_module, "collect_result_files", collect)
+    with pytest.raises(OSError) as exc:
+        run.run()
+    assert exc.value is failure
+    saved = manager.store.get(run.id)
+    assert saved.file_state == RunFileState.FAILED
+    assert saved.file_failure_phase == FailurePhase.FILES
+    assert saved.file_message == "classified collection diagnostic"
+    assert saved.state == RunState.FINISHED
+    assert saved.return_code == 0
