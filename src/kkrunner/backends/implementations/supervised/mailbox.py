@@ -6,7 +6,6 @@ import os
 import re
 from pathlib import Path
 
-from kkrunner.backends.support.messages import status_reply
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.support.durability import durable_mkdir, durable_unlink, durable_write_json
 
@@ -60,10 +59,25 @@ def acknowledge_submission(run_id):
     return durable_unlink(_submission_ticket(run_id), missing_ok=True)
 
 
+def _validate_outcome(result):
+    required = {"state", "return_code", "failure_phase", "error"}
+    if not isinstance(result, dict) or not required <= result.keys() <= required | {"file_error"}:
+        raise ValueError("Unexpected terminal receipt fields")
+    if not RunState(result["state"]).is_terminal:
+        raise ValueError("Receipt is not terminal")
+    if result["failure_phase"] is not None:
+        FailurePhase(result["failure_phase"])
+    if result["return_code"] is not None and type(result["return_code"]) is not int:
+        raise ValueError("Invalid terminal receipt return code")
+    if result["error"] is not None and not isinstance(result["error"], str):
+        raise ValueError("Invalid terminal receipt error")
+    if "file_error" in result and not isinstance(result["file_error"], str):
+        raise ValueError("Invalid terminal receipt file error")
+
+
 def publish_outcome(receipt_id, outcome):
     """Publish an encoded terminal reply once, without rebuilding its facts."""
-    if not RunState(outcome["state"]).is_terminal:
-        raise ValueError("Backend receipt requires a terminal state")
+    _validate_outcome(outcome)
     path = _path(receipt_id)
     durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
     return durable_write_json(
@@ -78,17 +92,10 @@ def read_outcome(receipt_id):
     except FileNotFoundError:
         return None
     try:
-        state = RunState(result["state"])
-        if not state.is_terminal:
-            raise ValueError("Receipt is not terminal")
-        phase = result.get("failure_phase")
-        return status_reply(
-            state, result.get("return_code"),
-            failure_phase=None if phase is None else FailurePhase(phase),
-            error=result.get("error"), file_error=result.get("file_error"),
-        )
+        _validate_outcome(result)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("Invalid terminal receipt") from exc
+    return result
 
 
 def acknowledge_outcome(receipt_id, *, active_path):

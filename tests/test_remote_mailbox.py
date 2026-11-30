@@ -25,6 +25,42 @@ def test_terminal_outcome_survives_reads_until_ack(tmp_path):
     assert remote_mailbox.read_outcome(key) is None
 
 
+def test_terminal_receipt_preserves_encoded_facts():
+    key = uuid4().hex
+    facts = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION,
+                         error="process failed", file_error="output sync failed")
+    assert remote_mailbox.publish_outcome(key, facts)
+    assert remote_mailbox.read_outcome(key) == facts
+
+
+@pytest.mark.parametrize("changes", [
+    {"state": "running"},
+    {"failure_phase": "invalid"},
+    {"output_pending": True},
+    {"output_drained": True},
+    {"return_code": ...},
+    {"return_code": True},
+    {"error": 1},
+    {"file_error": None},
+])
+def test_terminal_receipt_rejects_noncanonical_facts(changes):
+    import json
+
+    key = uuid4().hex
+    facts = status_reply(RunState.FINISHED, 0)
+    assert remote_mailbox.publish_outcome(key, facts)
+    for name, value in changes.items():
+        if value is ...:
+            facts.pop(name)
+        else:
+            facts[name] = value
+    with pytest.raises(ValueError):
+        remote_mailbox.publish_outcome(uuid4().hex, facts)
+    remote_mailbox._path(key).write_text(json.dumps(facts))
+    with pytest.raises(ValueError, match="Invalid terminal receipt"):
+        remote_mailbox.read_outcome(key)
+
+
 def test_first_writer_wins_even_when_cancel_races_with_completion():
     key = uuid4().hex
     assert remote_mailbox.publish_outcome(key, status_reply(RunState.FINISHED, 0))
