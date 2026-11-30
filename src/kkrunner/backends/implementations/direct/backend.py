@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from kkrunner.backends.contracts import Backend, BackendCapability
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
-from kkrunner.backends.support.process import validate_executable
+from kkrunner.backends.support.process import prepare_mpi
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -141,7 +141,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, validate_executable, read_proc_stat, status_reply)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -178,9 +178,13 @@ class DirectBackend(Backend):
         cancelled = False
         observation_error = None
         output_drained = False
+        mpi_warning = None
 
         def outcome(state, code=None, *, phase=None, error=None):
-            return dict(status_reply(state, code, failure_phase=phase, error=error), remote_id=identity)
+            facts = dict(status_reply(state, code, failure_phase=phase, error=error), remote_id=identity)
+            if mpi_warning is not None:
+                facts["mpi_warning"] = mpi_warning
+            return facts
 
         async def execute():
             nonlocal identity, cancelled, observation_error, output_drained
@@ -385,10 +389,12 @@ class DirectBackend(Backend):
                         await wait_native()
 
         try:
-            # Serial requests need no separate MPI preparation round trip.
-            # Validate before removing or opening any existing outputs.
-            if request.get("mpi_argv") is None:
-                validate_executable(request["argv"][0], directory=request.get("directory"))
+            # Resolve the selected command on its execution host before touching outputs.
+            prepared = prepare_mpi(request)
+            request = prepared["request"]
+            mpi_warning = prepared["warning"]
+            if not prepared["use_stdin"]:
+                stdin = None
             prepare_target_outputs(request)
             code = await execute()
         except Exception as exc:

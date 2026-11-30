@@ -93,25 +93,34 @@ def test_local_transport_preserves_missing_program_message(tmp_path):
         asyncio.run(LocalTarget().call(operation, mpi_request(tmp_path, "missing-program")))
 
 
-def test_client_reports_missing_mpi_program_before_opening_execution_stream(monkeypatch, tmp_path):
-    async def unexpected_stream(*_args, **_kwargs):
-        pytest.fail("A missing MPI program must not reach the execution stream")
+def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path):
+    async def unexpected_launch(*args, **kwargs):
+        pytest.fail("A missing MPI program must not be launched")
 
-    monkeypatch.setattr(LocalTarget, "open_call", unexpected_stream)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_launch)
+    def unexpected_rpc(*args, **kwargs):
+        pytest.fail("Direct MPI preparation must not issue another RPC")
+
+    monkeypatch.setattr(LocalTarget, "call", unexpected_rpc)
     execution = ExecutionBinding(BackendConfig("direct"), LocalTarget())
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)
     stale = tmp_path / "old.out"
     stale.write_text("previous result")
     request["output_files"] = [str(stale)]
-    with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
-        asyncio.run(execution.submit(
-            request, lambda *_args: None, detached=True,
-            follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
-        ))
-    assert str(missing) in str(error.value)
-    assert execution._call is None
-    assert stale.read_text() == "previous result"
+    async def exercise():
+        try:
+            with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
+                await execution.submit(
+                    request, lambda *_args: None, detached=False,
+                    follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
+                )
+            assert str(missing) in str(error.value)
+            assert stale.read_text() == "previous result"
+        finally:
+            await execution.close()
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("use_mpi", [False, True])

@@ -1,4 +1,4 @@
-"""Native submission confirmation must retain the backend-specific certainty rule."""
+"""Native submission confirmation follows the certainty of the reply."""
 
 import asyncio
 
@@ -56,5 +56,38 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
             with pytest.raises(ObservationUnavailable):
                 await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
         assert not hasattr(binding, "backend_id")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
+    import warnings
+    from kkrunner.execution import MpiNotFoundWarning
+
+    class Call:
+        async def submission(self):
+            if accepted:
+                return {"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}
+            return {"state": "failed", "failure_phase": "launch", "error": "cannot launch",
+                    "mpi_warning": "without MPI"}
+
+    class Target:
+        async def open_call(self, *args, **kwargs):
+            return Call()
+
+    async def exercise():
+        binding = ExecutionBinding(configured_backend("direct"), Target())
+        options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", MpiNotFoundWarning)
+            expected = ObservationUnavailable if accepted else SubmissionNotStarted
+            with pytest.raises(expected) as error:
+                await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+        if accepted:
+            assert error.value.backend_id == "accepted"
+            assert isinstance(error.value.__cause__, MpiNotFoundWarning)
+        else:
+            assert str(error.value) == "cannot launch"
 
     asyncio.run(exercise())

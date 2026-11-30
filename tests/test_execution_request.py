@@ -768,7 +768,7 @@ def test_local_io_is_independent_of_staging_session(tmp_path):
         spec = ExecutionSpec(("true",), directory=tmp_path, stdin=stdin,
                              output_file=output, error_file="err")
         assert local_call_io(spec, directory) == ({"out": output}, stdin)
-        assert local_call_io(spec, directory, detached=True, use_stdin=False) == ({"out": output}, None)
+        assert local_call_io(spec, directory, detached=True) == ({"out": output}, stdin)
         assert not output.closed
 
     spec = ExecutionSpec(("true",), directory=tmp_path, stdin="input", output_file=3,
