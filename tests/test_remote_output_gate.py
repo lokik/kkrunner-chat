@@ -71,7 +71,7 @@ def _session(tmp_path, transport, spec, *, files=None):
                             output_sync=FileSyncPolicy.CHANGED),
     )
     return client, FileSession(
-        context, spec, files=files, directory=WorkingDirectory(spec.directory, tmp_path),
+        context, files, WorkingDirectory(spec.directory, tmp_path),
     )
 
 
@@ -107,10 +107,10 @@ def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
 def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp_path):
     run, _, destination = _run(tmp_path, RunState.UNKNOWN)
 
-    async def fail_sync(*, required):
+    async def fail_sync(required):
         raise AssertionError("Unknown execution must not download results")
 
-    run._file_session._synchronize = fail_sync
+    run._file_session._collect_remote_results = fail_sync
     outcome = run.wait()
     assert outcome.output_file == str(destination)
     assert run.state == RunState.UNKNOWN
@@ -128,10 +128,10 @@ def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp
 def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, expected_phase):
     run, _, _ = _run(tmp_path, state)
 
-    async def unavailable(*, required):
+    async def unavailable(required):
         raise OSError("download unavailable")
 
-    run._file_session._synchronize = unavailable
+    run._file_session._collect_remote_results = unavailable
     from kkrunner import RunFileState
     with pytest.raises(OSError, match="download unavailable"):
         run.wait()
@@ -221,17 +221,18 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     context = FileContext(client.target, StagingSpec(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ))
-    session = FileSession(context, spec)
+    directory = WorkingDirectory(spec.directory)
+    session = FileSession(context, FileManifest.from_spec(spec, directory=directory.local), directory)
     asyncio.run(session.submission_footprint_async())
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
 
-    monkeypatch.setattr(session, "_synchronize", unexpected_transfer)
+    monkeypatch.setattr(session, "_collect_remote_results", unexpected_transfer)
     final = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=phase)))
     assert final.captured_at is None
     assert not final.output_versions
-    assert not final.cache_versions
+    assert not final.caches
     assert all(entry.availability_state == "skipped" for entry in final.result_files)
     assert (local / "result.dat").read_text() == "not produced by this run"
 
@@ -248,7 +249,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     spec = ExecutionSpec(argv=(), directory=tmp_path, output_file=destination)
     client = ExecutionClient(SupervisedBackend)
     files = FileManifest(stdout=FileEntry(str(destination), availability_state="pending"))
-    session = FileSession(FileContext(client.target, spec.staging), spec, files=files)
+    session = FileSession(FileContext(client.target, spec.staging), files, WorkingDirectory(spec.directory))
     execution = ManagedExecution(
         client.backend, client.target,
     )

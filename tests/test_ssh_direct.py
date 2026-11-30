@@ -235,7 +235,7 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
     part_job, part_files = create_job_parts(client, spec)
     assert isinstance(part_job.execution, DirectExecution)
     assert part_job._run.spec is spec
-    assert part_files.spec is spec
+    assert not hasattr(part_files, "spec")
     assert part_job.execution.target is client.target
 
 
@@ -258,7 +258,7 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
     try:
-        request = asyncio.run(session.prepare_submission_async())
+        request = asyncio.run(session.prepare_submission_async(spec=spec))
         for name in ("input[1]", "cache[1]"):
             assert (remote / name / "data.dat").read_text() == name
         cache = session.files.caches[0]
@@ -309,7 +309,7 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
     try:
-        request = asyncio.run(session.prepare_submission_async())
+        request = asyncio.run(session.prepare_submission_async(spec=spec))
         assert not missing.exists()
         assert str(missing) in request["protected_files"]
         assert not request["protected_patterns"]

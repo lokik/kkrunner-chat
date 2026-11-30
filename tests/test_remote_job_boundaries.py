@@ -211,18 +211,17 @@ class _Files:
     def __init__(self, tmp_path, events, *, error=None):
         self.events = events
         self.error = error
-        self.spec = ExecutionSpec(["true"], directory=tmp_path)
         from kkrunner.runs.model import WorkingDirectory
         self.working_directory = WorkingDirectory(str(tmp_path))
         from kkrunner.files import FileEntry, FileManifest
         self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"), availability_state="pending"))
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
 
-    async def prepare_submission_async(self, *, sync=True):
+    async def prepare_submission_async(self, *, spec, sync=True, **kwargs):
         self.events.append("stage")
         return {"directory": "."}
 
-    def observation(self):
+    def observation(self, *, starting=False):
         return {"stream_offsets": {},
                 "stream_paths": (None, None)}
 
@@ -254,8 +253,9 @@ def _run_with_job(job, files=None, **options):
         backend_id = "existing"
         initial_status = ExecutionStatus(job.state, return_code=job.return_code,
                                          failure_phase=job.failure_phase, message=job.failure_message)
+    spec = ExecutionSpec(("true",), directory=files.working_directory.local) if backend_id is None else None
     return native_run(job, files, client=client, initial_status=initial_status,
-               backend_id=backend_id, **options)
+               backend_id=backend_id, spec=spec, **options)
 
 
 @pytest.mark.parametrize("finalized", [False, True])

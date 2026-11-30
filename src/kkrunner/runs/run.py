@@ -10,6 +10,7 @@ import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
 from enum import Enum, auto
+from functools import partial
 from threading import RLock
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
@@ -53,7 +54,7 @@ class Run:
     """
 
     def __init__(
-        self, execution, file_session, *, client, record, manager=None,
+        self, execution, file_session, *, client, record, manager=None, spec=None,
         process_result=None, callback=None, owned_resources=None,
         preprocess=None, observation_lock=None,
         initial_status=None, output_listener=None,
@@ -69,7 +70,7 @@ class Run:
         self._owned_resources = owned_resources
         self._phase = _ClientPhase.IDLE
         self._file_session = file_session
-        self._spec = file_session.spec
+        self._spec = spec
         self.client = client
         self.manager = manager
         self._record = record
@@ -157,7 +158,7 @@ class Run:
             detached=detached,
         )
         return cls(
-            execution, file_session, client=client, manager=manager, record=record,
+            execution, file_session, client=client, manager=manager, record=record, spec=spec,
             process_result=process_result, callback=callback,
             owned_resources=owned_resources, preprocess=preprocess,
             output_listener=output_listener,
@@ -468,6 +469,8 @@ class Run:
                 raise RuntimeError("Run already submitted")
             if self._record.state != RunState.NEW or self._record.file_state != RunFileState.NEW:
                 raise RuntimeError(f"Run is already {self._record.state.value}")
+            if self._spec is None:
+                raise SubmissionNotStarted("An observation-only Run cannot submit")
             self._phase = _ClientPhase.ACTIVE
 
     async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
@@ -502,6 +505,8 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # Only disk-backed history requires a durability barrier.
             request = await self._file_session.prepare_submission_async(
+                spec=self._spec,
+                allow_live_streams=self.client.backend.implementation.execution_mode == "direct",
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
             )
@@ -518,7 +523,7 @@ class Run:
                 if not self._file_session.is_local:
                     # Release client handles before the remote producer starts.
                     self._file_session.close()
-                follow_options = self._job.configure_observation(**self._file_session.observation())
+                follow_options = self._job.configure_observation(**self._file_session.observation(starting=True))
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
@@ -539,7 +544,8 @@ class Run:
                         import logging
                         logging.getLogger(__name__).exception("Submission observer failed")
 
-            local_io = self._file_session.local_call_io if self._file_session.is_local else None
+            local_io = (partial(self._file_session.local_call_io, self._spec)
+                        if self._file_session.is_local else None)
             if observe:
                 await self._finish_async(request=request, on_submitted=accepted,
                                          local_io=local_io, follow_options=follow_options)
@@ -734,7 +740,7 @@ class Run:
                     if self._file_session is not None:
                         self._file_session.close()
                     self._file_session = FileSession.from_attachment(
-                        self.client.target, record.execution, record.files, spec=self._spec,
+                        self.client.target, record.execution, record.files,
                     )
                 await self._finish_async()
             except BaseException as exc:

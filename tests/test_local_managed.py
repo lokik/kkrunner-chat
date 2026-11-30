@@ -69,7 +69,7 @@ def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, ba
     """Prepare one client session without introducing an alternate Job implementation."""
     client = ExecutionClient(backend, backend_options=backend_options)
     part_job, part_files = create_job_parts(client, spec, submission_key=submission_key)
-    request = asyncio.run(part_files.prepare_submission_async())
+    request = asyncio.run(part_files.prepare_submission_async(spec=spec))
     prepare_native_submission(part_job, request)
     return part_job, part_files, request
 
@@ -108,7 +108,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
     attached, files = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
-    assert files.spec is None
+    assert not hasattr(files, "spec")
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)
@@ -218,8 +218,8 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert not (tmp_path / "err.txt").exists()
     attached, files = open_job(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
-    assert files.spec.output_file is None
-    assert files.spec.error_file is None
+    assert files.files.stdout is None
+    assert files.files.stderr is None
     assert attached.state == RunState.FINISHED
 
 

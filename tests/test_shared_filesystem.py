@@ -60,7 +60,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         cache_files=(local / "cache",), staging=staging,
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
-    request = asyncio.run(session.prepare_submission_async())
+    request = asyncio.run(session.prepare_submission_async(spec=spec))
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
@@ -93,7 +93,7 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
-        asyncio.run(session.prepare_submission_async())
+        asyncio.run(session.prepare_submission_async(spec=spec))
     session.close()
 
 
@@ -103,7 +103,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
         staging=StagingSpec(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
-    asyncio.run(session.prepare_submission_async())
+    asyncio.run(session.prepare_submission_async(spec=spec))
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
         asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
 
@@ -216,7 +216,7 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
     )
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async())
+        asyncio.run(session.prepare_submission_async(spec=spec))
         assert tuple(version.path for version in session.files.input_versions) == (original,)
         assert session.files.input_versions[0].is_current()
         assert synced == [str(original)]

@@ -65,8 +65,9 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         spec = ExecutionSpec(("true",), directory=str(tmp_path))
         binding, files = endpoint.create_run_parts(spec)
         assert not isinstance(binding, Job)
-        assert files.spec is spec
+        assert not hasattr(files, "spec")
         run = endpoint.create_run(spec)
+        assert run.spec is spec
         job = run._job
         assert type(job) is Job
         assert job._run is run

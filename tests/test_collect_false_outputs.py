@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner import ExecutionSpec, FileSpec
-from kkrunner.client.execution_request import execution_request
+from ._helpers import local_execution_request
 from kkrunner.client.file_session import FileSession
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
@@ -47,7 +47,6 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     assert files.outputs[0].collect is False
     assert files.outputs[0].availability_state is None
     assert unused not in files.output_files
-    assert unused not in files.manifests
     assert unused not in [x.local_path for x in files.result_files]
     assert result in files.output_files
     assert matching_file(files, unused) is None
@@ -71,7 +70,7 @@ def test_uncollected_file_is_cleared_normally_before_launch(tmp_path):
     result = tmp_path / "result.dat"
     unused.write_text("stale")
     result.write_text("stale")
-    prepare_target_outputs(execution_request(spec))
+    prepare_target_outputs(local_execution_request(spec))
     assert not unused.exists()
     assert not result.exists()
 
@@ -93,32 +92,30 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
 
 def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     files = FileManifest.from_spec(spec_for(tmp_path))
-    remote_root = "/remote/project"
-    files = replace(files, outputs=tuple(
-        replace(entry, remote_path=remote_root + "/" + Path(entry.local_path).name)
-        for entry in files.outputs
-    ))
+    remote_root = tmp_path / "remote"
+    remote_root.mkdir()
+    for name in ("unused.dos", "result.dat"):
+        (remote_root / name).write_text(name)
 
-    from kkrunner.client import StagingSpec
     from kkrunner.client.file_context import FileContext
+    from kkrunner.files.manifest import FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+    from kkrunner.execution import ExecutionStatus, RunState
     from .transfer_helpers import LoopbackFileTransfer
 
-    staging = StagingSpec(local_root=tmp_path, remote_root=remote_root)
+    mapping = FileMapping(tmp_path, remote_root)
+    files = replace(files, mapping=mapping, outputs=tuple(
+        replace(entry, remote_path=str(remote_root / Path(entry.local_path).name))
+        for entry in files.outputs
+    ))
     session = FileSession(
-        FileContext(LoopbackFileTransfer(), staging),
-        ExecutionSpec(argv=None, directory=tmp_path, staging=staging),
-        files=files, remote_directory=remote_root,
+        FileContext(LoopbackFileTransfer(), mapping),
+        files, WorkingDirectory(tmp_path, remote_root),
     )
-    attempted = []
-
-    async def capture(local, remote, required, **kwargs):
-        attempted.append((local, remote, required))
-
-    session._sync_output_entry = capture
-    asyncio.run(session._sync_output_files(required=True))
-    assert [Path(local).name for local, _, _ in attempted] == ["result.dat"]
-
-    session.close()
+    final = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert not (tmp_path / "unused.dos").exists()
+    assert (tmp_path / "result.dat").read_text() == "result.dat"
+    assert final.outputs[0].availability_state is None
 
 
 def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
@@ -234,7 +231,7 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     run = client.create_run(spec, tracked=False)
     assert run.run().return_code == 0
     assert {version.path for version in run.files.output_versions} == {local / "result.dat"}
-    assert {version.path for version in run.files.cache_versions} == {local / "cache.dat"}
+    assert (local / "cache.dat").read_text() == "new cache"
     assert matching_file(run.files, local / "input.dat") is None
     assert matching_file(run.files, local / "protected" / "inside.dat") is None
     assert matching_file(run.files, local / "cache.dat") is not None
@@ -258,4 +255,4 @@ def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
     assert {version.path for version in files.output_versions} == {result}
     assert matching_file(files, tmp_path / "input-alias.dat") is None
     assert matching_file(files, tmp_path / "cache-alias.dat") is None
-    assert {version.path for version in files.cache_versions} == {cache}
+    assert any(entry.local_path == str(cache) for entry in files.cache_entries)

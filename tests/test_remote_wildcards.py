@@ -147,8 +147,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
         ),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
-    session = FileSession(FileContext(Target(), files.mapping), None, files=files,
-                          directory=WorkingDirectory(local, remote))
+    session = FileSession(FileContext(Target(), files.mapping), files, WorkingDirectory(local, remote))
     result = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0),
                                                 sync=False))
     assert calls == [tuple(str(remote / name) for name in names)]
@@ -439,8 +438,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     (remote / "result-late.dat").write_text("not in the frozen set")
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
     session = FileSession(
-        context, None,
-        files=files, directory=WorkingDirectory(local, remote),
+        context, files, WorkingDirectory(local, remote),
     )
     try:
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
@@ -509,7 +507,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
     )
     session = client.file_session(spec)
     try:
-        request = asyncio.run(session.prepare_submission_async())
+        request = asyncio.run(session.prepare_submission_async(spec=spec))
         prepare_target_outputs(request)
         assert (remote_workdir / original.name).read_text() == "input"
         assert not stale.exists()
@@ -701,7 +699,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                                        for index, path in enumerate(declarations)),
                          mapping=FileMapping(str(local), str(remote)))
     context = FileContext(Observed(), files.mapping)
-    session = FileSession(context, None, files=files, directory=WorkingDirectory(local, remote))
+    session = FileSession(context, files, WorkingDirectory(local, remote))
     try:
         if not present:
             with pytest.raises(FileNotFoundError, match="did not match any files"):
@@ -751,13 +749,13 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     session = executor.file_session(spec)
     try:
         if present:
-            asyncio.run(session.prepare_submission_async(sync=False))
+            asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
             member = local / "part-one.dat"
             assert session.files.input_version(member) is not None
             assert (remote_root / "calculation" / member.name).read_text() == "input"
         else:
             with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
-                asyncio.run(session.prepare_submission_async(sync=False))
+                asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
         assert calls == [(str(remote_root / "calculation" / "part-*.dat"),
                           str(remote_root / "calculation" / "part-o*.dat"))]
     finally:
@@ -783,7 +781,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     ), caches=(CacheEntry(cache), CacheEntry(FileEntry(remote_path=remote / "cache-old.dat"))),
         mapping=FileMapping(local, remote))
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
-    session = FileSession(context, None, files=files, directory=WorkingDirectory(local, remote))
+    session = FileSession(context, files, WorkingDirectory(local, remote))
     try:
         assert tuple(session._remote_result_entries()) == (
             ("output", (stream, stream, output)), ("cache", (cache,)),
@@ -838,8 +836,7 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
     monkeypatch.setattr(type(target), "get_file", unexpected)
     monkeypatch.setattr(type(target), "get_files", unexpected)
     session = FileSession(
-        FileContext(target, files.mapping), None,
-        files=files, directory=WorkingDirectory(local, remote),
+        FileContext(target, files.mapping), files, WorkingDirectory(local, remote),
     )
     try:
         with pytest.raises(ValueError, match="[Ff]rozen result"):

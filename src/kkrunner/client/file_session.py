@@ -12,11 +12,10 @@ from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
 
-from kkrunner.client.execution_request import require_named_files, target_request
+from kkrunner.client.execution_request import target_request
 from kkrunner.files.manifest import (
     CacheEntry,
     FileEntry,
-    FileManifest,
     FileSyncPolicy,
 )
 from kkrunner.files.paths import directory_entry_path, expand_local_candidates, file_path, rooted_literal_pattern
@@ -43,23 +42,11 @@ class _StagedInput:
 class FileSession:
     """Own mapped files and local streams for exactly one client Run."""
 
-    def __init__(
-        self, context, spec, *, files=None, directory=None,
-        allow_live_streams=False,
-    ):
+    def __init__(self, context, files, directory):
         self.context = context
-        self.spec = spec
-        self._allow_live_streams = allow_live_streams
-        from kkrunner.runs.model import WorkingDirectory
-
-        if spec is None and (files is None or directory is None):
-            raise ValueError("An observation session requires saved files and working directory")
-        self._directory = WorkingDirectory(spec.directory) if directory is None else directory
-        self._files = (FileManifest.from_spec(spec, directory=self._directory.local)
-                       if files is None else files)
+        self._files = files
+        self._directory = directory
         self._streams = None
-        if spec is not None and not context.target.is_local:
-            require_named_files(spec, self._files, message="Remote execution requires named files")
 
     @property
     def files(self):
@@ -748,19 +735,19 @@ class FileSession:
         )
         return caches, versions
 
-    def _flush_declared_handles(self):
+    def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
         seen = set()
-        for value in (self.spec.input_file, self.spec.stdin, self.spec.output_file,
-                      self.spec.error_file, *self.spec.input_files, *self.spec.output_files,
-                      *self.spec.cache_files):
+        for value in (spec.input_file, spec.stdin, spec.output_file,
+                      spec.error_file, *spec.input_files, *spec.output_files,
+                      *spec.cache_files):
             if value is None or isinstance(value, (str, bytes, os.PathLike, int)) or id(value) in seen:
                 continue
             seen.add(id(value))
             value.flush()
 
     @classmethod
-    def from_attachment(cls, target, execution, files, *, spec=None):
+    def from_attachment(cls, target, execution, files):
         """Restore file declarations and their mapping without target I/O."""
         from kkrunner.client.file_context import FileContext
         if not target.is_local and execution.directory.remote is None:
@@ -768,7 +755,7 @@ class FileSession:
         directory = execution.directory
         if target.is_local and directory.remote is not None:
             directory = replace(directory, remote=None)
-        return cls(FileContext(target, files.mapping), spec, files=files, directory=directory)
+        return cls(FileContext(target, files.mapping), files, directory)
 
     @property
     def working_directory(self):
@@ -782,29 +769,27 @@ class FileSession:
             )
         return self.working_directory, self._files
 
-    async def prepare_submission_async(self, *, sync=True, digest_inputs=True):
-        """Stage files and return the request to the caller; retain only file state."""
-        if self.spec is None:
-            raise SubmissionNotStarted("An observation-only file session cannot submit")
+    async def prepare_submission_async(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
+        """Stage the declared inputs and prepare a native request for this submission."""
         # Run has acquired its reservation before entering this method.
         # Borrowed output handles become owned together, before any flush
         # or other file use. Named paths are opened by the backend.
         if self._streams is None:
             self._streams = tuple(
                 None if isinstance(value, (str, bytes, os.PathLike)) else value
-                for value in (self.spec.output_file, self.spec.error_file)
+                for value in (spec.output_file, spec.error_file)
             )
         try:
             directory, manifest = await self.submission_footprint_async()
             if self.is_local:
                 request = target_request(
-                    self.spec, directory, manifest,
-                    allow_live_streams=self._allow_live_streams,
+                    spec, directory, manifest,
+                    allow_live_streams=allow_live_streams,
                 )
             elif (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
-            self._flush_declared_handles()
+            self._flush_declared_handles(spec)
             if not self.is_local:
                 await self.context.target.run(("mkdir", "-p", "--", directory.target))
 
@@ -818,7 +803,7 @@ class FileSession:
             )
             if not self.is_local:
                 request = target_request(
-                    self.spec, directory, manifest,
+                    spec, directory, manifest,
                     staged_paths={target: item.entry.local_path for target, item in plan.items()
                                   if item.selected},
                 )
@@ -846,10 +831,10 @@ class FileSession:
                 raise
             raise SubmissionNotStarted(str(exc)) from exc
 
-    def local_call_io(self, detached=False, *, use_stdin=True):
+    def local_call_io(self, spec, detached=False, *, use_stdin=True):
         """Borrow local live streams for an in-process backend invocation."""
         if detached:
-            for value in (self.spec.output_file, self.spec.error_file):
+            for value in (spec.output_file, spec.error_file):
                 if value is None or isinstance(value, (str, bytes, os.PathLike)):
                     continue
                 file_path(value, self._directory.local, required=True)
@@ -859,7 +844,7 @@ class FileSession:
                     raise ValueError("Detached output requires a named file with a file descriptor") from exc
         files = {kind: stream for kind, stream in zip(("out", "err"), self._streams)
                  if stream is not None}
-        stdin = self.spec.stdin
+        stdin = spec.stdin
         if not use_stdin or isinstance(stdin, (str, bytes, os.PathLike)):
             stdin = None  # Disabled or opened by the backend from its pathname.
         return files, stdin
@@ -868,12 +853,12 @@ class FileSession:
     def stream_paths(self):
         return self._files.stream_paths(remote=not self.is_local)
 
-    def observation(self):
-        """A new observer replays named streams independently of local files."""
+    def observation(self, *, starting=False):
+        """Replay named streams; unnamed streams have no recoverable history."""
         paths = self.stream_paths
         return {
             "stream_offsets": {
-                kind: None if self.spec is None and path is None else 0
+                kind: 0 if starting or path is not None else None
                 for kind, path in zip(("out", "err"), paths)
             },
             "stream_paths": paths,

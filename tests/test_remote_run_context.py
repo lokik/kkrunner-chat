@@ -213,7 +213,7 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
         local_root=tmp_path, remote_root="/remote",
     ))
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
-    session = FileSession(context, None, files=files, directory=WorkingDirectory(directory))
+    session = FileSession(context, files, WorkingDirectory(directory))
     original = context._map_path
     calls = []
 
@@ -244,7 +244,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     )
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
     try:
-        request = asyncio.run(session.prepare_submission_async())
+        request = asyncio.run(session.prepare_submission_async(spec=spec))
         assert request["directory"] == str(directory)
         assert request["output_file"] == str(directory / "stdout.txt")
         assert request["output_files"] == [str(directory / "result-*.dat")]

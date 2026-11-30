@@ -45,7 +45,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
     part_job, part_files = asyncio.run(open_job_parts(endpoint, execution, files))
     try:
         assert part_job._run.backend_id == "legacy-opaque-id"
-        assert part_files.spec is None
+        assert not hasattr(part_files, "spec")
         assert part_files.files == files
         assert part_files.stream_paths == (str(output), None)
         options = part_job.configure_observation(**part_files.observation())

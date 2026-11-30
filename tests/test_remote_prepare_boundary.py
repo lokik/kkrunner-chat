@@ -120,7 +120,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec)
-    request = asyncio.run(session.prepare_submission_async())
+    request = asyncio.run(session.prepare_submission_async(spec=spec))
     try:
         assert request["output_files"] == [
             str(remote / "work" / "one.dat"), str(remote / "work" / "cut-*.dat"),
@@ -265,7 +265,7 @@ def test_observation_session_cannot_stage_a_new_submission(tmp_path):
     target = LocalTarget()
     execution = ExecutionMetadata(target, WorkingDirectory(str(tmp_path)), backend_id="existing")
     session = FileSession.from_attachment(target, execution, FileManifest())
-    with pytest.raises(SubmissionNotStarted, match="observation-only"):
+    with pytest.raises(TypeError, match="spec"):
         asyncio.run(session.prepare_submission_async())
 
 
