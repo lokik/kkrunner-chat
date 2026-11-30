@@ -209,3 +209,28 @@ def test_old_cache_provenance_is_discarded_without_losing_history(tmp_path):
     loaded = store.get(record.id)
     assert loaded == record
     assert "cache_versions" not in loaded.to_dict()["files"]
+
+
+@pytest.mark.parametrize("operation", ["update", "reassign"])
+def test_noop_mutation_finishes_interrupted_history_move(tmp_path, operation):
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path))
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                           file_state=RunFileState.DONE)
+    destination = store._path(record)
+    active = store.directory / "active" / destination.name
+    destination.rename(active)
+
+    def mutate():
+        if operation == "update":
+            return store.update(record, lambda current: current)
+        return store.reassign_project(record.id, record.project_id,
+                                      expected_project_id=record.project_id)
+
+    assert mutate() == record
+    assert destination.is_file()
+    assert not active.exists()
+    before = destination.stat()
+    assert mutate() == record
+    assert destination.stat().st_ino == before.st_ino
+    assert destination.stat().st_mtime_ns == before.st_mtime_ns
