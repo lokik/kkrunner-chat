@@ -237,6 +237,37 @@ def test_idle_workers_and_empty_pool_exit(loopback):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("retire", ["expire", "close", "close_all"])
+def test_expiry_worker_retires_and_restarts_with_last_pool(loopback, retire):
+    from dataclasses import replace
+
+    # Isolate the process-wide registry from pools left by other tests.
+    sessions._close_all()
+    target = replace(loopback, pool_idle_seconds=1)
+
+    try:
+        assert isinstance(target.call(Operation.standalone(_remote_pid)), int)
+        with sessions._CHANGED:
+            worker = sessions._EXPIRY_THREAD
+        assert worker is not None
+        if retire == "close":
+            target.close()
+        elif retire == "close_all":
+            sessions._close_all()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        with sessions._CHANGED:
+            assert not sessions._POOLS
+            assert sessions._EXPIRY_THREAD is None
+
+        assert isinstance(target.call(Operation.standalone(_remote_pid)), int)
+        with sessions._CHANGED:
+            replacement = sessions._EXPIRY_THREAD
+        assert replacement is not None and replacement is not worker
+    finally:
+        target.close()
+
+
 def test_individual_session_expires_while_other_request_is_active(loopback, tmp_path):
     from dataclasses import replace
     target = replace(loopback, pool_idle_seconds=1)
