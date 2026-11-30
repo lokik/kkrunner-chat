@@ -17,9 +17,8 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
     if files is None:
         files = client.file_session(ExecutionSpec(("true",)))
     if record is None:
-        directory = files.working_directory
         record = RunRecord.new(
-            directory=directory.local, remote_directory=directory.remote,
+            directory=files.working_directory,
             target=client.target, backend=client.backend, files=files.files,
             detached=detached, processing_required=options.get("process_result") is not None,
             submission_key=submission_key,

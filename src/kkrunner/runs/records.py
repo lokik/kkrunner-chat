@@ -151,7 +151,11 @@ class RunRecord:
         from kkrunner.targets import LocalTarget
 
         now = _now()
-        local = os.path.abspath(os.fspath(directory))
+        if isinstance(directory, WorkingDirectory):
+            if remote_directory is not None:
+                raise ValueError("Remote directory is already supplied by WorkingDirectory")
+        else:
+            directory = WorkingDirectory(directory, remote_directory)
         return cls(
             id=run_id or uuid4().hex,
             state=RunState.NEW,
@@ -162,7 +166,7 @@ class RunRecord:
             processing_required=processing_required,
             execution=ExecutionMetadata(
                 LocalTarget() if target is None else target,
-                WorkingDirectory(local, remote_directory),
+                directory,
                 submission_key=submission_key,
                 backend=backend or BackendConfig(),
             ),
