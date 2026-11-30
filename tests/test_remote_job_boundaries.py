@@ -534,6 +534,42 @@ def test_interrupted_observer_does_not_publish_loss_after_native_completion(term
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
 
 
+@pytest.mark.parametrize("error_type", [OSError, asyncio.CancelledError, SystemExit])
+@pytest.mark.parametrize("terminal", [False, True])
+def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, monkeypatch):
+    from kkrunner.runs import run as run_module
+
+    execution = _BackendExecution()
+    execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
+                               if terminal else ExecutionStatus(RunState.RUNNING))
+    job = native_run(execution, backend_id="existing", detached=True,
+                     initial_status=execution.native_status)
+    error = error_type("native observation failed")
+    interruption = KeyboardInterrupt("caller interrupted")
+    original_wait = run_module.wait_on_client_loop
+
+    async def follow(*args, **kwargs):
+        raise error
+
+    def wait_for_native(*args, **kwargs):
+        completed, interrupted = original_wait(*args, **kwargs)
+        assert interrupted is None
+        return completed, interruption
+
+    monkeypatch.setattr(execution, "observe", follow)
+    monkeypatch.setattr(run_module, "wait_on_client_loop", wait_for_native)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        drive_native(job)
+    assert caught.value is interruption
+    assert caught.value.__cause__ is error
+    assert execution.status_calls == int(error_type is OSError and not terminal)
+    assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
+    assert job.return_code == (0 if terminal else None)
+    if not terminal:
+        assert job.record.observed_status().message == str(error)
+    assert job._native_scope is None
+
+
 def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     from threading import Event, Thread
 
