@@ -56,8 +56,12 @@ def test_cancelled_history_lookup_releases_acquired_file_ownership(tmp_path, mon
 
     monkeypatch.setattr(store, "get", get)
 
+    async def acquire():
+        async with manager._try_file_ownership_async(record, required=True):
+            pytest.fail("Cancelled acquisition must not enter the ownership scope")
+
     async def scenario():
-        task = asyncio.create_task(manager.retrieve_result_files_async(record))
+        task = asyncio.create_task(acquire())
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not owner.acquire(blocking=False)

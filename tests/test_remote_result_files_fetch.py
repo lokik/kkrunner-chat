@@ -2650,7 +2650,8 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         assert files.captured_at is not None
 
 
-def test_cancelled_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
+def test_interrupted_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
     from kkrunner import RunStore
@@ -2686,7 +2687,8 @@ def test_cancelled_historical_restore_releases_reserved_files_without_blocking_l
     def slow_check(*args):
         entered.set()
         assert release.wait(10)
-        return check(*args)
+        check(*args)
+        raise KeyboardInterrupt
 
     async def no_transfer(*args, **kwargs):
         pytest.fail("A cancelled reservation must not start a transfer")
@@ -2697,24 +2699,53 @@ def test_cancelled_historical_restore_releases_reserved_files_without_blocking_l
     monkeypatch.setattr(manager, "_check_conflicts", slow_check)
     monkeypatch.setattr(file_transport, "get_files", no_transfer)
 
-    async def scenario():
-        task = asyncio.create_task(run_on_client_loop(manager.retrieve_result_files_async, record))
+    async def scenario(task):
         owner = manager.store.observation_lock(record)
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not owner.acquire(blocking=False)
             assert await asyncio.wait_for(run_on_client_loop(ping), 3)
-            task.cancel()
-            await asyncio.sleep(0)
             assert not task.done()
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+        with pytest.raises(KeyboardInterrupt):
+            task.result(timeout=5)
         assert owner.acquire(blocking=False)
         owner.release()
         assert manager.store.get(record.id) == record
         assert not path.exists()
+        monkeypatch.setattr(manager, "_check_conflicts", check)
         assert not manager.conflicts(proposed)
 
-    asyncio.run(scenario())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        asyncio.run(scenario(pool.submit(manager.retrieve_result_files, record)))
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_local_historical_restore_does_not_enter_client_loop(tmp_path, monkeypatch, memory):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore, RunStore
+    from kkrunner.runs.manager import RunManager
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                            file_state=RunFileState.DONE)
+    owner = store.observation_lock(record)
+    caller = get_ident()
+    get = store.get
+
+    def read(run_id):
+        assert get_ident() == caller
+        assert not owner.acquire(blocking=False)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr("kkrunner.runs.files.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Local history needs no transfer"))
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Local history needs no event loop"))
+    assert manager.retrieve_result_files(record) == current
+    assert owner.acquire(blocking=False)
+    owner.release()
