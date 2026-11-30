@@ -227,8 +227,8 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     ).canonicalized(client.target)
     directory = WorkingDirectory(spec.file_plan.directory)
     session = FileSession(client.target, FileManifest.from_plan(spec.file_plan, directory=directory.local),
-                          directory, mapping=mapping)
-    session.submission_footprint()
+                          directory)
+    session.map_submission(mapping)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
