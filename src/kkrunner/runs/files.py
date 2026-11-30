@@ -59,11 +59,10 @@ def _missing_result_files(result_files, *, include_outputs=True):
             missing.append(os.fspath(path))
         except OSError:
             continue
-    for entry in dict.fromkeys(entries):
-        if (entry.kind == "file" and entry.local_path is not None
-                and not result_files.is_pattern(entry)
-                and not os.path.isfile(entry.local_path)):
-            missing.append(entry.local_path)
+    paths = dict.fromkeys(entry.local_path for entry in entries
+                          if entry.kind == "file" and entry.local_path is not None
+                          and not result_files.is_pattern(entry))
+    missing.extend(path for path in paths if not os.path.isfile(path))
     return tuple(dict.fromkeys(missing))
 
 
