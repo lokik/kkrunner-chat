@@ -383,6 +383,14 @@ class FileSession:
             else os.path.isfile(entry.local_path)
         )
 
+    @staticmethod
+    def _record_output_version(versions, local, version):
+        path = os.path.abspath(local)
+        previous = versions.get(path)
+        if previous is not None and (previous.kind != version.kind or previous.digest != version.digest):
+            raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+        versions[path] = replace(version, path=local)
+
     async def _collect_regular_files(self, entries, *, kind, required, before, changes,
                                      declaration, member_count, versions):
         """Observe, decide and transfer concrete files, independent of declaration syntax.
@@ -421,15 +429,6 @@ class FileSession:
                 f"Declared remote output pattern no longer has any files: {declaration.remote_path}"
             )
 
-        def record_version(local, version):
-            if kind != "output":
-                return
-            path = os.path.abspath(local)
-            previous = versions.get(path)
-            if previous is not None and previous.digest != version.digest:
-                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-            versions[path] = replace(version, path=local)
-
         downloads = []
         for entry in candidates:
             local, remote = entry.local_path, entry.remote_path
@@ -441,8 +440,8 @@ class FileSession:
                     item, compare=remote in compared,
                 )
                 available = transfer or version is not None
-                if version is not None:
-                    record_version(local, version)
+                if kind == "output" and version is not None:
+                    self._record_output_version(versions, local, version)
             else:
                 signature = (tuple(item["fingerprint"])
                              if item["status"] == "ok" and item["type"] == "file" else None)
@@ -457,7 +456,8 @@ class FileSession:
             if declaration is None:
                 for remote, local in downloads:
                     version = await transport.get_file(remote, local, source_directory=root)
-                    record_version(local, version)
+                    if kind == "output":
+                        self._record_output_version(versions, local, version)
                     changes[local] = ("available", None)
             else:
                 received = await transport.get_files(
@@ -466,24 +466,24 @@ class FileSession:
                 )
                 if kind == "output":
                     for _, local in downloads:
-                        record_version(local, received[os.path.abspath(local)])
+                        self._record_output_version(versions, local, received[os.path.abspath(local)])
                 changes.update((local, ("available", None)) for _, local in downloads)
 
     async def _collect_directory(self, entry, *, kind, required, before):
-        """Directory-specific observation and transfer under the same role policy."""
+        """Return the content identity of a retained or transferred tree, or None."""
         local, remote = entry.local_path, entry.remote_path
         policy = self.context.output_files
         cache = kind == "cache" and policy != FileSyncPolicy.NEVER
         if policy == FileSyncPolicy.NEVER and not os.path.exists(local):
-            return False
+            return None
         if cache and policy == FileSyncPolicy.MISSING and os.path.isdir(local):
-            return False
+            return None
         transport = self.context.target
         observed = (await transport.query_files([remote]))[0]
         if observed["status"] == "missing":
             if required:
                 raise FileNotFoundError(f"Required directory output not created: {remote}")
-            return False
+            return None
         if observed["status"] != "ok" or observed["type"] != "directory":
             raise ValueError(f"Declared directory {kind} is not a directory: {remote}")
         digest = None
@@ -493,7 +493,7 @@ class FileSession:
             if digest is None:
                 raise ValueError(f"Cannot identify cache directory contents: {remote}")
             if ("directory", digest) == baseline:
-                return False
+                return None
 
         if _local_directory_exists(local, role="output"):
             if policy != FileSyncPolicy.ALWAYS:
@@ -505,16 +505,15 @@ class FileSession:
                     raise ValueError(f"Cannot identify cache directory contents: {remote}")
                 local_digest = directory_digest(local)
                 if digest is not None and digest == local_digest:
-                    return True
+                    return local_digest
             if policy in (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER):
-                return False
+                return None
         if policy == FileSyncPolicy.NEVER:
-            return False
-        await transport.get_directory(
+            return None
+        return await transport.get_directory(
             remote, local,
             source_directory=self._files.mapping.remote_root if self._files.mapping is not None else None,
         )
-        return True
 
     def _result_collection_plan(self):
         """Resolve the frozen manifest into ordered groups before any transfer."""
@@ -584,10 +583,15 @@ class FileSession:
                     try:
                         if candidates and candidates[0].kind == "directory":
                             member = candidates[0]
-                            published = await self._collect_directory(
+                            digest = await self._collect_directory(
                                 member, kind=kind, required=mandatory, before=before,
                             )
-                            progress[member.local_path] = ("available" if published else "skipped", None)
+                            if kind == "output" and digest is not None:
+                                self._record_output_version(
+                                    versions, member.local_path,
+                                    FileVersion(member.local_path, None, digest, kind="directory"),
+                                )
+                            progress[member.local_path] = ("available" if digest is not None else "skipped", None)
                         else:
                             await self._collect_regular_files(
                                 candidates, kind=kind, before=before, changes=progress,
@@ -603,7 +607,7 @@ class FileSession:
                         progress[entry.local_path] = ("failed", str(exc))
                         raise
         finally:
-            # Persist the identities of already published regular outputs
+            # Persist the identities of already published outputs
             # alongside partial availability, including when a later transfer fails.
             self._files = replace(self._files.with_file_availabilities(progress),
                                   output_versions=tuple(versions.values()))

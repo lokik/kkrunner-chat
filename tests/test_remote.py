@@ -1732,3 +1732,45 @@ def test_new_cache_directory_still_compares_existing_local_tree(tmp_path):
         FileEntry(local, remote, kind="directory"), kind="cache", required=False, before={},
     ))
     assert calls == [str(remote)]
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_directory_output_identity_survives_until_final_capture(tmp_path, retained, rewrite):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.queries import directory_digest
+    from kkrunner.files.versions import FileVersionCaptureError
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (remote / "tree" / "nested").mkdir(parents=True)
+    (remote / "tree" / "nested" / "data").write_bytes(b"original")
+    (remote / "last").write_bytes(b"last")
+    local.mkdir()
+    if retained:
+        (local / "tree" / "nested").mkdir(parents=True)
+        (local / "tree" / "nested" / "data").write_bytes(b"original")
+
+    class Target(_OperationLoopbackTransport):
+        async def get_file(self, source, destination, **kwargs):
+            if rewrite:
+                (local / "tree" / "nested" / "data").write_bytes(b"modified")
+            return await super().get_file(source, destination, **kwargs)
+
+    files = FileManifest(
+        outputs=(FileEntry(local / "tree", remote / "tree", kind="directory"),
+                 FileEntry(local / "last", remote / "last")),
+        mapping=FileMapping(local, remote, output_sync="changed"),
+    )
+    session = FileSession(FileContext(Target(), files.mapping), None, files=files,
+                          directory=WorkingDirectory(str(local), str(remote)))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    expected = directory_digest(remote / "tree")
+    if rewrite:
+        with pytest.raises(FileVersionCaptureError, match="Published output changed"):
+            asyncio.run(session.finalize_async(status, sync=False))
+    else:
+        result = asyncio.run(session.finalize_async(status, sync=False))
+        assert result.captured_at is not None
+    version = next(v for v in session.files.output_versions if v.path == local / "tree")
+    assert version.kind == "directory" and version.digest == expected
