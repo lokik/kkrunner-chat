@@ -31,6 +31,7 @@ from kkrunner.backends.implementations.supervised.streams import (
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV
 from kkrunner.backends.support.messages import (
+    collect_statuses,
     ExecutionRequest,
     RecoveryReply,
     StatusReply,
@@ -98,6 +99,10 @@ class SupervisedBackend(Backend):
     def status(remote_id: str) -> StatusReply:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
         return _status(handle)
+
+    @staticmethod
+    def status_many(remote_ids):
+        return collect_statuses(SupervisedBackend.status, remote_ids)
 
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:

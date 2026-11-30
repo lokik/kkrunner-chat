@@ -204,9 +204,9 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     )
     calls = []
 
-    async def invoke(operation, token):
-        calls.append((operation, token))
-        return {"state": "running"}
+    async def invoke(operation, tokens):
+        calls.append((operation, tokens))
+        return [{"state": "running"} for _ in tokens]
 
     def validate(*args, **kwargs):
         pytest.fail("Already validated backend options must not be revalidated")
@@ -220,7 +220,7 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     first, = client.status(matching)
     assert first.state.value == "running"
     assert first.backend_id == "job-1"
-    assert calls == [("status", "job-1")]
+    assert calls == [("status_many", ["job-1"])]
 
 
 def test_local_history_metadata_does_not_load_ssh_implementation():

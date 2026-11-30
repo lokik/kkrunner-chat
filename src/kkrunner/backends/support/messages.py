@@ -11,6 +11,7 @@ from enum import Enum
 from typing import List, Optional, TypedDict
 
 from kkrunner.execution import MpiSpec, RunState
+from kkrunner.support.decorators import portable
 
 
 class BackendOptions(TypedDict, total=False):
@@ -157,3 +158,19 @@ def native_status_reply(status) -> StatusReply:
     """Project native facts without invocation or client file diagnostics."""
     return status_reply(status.state, status.return_code,
                         failure_phase=status.failure_phase, error=status.message)
+
+
+@portable
+def collect_statuses(observe, remote_ids):
+    """Observe independent identities on one target; preserve per-job I/O failures."""
+    from subprocess import SubprocessError
+
+    replies = []
+    for identity in remote_ids:
+        try:
+            facts = observe(identity)
+        except (OSError, SubprocessError) as exc:
+            facts = {"state": "unknown", "return_code": None, "failure_phase": None,
+                     "error": f"Cannot query execution status: {exc}"}
+        replies.append(facts)
+    return replies

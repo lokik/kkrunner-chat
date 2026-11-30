@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend, BackendCapability
+from kkrunner.backends.support.messages import collect_statuses
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
@@ -28,6 +29,12 @@ class DirectBackend(Backend):
     supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
     status = staticmethod(direct_status)
+
+    @staticmethod
+    @portable
+    @depends_on(direct_status, collect_statuses)
+    def status_many(remote_ids):
+        return collect_statuses(direct_status, remote_ids)
 
     @staticmethod
     @portable

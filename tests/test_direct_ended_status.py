@@ -227,7 +227,7 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
         execution=record.execution.submitted("direct:123:4:fake-boot"),
     )
     async def unreachable(self, operation, *args):
-        assert operation == "status"
+        assert operation == "status_many"
         raise OSError("Host unreachable")
     monkeypatch.setattr(ExecutionClient, "_invoke", unreachable)
     refreshed = manager.refresh((record,))[0]
