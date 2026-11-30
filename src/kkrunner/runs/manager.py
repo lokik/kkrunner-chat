@@ -705,17 +705,22 @@ class RunManager:
             owner.release()
 
     def cancel(self, run):
-        return run_on_client_loop_sync(self.cancel_async, run)
+        """Cancel a stored run; an already terminal record needs no backend call."""
+        record = resolve_record(run, self.store)
+        if record.state.is_terminal:
+            return record
+        return run_on_client_loop_sync(self._cancel_record_async, record)
 
     async def cancel_async(self, run):
-        """Request native cancellation and record its facts, without collecting files.
-
-        The live observer retains its file ownership. Without one, confirmed
-        publication makes collection available as a separate operation.
-        """
+        """Request native cancellation and record its facts, without collecting files."""
         record = await run_blocking(resolve_record, run, self.store)
         if record.state.is_terminal:
             return record
+        return await self._cancel_record_async(record)
+
+    async def _cancel_record_async(self, record):
+        # The live observer retains its file ownership. Without one, confirmed
+        # publication makes collection available as a separate operation.
         execution = record.execution
         if not execution.available:
             raise ValueError("Unsupported backend or transport; only local history is available")
