@@ -111,11 +111,11 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
     async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
         raise ConnectionError("remote FOLLOW interrupted")
 
-    async def unavailable(backend_id):
+    def unavailable(*executions):
         raise ConnectionError("remote STATUS unavailable")
 
     monkeypatch.setattr(job._binding, "_observe", disconnected)
-    monkeypatch.setattr(job.client, "status_async", unavailable)
+    monkeypatch.setattr(job.client, "status", unavailable)
     drive_native(job)
     assert job.state is RunState.UNKNOWN
     assert output.close_calls == 0

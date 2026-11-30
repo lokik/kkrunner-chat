@@ -259,7 +259,7 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
 def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     from kkrunner.client.backend_execution import ExecutionBinding
 
-    original = ExecutionBinding.observe
+    original = ExecutionBinding._observe
     observations = []
 
     async def observe(self, backend_id, *args, **kwargs):
