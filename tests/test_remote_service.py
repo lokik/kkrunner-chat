@@ -343,33 +343,87 @@ def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeyp
     assert status["return_code"] == 0
 
 
-@pytest.mark.parametrize("release", [b"", b"0", b"1"])
-def test_supervisor_requires_parent_launch_release(monkeypatch, release):
+@pytest.mark.parametrize("release", ["missing", "partial", "wrong", "valid"])
+@pytest.mark.parametrize("tracked", [False, True])
+def test_supervisor_requires_parent_launch_release(tmp_path, monkeypatch, release, tracked):
     import os
     import socket
 
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     launcher, worker = socket.socketpair()
     fd = worker.detach()
+    directory = tmp_path / "supervisor"
+    directory.mkdir()
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = str(directory / "socket")
+    remote_id = encode_handle(handle)
+    key = "launch-key" if tracked else None
+    spec = {
+        "handshake_fd": fd, "receipt_id": handle["receipt_id"],
+        "socket_path": handle["socket_path"], "submission_key": key,
+    }
 
-    async def run(spec):
-        assert spec == {"handshake_fd": fd, "test": "worker"}
+    async def run(received):
+        assert received == spec
+        if tracked:
+            assert remote_mailbox.recover_submission(key) == {"remote_id": remote_id}
         os.write(fd, b"1")
         os.close(fd)
         return 42
 
     monkeypatch.setattr(remote_process_worker, "_run", run)
-    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({"handshake_fd": fd, "test": "worker"}))
+    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
     with launcher:
-        if release:
-            launcher.sendall(release)
+        if release == "valid":
+            launcher.sendall(remote_id.encode("ascii") + b"\n")
+        elif release == "partial":
+            launcher.sendall(remote_id.encode("ascii"))
+        elif release == "wrong":
+            launcher.sendall(encode_handle(dict(handle, receipt_id="b" * 32)).encode("ascii") + b"\n")
         launcher.shutdown(socket.SHUT_WR)
-        if release == b"1":
+        if release == "valid":
             assert remote_process_worker.main() == 42
             assert launcher.recv(1) == b"1"
         else:
-            with pytest.raises(RuntimeError, match="not released"):
+            error = ValueError if release == "wrong" else RuntimeError
+            with pytest.raises(error):
                 remote_process_worker.main()
+            assert not directory.exists()
+            assert not list((tmp_path / "state").rglob("*.json"))
         assert launcher.recv(1) == b""
+    with pytest.raises(OSError):
+        os.fstat(fd)
+
+
+def test_detached_supervisor_survives_launcher_loss_after_release(tmp_path, monkeypatch, worker_socket_path):
+    import os
+    import socket
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = worker_socket_path
+    remote_id = encode_handle(handle)
+    launcher, worker = socket.socketpair()
+    fd = worker.detach()
+    spec = {
+        "argv": [sys.executable, "-c", "from pathlib import Path; Path('completed').touch()"],
+        "directory": str(tmp_path),
+        "channels": {"out": None, "err": None},
+        "receipt_id": handle["receipt_id"],
+        "socket_path": worker_socket_path,
+        "submission_key": "released-run",
+        "handshake_fd": fd,
+        "detached": True,
+    }
+    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
+    with launcher:
+        launcher.sendall(remote_id.encode("ascii") + b"\n")
+    # The complete release was sent, but no reader remains for the ready byte.
+    assert remote_process_worker.main() == 0
+    assert (tmp_path / "completed").exists()
+    assert remote_mailbox.recover_submission("released-run") == {"remote_id": remote_id}
+    assert remote_mailbox.read_outcome(handle["receipt_id"]) == messages.status_reply(RunState.FINISHED, 0)
+    assert not __import__("pathlib").Path(worker_socket_path).parent.exists()
     with pytest.raises(OSError):
         os.fstat(fd)
 
@@ -394,8 +448,7 @@ def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypa
             "socket_path": "/tmp/fake-socket",
         }
     )
-    reply = {"remote_id": handle, "directory": str(tmp_path), "state": "running"}
-    remote_mailbox.publish_submission(run_id, reply)
+    remote_mailbox.publish_submission(run_id, handle)
     recovered = process_operations.SupervisedBackend.recover(run_id, {"executor": "kkrunner", "directory": str(tmp_path)})
     assert recovered["remote_id"] == handle
     assert process_operations.SupervisedBackend.acknowledge_submission(run_id) is True
@@ -511,7 +564,7 @@ def test_scheduler_request_protects_remote_cache_wildcards(tmp_path):
 
 @pytest.mark.skipif(__import__("os").name != "posix", reason="Supervisor needs POSIX process groups and Unix sockets")
 def test_failed_submission_ticket_cannot_leave_calculation_running(tmp_path, monkeypatch):
-    """A ticket write failure happens while the worker is still blocked."""
+    """A ticket write failure cannot release the producer."""
     from kkrunner.runs.base import SubmissionNotStarted
 
     marker = tmp_path / "must-not-run"
@@ -530,11 +583,12 @@ def test_failed_submission_ticket_cannot_leave_calculation_running(tmp_path, mon
         "error_file": None,
     }
 
-    def reject(_run_id, _reply):
-        raise OSError("ticket store unavailable")
-
-    monkeypatch.setattr(remote_mailbox, "publish_submission", reject)
-    with pytest.raises(SubmissionNotStarted, match="ticket store unavailable"):
+    # The supervisor itself publishes the ticket after receiving its verified
+    # identity. A real filesystem error must reach the launcher as rejection.
+    blocked = tmp_path / "blocked-state"
+    blocked.write_text("not a directory")
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(blocked))
+    with pytest.raises(SubmissionNotStarted, match="blocked-state"):
         process_operations.SupervisedBackend.submit(request)
     assert not marker.exists()
 
@@ -648,8 +702,16 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         monkeypatch.setattr(asyncio, "start_unix_server", fail_socket_bind)
         monkeypatch.setattr(remote_process_worker.SupervisorStreams, "finish", cleanup_then_fail)
     else:
-        os.close(read_fd)
-        read_fd = None
+        # A lost acknowledgement is now allowed for detached runs; exercise
+        # an actual descriptor failure instead of disconnection.
+        original_write = os.write
+
+        def fail_handshake(fd, data):
+            if fd == write_fd:
+                raise OSError("socket write failed")
+            return original_write(fd, data)
+
+        monkeypatch.setattr(remote_process_worker.os, "write", fail_handshake)
     try:
         assert asyncio.run(remote_process_worker._run(spec)) == 127
         if read_fd is not None:
