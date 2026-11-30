@@ -688,26 +688,24 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
         for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),
                            ("missing", "directory"), ("second", "directory"), ("second/data", "file"))
     }
-    from kkrunner.client.file_session import _StagedInput
-
-    plan = {remote: _StagedInput(FileEntry(local_path=local, remote_path=remote, kind=kind),
-                                 True, True)
+    plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
+    digest_targets = session._input_digest_targets(plan, set(plan), True)
     try:
         captured = asyncio.run(session._capture_staged_files(
-            session.files, plan, sync=False,
+            session.files, plan, set(plan), digest_targets, {}, sync=False,
         ))
     finally:
         session.close()
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
-    assert {entry.local_path for entry in captured.inputs} == {local for local, _ in paths.values()}
-    assert {entry.version.path: entry.version.digest for entry in captured.inputs
+    assert {entry.local_path for entry in captured.input_members} == {local for local, _ in paths.values()}
+    assert {entry.version.path: entry.version.digest for entry in captured.input_members
             if entry.version is not None} == {
         tmp_path / name: queries.file_digest(remote / name)
         for name in ("first/data", "input.dat", "second/data")
     }
-    assert all(entry.version is None for entry in captured.inputs if entry.kind == "directory")
+    assert all(entry.version is None for entry in captured.input_members if entry.kind == "directory")
 
 
 @pytest.mark.parametrize("directory_alias", [False, True])

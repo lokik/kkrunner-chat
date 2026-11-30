@@ -337,10 +337,13 @@ def test_remote_never_policy_ignores_missing_declared_file(tmp_path, direction, 
     executor, spec, _, remote_root = _text_run(tmp_path, transport, code="print('done')", **kwargs)
     if direction == "input":
         _expose_shared_input(remote_root, "input.txt", b"hello")
-    result = _processed_run(executor, spec).run()
+    run = _processed_run(executor, spec)
+    result = run.run()
     assert result.return_code == 0
     assert not missing.exists()
     if direction == "input":
+        assert str(missing) in {entry.local_path for entry in run.files.inputs}
+        assert str(missing) not in {entry.local_path for entry in run.files.input_members}
         assert all((src != missing for src, _ in transport.uploads))
     else:
         assert all((dst != missing for _, dst in transport.downloads))
@@ -1237,7 +1240,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
         local / name / "data": file_digest(remote / name / "data")
         for name in ("first", "second")
     }
-    assert {Path(entry.local_path) for entry in session.files.inputs if entry.kind == "directory"} == {
+    assert {Path(entry.local_path) for entry in session.files.input_members if entry.kind == "directory"} == {
         local / name / suffix for name in ("first", "second") for suffix in ("", "empty")
     }
 
@@ -2173,6 +2176,7 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
         assert {entry.local_path for entry in session.files.inputs} == {
             str(local / "kept.dat"), str(local / "missing.dat"),
         }
+        assert {entry.local_path for entry in session.files.input_members} == {str(local / "kept.dat")}
     finally:
         session.close()
 
@@ -2211,3 +2215,40 @@ def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch):
     assert target.uploads == [(source / name, remote / name) for name in names]
     assert target.downloads == [(remote / name, destination / name) for name in names]
     assert [(destination / name).read_text() for name in names] == list(names)
+
+
+@pytest.mark.parametrize("capture_cache", [False, True])
+def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_path, monkeypatch, capture_cache):
+    from kkrunner.files import queries
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    (remote / "main.dat").write_text("main")
+    (remote / "retained.dat").write_text("retained")
+    calls = []
+    original = queries.file_digest
+
+    def observe(path, **kwargs):
+        calls.append(Path(path).name)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(queries, "file_digest", observe)
+    spec = ExecutionSpec(
+        ("unused",), directory=local, input_file="main.dat",
+        input_files=("retained.dat", "absent.dat"),
+        cache_files=("cache.dat",) if capture_cache else (),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER),
+    )
+    session = _executor().file_session(spec)
+    try:
+        asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
+        assert {entry.local_path for entry in session.files.input_members} == {
+            str(local / "main.dat"), str(local / "retained.dat"),
+        }
+        assert calls == ["main.dat"]
+        assert {entry.local_path for entry in session.files.inputs} == {
+            str(local / "retained.dat"), str(local / "absent.dat"),
+        }
+    finally:
+        session.close()

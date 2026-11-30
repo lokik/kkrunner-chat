@@ -142,14 +142,14 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
     path = tmp_path / "input"
     path.write_bytes(b"input")
     original = FileVersion.capture(path)
-    saved = FileManifest(input=FileEntry(str(path), version=original))
+    saved = FileManifest(input=FileEntry(str(path)), input_members=(FileEntry(str(path), version=original),))
     requested = replace(saved, outputs=(FileEntry(str(tmp_path / "output")),))
     assert saved.merge_result(requested) is requested
 
     # Equal but independently reconstructed versions are not the owner.
-    reconstructed = replace(requested, input=replace(saved.input, version=replace(original)))
+    reconstructed = replace(requested, input_members=(replace(saved.input_members[0], version=replace(original)),))
     assert reconstructed.input_versions == saved.input_versions
-    assert saved.merge_result(reconstructed).input is saved.input
+    assert saved.merge_result(reconstructed).input_members is saved.input_members
 
     # Equal contents do not imply an equal original stat observation.
     info = path.stat()
@@ -157,12 +157,12 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
     later = FileVersion.capture(path)
     assert later == original
     assert later.fingerprint != original.fingerprint
-    changed = replace(requested, input=replace(saved.input, version=later))
+    changed = replace(requested, input_members=(replace(saved.input_members[0], version=later),))
     merged = saved.merge_result(changed)
     assert merged.input_versions[0].fingerprint == original.fingerprint
     assert merged.outputs == requested.outputs
 
-    missing = replace(requested, input=None)
+    missing = replace(requested, input_members=())
     assert saved.merge_result(missing).input_versions == (original,)
 
 
@@ -331,7 +331,7 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
     second = FileVersion.capture(source, require_digest=True)
     alias = tmp_path / "alias.dat"
     alias.symlink_to(source)
-    files = FileManifest(inputs=tuple(FileEntry(v.path, version=v) for v in (first, second)))
+    files = FileManifest(input_members=tuple(FileEntry(v.path, version=v) for v in (first, second)))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
@@ -347,15 +347,15 @@ def test_result_merge_never_compares_committed_input_versions(tmp_path, monkeypa
     path = tmp_path / "input"
     path.write_bytes(b"input")
     original = FileVersion.capture(path)
-    saved = FileManifest(inputs=(FileEntry(path, version=original),))
-    requested = replace(saved, inputs=(replace(saved.inputs[0], version=replace(original)),))
+    saved = FileManifest(input_members=(FileEntry(path, version=original),))
+    requested = replace(saved, input_members=(replace(saved.input_members[0], version=replace(original)),))
 
     def unexpected(*args):
         pytest.fail("Result publication must not compare input provenance")
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     merged = saved.merge_result(requested)
-    assert merged.inputs is saved.inputs
+    assert merged.input_members is saved.input_members
     assert FileManifest().merge_result(requested) is requested
 
 
@@ -441,7 +441,7 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     path.write_text("input")
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
-    files = FileManifest(inputs=(entry,), stdin=entry)
+    files = FileManifest(input_members=(entry,), stdin=FileEntry(path))
     assert files.input_versions == (version,)
     assert files.input_version(path) is version
     with pytest.raises(ValueError, match="concrete local file"):

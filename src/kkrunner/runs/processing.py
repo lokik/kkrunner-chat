@@ -167,20 +167,21 @@ def captured_outcome(files, status):
     outcome = ExecutionOutcome.from_files(files, status)
     if outcome.input_file is not None:
         path = os.path.abspath(outcome.input_file)
-        if files.input is not None and files.input.kind == "directory":
+        if files.input is not None and files.input.kind in ("tree", "directory"):
             from pathlib import Path
 
             members = [entry for entry in files.input_entries
                        if entry.local_path is not None and Path(entry.local_path).is_relative_to(path)
                        and not files.is_pattern(entry)]
-            current = os.path.isdir(path) and not os.path.islink(path) and all(
+            current = (any(entry.local_path == path and entry.kind == "directory" for entry in members)
+                       and os.path.isdir(path) and not os.path.islink(path)) and all(
                 os.path.isdir(entry.local_path) and not os.path.islink(entry.local_path)
                 if entry.kind == "directory" else
                 entry.version is not None and entry.version.is_current()
                 for entry in members
                 if entry.availability_state == "available" or entry.version is not None
             )
-        elif files.captured_at is None and not files.input_versions:
+        elif files.input_members is None and files.captured_at is None:
             current = os.path.isfile(path)
         else:
             version = files.input_version(path)
