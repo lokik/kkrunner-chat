@@ -725,3 +725,33 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
     assert observed[0]["status"] == "ok"
     assert {os.path.basename(item["path"]): item["kind"]
             for item in observed[0]["contents"]} == expected
+
+
+@pytest.mark.parametrize("change", ["rewrite", "add", "remove"])
+def test_directory_digest_rejects_changes_after_member_was_read(tmp_path, monkeypatch, change):
+    from kkrunner.files.fingerprints import stat_identity
+
+    root = tmp_path / "tree"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    data = nested / "data"
+    data.write_bytes(b"old")
+    root_identity = stat_identity(root.stat())
+    entries = queries.directory_entries
+
+    def mutate_after_walk(path):
+        yield from entries(path)
+        if change == "rewrite":
+            before = data.stat()
+            data.write_bytes(b"new")
+            os.utime(data, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        elif change == "add":
+            (nested / "new").write_bytes(b"added")
+        else:
+            data.unlink()
+
+    monkeypatch.setattr(queries, "directory_entries", mutate_after_walk)
+    with pytest.raises(OSError, match="Directory member changed") as exc:
+        queries.directory_digest(root)
+    assert exc.value.errno == errno.EAGAIN
+    assert stat_identity(root.stat()) == root_identity
