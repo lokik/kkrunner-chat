@@ -531,14 +531,14 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
 
     async def scenario():
         native_task = None
-        original = run._native_io
+        original = run._close_native_io
 
-        async def native_io(**kwargs):
+        async def close_native_io(**kwargs):
             nonlocal native_task
             native_task = asyncio.current_task()
             return await original(**kwargs)
 
-        monkeypatch.setattr(run, "_native_io", native_io)
+        monkeypatch.setattr(run, "_close_native_io", close_native_io)
         entered, release, draining = asyncio.Event(), asyncio.Event(), asyncio.Event()
         closed = []
         wrap = asyncio.wrap_future
@@ -854,4 +854,89 @@ def test_interrupted_submission_transaction_never_calls_native_backend(monkeypat
         drive_native(job, request=request, submit_only=True)
     assert job.state == RunState.CANCELLED
     assert not job._native_active
+    assert not execution.entered.is_set()
+
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_native_observation_commits_on_caller_before_closing_binding(monkeypatch, interrupt):
+    from threading import get_ident
+    from kkrunner.runs import run as run_module
+
+    job, execution, _ = _controlled_job(already_running=True)
+    caller = get_ident()
+    events = []
+    publish = job._record_native
+    invoke = run_module.run_on_client_loop_sync
+
+    async def observe(*args, **kwargs):
+        assert get_ident() != caller
+        events.append("observed")
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    def commit(status, **kwargs):
+        assert get_ident() == caller
+        assert events == ["observed"]
+        events.append("committed")
+        return publish(status, **kwargs)
+
+    async def close():
+        assert events == ["observed", "committed"]
+        assert job.state == RunState.FINISHED
+        events.append("closed")
+
+    def invoke_then_interrupt(function, *args, **kwargs):
+        result = invoke(function, *args, **kwargs)
+        if interrupt and events == ["observed"]:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(execution, "observe", observe)
+    monkeypatch.setattr(execution, "close", close)
+    monkeypatch.setattr(job, "_record_native", commit)
+    monkeypatch.setattr(run_module, "run_on_client_loop_sync", invoke_then_interrupt)
+
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            drive_native(job)
+    else:
+        drive_native(job)
+    assert events == ["observed", "committed", "closed"]
+    assert job.return_code == 0
+    assert not job._native_active
+
+
+
+@pytest.mark.parametrize("publication_error", [OSError, KeyboardInterrupt])
+def test_prelaunch_wait_does_not_raise_cancellation_publication_error(publication_error):
+    from concurrent.futures import Future
+
+    job, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+    error = publication_error("cancellation publication failed")
+    future.set_exception(error)
+
+    job._begin_native_submission(future)
+    assert job.state == RunState.SUBMITTING
+    assert future.exception() is error
+    assert not execution.entered.is_set()
+
+
+def test_prelaunch_wait_propagates_its_own_interrupt(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.runs import run as run_module
+
+    job, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+
+    def interrupt(futures):
+        assert tuple(futures) == (future,)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_module, "wait", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        job._begin_native_submission(future)
+    assert job.state == RunState.NEW
     assert not execution.entered.is_set()

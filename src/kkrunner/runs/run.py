@@ -853,7 +853,7 @@ class Run:
         if not status.state.is_terminal and not self.state.is_terminal:
             status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                              message=status.message or "Observation ended without terminal backend status")
-        await run_blocking(self._record_native, status, before=before)
+        return status, before
 
     def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Own the native lifecycle on the caller thread; the live I/O uses the client loop."""
@@ -886,10 +886,28 @@ class Run:
                         RunState.CANCELLED, message="Cancelled before backend submission",
                     ))
                     raise
-            run_on_client_loop_sync(
-                self._native_io, request=request, on_submitted=on_submitted, submit_only=submit_only,
-                local_io=local_io, follow_options=follow_options,
-            )
+            observation = None
+
+            async def native_io():
+                nonlocal observation
+                observation = await self._native_io(
+                    request=request, on_submitted=on_submitted, submit_only=submit_only,
+                    local_io=local_io, follow_options=follow_options,
+                )
+
+            completed = False
+            try:
+                try:
+                    run_on_client_loop_sync(native_io)
+                finally:
+                    # The bridge drains the operation on interruption. A reply
+                    # already received must still be committed on this thread.
+                    if observation is not None:
+                        status, before = observation
+                        self._record_native(status, before=before)
+                completed = True
+            finally:
+                run_on_client_loop_sync(self._close_native_io, submit_only=submit_only and completed)
         finally:
             with self._control_lock:
                 self._native_active = False
@@ -908,41 +926,41 @@ class Run:
                     ))
 
     async def _native_io(self, *, follow_options, request, on_submitted, submit_only, local_io):
-        """Drain the live binding and its dispatched control operations on the client loop."""
+        """Initialize live output and observe native execution on the client loop."""
         with self._control_lock:
             self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
+        return await self._monitor_native(request, on_submitted, submit_only=submit_only,
+                                          local_io=local_io, follow_options=follow_options)
+
+    async def _close_native_io(self, *, submit_only):
+        """Drain dispatched cancellation before releasing the live binding."""
         completed = False
         try:
+            with self._control_lock:
+                self._observer = None
+                self._output_requested = None
+                # Only dispatched requests may be awaited here. A queued
+                # request will be resolved when this native scope closes.
+                cancellation = self._cancel_future if self._cancel_task is not None else None
             try:
-                await self._monitor_native(request, on_submitted, submit_only=submit_only,
-                                           local_io=local_io, follow_options=follow_options)
+                if cancellation is not None and not cancellation.done():
+                    # Wait for committed cancellation before closing the binding.
+                    completion = asyncio.wrap_future(cancellation)
+                    interrupted = None
+                    while not completion.done():
+                        try:
+                            await asyncio.wait((completion,))
+                        except asyncio.CancelledError as exc:
+                            interrupted = exc
+                    # Cancellation failures belong to the requester.
+                    completion.exception()
+                    if interrupted is not None:
+                        raise interrupted
             finally:
-                with self._control_lock:
-                    self._observer = None
-                    self._output_requested = None
-                    # Only dispatched requests may be awaited here. A queued
-                    # request will be resolved when this native scope closes.
-                    cancellation = self._cancel_future if self._cancel_task is not None else None
                 try:
-                    if cancellation is not None and not cancellation.done():
-                        # Wait for committed cancellation before closing the binding.
-                        completion = asyncio.wrap_future(cancellation)
-                        interrupted = None
-                        while not completion.done():
-                            try:
-                                await asyncio.wait((completion,))
-                            except asyncio.CancelledError as exc:
-                                interrupted = exc
-                        # Cancellation failures belong to the cancellation
-                        # requester, not to the observer closing the binding.
-                        completion.exception()
-                        if interrupted is not None:
-                            raise interrupted
-                finally:
-                    try:
-                        await self._binding.close()
-                    except BaseException as exc:
-                        _logger.warning("Backend observation cleanup failed: %s", exc)
+                    await self._binding.close()
+                except BaseException as exc:
+                    _logger.warning("Backend observation cleanup failed: %s", exc)
             completed = True
         finally:
             if not submit_only or not completed:
