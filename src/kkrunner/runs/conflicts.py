@@ -52,19 +52,14 @@ class FileReservation:
         directory = WorkingDirectory(os.path.abspath(os.fspath(plan.directory)))
         reads, writes = _manifest_accesses(
             FileManifest.from_plan(plan, directory=directory.local),
-            directory, remote=False, aliases=False,
+            directory, remote=False,
         )
         return cls(local_reads=frozenset(reads), local_writes=frozenset(writes))
 
 
 def reservation_references(entries, directory, *, remote):
     """Project explicit operation paths without inferring the other side."""
-    return frozenset(
-        FileReference(os.path.normpath(os.path.join(directory, path)),
-                      entry.is_pattern(), entry.kind in ("directory", "tree"))
-        for entry in entries
-        if (path := entry.remote_path if remote else entry.local_path) is not None
-    )
+    return frozenset(ref for _, ref in _entry_references(entries, directory, remote=remote))
 
 
 def _remote_reservation(record):
@@ -73,41 +68,31 @@ def _remote_reservation(record):
     return record.execution.directory.remote is not None
 
 
-def _entry_references(files, directory, entries, *, remote, aliases=True):
-
-    def path(entry):
-        if entry is None:
-            return None
-        value = entry.remote_path if remote else entry.local_path
-        if remote and value is None and entry.local_path is not None and files.mapping is None:
-            # Unmapped legacy declarations are relative to the working
-            # directory. A resolved mapping is explicit: a missing side
-            # means that side is not accessed (e.g. historical retrieval).
-            local = entry.local_path
-            if not os.path.isabs(local):
-                local = os.path.join(directory.local, local)
-            relative = os.path.relpath(local, directory.local)
-            return os.path.normpath(os.path.join(directory.remote, relative))
-        if value is None:
-            return None
-        return os.path.normpath(value if os.path.isabs(value) else os.path.join(directory.remote if remote else directory.local, value))
-
+def _entry_references(entries, directory, *, remote, local_root=None):
     for entry in entries:
-        target = path(entry)
-        if target is None:
+        if entry is None:
             continue
-        identities = (target,) if remote or not aliases else local_path_identities(target)
-        pattern = entry.is_pattern()
-        for identity in identities:
-            yield entry, FileReference(identity, pattern, entry.kind in ("directory", "tree"))
+        path = entry.remote_path if remote else entry.local_path
+        if path is None and local_root is not None and entry.local_path is not None:
+            # Unmapped target declarations follow the local working directory.
+            path = os.path.relpath(os.path.join(local_root, entry.local_path), local_root)
+        if path is not None:
+            yield entry, FileReference(os.path.normpath(path if os.path.isabs(path) else os.path.join(directory, path)),
+                                       entry.is_pattern(), entry.kind in ("directory", "tree"))
 
 
-def _manifest_accesses(files, directory, *, remote=None, collecting=False, aliases=True):
+def _manifest_references(files, directory, entries, *, remote):
+    return _entry_references(
+        entries, directory.remote if remote else directory.local, remote=remote,
+        local_root=directory.local if remote and files.mapping is None else None,
+    )
+
+
+def _manifest_accesses(files, directory, *, remote, collecting=False):
     """Resolve declared read/write paths on the execution host."""
-    remote = directory.remote is not None if remote is None else remote
 
     def accesses(entries):
-        return {ref for _, ref in _entry_references(files, directory, entries, remote=remote, aliases=aliases)}
+        return {ref for _, ref in _manifest_references(files, directory, entries, remote=remote)}
 
     caches = files.caches
     outputs = chain(files.outputs.stream_entries, files.outputs.entries)
@@ -128,18 +113,18 @@ def _manifest_accesses(files, directory, *, remote=None, collecting=False, alias
     produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
     upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
-    for entry, ref in _entry_references(files, directory, files.inputs, remote=remote, aliases=aliases):
+    for entry, ref in _manifest_references(files, directory, files.inputs, remote=remote):
         reads.add(ref)
         if upload or (not remote and entry.write):
             writes.add(ref)
-    for entry, ref in _entry_references(files, directory, caches, remote=remote, aliases=aliases):
+    for entry, ref in _manifest_references(files, directory, caches, remote=remote):
         reads.add(ref)
         if produce or (not remote and entry.write):
             writes.add(ref)
     # Uncollected outputs on a separate filesystem have no local access,
     # unless the caller explicitly writes them.
     outputs = (entry for entry in outputs if not separate_local or entry.collect or entry.write)
-    for entry, ref in _entry_references(files, directory, outputs, remote=remote, aliases=aliases):
+    for entry, ref in _manifest_references(files, directory, outputs, remote=remote):
         if not separate_local or entry.collect:
             (writes if produce else reads).add(ref)
         if not remote and entry.write:
@@ -147,15 +132,15 @@ def _manifest_accesses(files, directory, *, remote=None, collecting=False, alias
     return reads, writes
 
 
-def _add_version_references(files, references):
-    """Add captured paths not already projected from the owning entries."""
+def _version_references(files):
     inputs = files.inputs if isinstance(files.inputs, InputFiles) else ()
-    for entry in chain(inputs, files.outputs.collected()):
-        if entry.version is None:
-            continue
-        path = os.path.normpath(entry.version.path)
-        if FileReference(path) not in references:
-            references.update(FileReference(identity) for identity in local_path_identities(path))
+    return {FileReference(os.path.normpath(entry.version.path))
+            for entry in chain(inputs, files.outputs.collected()) if entry.version is not None}
+
+
+def _local_references(references, identities):
+    return {FileReference(path, ref.pattern, ref.directory)
+            for ref in references for path in identities(ref.path)}
 
 
 def _reservation_accesses(record, *, remote=None):
@@ -163,16 +148,19 @@ def _reservation_accesses(record, *, remote=None):
     if remote is None:
         remote = _remote_reservation(record)
     if isinstance(record, FileReservation):
-        if remote:
-            return record.remote_reads, record.remote_writes
+        reads, writes = ((record.remote_reads, record.remote_writes) if remote
+                         else (record.local_reads, record.local_writes))
+    else:
+        reads, writes = _record_accesses(record, remote=remote)
+    if remote:
+        return reads, writes
 
-        # Resolve local aliases at each conflict scan, just as for real runs.
-        def aliases(references):
-            return {FileReference(path, ref.pattern, ref.directory)
-                    for ref in references for path in local_path_identities(ref.path)}
+    # Resolve each distinct lexical path once per scan, across both access roles.
+    identities = lru_cache(maxsize=None)(local_path_identities)
+    return _local_references(reads, identities), _local_references(writes, identities)
 
-        return aliases(record.local_reads), aliases(record.local_writes)
 
+def _record_accesses(record, *, remote):
     files = record.files
     directory = record.execution.directory
     if record.file_state.is_finalizing:
@@ -190,18 +178,17 @@ def _reservation_accesses(record, *, remote=None):
 
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
-    reads = {ref for _, ref in _entry_references(
+    reads = {ref for _, ref in _manifest_references(
         files, directory, (entry for entry in files.caches if not entry.is_pattern()),
         remote=False,
     )}
     # A recorded directory is a namespace declaration, not a content version.
-    reads.update(ref for _, ref in _entry_references(
+    reads.update(ref for _, ref in _manifest_references(
         files, directory, (entry for entry in chain(files.inputs, files.outputs.collected())
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
     ))
-    _add_version_references(files, reads)
-    return reads, set()
+    return reads | _version_references(files), set()
 
 
 def filesystem_namespace(record):
@@ -226,10 +213,11 @@ def referenced_paths(record, *, remote=None):
     """All declared references and captured local versions, without expanding globs."""
     if remote is None:
         remote = record.execution.directory.remote is not None
-    references = {ref for _, ref in _entry_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
-    if not remote:
-        _add_version_references(record.files, references)
-    return references
+    references = {ref for _, ref in _manifest_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
+    if remote:
+        return references
+    references.update(_version_references(record.files))
+    return _local_references(references, lru_cache(maxsize=None)(local_path_identities))
 
 
 def file_reference_overlaps(path, reference, *, directory=False):
