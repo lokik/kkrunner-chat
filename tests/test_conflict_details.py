@@ -629,6 +629,7 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
         return manager.new_record(
             directory=tmp_path, remote_directory="/work", target=target,
             files=FileManifest(inputs=inputs, outputs=OutputDeclarations(outputs),
+                               input_sync="never",
                                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id)),
         )
 
