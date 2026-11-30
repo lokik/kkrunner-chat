@@ -149,3 +149,68 @@ def test_native_status_projection_preserves_facts_without_file_diagnostics(state
         "failure_phase": None if phase is None else phase.value, "error": message,
     }
     assert decode_job_status(reply) == ExecutionStatus(state, code, phase, message)
+
+
+@pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
+def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path, backend):
+    from kkrunner.backends.support.messages import status_reply
+    from kkrunner.client import ExecutionClient
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.targets import LocalTarget
+
+    client = ExecutionClient(backend)
+    first, second = (
+        ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend_id=identity,
+                          backend=client.backend)
+        for identity in ("first", "second")
+    )
+    calls = []
+
+    async def call(self, operation, identities):
+        calls.append((operation.method, identities))
+        if operation.method == "status_many":
+            assert identities == ["first", "second"]
+            return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
+        if identities == "second":
+            raise OSError("unavailable")
+        return status_reply(RunState.RUNNING)
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    facts = client.status(first, second, first, second)
+    assert [status.state for status in facts] == [
+        RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.UNKNOWN,
+    ]
+    assert facts[0] is facts[2] and facts[1] is facts[3]
+    assert calls == ([("status_many", ["first", "second"])] if backend == "slurm"
+                     else [("status", "first"), ("status", "second")])
+    assert client.status() == ()
+    with pytest.raises(ValueError, match="lacks a backend identity"):
+        client.status(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))
+    assert len(calls) == (1 if backend == "slurm" else 2)
+
+@pytest.mark.parametrize("failure", ["transport", "cardinality"])
+def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
+    from kkrunner.client import ExecutionClient
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.targets import LocalTarget
+
+    client = ExecutionClient("slurm")
+    record = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
+                               backend_id="one", backend=client.backend)
+
+    async def call(self, operation, identities):
+        assert operation.method == "status_many"
+        assert identities == ["one"]
+        if failure == "transport":
+            raise OSError("unavailable")
+        return []
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    if failure == "cardinality":
+        with pytest.raises(ValueError, match="cardinality"):
+            client.status(record, record)
+    else:
+        first, second = client.status(record, record)
+        assert first is second
+        assert first.state is RunState.UNKNOWN
+        assert first.message == "unavailable"
