@@ -15,7 +15,7 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileMapping
 from kkrunner.client.backend_execution import ExecutionBinding
-from kkrunner.client.file_session import FileSession
+from kkrunner.client.file_session import FileSession, map_submission
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.runs.base import FailurePhase
@@ -225,8 +225,9 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ).canonicalized(client.target)
     directory = WorkingDirectory(spec.file_plan.directory)
-    session = FileSession(client.target, FileManifest.from_plan(spec.file_plan, directory=directory.local))
-    directory, _ = session.map_submission(directory, mapping)
+    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    directory, files = map_submission(client.target, files, directory, mapping)
+    session = FileSession(client.target, files)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")

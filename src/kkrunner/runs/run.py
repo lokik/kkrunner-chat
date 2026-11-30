@@ -512,13 +512,12 @@ class Run:
         try:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
-            from kkrunner.client.file_session import FileSession
+            from kkrunner.client.file_session import FileSession, map_submission
 
             directory = self.execution.directory
-            session = FileSession(self.client.target, self.files)
-            files = session.files
+            files = self.files
             if manager is not None:
-                directory, files = session.map_submission(directory, mapping)
+                directory, files = map_submission(self.client.target, files, directory, mapping)
                 record = self._record
                 if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -546,11 +545,11 @@ class Run:
             )
             if manager is None and not self.client.target.is_local and directory.remote is None:
                 try:
-                    directory, files = session.map_submission(directory, mapping)
+                    directory, files = map_submission(self.client.target, files, directory, mapping)
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
-            request, files = session.prepare_submission(
+            request, files = FileSession(self.client.target, files).prepare_submission(
                 directory, spec=self._spec,
                 allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
                 sync=self._record.durable,

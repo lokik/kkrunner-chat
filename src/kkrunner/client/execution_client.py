@@ -10,7 +10,7 @@ from kkrunner.client.backend_execution import (
     require_submission_recovery,
 )
 from kkrunner.targets.contracts import Operation
-from kkrunner.client.file_session import FileSession
+from kkrunner.client.file_session import FileSession, map_submission
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 
 
@@ -217,6 +217,5 @@ class ExecutionClient:
     def file_session(self, plan):
         """Return the mapped working directory and standalone file session."""
         directory, files = self._submission_files(plan)
-        session = FileSession(self.target, files)
-        directory, _ = session.map_submission(directory, plan.mapping.canonicalized(self.target))
-        return directory, session
+        directory, files = map_submission(self.target, files, directory, plan.mapping.canonicalized(self.target))
+        return directory, FileSession(self.target, files)

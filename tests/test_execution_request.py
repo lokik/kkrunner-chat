@@ -578,7 +578,7 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
 
 
 def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import FileSession
+    from kkrunner.client.file_session import map_submission
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
@@ -596,8 +596,8 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     directory = WorkingDirectory(spec.file_plan.directory)
-    session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local))
-    directory, files = session.map_submission(directory, mapping)
+    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    directory, files = map_submission(target, files, directory, mapping)
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
         FileEntry(work / "input.dat", "/remote/work/input.dat"),
@@ -609,7 +609,7 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
 
 
 def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import FileSession
+    from kkrunner.client.file_session import FileSession, map_submission
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
@@ -645,7 +645,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
             "result-*.dat", "cache.dat",
         )
     }
-    mapped_directory, files = session.map_submission(directory, mapping)
+    mapped_directory, files = map_submission(target, manifest, directory, mapping)
     request = target_request(spec, mapped_directory, files, selected_entries=(
         FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     ))

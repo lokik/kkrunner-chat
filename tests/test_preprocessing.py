@@ -49,7 +49,7 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, tracked):
+def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, tracked, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     client = ExecutionClient()
     spec = ExecutionSpec(
@@ -65,8 +65,12 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
         raise ValueError("invalid input")
 
     run = client.create_run(spec, tracked=manager if tracked else False, preprocess=preprocess)
-    with pytest.raises(ValueError, match="invalid input"):
-        run.run()
+    from kkrunner.client.file_session import FileSession
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FileSession, "__init__", lambda *a, **k: pytest.fail("Preprocessing failure must not create a staging session"))
+        with pytest.raises(ValueError, match="invalid input"):
+            run.run()
     assert run.backend_id is None
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
