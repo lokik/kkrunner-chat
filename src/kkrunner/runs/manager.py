@@ -549,10 +549,9 @@ class RunManager:
         try:
             verify_processing_files(claimed)
         except BaseException:
-            claimed.update(lambda current: replace(
+            claimed.update(lambda current: _changed_record(
                 current, file_state=record.file_state, finished_at=record.finished_at,
                 file_failure_phase=record.file_failure_phase, file_message=record.file_message,
-                updated_at=_now(),
             ))
             raise
         return claimed
