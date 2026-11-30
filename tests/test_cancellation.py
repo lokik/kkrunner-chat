@@ -249,7 +249,8 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
             assert (await asyncio.wrap_future(second)).state == RunState.CANCELLED
             assert execution.cancel_calls == 2
             if observation is not None:
-                assert (await observation).state == RunState.CANCELLED
+                await observation
+                assert job.state == RunState.CANCELLED
                 await asyncio.wrap_future(job.cancel())
                 assert execution.cancel_calls == 2
         finally:
@@ -294,6 +295,7 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
     assert invoke().state is RunState.CANCELLED
     assert run.state is RunState.CANCELLED
     assert len(attempts) == 2
+    assert run._cancel_task is None
 
 
 @pytest.mark.parametrize("newer_observation", [False, True])
@@ -582,3 +584,58 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
     monkeypatch.setattr(run, "_monitor_native", monitor)
     asyncio.run(run._execute_native(request=request, follow_options=native_observation(run)))
     assert seen == [True]
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_cancelled(idle):
+    run, execution, _ = _controlled_job(already_running=True)
+
+    async def scenario():
+        entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        closed = []
+
+        async def cancel(backend_id, *, detached):
+            entered.set()
+            await release.wait()
+            return ExecutionStatus(RunState.CANCELLED)
+
+        async def observe(backend_id, on_output, **options):
+            await entered.wait()
+            observed.set()
+            return ExecutionStatus(RunState.RUNNING), None
+
+        async def close():
+            closed.append(future.done())
+
+        execution.cancel = cancel
+        execution.observe = observe
+        execution.close = close
+        if idle:
+            future = run.cancel()
+        observation = asyncio.create_task(run._execute_native(follow_options=native_observation(run)))
+        if not idle:
+            await asyncio.sleep(0)
+            future = run.cancel()
+        try:
+            await asyncio.wait_for(observed.wait(), 5)
+            # Let the observer retire and enter cancellation drain.
+            for _ in range(10):
+                if run._observer is None:
+                    break
+                await asyncio.sleep(0)
+            assert run._observer is None
+            observation.cancel()
+            await asyncio.sleep(0)
+            assert not observation.done()
+            assert not future.done()
+            assert not closed
+        finally:
+            release.set()
+        assert (await asyncio.wait_for(asyncio.wrap_future(future), 5)).state is RunState.CANCELLED
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(observation, 5)
+        assert closed == [True]
+        assert run._cancel_task is None
+        assert run._loop is None
+
+    asyncio.run(scenario())
