@@ -1,4 +1,4 @@
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputFiles
 import json
 from dataclasses import replace
 
@@ -76,7 +76,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 10
+    assert loaded.schema_version == 11
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (
@@ -279,3 +279,19 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
     for invalid in ("20280228-wrong-day", "20280230-invalid", "legacy", ""):
         with pytest.raises(ValueError):
             RunRecord.new(directory=tmp_path, run_id=invalid)
+
+
+@pytest.mark.parametrize("entries", [(), (FileEntry("result.dat"),)])
+def test_output_membership_round_trips_independently_of_publication(entries):
+    from dataclasses import asdict
+
+    files = FileManifest(outputs=entries)
+    frozen = files.freeze_outputs()
+    assert frozen.outputs == OutputFiles(entries)
+    assert frozen.captured_at is None
+    data = asdict(frozen)
+    assert set(data["outputs"]) == {"entries"}
+    restored = FileManifest(**json.loads(json.dumps(data)))
+    assert restored == frozen
+    assert restored.freeze_outputs() is restored
+    assert type(files.outputs) is tuple

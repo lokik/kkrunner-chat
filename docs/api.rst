@@ -56,6 +56,7 @@ Declared files
    FileMapping
    FilePlan
    InputFiles
+   OutputFiles
    FileManifest
    FileSyncPolicy
    FileAvailabilityState
