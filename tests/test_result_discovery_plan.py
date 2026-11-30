@@ -81,3 +81,36 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     ]
     assert requests == expected
     assert all(request in requests for _, _, request in exact + expansions)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, remote):
+    local, target = tmp_path / "local", tmp_path / "remote"
+    tree = FileEntry(local / "tree", target / "tree", kind="tree")
+    literal = FileEntry(local / "tree" / "member", target / "tree" / "member", kind="directory")
+    files = FileManifest(outputs=(tree, literal))
+    root = target if remote else local
+    matches = [(str(root / "tree"), "directory"), (str(root / "tree" / "member"), "file")]
+    mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
+    with pytest.raises(ValueError, match="Conflicting result member kinds"):
+        record_result_patterns(files, [("output", tree, matches)], remote_to_local=mapping)
+    assert files.outputs == (tree, literal)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_path, remote):
+    local, target = tmp_path / "local", tmp_path / "remote"
+    declaration = FileEntry(local / "part*", target / "part*", kind="pattern")
+    known = FileEntry(local / "part-one", target / "part-one", optional=True,
+                      availability_state="available", write=True)
+    files = FileManifest(outputs=(known, declaration))
+    match = str((target if remote else local) / "part-one")
+    mapping = (lambda path: local / Path(path).name) if remote else None
+    result = record_result_patterns(files, [("output", declaration, [(match, "file")])],
+                                    remote_to_local=mapping)
+    member, = result.outputs
+    assert member.local_path == known.local_path
+    assert member.remote_path == known.remote_path
+    assert member.write
+    assert member.availability_state == "available"
+    assert not member.optional
