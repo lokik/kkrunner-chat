@@ -131,11 +131,12 @@ class RunRecord:
                 "Finish or recover existing runs with their original KKRunner version, "
                 "then explicitly archive the old store or select a new empty store."
             )
-        return cls(
-            **{**data, "execution": ExecutionMetadata.from_dict(data["execution"]),
-               "files": FileManifest.from_dict(data["files"])},
-            store=store,
-        )
+        if not isinstance(data["files"], dict):
+            raise TypeError("Run files must be a JSON object")
+        data = dict(data)
+        data["execution"] = ExecutionMetadata.from_dict(data["execution"])
+        data["files"] = FileManifest.from_dict(data["files"])
+        return cls(**data, store=store)
 
     @classmethod
     def new(
