@@ -94,7 +94,7 @@ class Run:
         self._observation_lock = observation_lock
         self._job = Job(self, execution, output_listener=output_listener)
         if initial_status is not None:
-            self._job._apply_status(initial_status)
+            self._record_native(initial_status)
 
     @classmethod
     def create(

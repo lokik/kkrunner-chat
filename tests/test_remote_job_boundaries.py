@@ -753,7 +753,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
     query.start()
     try:
         assert entered.wait(5)
-        job._apply_status(ExecutionStatus(RunState.RUNNING))
+        job._run._record_native(ExecutionStatus(RunState.RUNNING))
     finally:
         release.set()
         query.join(5)
