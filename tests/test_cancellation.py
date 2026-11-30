@@ -896,10 +896,19 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
 
 
 @pytest.mark.parametrize("submit_only", [False, True])
-def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only):
+@pytest.mark.parametrize("queued", [False, True])
+def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only, queued):
     job, execution, request = _controlled_job()
     execution.release.set()
     events = []
+    pending = []
+    original_submit = execution.submit
+
+    async def submit(*args, **kwargs):
+        reply = await original_submit(*args, **kwargs)
+        if queued:
+            pending.append(job.cancel())
+        return reply
 
     async def cancel(backend_id, *, detached):
         execution.cancel_calls += 1
@@ -909,16 +918,19 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only)
 
     def accepted():
         assert job.backend_id == "job-1"
-        assert job.cancel().result(timeout=5).state == RunState.CANCELLED
+        future = pending[0] if queued else job.cancel()
+        assert future.result(timeout=5).state == RunState.CANCELLED
         events.append("notified")
 
     async def close():
-        assert events == ["cancelled", "notified"]
+        events.append("closed")
 
+    monkeypatch.setattr(execution, "submit", submit)
     monkeypatch.setattr(execution, "cancel", cancel)
     monkeypatch.setattr(execution, "close", close)
     job._execute_native(request=request, on_submitted=accepted,
                         submit_only=submit_only, follow_options=native_observation(job))
+    assert events == ["cancelled", "notified", "closed"]
     assert execution.cancel_calls == 1
     assert job.state == RunState.CANCELLED
     assert job._native_scope is None
