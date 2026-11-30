@@ -50,9 +50,6 @@ class DirectBackend(Backend):
         """
         if type(poll_interval) not in (int, float) or not 0.05 <= poll_interval <= 10:
             raise ValueError("Invalid follow interval")
-        for kind, offset in (("out", stdout_offset), ("err", stderr_offset)):
-            if offset is not None and (type(offset) is not int or offset < 0):
-                raise ValueError(f"Invalid {kind} output offset")
         import asyncio
 
         async def completion():
