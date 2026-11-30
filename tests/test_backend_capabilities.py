@@ -14,12 +14,12 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 
-MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER, BackendCapability.STATUS,
+MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER,
                      BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME})
 
 
 def test_capabilities_are_immutable_and_backend_specific():
-    assert BackendConfig("direct").supports == frozenset({BackendCapability.STATUS, BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
+    assert BackendConfig("direct").supports == frozenset({BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
     assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.ACKNOWLEDGE, BackendCapability.FLEXIBLE_DETACHMENT}
     assert BackendConfig("slurm").supports == MANAGED
     assert BackendConfig("psij").supports == MANAGED - {BackendCapability.RECOVER}

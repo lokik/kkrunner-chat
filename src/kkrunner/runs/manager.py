@@ -337,9 +337,7 @@ class RunManager:
             return True
         if record.execution.backend_id is None:
             return False
-        supports = record.execution.backend.supports
-        return (BackendCapability.STATUS in supports
-                and BackendCapability.INDEPENDENT_OUTCOME not in supports)
+        return BackendCapability.INDEPENDENT_OUTCOME not in record.execution.backend.supports
 
     async def _reserve_recovering(self, attempt):
         """Explicit higher-level policy: recover abandoned conflicts outside reservation locks."""

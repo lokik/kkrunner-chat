@@ -26,7 +26,7 @@ class DirectBackend(Backend):
 
     name = "direct"
 
-    supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
+    supports = frozenset({BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
     @staticmethod
     @portable

@@ -227,7 +227,8 @@ Close explicitly owned pools when their application scope ends.
 Recovery capabilities
 -----------------------
 
-A configured backend exposes an immutable set of capabilities through
+All supported backends implement the native batch status operation. A configured
+backend exposes an immutable set of additional capabilities through
 ``client.backend.supports``. ``REATTACH`` means reconnecting with a known
 job ID is supported; ``RECOVER`` means the selected configuration implements
 submission discovery without a known job ID. ``BackendConfig("slurm")`` supports both. PSI/J supports reattachment but not ``RECOVER``. ``INDEPENDENT_OUTCOME`` distinguishes
