@@ -551,8 +551,9 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
         assert all(detail.first_access == "write" or detail.second_access == "write" for detail in details)
 
 
-def test_memory_listing_filters_before_limit_and_preserves_order(tmp_path):
-    store = MemoryRunStore()
+@pytest.mark.parametrize("memory", [False, True])
+def test_history_listing_filters_before_limit_and_preserves_order(tmp_path, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     active = []
     finished = []
