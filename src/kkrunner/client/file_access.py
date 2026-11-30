@@ -84,21 +84,6 @@ class FileAccess:
                 results[value] = exc
         return remote_root, results
 
-    async def download_result_file(self, entry, *, source_directory, expected_digest=None):
-        """Restore one file, verifying its recorded digest before publication."""
-        target = entry.local_path
-        if os.path.lexists(target):
-            raise FileExistsError(f"Historical file was not retrieved: {target} already exists")
-
-        try:
-            await transport.get_files(
-                self.target, [(entry.remote_path, os.path.basename(target))],
-                source_directory=source_directory, destination_directory=os.path.dirname(target),
-                expected_digest=expected_digest, overwrite=False,
-            )
-        except FileNotFoundError as exc:
-            raise FileNotFoundError(f"Historical file was not retrieved: {entry.remote_path}: {exc}") from exc
-
     async def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
         self._validate_target(run)

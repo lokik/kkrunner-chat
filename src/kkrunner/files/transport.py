@@ -46,9 +46,7 @@ async def archive_compression(target):
 
 
 async def _transfer_files(target, files, source_directory, destination_directory, *, upload,
-                          expected_digest=None, overwrite=True, published=None, digest=True):
-    if expected_digest is not None and not digest:
-        raise ValueError("Expected digest requires content hashing")
+                          conditions=None, failures=None, published=None, digest=True):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
@@ -59,10 +57,6 @@ async def _transfer_files(target, files, source_directory, destination_directory
         files, source_root, destination_root,
         source_path=source_path, destination_path=destination_path,
     )
-    if (expected_digest is not None or not overwrite) and (upload or len(pairs) != 1):
-        raise ValueError("Verified or exclusive publication requires one local destination")
-    if not pairs:
-        return {}
     names = tuple(name for _, name in pairs)
     expected = set(names)
     hashed = (expected if digest else set()) if isinstance(digest, bool) else {
@@ -73,6 +67,19 @@ async def _transfer_files(target, files, source_directory, destination_directory
     }
     if not hashed <= expected:
         raise ValueError("Digest requested for a file outside the transfer")
+    publication = {}
+    for path, condition in (conditions or {}).items():
+        (_, name), = relative_file_pairs(
+            (path,), destination_root, destination_root,
+            source_path=destination_path, destination_path=destination_path,
+        )
+        if name not in expected or name in publication:
+            raise ValueError(f"Invalid publication condition: {path}")
+        if condition[1] is not None and name not in hashed:
+            raise ValueError("Expected digest requires content hashing")
+        publication[name] = condition
+    if not pairs:
+        return {}
     selection = True if hashed == expected else sorted(hashed)
     compression = await archive_compression(target)
     if upload:
@@ -93,32 +100,35 @@ async def _transfer_files(target, files, source_directory, destination_directory
         return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
                 for _, target in pairs}
 
-    versions = {} if published is None else published
     receipts = {}
     completed = {}
+    rejected = None if failures is None else {}
 
     def receive(*, stream):
         # Keep ownership even if the RPC fails after the callback returns.
         receipts.update(receive_archive(destination_root, compression, stream=stream,
-                                        names=names, digest=selection))
+                                        names=names, digest=selection, failures=rejected))
 
     try:
         await target.call_stream(
             Operation.standalone(send_archive), os.fspath(source_root), compression,
-            files=pairs, stream_to=receive,
+            files=pairs, allow_member_errors=rejected is not None, stream_to=receive,
         )
-        conditions = None if overwrite and expected_digest is None else {
-            name: (overwrite, expected_digest) for name in names
-        }
-        publish_archive(receipts, conditions=conditions, published=completed)
+        publish_archive(receipts, conditions=publication, published=completed, failures=rejected)
+        if failures is not None:
+            failures.update((os.fspath(destination_root / name), message)
+                            for name, message in rejected.items())
     finally:
         # Only an RPC failure can leave stages here; publication consumes them.
         discard_archive(receipts)
+        versions = {}
         for name, (fingerprint, digest) in completed.items():
             path = destination_root / name
             versions[os.fspath(path)] = FileVersion(path, fingerprint, digest)
-    paths = (os.fspath(destination_root / name) for name in names)
-    return {path: versions[path] for path in paths}
+        if published is not None:
+            published.update(versions)
+    return {os.fspath(destination_root / name): versions[os.fspath(destination_root / name)]
+            for name in names if name in completed}
 
 
 async def put_files(target, files, source_directory, destination_directory, *, digest=True):
@@ -128,17 +138,19 @@ async def put_files(target, files, source_directory, destination_directory, *, d
 
 
 async def get_files(target, files, source_directory, destination_directory, *, published=None, digest=True,
-                    overwrite=True, expected_digest=None):
+                    conditions=None, failures=None):
     """Publish exact files and return destination-keyed FileVersions.
 
     If supplied, published receives each verified local publication, even
     when a later publication fails. An invalid archive publishes nothing.
-    With digest=False, receipts contain only metadata identity. A single
-    historical file may be restored exclusively with an expected digest.
+    With digest=False, receipts contain only metadata identity. Conditions
+    map exact destination paths to (overwrite, expected digest). Supplying
+    failures collects independent member errors by absolute destination;
+    transport or invalid-archive failures still raise for the entire batch.
     """
     return await _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, published=published, digest=digest,
-                                 overwrite=overwrite, expected_digest=expected_digest)
+                                 conditions=conditions, failures=failures)
 
 
 async def query_target_files(target, sources, *, root=None, digest=False):
