@@ -1309,16 +1309,20 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
     asyncio.run(run())
 
 
-def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, monkeypatch, _socket_path):
+def test_initial_named_output_is_read_from_original_spool(tmp_path, monkeypatch, _socket_path):
     import os
     import socket
 
     from kkrunner.backends.implementations.supervised.streams import receive
 
-    def unexpected_read(*args):
-        pytest.fail("A current observer must receive the first chunk from memory")
+    reads = []
+    original = os.pread
 
-    monkeypatch.setattr(os, "pread", unexpected_read)
+    def read(fd, size, offset):
+        reads.append((fd, offset))
+        return original(fd, size, offset)
+
+    monkeypatch.setattr(os, "pread", read)
 
     async def check():
         streams = _streams(tmp_path / "out", None)
@@ -1327,7 +1331,8 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
         await streams.attach_initial(supervisor, owner=False)
         reader, writer = await asyncio.open_unix_connection(sock=client)
         try:
-            # Exercise registration before the follower's replay loop runs.
+            # Even a current observer reads the bytes from the original file.
+            fd = streams.channels["out"].spool.fileno()
             await streams.publish("out", b"first")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             async def collect():
@@ -1339,6 +1344,7 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
                 ("terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True}),
             ]
             assert (tmp_path / "out").read_bytes() == b"first"
+            assert reads == [(fd, 0)]
         finally:
             writer.close()
             await writer.wait_closed()
@@ -1490,10 +1496,9 @@ def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, gre
 
 
 @pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("named", [False, True])
-def test_failed_follower_write_does_not_interrupt_other_followers(detached, named):
+def test_failed_live_only_follower_write_does_not_interrupt_other_followers(detached):
     async def check():
-        streams = _streams("saved-stdout" if named else None, None)
+        streams = _streams()
 
         class Broken(_FakeFollowerWriter):
             def write(self, data):
@@ -1514,12 +1519,13 @@ def test_failed_follower_write_does_not_interrupt_other_followers(detached, name
     asyncio.run(check())
 
 
-def test_full_named_follower_does_not_encode_unused_live_frame(monkeypatch):
+@pytest.mark.parametrize("buffered", [0, _HIGH])
+def test_named_follower_does_not_encode_unused_live_frame(monkeypatch, buffered):
     from kkrunner.backends.implementations.supervised import streams as module
 
     async def check():
         streams = _streams("saved-stdout", None)
-        writer = _FakeFollowerWriter(buffered=_HIGH)
+        writer = _FakeFollowerWriter(buffered=buffered)
         follower = _Connection(writer, {"out": 0, "err": 0})
         streams._connections[follower] = None
 
