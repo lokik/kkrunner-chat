@@ -5,6 +5,7 @@ Processing is coordinated by Run and durably claimed by RunManager.
 
 
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
+from kkrunner.files.transport import requires_file_transfer
 
 
 def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING):
@@ -73,8 +74,7 @@ async def collect_result_files(record, *, session=None, publish_progress=None,
         raise ValueError("File collection requires confirmed terminal output")
     files = record.files
     phase = record.file_state
-    transfers = (record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem)
-                 if session is None else not session.files_are_local)
+    transfers = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
 
     def classify(files, error=None):
         return collection_fields(

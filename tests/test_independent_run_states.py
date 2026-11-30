@@ -954,7 +954,6 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     closed = []
 
     class LiveSession:
-        files_are_local = True
         finalize_async = unexpected
 
         def close(self):
@@ -984,8 +983,6 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
 
     class BrokenSession:
-        files_are_local = True
-
         def close(self):
             raise OSError("close failed")
 
@@ -1282,3 +1279,53 @@ def test_collection_consumes_supplied_session_on_invalid_record(tmp_path):
     with pytest.raises(ValueError, match="confirmed terminal output"):
         asyncio.run(collect_result_files(record, session=Session()))
     assert closed == [True]
+
+
+@pytest.mark.parametrize("mode", ["local", "shared", "remote"])
+@pytest.mark.parametrize("live", [False, True])
+def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monkeypatch, mode, live):
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import FileManifest, FileMapping
+    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.targets import LocalTarget, SshTarget
+
+    target = LocalTarget() if mode == "local" else SshTarget("cluster")
+    mapping = None if mode == "local" else FileMapping(
+        str(tmp_path), "/remote", shared_filesystem=mode == "shared",
+    )
+    files = FileManifest(mapping=mapping)
+    record = RunRecord.new(
+        directory=tmp_path, target=target, files=files,
+    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    events = []
+
+    class Session:
+        def __init__(self):
+            self.files = files
+
+        def close(self):
+            events.append("close")
+
+        async def discover_async(self, status):
+            events.append("discover")
+            raise OSError("discovery started")
+
+    def restore(*args):
+        events.append("restore")
+        return Session()
+
+    monkeypatch.setattr(FileSession, "from_attachment", restore)
+    fields, error = asyncio.run(collect_result_files(
+        record, session=Session() if live else None, retrieve_ended=False,
+    ))
+    expected = ["close"] if live else []
+    if mode == "remote":
+        assert error is None
+        assert fields["file_state"] is RunFileState.DISCOVERING
+    else:
+        if not live:
+            expected.append("restore")
+        expected.append("discover")
+        assert isinstance(error, OSError)
+        assert fields["file_failure_phase"] is FailurePhase.DISCOVERY
+    assert events == expected
