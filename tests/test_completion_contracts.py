@@ -491,13 +491,13 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
 @pytest.mark.parametrize("file_state", [RunFileState.DONE, RunFileState.FAILED, RunFileState.POSTPROCESSED])
 def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh, file_state):
     import asyncio
-    from kkrunner import ExecutionSpec, ProcessingPending
+    from kkrunner import ExecutionSpec, ProcessingPending, FilePlan
     from kkrunner.execution import FailurePhase
     from kkrunner.runs import run as run_module
 
     notified, native_calls = [], []
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path), callback=notified.append,
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), callback=notified.append,
         process_result=lambda outcome: pytest.fail("Already finalized"),
     )
 
