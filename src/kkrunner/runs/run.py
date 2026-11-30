@@ -249,16 +249,6 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    def _record_cancellation(self, status, *, before):
-        """Publish returned native facts before resolving cancellation."""
-        if status is None:
-            return
-        with self._lock:
-            # The same stale-observation merge as for any other native reply.
-            record = self._record_native(status, before=before)
-            if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
-                self._record = self.manager._apply_file_observation(record)
-
     def _failed_files(self, phase, exc):
         self._exception = exc
         return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
@@ -603,19 +593,6 @@ class Run:
             with self._lock:
                 self._phase = _ClientPhase.SETTLED
         return cancelled
-
-    def _cancel_before_submission(self):
-        """Commit cancellation and claim idle cleanup under the native-operation lock."""
-        if self._phase is _ClientPhase.CLOSED:
-            raise RuntimeError("Run is closed")
-        self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
-        if self._phase is not _ClientPhase.IDLE:
-            return False
-        self._phase = _ClientPhase.ACTIVE
-        return True
-
-    def _finish_idle_cancellation(self):
-        self._finish_failed_submission(asyncio.CancelledError("Run was cancelled before submission"))
 
     def _end_active_call(self):
         """Release a non-settling call without reopening a completed handle."""
@@ -1019,7 +996,11 @@ class Run:
     async def _cancel_and_publish(self, backend_id):
         before = self.record
         status = await self._binding.cancel(backend_id, detached=before.detached)
-        self._record_cancellation(status, before=before)
+        if status is not None:
+            with self._lock:
+                record = self._record_native(status, before=before)
+                if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
+                    self._record = self.manager._apply_file_observation(record)
         return status
 
     def cancel(self):
@@ -1038,7 +1019,13 @@ class Run:
             before_submission = self.state == RunState.NEW
             if before_submission:
                 try:
-                    idle = self._cancel_before_submission()
+                    if self._phase is _ClientPhase.CLOSED:
+                        raise RuntimeError("Run is closed")
+                    self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
+                    # Claim cleanup only when no active caller already owns it.
+                    idle = self._phase is _ClientPhase.IDLE
+                    if idle:
+                        self._phase = _ClientPhase.ACTIVE
                 except BaseException as exc:
                     future.set_exception(exc)
                     return future
@@ -1055,7 +1042,7 @@ class Run:
         if before_submission:
             try:
                 if idle:
-                    self._finish_idle_cancellation()
+                    self._finish_failed_submission(asyncio.CancelledError("Run was cancelled before submission"))
             except BaseException as exc:
                 future.set_exception(exc)
             else:

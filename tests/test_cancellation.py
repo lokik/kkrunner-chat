@@ -509,3 +509,25 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
         cancelled.result(timeout=5)
         assert outcome.result(timeout=5).state == RunState.CANCELLED
     assert execution.cancel_calls == 1
+
+
+def test_prelaunch_cancellation_does_not_repeat_failed_resource_cleanup(tmp_path):
+    calls = []
+
+    class Resource:
+        def close(self):
+            calls.append("close")
+            raise OSError("resource cleanup failed")
+
+    run = ExecutionClient().create_run(
+        ExecutionSpec(("true",), directory=tmp_path),
+        owned_resources=ExecutionResources(Resource()),
+    )
+    # Untracked cancellation preserves the cancellation exception rather
+    # than replacing it with a secondary resource cleanup error.
+    assert run.cancel().result(timeout=5) is None
+    assert run.state is RunState.CANCELLED
+    with pytest.raises(asyncio.CancelledError):
+        run.wait()
+    assert run.cancel().result(timeout=5) is None
+    assert calls == ["close"]
