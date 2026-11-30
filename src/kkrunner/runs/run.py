@@ -508,16 +508,18 @@ class Run:
         await self._submit_impl(validate_inputs, observe=False, on_submitted=on_submitted)
 
     async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
-        with self._lock:
-            if self._spec is None:
-                raise SubmissionNotStarted("An observation-only Run cannot submit")
-            if (self.state not in (RunState.NEW, RunState.CANCELLED)
-                    or self.file_state != RunFileState.NEW or self.backend_id is not None):
-                raise RuntimeError(f"Run is already {self.state.value}")
-            staging = self._submission_staging
-            if staging is None:
-                raise RuntimeError("Run has no submission declaration")
-            self._submission_staging = None
+        # The caller serializes lifecycle entry and close(). Cancellation
+        # can publish a new immutable record, but does not consume staging.
+        record = self._record
+        if self._spec is None:
+            raise SubmissionNotStarted("An observation-only Run cannot submit")
+        if (record.state not in (RunState.NEW, RunState.CANCELLED)
+                or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
+            raise RuntimeError(f"Run is already {record.state.value}")
+        staging = self._submission_staging
+        if staging is None:
+            raise RuntimeError("Run has no submission declaration")
+        self._submission_staging = None
         manager = self.manager
         session = None
         handles = ()
@@ -531,14 +533,15 @@ class Run:
             del staging
             if manager is not None:
                 directory, files = await session.submission_footprint_async()
-                with self._lock:
-                    if self.state == RunState.CANCELLED:
-                        raise asyncio.CancelledError("Run was cancelled before reservation")
-                    self._record = replace(
-                        self._record, files=files,
-                        execution=replace(self._record.execution, directory=directory),
-                    )
-                    proposed = self._record
+                record = self._record
+                if record.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before reservation")
+                # The prospective mapping is not a committed RunRecord.
+                # Adopt it only after the store has accepted the reservation.
+                proposed = replace(
+                    record, files=files,
+                    execution=replace(record.execution, directory=directory),
+                )
                 # Keep staging ownership from the instant the reservation becomes visible.
                 await run_blocking(self._claim_observation)
                 # The worker must adopt its committed reservation before async
