@@ -426,7 +426,7 @@ class FileSession:
                 [entry.remote_path for entry in candidates],
             ) if candidates else ()
             local_info = {}
-        return candidates, {item["path"]: item for item in observed}, local_info
+        return {item["path"]: item for item in observed}, local_info
 
     async def _collect_regular_files(self, candidates, observed, local_info, *,
                                      kind, before, changes, versions, batch):
@@ -533,25 +533,38 @@ class FileSession:
         try:
             for kind, groups in self._result_collection_plan():
                 seen = set()
-                unavailable = {}
+                batches = []
                 for entry, pattern_members in groups:
-                    declaration = entry if pattern_members is not None else None
-                    members = (entry,) if declaration is None else pattern_members
-                    mandatory = required and kind == "output" and not entry.optional
+                    members = (entry,) if pattern_members is None else pattern_members
                     candidates = []
                     for member in members:
                         if member.remote_path in seen:
                             continue
                         seen.add(member.remote_path)
                         if self._published_locally(member) or (
-                            declaration is not None and member.availability_state == "skipped"
+                            pattern_members is not None and member.availability_state == "skipped"
                         ):
                             continue
                         candidates.append(member)
+                    batches.append((entry, pattern_members, candidates))
+                # All concrete files share the same observation. Publication
+                # still has independent failure boundaries for retry.
+                observed, local_info = await self._observe_regular_results(
+                    (member for _, _, candidates in batches for member in candidates
+                     if member.kind == "file"), kind=kind, changes=progress,
+                )
+                unavailable = {
+                    path: item["status"] for path, item in observed.items()
+                    if item["status"] != "ok" or item["type"] != "file"
+                }
+                for entry, pattern_members, candidates in batches:
+                    declaration = entry if pattern_members is not None else None
+                    members = (entry,) if declaration is None else pattern_members
+                    mandatory = required and kind == "output" and not entry.optional
                     if declaration is None and not candidates:
                         continue
+                    tree = declaration is not None and declaration.kind == "directory"
                     try:
-                        tree = declaration is not None and declaration.kind == "directory"
                         if tree:
                             dirs = [member for member in candidates if member.kind == "directory"]
                             paths = [member.local_path for member in dirs]
@@ -562,18 +575,8 @@ class FileSession:
                                      or before.get(member.remote_path) != ("directory",)],
                                     root=self.context.local_root,
                                 )
-                            candidates = [member for member in candidates if member.kind == "file"]
-
-                        candidates, observed, local_info = await self._observe_regular_results(
-                            candidates, kind=kind, changes=progress,
-                        )
-                        # A member can belong to several declarations. Keep
-                        # its unavailable observation even if an earlier,
-                        # optional declaration already processed the path.
-                        unavailable.update(
-                            (path, item["status"]) for path, item in observed.items()
-                            if item["status"] != "ok" or item["type"] != "file"
-                        )
+                        candidates = [member for member in candidates
+                                      if member.kind == "file" and member.remote_path in observed]
                         if mandatory and not tree:
                             if declaration is not None and members and all(
                                     unavailable.get(member.remote_path) == "missing"
