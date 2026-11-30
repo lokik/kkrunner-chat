@@ -639,10 +639,12 @@ class FileSession:
             path=lambda entry: entry.remote_path,
             staged_paths={target: plan[target][0].local_path for target in used},
         )
-        versions = await self._input_versions(plan, used)
+        versions = await self._input_versions(
+            plan, used, caches=caches if self.context.output_files != FileSyncPolicy.NEVER else (),
+        )
         return request, replace(manifest, caches=caches, input_versions=versions)
 
-    async def _input_versions(self, plan, used):
+    async def _input_versions(self, plan, used, *, caches=()):
         paths = {
             target: (plan[target][0].local_path, plan[target][0].kind)
             for target in used if plan[target][2]
@@ -660,7 +662,16 @@ class FileSession:
         if files:
             observed = await transport.query_files(files, digest=True)
             digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
-        directories = [target for target, (_, kind) in paths.items() if kind == "directory"]
+        # Cache baselines were captured after all staging, at the same
+        # boundary as input provenance. Reuse the identity of a shared tree.
+        for cache in caches:
+            target = cache.file.remote_path
+            if (target in paths and paths[target][1] == "directory"
+                    and cache.file.kind == "directory" and cache.before is not None
+                    and cache.before[0] == "directory"):
+                digests[target] = cache.before[1]
+        directories = [target for target, (_, kind) in paths.items()
+                       if kind == "directory" and target not in digests]
         if directories:
             digests.update(await transport.call(Operation.standalone(directory_digests), directories))
         return tuple(

@@ -1198,6 +1198,40 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     ]
 
 
+@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER))
+def test_staged_directory_input_reuses_cache_baseline_digest(tmp_path, policy):
+    from kkrunner import FileSpec
+    from kkrunner.files.queries import directory_digest, directory_digests
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    (remote / "tree").mkdir(parents=True)
+    (remote / "tree" / "data").write_text("staged")
+    calls = []
+
+    class Target(LoopbackFileTransfer):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digests:
+                calls.append(tuple(args[0]))
+            return await super().call(operation, *args, **kwargs)
+
+    tree = FileSpec("tree", kind="directory")
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local, input_files=(tree,), cache_files=(tree,),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER, output_files=policy),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        expected = directory_digest(remote / "tree")
+        assert calls == [(str(remote / "tree"),)]
+        assert session.files.input_version(local / "tree").digest == expected
+        assert session.files.caches[0].before == (
+            ("directory", expected) if policy == FileSyncPolicy.CHANGED else None
+        )
+    finally:
+        session.close()
+
+
 def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_path):
     workdir = tmp_path / "local" / "calculation"
     artifact = workdir / "result.dat"
