@@ -657,22 +657,27 @@ def test_file_sync_transfer_decision_is_direction_independent(policy, source, de
 
 
 def test_remote_argv_reuses_staged_path_identity(tmp_path):
-    """Relative, absolute and Path arguments share the staging resolver."""
+    """Relative and Path-valued arguments use the selected concrete inputs."""
+    from kkrunner.client.execution_request import target_request
+    from kkrunner.files import FileEntry, FileManifest
+
     work = tmp_path / "work"
     source = work / "input.dat"
-    runner = _executor().file_session(
-        ExecutionSpec(("program",), directory=str(work))
-    )
-    assert isinstance(runner, FileSession)
     arguments = ("program", "input.dat", source, "--verbose", "./missing.dat")
-    staged = {str(source): "/remote/work/input.dat"}
-    assert runner._remote_argv(arguments, staged) == [
+    spec = ExecutionSpec(arguments, directory=work)
+    entry = FileEntry(source, "/remote/work/input.dat")
+    request = target_request(
+        spec, WorkingDirectory(work, "/remote/work"),
+        FileManifest(inputs=(entry,)), selected_entries=(entry,),
+    )
+    assert request["argv"] == [
         "program",
         "/remote/work/input.dat",
         "/remote/work/input.dat",
         "--verbose",
         "./missing.dat",
     ]
+    assert request["protected_files"] == ["/remote/work/input.dat"]
 
 
 @pytest.mark.parametrize("preflight", (False, True))

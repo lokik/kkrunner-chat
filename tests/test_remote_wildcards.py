@@ -661,7 +661,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.files.queries import query_files
+    from kkrunner.execution import ExecutionStatus, RunState
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -685,15 +685,16 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                          mapping=FileMapping(str(local), str(remote)))
     context = FileContext(Observed(), files.mapping)
     session = FileSession(context, files, WorkingDirectory(local, remote))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if not present:
         with pytest.raises(FileNotFoundError, match="did not match any files"):
-            asyncio.run(session._resolve_result_patterns(True))
+            asyncio.run(session.discover_async(status))
         assert calls == [(pattern,)]
         assert session.files.failed_files
         assert not session.files.outputs
         assert all(entry.kind == "pattern" for entry in session.files.failed_declarations)
         return
-    asyncio.run(session._resolve_result_patterns(True))
+    asyncio.run(session.discover_async(status))
     member = str(local / "part-one.dat")
     assert calls == [(pattern,)]
     concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
