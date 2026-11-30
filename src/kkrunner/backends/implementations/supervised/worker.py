@@ -49,7 +49,7 @@ async def _start_process(spec, stdin, streams, exited):
         cwd=spec["directory"],
         stdin=stdin,
         stdout=asyncio.subprocess.PIPE,
-        stderr=(asyncio.subprocess.PIPE if "err" in streams.paths else asyncio.subprocess.STDOUT),
+        stderr=(asyncio.subprocess.PIPE if "err" in streams.channels else asyncio.subprocess.STDOUT),
         start_new_session=True,
     )
     return asyncio.subprocess.Process(transport, protocol, loop)

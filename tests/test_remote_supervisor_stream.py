@@ -241,7 +241,8 @@ def test_none_streams_live_only_without_spool_files(tmp_path):
             assert (await asyncio.wait_for(task, 2))["return_code"] == 0
             assert [item[2] for item in received] == [b"observed", b"warning"]
             assert list(tmp_path.iterdir()) == []
-            assert streams._spools == {}
+            assert all(channel.spool is None for channel in streams.channels.values())
+            assert {kind: channel.size for kind, channel in streams.channels.items()} == {"out": 8, "err": 7}
         finally:
             await streams.finish()
 
@@ -483,7 +484,8 @@ def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path):
         streams = SupervisorStreams(out, err)
         with pytest.raises(IsADirectoryError):
             await streams.start()
-        assert streams._spools["out"].closed
+        assert streams.channels["out"].spool.closed
+        assert streams.channels["err"].spool is None
         assert streams._server is None
         assert streams.socket_path is None
 
@@ -501,7 +503,7 @@ def test_supervisor_start_closes_streams_and_directory_on_socket_bind_error(tmp_
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
         with pytest.raises(OSError, match="cannot bind supervisor socket"):
             await streams.start()
-        assert all((handle.closed for handle in streams._spools.values()))
+        assert all(channel.spool.closed for channel in streams.channels.values())
         assert streams._server is None
         assert not (tmp_path / "out").is_dir()
         assert not Path(streams.socket_path).parent.exists()
@@ -521,7 +523,7 @@ def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypat
         streams = SupervisorStreams(tmp_path / "out", None)
         with pytest.raises(OSError, match="socket permissions unavailable"):
             await streams.start()
-        assert streams._spools["out"].closed
+        assert streams.channels["out"].spool.closed
         assert streams._server is not None
         assert not streams._server.is_serving()
         assert not Path(streams.socket_path).parent.exists()
@@ -553,7 +555,7 @@ def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, mo
             await streams.start()
         assert raised.value is startup_error
         assert raised.value.__cause__ is cleanup_error
-        assert streams._spools["out"].closed
+        assert streams.channels["out"].spool.closed
         assert not os.path.exists(os.path.dirname(streams.socket_path))
 
     asyncio.run(check())
@@ -710,13 +712,14 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
             await streams.publish("err", b"warning")
             assert output.read_bytes() == b"first"
             assert error.read_bytes() == b"warning"
+            assert {kind: channel.size for kind, channel in streams.channels.items()} == {"out": 5, "err": 7}
             with monkeypatch.context() as patch:
                 patch.setattr(os, "fsync", lambda fd: events.append(("file", fd)))
                 patch.setattr(module, "fsync_directory", lambda path: events.append(("directory", path)))
                 streams.sync()
             assert events == [
-                ("file", streams._spools["out"].fileno()),
-                ("file", streams._spools["err"].fileno()),
+                ("file", streams.channels["out"].spool.fileno()),
+                ("file", streams.channels["err"].spool.fileno()),
                 ("directory", output.parent),
                 *([] if same_directory else [("directory", error.parent)]),
             ]
