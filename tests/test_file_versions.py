@@ -436,7 +436,7 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     path = tmp_path / "input[1]"
     path.write_text("input")
     version = FileVersion.capture(path)
-    entry = FileEntry(path, discovered=True, version=version)
+    entry = FileEntry(path, version=version)
     files = FileManifest(inputs=(entry,), stdin=entry)
     assert files.input_versions == (version,)
     assert files.input_version(path) is version
@@ -457,7 +457,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     path = tmp_path / "output[1]"
     path.write_text("result")
     version = FileVersion.capture(path)
-    entry = FileEntry(path, discovered=True, availability_state="available")
+    entry = FileEntry(path, availability_state="available")
     files = FileManifest(stdout=entry, stderr=entry)
     captured = files.with_output_versions((version,))
     assert captured.stdout.version is captured.stderr.version is version

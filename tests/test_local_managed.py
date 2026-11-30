@@ -167,13 +167,13 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path):
 
 def test_wildcards_track_concrete_file_availability(tmp_path):
     (tmp_path / "one.dat").write_text("x")
-    files = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.dat"), availability_state="pending"),))
+    files = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),))
     status = ExecutionStatus(RunState.FINISHED)
     updated = local_manifest(files, status)
-    assert len(updated.outputs) == 2
-    assert updated.outputs[0].availability_state == "available"
-    assert updated.outputs[1].source_pattern == str(tmp_path / "*.dat")
-    assert updated.outputs[1].availability_state == "available"
+    member, = updated.outputs
+    assert member.local_path == str(tmp_path / "one.dat")
+    assert member.kind == "file"
+    assert member.availability_state == "available"
 
 
 def test_missing_executable_does_not_modify_existing_stdout(tmp_path):

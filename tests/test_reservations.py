@@ -169,12 +169,11 @@ def test_processing_reserves_cache_members_without_content_versions(tmp_path):
 
     cache = tmp_path / "cache[1].dat"
     cache.write_text("mutable")
-    declaration = FileEntry(tmp_path / "cache*.dat", availability_state="available")
-    member = FileEntry(cache, source_pattern=declaration.local_path, availability_state="available")
+    member = FileEntry(cache, availability_state="available")
     manager = RunManager(RunStore(tmp_path / "runs"))
     processing = replace(
         manager.new_record(directory=tmp_path, files=FileManifest(
-            caches=(declaration, member),
+            caches=(member,),
             captured_at="2026-10-17T12:34:56+00:00",
         ), processing_required=True),
         state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,

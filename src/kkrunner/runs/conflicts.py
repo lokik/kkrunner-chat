@@ -76,7 +76,7 @@ def _entry_references(record, entries, *, remote):
         identities = (target,) if remote else local_path_identities(target)
         pattern = files.is_pattern(entry)
         for identity in identities:
-            yield entry, FileReference(identity, pattern, entry.kind == "directory")
+            yield entry, FileReference(identity, pattern, entry.kind in ("directory", "tree"))
 
 
 def _manifest_accesses(record, *, remote=None, collecting=False):

@@ -12,7 +12,7 @@ from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
-@pytest.mark.parametrize("schema_version", [0, 1, 3, 4, 5])
+@pytest.mark.parametrize("schema_version", [0, 1, 2, 4, 5])
 def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
@@ -66,7 +66,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 2
+    assert loaded.schema_version == 3
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (

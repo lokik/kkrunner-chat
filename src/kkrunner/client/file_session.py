@@ -70,7 +70,7 @@ class FileSession:
             return entry.local_path if self.is_local else entry.remote_path
 
         declarations = [
-            (role, entry, manifest.discovery_kind(entry))
+            (role, entry, entry.kind)
             for role, entries in (
                 ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
                 ("cache", () if self.is_local else manifest.caches),
@@ -89,7 +89,7 @@ class FileSession:
                     patterns[key] = (entry.local_path if self.is_local else
                                      os.fspath(self.context._unmap_path(key, remote_root)), syntax)
                 local_requests[patterns[key]] = None
-            elif syntax == "directory":
+            elif syntax == "tree":
                 if not separate or policy != FileSyncPolicy.NEVER:
                     local_requests[entry.local_path, syntax] = None
                 if separate:
@@ -116,7 +116,7 @@ class FileSession:
             required = role == "input" and (
                 entry is manifest.input or entry is manifest.stdin or not entry.optional
             )
-            if syntax in ("file", "directory_entry"):
+            if syntax in ("file", "directory"):
                 members = {pathname(entry): entry}
                 local_paths, remote_paths = (), ()
             else:
@@ -124,7 +124,7 @@ class FileSession:
                 local_members = local.get(request, ())
                 remote_members = remote.get((entry.remote_path, syntax), ())
                 if required and not self.is_local:
-                    if syntax == "directory" and (
+                    if syntax == "tree" and (
                             not (local_members or remote_members)
                             or policy == FileSyncPolicy.ALWAYS and not local_members):
                         raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
@@ -184,7 +184,7 @@ class FileSession:
         primary = self._files.input
         return item.is_input and (digest_inputs or (
             primary is not None and (primary.local_path == item.entry.local_path or
-                primary.kind == "directory" and Path(item.entry.local_path).is_relative_to(primary.local_path))
+                primary.kind in ("tree", "directory") and Path(item.entry.local_path).is_relative_to(primary.local_path))
         ))
 
     async def _stage_inputs(self, plan, remote_root, *, digest_inputs=True):
@@ -302,7 +302,7 @@ class FileSession:
         trees = set()
         for entry in manifest.caches:
             (patterns if manifest.is_pattern(entry) else exact).append(entry.remote_path)
-            if entry.kind == "directory":
+            if entry.kind == "tree":
                 trees.add(PurePosixPath(entry.remote_path))
 
         tree_members = {target: item.entry.kind for target, item in plan.items()
@@ -351,7 +351,7 @@ class FileSession:
         manifest = self._files
         patterns = [(kind, entry, syntax) for kind, entries in self._remote_result_entries()
                     for entry in entries
-                    if (syntax := manifest.discovery_kind(entry)) in ("pattern", "directory")]
+                    if (syntax := entry.kind) in ("pattern", "tree")]
         if not patterns:
             return
         from kkrunner.files.availability import record_result_patterns
@@ -629,8 +629,8 @@ class FileSession:
         def capture(entry):
             if entry is None or manifest.is_pattern(entry):
                 return entry
-            if entry.kind == "directory":
-                return replace(entry, discovered=True,
+            if entry.kind in ("tree", "directory"):
+                return replace(entry, kind="directory",
                                availability_state="available" if entry.local_path in selected else "skipped")
             if entry.local_path is not None and (version := captured_versions.get(os.path.abspath(entry.local_path))) is not None:
                 return replace(entry, version=version)
@@ -757,7 +757,7 @@ class FileSession:
         """Collect the previously selected files; never expand declarations."""
         self._check_finalization(status)
         if not self.files_are_local and any(
-                self._files.discovery_kind(entry) in ("pattern", "directory")
+                entry.kind in ("pattern", "tree")
                 for _, entries in self._remote_result_entries() for entry in entries):
             raise ValueError("File collection requires a concrete result manifest")
         try:

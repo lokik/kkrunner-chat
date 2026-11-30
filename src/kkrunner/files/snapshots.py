@@ -63,7 +63,7 @@ def check_destination(manifest, source, destination):
         pattern = manifest.is_pattern(entry)
         for identity in local_path_identities(entry.local_path):
             if any(declaration_matches(candidate, identity, pattern=pattern,
-                                       directory=entry.kind == "directory", include_hidden=True) for candidate in targets):
+                                       directory=entry.kind in ("directory", "tree"), include_hidden=True) for candidate in targets):
                 raise ValueError("Snapshot destination overlaps a declared file")
     return Path(destination)
 

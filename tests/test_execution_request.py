@@ -113,9 +113,9 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         input_file="input", stdin="stdin", output_file="stdout", error_file="stderr",
     )
     manifest = FileManifest.from_spec(spec)
-    assert manifest.inputs[0].kind == "directory" and manifest.inputs[0].optional
+    assert manifest.inputs[0].kind == "tree" and manifest.inputs[0].optional
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
-    assert manifest.outputs[1].kind == "directory" and not manifest.outputs[1].collect
+    assert manifest.outputs[1].kind == "tree" and not manifest.outputs[1].collect
     assert manifest.caches[0].optional
     assert all(entry.availability_state is None for entry in manifest.input_entries)
     assert manifest.outputs[1].availability_state is None
@@ -694,11 +694,12 @@ def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
+    from dataclasses import replace
     from kkrunner.files.manifest import FileEntry
 
     local = str(tmp_path / "renamed[1]")
     target = "/remote/original[1]"
-    declaration = FileEntry(local, target, kind="directory", optional=True, write=True)
+    declaration = FileEntry(local, target, kind="tree", optional=True, write=True)
     root = target if remote else local
 
     def unexpected(path):
@@ -709,10 +710,10 @@ def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
     assert (member.local_path, member.remote_path) == (
         local + "/nested/data[1].dat", target + "/nested/data[1].dat",
     )
-    assert member.discovered
+    assert member.kind == "file"
     assert not member.is_pattern()
     assert member.optional and member.write
-    assert declaration.discovered_member(root, "directory", remote=remote, map_other=unexpected) == declaration
+    assert declaration.discovered_member(root, "directory", remote=remote, map_other=unexpected) == replace(declaration, kind="directory")
     with pytest.raises(ValueError):
         declaration.discovered_member(root + "/../outside", "file",
                                       remote=remote, map_other=unexpected)
@@ -726,11 +727,11 @@ def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
 
     path = str(tmp_path / "data[1].dat")
     target = "/remote/data[1].dat"
-    declaration = FileEntry(tmp_path / "*.dat", "/remote/*.dat")
+    declaration = FileEntry(tmp_path / "*.dat", "/remote/*.dat", kind="pattern")
     local = declaration.discovered_member(path, "file", map_other=lambda _: target)
     remote = declaration.discovered_member(target, "file", remote=True, map_other=lambda _: path)
     assert local == remote
-    assert local.discovered
+    assert local.kind == "file"
     assert not local.is_pattern()
     assert declaration.discovered_member(path, "file").remote_path is None
 
@@ -752,7 +753,7 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert plan[str(path)].required
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     entry, = (entry for entry in session.files.inputs if entry.local_path == str(path))
-    assert not entry.discovered
+    assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
     assert len(session.files.input_versions) == 1

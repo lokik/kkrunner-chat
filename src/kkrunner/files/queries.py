@@ -232,8 +232,8 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
     """Resolve typed declarations into ordered lists of (absolute path, kind).
 
     The response is aligned with the request, including repeated declarations.
-    A directory declaration includes its root and empty subdirectories.
-    A directory_entry checks only that literal directory, without walking it.
+    A tree declaration includes its root and empty subdirectories.
+    A directory checks only that literal directory, without walking it.
     Patterns select regular files; exact files are never interpreted as globs.
     No content digest, transfer policy or persistent state belongs here.
     """
@@ -241,7 +241,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
     from pathlib import Path
 
     declarations = [(os.fsdecode(path), kind) for path, kind in declarations]
-    if any(kind not in ("file", "pattern", "directory", "directory_entry") for _, kind in declarations):
+    if any(kind not in ("file", "pattern", "tree", "directory") for _, kind in declarations):
         raise ValueError("Invalid discovery declaration kind")
     if reject_file_aliases and root is None:
         raise ValueError("Rejecting file aliases requires a source root")
@@ -258,7 +258,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
         return os.fspath(path.absolute())
 
     trees = directory_members(
-        (literal(path) for path, kind in declarations if kind == "directory"), root=boundary,
+        (literal(path) for path, kind in declarations if kind == "tree"), root=boundary,
     )
     expanded = expand_file_patterns(
         (path for path, kind in declarations if kind == "pattern"), root=boundary,
@@ -288,7 +288,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
 
     groups = {}
     for path, kind in dict.fromkeys(declarations):
-        if kind == "directory":
+        if kind == "tree":
             members = trees[literal(path)]
         elif kind == "pattern":
             members = [(member, "file") for member in expanded[path] if regular(member, pattern=True)]
@@ -298,7 +298,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
                 relative = Path(member).relative_to(boundary)
                 if ".." in relative.parts:
                     raise ValueError(f"File outside source root: {member}")
-            if kind == "directory_entry":
+            if kind == "directory":
                 try:
                     actual = _file_kind(os.lstat(member).st_mode)
                 except (FileNotFoundError, NotADirectoryError):

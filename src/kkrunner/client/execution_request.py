@@ -57,7 +57,7 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
     for entry in files.outputs:
         target = path(entry)
         outputs.append(target)
-        if entry.kind == "directory":
+        if entry.kind in ("tree", "directory"):
             directories.append(target)
 
     request = {

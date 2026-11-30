@@ -285,7 +285,7 @@ def test_current_schema_rejects_invalid_field_types(tmp_path, field, value):
     record = pending(manager, tmp_path)
     path = manager.store._path(record)
     data = json.loads(path.read_text())
-    assert data["schema_version"] == 2
+    assert data["schema_version"] == 3
     data[field] = value
     path.write_text(json.dumps(data))
     with pytest.raises(CorruptRunRecord) as error:
