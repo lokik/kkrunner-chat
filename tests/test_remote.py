@@ -437,9 +437,9 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path, policy):
         (FileSyncPolicy.ALWAYS, "same", "same", "same", True, "available"),
         (FileSyncPolicy.CHANGED, "same", "same", "same", False, "available"),
         (FileSyncPolicy.CHANGED, "old", "new", "new", True, "available"),
-        (FileSyncPolicy.MISSING, "old", "new", "old", False, "skipped"),
+        (FileSyncPolicy.MISSING, "old", "new", "old", False, "available"),
         (FileSyncPolicy.MISSING, None, "new", "new", True, "available"),
-        (FileSyncPolicy.NEVER, "old", "new", "old", False, "skipped"),
+        (FileSyncPolicy.NEVER, "old", "new", "old", False, "available"),
         (FileSyncPolicy.ALWAYS, "old", None, "old", False, "skipped"),
     ],
 )
@@ -481,7 +481,8 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
         assert not local.exists()
     else:
         assert (local / "value.dat").read_text() == expected
-    assert transport.directory_downloads == ([(remote, local)] if transfer else [])
+    assert not transport.directory_downloads
+    assert ((remote / "value.dat", local / "value.dat") in transport.downloads) == transfer
     entry = next(x for x in runner.files.outputs if x.local_path == str(local))
     assert entry.availability_state == state
 
@@ -1805,6 +1806,46 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
         FileSyncPolicy.MISSING: [primary],
         FileSyncPolicy.NEVER: [primary],
     }[policy])
+
+
+@pytest.mark.parametrize("remote_run", [False, True])
+def test_output_directory_members_have_individual_versions(tmp_path, remote_run):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.versions import FileState
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    source = remote if remote_run else local
+    (source / "tree" / "empty").mkdir(parents=True)
+    (source / "tree" / ".hidden").write_bytes(b"same")
+    (source / "tree" / "changed").write_bytes(b"new")
+    if remote_run:
+        (local / "tree").mkdir(parents=True)
+        (local / "tree" / ".hidden").write_bytes(b"same")
+        (local / "tree" / "changed").write_bytes(b"old")
+    (local / "tree" / "extra").write_bytes(b"preserve")
+    target = _SpyTransport() if remote_run else LocalTarget()
+    mapping = FileMapping(local, remote, output_sync="changed") if remote_run else None
+    files = FileManifest(outputs=(FileEntry(
+        local / "tree", source / "tree" if remote_run else None, kind="directory",
+    ),), mapping=mapping)
+    session = FileSession(FileContext(target, mapping), None, files=files,
+                          directory=WorkingDirectory(str(local), str(remote) if remote_run else None))
+    result = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0),
+                                                sync=False))
+    expected = {local / "tree" / name for name in (".hidden", "changed")}
+    if not remote_run:
+        expected.add(local / "tree" / "extra")
+    assert {version.path for version in result.output_versions} == expected
+    assert (local / "tree" / "empty").is_dir()
+    assert (local / "tree" / "extra").read_bytes() == b"preserve"
+    if remote_run:
+        assert target.downloads == [(remote / "tree" / "changed", local / "tree" / "changed")]
+    assert result.state() is FileState.CURRENT
+    (local / "tree" / "new").write_bytes(b"unrelated")
+    assert result.state() is FileState.CURRENT
+    (local / "tree" / "changed").write_bytes(b"overwritten")
+    assert result.state() is FileState.OVERWRITTEN
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))

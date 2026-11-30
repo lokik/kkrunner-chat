@@ -351,7 +351,7 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
         entry = FileEntry(path, availability_state="available",
                           source_pattern=source_pattern, kind=kind)
         files = FileManifest(outputs=(entry,))
-        assert len(capture_result_files(files).output_versions) == 1
+        assert len(capture_result_files(files).output_versions) == (0 if kind == "directory" else 1)
         if kind == "directory":
             path.rmdir()
         else:
