@@ -391,7 +391,7 @@ class Run:
                     return
             else:
                 receipt = record
-            if self._process_result is None:
+            if self._process_result is None and self.state != RunState.CANCELLED:
                 pending = ProcessingPending("Postprocessing requires a client callback")
                 return
             (receipt, pending), interrupted = await finish_blocking(self._complete_processing)
@@ -427,9 +427,16 @@ class Run:
 
     def _complete_processing(self):
         """Claim, execute and publish one processor attempt under file ownership."""
+        record = self._record
+        if record.state == RunState.CANCELLED:
+            # Cancellation may have been confirmed after the files became READY.
+            # Finish with the existing captured evidence, without claiming a processor.
+            return self._complete_collection(
+                dict(file_state=RunFileState.DONE, files=record.files), None,
+            ), None
         try:
-            check_processing(self._record)
-            verify_processing_files(self._record)
+            check_processing(record)
+            verify_processing_files(record)
         except ProcessingPending as exc:
             self.result = None
             receipt = self._record if self.file_state == RunFileState.READY else None
@@ -460,9 +467,7 @@ class Run:
     async def _settle_async(self, receipt, *, pending=None):
         if self._observation_lock is not None:
             try:
-                _, interrupted = await finish_blocking(self._release_observation)
-                if interrupted is not None and self._exception is None:
-                    self._exception = interrupted
+                await run_blocking(self._release_observation)
             except BaseException as exc:
                 if self._exception is None:
                     self._exception = exc
