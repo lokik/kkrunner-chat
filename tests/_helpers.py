@@ -29,8 +29,12 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    return Run(execution, files, client=client, record=record, spec=spec,
-               initial_status=initial_status, **options)
+    run = Run(execution, client=client, record=record, spec=spec,
+              initial_status=initial_status, **options)
+    # Native-operation tests may start after explicit staging or inject a
+    # filesystem double. This is not a production construction mode.
+    run._file_session = files
+    return run
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):

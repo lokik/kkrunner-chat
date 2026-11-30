@@ -52,7 +52,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     from kkrunner.client.backend_execution import bind_execution
 
     binding = bind_execution(client.backend, client.target)
-    run = Run(binding, None, client=client, manager=manager, record=record, callback=callback,
+    run = Run(binding, client=client, manager=manager, record=record, callback=callback,
               initial_status=ExecutionStatus(RunState.RUNNING))
     job = run
     complete = Event()

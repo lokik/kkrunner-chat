@@ -1216,3 +1216,44 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
         asyncio.run(collect_result_files(record, on_resolved=saved.append))
     assert saved == [progress]
+
+
+@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("tracked", [False, True])
+def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monkeypatch, detached, tracked):
+    from kkrunner.client.file_session import FileSession
+
+    manager = RunManager(MemoryRunStore()) if tracked else False
+    output = tmp_path / "out"
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path, output_file=output),
+        tracked=manager, detached=detached,
+    )
+    if detached:
+        run.submit()
+        assert run._file_session is None
+
+    async def interrupted(session, status, **kwargs):
+        assert status.state is RunState.FINISHED
+        session._files = session.files.with_file_availabilities({str(output): ("available", None)})
+        raise asyncio.CancelledError("collection interrupted")
+
+    monkeypatch.setattr(FileSession, "finalize_async", interrupted)
+    original = run._persist_completion
+
+    def persist(record, **fields):
+        assert record.files.stdout.availability_state == "available"
+        assert "files" not in fields
+        return original(record, **fields)
+
+    monkeypatch.setattr(run, "_persist_completion", persist)
+    with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
+        (run.wait if detached else run.run)()
+    assert run.state is RunState.FINISHED
+    assert run.return_code == 0
+    assert run.file_state is RunFileState.FAILED
+    assert run.file_failure_phase is FailurePhase.FILES
+    assert run.files.stdout.availability_state == "available"
+    assert run._file_session is None
+    if tracked:
+        assert manager.store.get(run.id).files == run.files
