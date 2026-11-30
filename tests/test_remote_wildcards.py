@@ -640,6 +640,45 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         session.close()
 
 
+@pytest.mark.parametrize("present", (False, True))
+def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatch, present):
+    from kkrunner import FileSpec
+    from kkrunner.client.file_context import FileContext
+
+    local = tmp_path / "local" / "calculation"
+    local.mkdir(parents=True)
+    (local / "alias").symlink_to(local, target_is_directory=True)
+    if present:
+        (local / "part-one.dat").write_text("input")
+    calls = []
+    expand = FileContext.expand_input
+
+    def observe(context, entry, remote_root):
+        calls.append(entry.remote_path)
+        return expand(context, entry, remote_root)
+
+    monkeypatch.setattr(FileContext, "expand_input", observe)
+    executor, spec, _, remote_root = _text_run(
+        tmp_path, declared_input_files=(
+            FileSpec(local / "part-*.dat", optional=True),
+            local / "alias" / "part-*.dat",
+        ),
+    )
+    session = executor.file_session(spec)
+    try:
+        if present:
+            asyncio.run(session.prepare_submission_async(sync=False))
+            member = local / "part-one.dat"
+            assert session.files.input_version(member) is not None
+            assert (remote_root / "calculation" / member.name).read_text() == "input"
+        else:
+            with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
+                asyncio.run(session.prepare_submission_async(sync=False))
+        assert calls == [str(remote_root / "calculation" / "part-*.dat")]
+    finally:
+        session.close()
+
+
 def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
     from kkrunner.client import StagingSpec
     from kkrunner.client.file_context import FileContext
