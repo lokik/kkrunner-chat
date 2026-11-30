@@ -3,10 +3,15 @@
 from pathlib import Path
 
 import asyncio
+import tempfile
 
 import pytest
 
 from kkrunner.backends.implementations.supervised.streams import _HIGH, SupervisorStreams, _Connection, follow_socket, frame
+
+
+def _socket_path():
+    return str(Path(tempfile.mkdtemp(prefix="kkrunner-test-")) / "socket")
 
 
 def _registered(streams):
@@ -20,7 +25,7 @@ def test_supervisor_live_replay_and_terminal(tmp_path):
         output = tmp_path / "out"
         error = tmp_path / "err"
         streams = SupervisorStreams(output, error)
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             await streams.publish("out", b"before\n")
             await streams.publish("err", b"warning\n")
@@ -52,7 +57,7 @@ def test_supervisor_follow_resumes_from_offset(tmp_path):
 
     async def run():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             await streams.publish("out", b"abcdef")
             await streams.publish("err", b"12345")
@@ -76,7 +81,7 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path):
     async def run():
         target = tmp_path / "merged"
         streams = SupervisorStreams(target, target)
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             await streams.publish("out", b"stdout")
             await streams.publish("out", b"stderr")
@@ -105,7 +110,7 @@ def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monke
         alias = str(tmp_path / "unused") + "/../merged"
         (tmp_path / "unused").mkdir()
         streams = SupervisorStreams(target, alias)
-        await streams.start()
+        await streams.start(_socket_path())
         path = streams.socket_path
         facts = {"state": "finished", "return_code": 0}
         monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
@@ -173,7 +178,7 @@ def test_supervisor_rejects_offsets_outside_spool(tmp_path):
 
     async def run():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             await streams.publish("out", b"a")
             with pytest.raises((asyncio.IncompleteReadError, ConnectionError)):
@@ -189,7 +194,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
 
     async def run():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err", detached=False)
-        await streams.start()
+        await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
         owner_writer = None
         try:
@@ -240,7 +245,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
         out = tmp_path / "out" if persist_streams else None
         err = tmp_path / "err" if persist_streams else None
         streams = SupervisorStreams(out, err, detached=True)
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             for _ in range(3):
                 reader, writer = await asyncio.open_unix_connection(streams.socket_path)
@@ -266,7 +271,7 @@ def test_none_streams_live_only_without_spool_files(tmp_path):
 
     async def run():
         streams = SupervisorStreams(None, None)
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             received = []
             task = asyncio.create_task(
@@ -292,7 +297,7 @@ def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path):
 
     async def run():
         streams = SupervisorStreams(None, None)
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             await streams.publish("out", b"old")
             seen = []
@@ -316,7 +321,7 @@ def test_supervisor_writes_declared_output_during_execution(tmp_path):
         output, error = (tmp_path / "out", tmp_path / "err")
         output.write_bytes(b"old")
         streams = SupervisorStreams(output, error)
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             assert output.read_bytes() == b""
             await streams.publish("out", b"partial")
@@ -338,7 +343,7 @@ def test_terminal_drains_slow_client_and_closes_connection(tmp_path):
     async def run():
         output = tmp_path / "out"
         streams = SupervisorStreams(output, None)
-        await streams.start()
+        await streams.start(_socket_path())
         reader, writer = await asyncio.open_unix_connection(streams.socket_path)
         writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
         await writer.drain()
@@ -356,7 +361,7 @@ def test_terminal_drains_slow_client_and_closes_connection(tmp_path):
             # A new calculation can use the same path once native completion
             # was published, while the old subscriber is still draining.
             second = SupervisorStreams(output, None)
-            await second.start()
+            await second.start(_socket_path())
             try:
                 await second.publish("out", b"second calculation")
                 assert output.read_bytes() == b"second calculation"
@@ -475,7 +480,7 @@ def test_attached_live_only_backpressure(tmp_path, disconnect):
 
     async def run():
         streams = SupervisorStreams(detached=False)
-        await streams.start()
+        await streams.start(_socket_path())
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         await streams.attach_initial(supervisor)
@@ -522,11 +527,11 @@ def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path):
         err.mkdir()
         streams = SupervisorStreams(out, err)
         with pytest.raises(IsADirectoryError):
-            await streams.start()
+            await streams.start(_socket_path())
         assert streams.channels["out"].spool.closed
         assert streams.channels["err"].spool is None
         assert streams._server is None
-        assert streams.socket_path is None
+        assert not Path(streams.socket_path).parent.exists()
 
     asyncio.run(check())
 
@@ -541,7 +546,7 @@ def test_supervisor_start_closes_streams_and_directory_on_socket_bind_error(tmp_
     async def check():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
         with pytest.raises(OSError, match="cannot bind supervisor socket"):
-            await streams.start()
+            await streams.start(_socket_path())
         assert all(channel.spool.closed for channel in streams.channels.values())
         assert streams._server is None
         assert not (tmp_path / "out").is_dir()
@@ -561,7 +566,7 @@ def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypat
     async def check():
         streams = SupervisorStreams(tmp_path / "out", None)
         with pytest.raises(OSError, match="socket permissions unavailable"):
-            await streams.start()
+            await streams.start(_socket_path())
         assert streams.channels["out"].spool.closed
         assert streams._server is not None
         assert not streams._server.is_serving()
@@ -591,7 +596,7 @@ def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, mo
     async def check():
         streams = SupervisorStreams(tmp_path / "out", None)
         with pytest.raises(OSError) as raised:
-            await streams.start()
+            await streams.start(_socket_path())
         assert raised.value is startup_error
         assert raised.value.__cause__ is cleanup_error
         assert streams.channels["out"].spool.closed
@@ -603,7 +608,7 @@ def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, mo
 def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes():
     async def run():
         streams = SupervisorStreams()
-        await streams.start()
+        await streams.start(_socket_path())
         try:
             await streams.publish("out", b"already gone")
             with pytest.raises((asyncio.IncompleteReadError, ConnectionError)):
@@ -627,7 +632,7 @@ def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initia
 
     async def exercise():
         streams = SupervisorStreams(tmp_path / "stdout", tmp_path / "stderr")
-        await streams.start()
+        await streams.start(_socket_path())
         connection = None
         try:
             if initial:
@@ -693,7 +698,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
 
     async def check():
         streams = SupervisorStreams(tmp_path / "out", detached=detached)
-        await streams.start()
+        await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
         await streams.attach_initial(supervisor, output=False)
         owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
@@ -732,7 +737,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
 
     async def exercise():
         streams = SupervisorStreams(tmp_path / "out", detached=detached)
-        await streams.start()
+        await streams.start(_socket_path())
         connection, supervisor = socket.socketpair()
         await streams.attach_initial(supervisor, output=False)
         reader, writer = await asyncio.open_unix_connection(sock=connection)
@@ -776,7 +781,7 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
         output = tmp_path / "out"
         error = (tmp_path if same_directory else tmp_path / "nested") / "err"
         streams = SupervisorStreams(output, error)
-        await streams.start()
+        await streams.start(_socket_path())
         events = []
         try:
             await streams.publish("out", b"first")
@@ -850,7 +855,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
 
     async def run():
         streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
-        await streams.start()
+        await streams.start(_socket_path())
         pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
         if initial:
             client, supervisor = socket.socketpair()
@@ -915,7 +920,7 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
             await original(reader, connection)
 
         monkeypatch.setattr(streams, "_connect", connect)
-        await streams.start()
+        await streams.start(_socket_path())
         reader, writer = await asyncio.open_unix_connection(streams.socket_path)
         try:
             await asyncio.wait_for(reading.wait(), 2)
@@ -945,7 +950,7 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
 
     async def check():
         streams = SupervisorStreams(tmp_path / "out", None)
-        await streams.start()
+        await streams.start(_socket_path())
         client, supervisor = socket.socketpair()
         await streams.attach_initial(supervisor)
         reader, writer = await asyncio.open_unix_connection(sock=client)

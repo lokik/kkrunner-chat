@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import struct
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -100,11 +99,11 @@ class _Connection:
 class SupervisorStreams:
     """One event loop writes the spools and fans out output to followers.
 
-    A supplied socket_path transfers ownership of its dedicated temporary
-    parent directory to this instance; never pass a shared directory.
+    start() takes ownership of the supplied socket's dedicated temporary
+    parent directory; never pass a shared directory.
     """
 
-    def __init__(self, stdout_path=None, stderr_path=None, *, detached=True, socket_path=None):
+    def __init__(self, stdout_path=None, stderr_path=None, *, detached=True):
         self.channels = {kind: _Channel(path)
                          for kind, path in stream_paths(stdout_path, stderr_path).items()}
         self.detached = detached
@@ -113,19 +112,17 @@ class SupervisorStreams:
         self._connections = set()
         self._server = None
         self._terminal = None
-        self.socket_path = socket_path
+        self.socket_path = None
 
-    async def start(self):
+    async def start(self, socket_path):
+        self.socket_path = socket_path
         try:
             for channel in self.channels.values():
                 if channel.path is not None:
                     Path(channel.path).parent.mkdir(parents=True, exist_ok=True)
                     channel.spool = open_new_output(channel.path, "w+b", buffering=0)
-            if self.socket_path is None:
-                self.socket_path = os.path.join(tempfile.mkdtemp(prefix="kkrunner-follow-"), "socket")
             self._server = await asyncio.start_unix_server(self._start_connection, self.socket_path)
             os.chmod(self.socket_path, 0o600)
-            return self.socket_path
         except BaseException as startup_error:
             # Keep the original startup failure as the raised exception,
             # while retaining the cleanup failure as its explicit cause.

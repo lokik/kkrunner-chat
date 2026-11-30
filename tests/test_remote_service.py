@@ -620,7 +620,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
     }
     if failure == "stream_start":
 
-        async def broken_start(_self):
+        async def broken_start(_self, socket_path):
             raise OSError("failed to initialize socket")
 
         monkeypatch.setattr(remote_process_worker.SupervisorStreams, "start", broken_start)

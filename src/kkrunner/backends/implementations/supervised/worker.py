@@ -96,7 +96,6 @@ async def _run(spec):
         spec.get("output_file"),
         spec.get("error_file"),
         detached=spec.get("detached", True),
-        socket_path=spec["socket_path"],
     )
     outcome = status_reply(RunState.FAILED, _LAUNCH_FAILURE_RETURN_CODE,
                            failure_phase=FailurePhase.LAUNCH)
@@ -111,7 +110,7 @@ async def _run(spec):
                 initial_socket = socket.socket(fileno=spec["initial_follower_fd"])
             elif not streams.detached:
                 raise ValueError("Attached supervisor requires an initial observer")
-            await streams.start()
+            await streams.start(spec["socket_path"])
             # From here, the worker owns terminal publication and cleanup.
             active = Path(streams.socket_path).with_name("active")
             _set_active_state(active, status_reply(RunState.RUNNING))
