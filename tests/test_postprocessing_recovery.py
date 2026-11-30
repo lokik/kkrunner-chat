@@ -1,5 +1,6 @@
 """Durable completion and retry ownership without application result readers."""
 
+from kkrunner import FilePlan
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 
@@ -78,7 +79,7 @@ def test_finished_run_is_persisted_before_callback(tmp_path):
     manager = RunManager(store)
     finished = Event()
     run = _Executor().create_run(
-        ExecutionSpec(argv=("unused",), directory=str(tmp_path)), tracked=manager,
+        ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path))), tracked=manager,
         process_result=lambda outcome: outcome,
         callback=lambda result: finished.set(),
         metadata={"example": {"task": "DOS".upper()}},
@@ -98,7 +99,7 @@ def test_result_processor_failure_is_postprocessing_failure(tmp_path):
         raise ValueError("result parsing failed")
 
     run = executor.create_run(
-        ExecutionSpec(argv=("unused",), directory=str(tmp_path)), tracked=manager,
+        ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path))), tracked=manager,
         process_result=fail,
         metadata={"example": {"task": "DOS".upper()}},
     )
@@ -450,7 +451,7 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         raise error
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path),
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=fail,
     )
     for attempt in (run.run, lambda: manager.retry_postprocessing(run.id, fail)):

@@ -1,5 +1,6 @@
 """Execution status projection and observable client postprocessing."""
 
+from kkrunner import FilePlan
 from ._helpers import use_test_client
 
 import sys
@@ -96,7 +97,10 @@ def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
         return outcome
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "print('complete')"), directory=str(tmp_path)), tracked=False,
+        ExecutionSpec(
+            (sys.executable, "-c", "print('complete')"),
+            file_plan=FilePlan(directory=str(tmp_path)),
+        ), tracked=False,
         process_result=process,
     )
     from concurrent.futures import ThreadPoolExecutor
@@ -114,7 +118,7 @@ def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
 
 def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp_path, monkeypatch):
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=str(tmp_path)), tracked=False,
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
     )
 
     async def fail_wait():
@@ -285,11 +289,13 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
     client = ExecutionClient(backend)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     run = client.create_run(
-        ExecutionSpec((sys.executable, "-c",
+        ExecutionSpec(
+            (sys.executable, "-c",
                        "from pathlib import Path; import time, sys\n"
                        "while not Path('start').exists(): time.sleep(.01)\n"
                        "print('ready', flush=True); sys.exit(7)"),
-                      directory=tmp_path, output_file="stdout"),
+            file_plan=FilePlan(directory=tmp_path, output_file="stdout"),
+        ),
         tracked=manager if tracked else False, detached=False, output_listener=listener,
     )
     from concurrent.futures import ThreadPoolExecutor
@@ -325,7 +331,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     from kkrunner.backends import DirectBackend
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path), tracked=False,
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=False,
     )
     job = run
     run._record_native(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
@@ -354,7 +360,7 @@ def test_prelaunch_failure_is_not_replaced_by_refresh(tmp_path, tracked):
         raise ValueError("invalid input")
 
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, preprocess=preprocess,
     )
     with pytest.raises(ValueError, match="invalid input"):

@@ -1,5 +1,6 @@
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, native_run, prepare_native_submission, drive_native
 
 import asyncio
@@ -24,7 +25,8 @@ from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
+from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 
 RUN_ID = "b" * 32
@@ -41,10 +43,12 @@ def private_backend_state(tmp_path, monkeypatch):
 def _spec(tmp_path, command=None, *, out="out.txt", err="err.txt"):
     return ExecutionSpec(
         argv=command or (sys.executable, "-c", "print('output', flush=True)"),
+        file_plan=FilePlan(
         input_file=None,
         output_file=None if out is None else str(tmp_path / out),
         error_file=None if err is None else str(tmp_path / err),
         directory=str(tmp_path),
+    ),
     )
 
 
@@ -117,7 +121,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
 def test_project_file_objects_are_not_serialized(tmp_path):
     spec = _spec(tmp_path)
     with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
-        spec = replace(spec, output_files=(extra,), cache_files=(cache,))
+        spec = replace(spec, file_plan=replace(spec.file_plan, output_files=(extra,), cache_files=(cache,)))
         runner, request = _managed_job(spec, submission_key=RUN_ID)
         drive_native(runner, request=request, submit_only=True)
         assert drive_native(runner).return_code == 0
@@ -374,7 +378,9 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     extra = tmp_path / "other.out"
     existing.write_text("restart cache")
     extra.write_text("old output")
-    spec = replace(_spec(tmp_path), cache_files=(str(existing),), output_files=(str(extra),))
+    spec = _spec(tmp_path)
+    spec = replace(spec, file_plan=replace(spec.file_plan, cache_files=(str(existing),),
+                                          output_files=(str(extra),)))
     client = ExecutionClient(SupervisedBackend)
     with pytest.raises(ValueError, match="cache collision"):
         create_native_run_parts(client, spec, submission_key=RUN_ID)
@@ -461,7 +467,8 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
 def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted
 
-    spec = replace(_spec(tmp_path), output_files=(object(),))
+    spec = _spec(tmp_path)
+    spec = replace(spec, file_plan=replace(spec.file_plan, output_files=(object(),)))
     with pytest.raises(ValueError, match="named file"):
         _managed_job(spec, submission_key=RUN_ID)
 

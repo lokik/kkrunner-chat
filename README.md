@@ -172,12 +172,12 @@ For example, run a calculation in a remote scratch directory and bring
 its results back to your local working directory:
 
 ```python
-from kkrunner import StagingSpec, run
+from kkrunner import FileMapping, run
 
 run(
     "my_program",
     target="user@cluster",
-    staging=StagingSpec(local_root=".", remote_root="/scratch/user/work"),
+    mapping=FileMapping(local_root=".", remote_root="/scratch/user/work"),
     input_files=["input.dat", "parameters/*.txt"],
     output_files="results/*.dat",
     cache_files="cache.bin",

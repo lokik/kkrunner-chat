@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from dataclasses import replace
 """Live snapshots do not disturb run artifacts or historical state."""
 
@@ -57,13 +58,13 @@ def running_run(tmp_path, remote=False, output="result.dat"):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path, remote, monkeypatch):
-    from kkrunner.client.staging import StagingSpec
+    from kkrunner.files import FileMapping
 
     async def unexpected_resolution(*args, **kwargs):
         pytest.fail("A snapshot must use the recorded mapping without staging resolution")
 
     manager, run, local, source_root = running_run(tmp_path, remote)
-    monkeypatch.setattr(StagingSpec, "resolve_mapping", unexpected_resolution)
+    monkeypatch.setattr(FileMapping, "resolve", unexpected_resolution)
     source = source_root / "result.dat"
     source.write_bytes(b"partial\x00")
     assert FileAccess(run.execution.target).snapshot_file(manager.store.get(run.id), "result.dat") == b"partial\x00"
@@ -175,7 +176,10 @@ def test_snapshot_runner_convenience(tmp_path, tracked):
 
     manager = RunManager(RunStore(tmp_path / "history"))
     run = ExecutionClient(SupervisedBackend).create_run(
-        ExecutionSpec([sys.executable, "-c", "print('done')"], directory=tmp_path, output_file="stdout.txt"),
+        ExecutionSpec(
+            [sys.executable, "-c", "print('done')"],
+            file_plan=FilePlan(directory=tmp_path, output_file="stdout.txt"),
+        ),
         tracked=manager if tracked else False,
     )
     with pytest.raises(RuntimeError, match="not been submitted"):

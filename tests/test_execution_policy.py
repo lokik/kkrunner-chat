@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 import asyncio
 import sys
 
@@ -21,10 +22,12 @@ from kkrunner.runs.records import RunStore
 def _local_spec(tmp_path, code="print('ok')"):
     return ExecutionSpec(
         argv=(sys.executable, "-c", code),
+        file_plan=FilePlan(
         input_file=None,
         output_file=(tmp_path / "out.txt").open("w+b"),
         error_file=(tmp_path / "err.txt").open("w+b"),
         directory=str(tmp_path),
+    ),
     )
 
 
@@ -102,8 +105,8 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     raw = _UnknownExecution()
     processed = []
     client = ExecutionClient(DirectBackend)
-    spec = ExecutionSpec(argv=("unused",), directory=".")
-    runner = native_run(raw, client.file_session(spec), client=client, spec=spec,
+    spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory="."))
+    runner = native_run(raw, client.file_session(spec.file_plan), client=client, spec=spec,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None
@@ -116,7 +119,7 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
 def _project_wrapper(tmp_path, monkeypatch, error):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(DirectBackend)
-    spec = ExecutionSpec(argv=("unused",), directory=str(tmp_path))
+    spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path)))
     runner = client.create_run(spec, tracked=manager)
 
     async def rejected(*args, **kwargs):
@@ -221,11 +224,11 @@ def test_remote_session_requires_named_primary_streams(tmp_path, value):
     from kkrunner.client import SshTarget
 
     client = ExecutionClient(DirectBackend, target=SshTarget("example.org"))
-    spec = ExecutionSpec(argv=("prog",), directory=str(tmp_path), input_file=value)
+    spec = ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), input_file=value))
     with pytest.raises(ValueError, match="Remote execution requires named files"):
-        client.file_session(spec)
+        client.file_session(spec.file_plan)
     with pytest.raises(ValueError, match="named file"):
-        local_execution_request(ExecutionSpec(argv=("prog",), directory=str(tmp_path), stdin=value))
+        local_execution_request(ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), stdin=value)))
 
 
 
@@ -236,17 +239,15 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
         argv=("serial", "input.inp"),
         mpi_argv=("parallel", "input.inp"),
         mpi_uses_stdin=False,
-        input_file=None,
-        output_file=None,
-        directory=str(tmp_path),
         mpi=MpiSpec(required=True, autodetect=True, process_count=2),
+        file_plan=FilePlan(input_file=None, output_file=None, directory=str(tmp_path)),
     )
     request = local_execution_request(spec)
     assert request["argv"] == ["serial", "input.inp"]
     assert request["mpi_argv"] == ["parallel", "input.inp"]
     assert request["mpi_uses_stdin"] is False
     transformed = target_request(
-        spec, str(tmp_path), FileManifest.from_spec(spec),
+        spec, str(tmp_path), FileManifest.from_plan(spec.file_plan),
         path=lambda entry: entry.local_path,
         transform=lambda command: [arg.upper() for arg in command],
     )
@@ -259,5 +260,5 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
 
 def test_execution_spec_requires_command_but_allows_empty_argv(tmp_path):
     with pytest.raises(ValueError, match="requires a command"):
-        ExecutionSpec(argv=None, directory=tmp_path)
-    assert local_execution_request(ExecutionSpec(argv=(), directory=tmp_path))["argv"] == []
+        ExecutionSpec(argv=None, file_plan=FilePlan(directory=tmp_path))
+    assert local_execution_request(ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path)))["argv"] == []

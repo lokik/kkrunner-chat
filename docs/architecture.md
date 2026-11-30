@@ -137,7 +137,7 @@ backend, and check the target filesystem as well. Local process and local PSI/J
 therefore share the local filesystem namespace. SSH connections to the same
 host share a target namespace regardless of SSH flags, remote command or backend.
 
-For host aliases or shared mounts, pass filesystem_id to StagingSpec. The ID belongs to the run
+For host aliases or shared mounts, pass filesystem_id to FileMapping. The ID belongs to the run
 file mapping, independently of its connection. Matching IDs declare one shared target filesystem; distinct
 IDs declare distinct ones. A client must use the same identity consistently.
 The API does not infer that different host aliases refer to the same mount.
@@ -237,7 +237,7 @@ callbacks and growing-file observation, unregistering callbacks on detach.
 
 Generic file operations and shared support do not own the run lifecycle.
 Shared execution vocabulary lives in kkrunner.execution without client
-imports. ExecutionSpec and StagingSpec are client declarations; backends consume
+imports. FilePlan declares files and synchronization policy. ExecutionSpec contains that FilePlan together with the command and MPI options; backends consume
 only the target ExecutionRequest with MPI options and target paths. File reservations
 use generic path matching and the persisted transport/mapping namespace.
 The manifest and execution identity are separate models.
@@ -439,8 +439,8 @@ are rejected before creating a Run.
 FileSession is scoped to one submission or result collection. It stages files
 when needed and updates the FileManifest. The active submission owns application
 stream handles. Local finalization does not copy files. Transfer indexes and
-effective policies are derived from the committed manifest; the staging
-declaration is discarded when mapping is committed. FileMapping contains only
+effective policies are derived from the committed manifest; the pending
+mapping is discarded when the resolved mapping is committed. FileMapping contains only
 the filesystem namespace (roots, filesystem identity and shared-filesystem
 flag). Input and output synchronization policies are separate fields of the
 calculation's manifest, persisted alongside the mapping for later collection.

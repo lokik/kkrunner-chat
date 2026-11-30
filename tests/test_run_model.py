@@ -3,7 +3,7 @@ from dataclasses import asdict, replace
 import pytest
 
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.client.staging import StagingSpec
+from kkrunner.files import FilePlan
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileAvailabilityState,
@@ -222,6 +222,7 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
 
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file="input.inp",
         input_files=("input.inp", "other.inp", "other.inp", None),
@@ -229,8 +230,9 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
         error_file="stderr.err",
         output_files=("stdout.out", "stderr.err", "result.dat", None),
         cache_files=("restart.pot", None),
+    ),
     )
-    files = FileManifest.from_spec(spec)
+    files = FileManifest.from_plan(spec.file_plan)
     assert files.input_files == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
     assert files.stdout.local_path == str(tmp_path / "stdout.out")
     assert files.stderr.local_path == str(tmp_path / "stderr.err")
@@ -300,17 +302,17 @@ def test_file_sync_policy_validation_uses_the_runtime_enum():
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
-def test_staging_sync_policies_are_validated_and_serialized(name, policy):
-    staging = StagingSpec(**{name: policy})
-    assert type(getattr(staging, name)) is str
-    assert getattr(staging, name) == policy.value
-    assert StagingSpec(**asdict(staging)) == staging
+def test_plan_sync_policies_are_validated_and_serialized(name, policy):
+    plan = FilePlan(**{name: policy})
+    assert type(getattr(plan, name)) is str
+    assert getattr(plan, name) == policy.value
+    assert FilePlan(mapping=plan.mapping, **{name: policy}) == plan
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
-def test_staging_rejects_unknown_sync_policies(name):
+def test_plan_rejects_unknown_sync_policies(name):
     with pytest.raises(ValueError, match="synchronization policy"):
-        StagingSpec(**{name: "unsupported"})
+        FilePlan(**{name: "unsupported"})
 
 
 @pytest.mark.parametrize(
@@ -327,6 +329,7 @@ def test_manifest_rejects_duplicate_non_stream_file_roles(tmp_path, input_files,
 
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=None,
         input_files=input_files,
@@ -334,9 +337,10 @@ def test_manifest_rejects_duplicate_non_stream_file_roles(tmp_path, input_files,
         error_file="standard.err",
         output_files=output_files,
         cache_files=cache_files,
+    ),
     )
     with pytest.raises(ValueError, match="Duplicate file declaration"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 def test_manifest_rejects_cache_aliasing_stdout(tmp_path):
@@ -344,6 +348,7 @@ def test_manifest_rejects_cache_aliasing_stdout(tmp_path):
 
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=None,
         input_files=(),
@@ -351,9 +356,10 @@ def test_manifest_rejects_cache_aliasing_stdout(tmp_path):
         error_file=None,
         output_files=(),
         cache_files=("standard.out",),
+    ),
     )
     with pytest.raises(ValueError, match="Duplicate file declaration"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
@@ -363,6 +369,7 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
 
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=None,
         input_files=(),
@@ -374,8 +381,9 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
             FileSpec(tmp_path / "optional-cache.pot", optional=True),
             FileSpec(tmp_path / "required-cache.pot"),
         ),
+    ),
     )
-    manifest = FileManifest.from_spec(spec)
+    manifest = FileManifest.from_plan(spec.file_plan)
     assert tuple((cache.optional for cache in manifest.caches)) == (True, False)
     assert FileManifest(**asdict(manifest)) == manifest
 
@@ -387,6 +395,7 @@ def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role,
 
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=None,
         input_files=(),
@@ -395,21 +404,26 @@ def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role,
         error_file="shared.dat" if colliding_role == "stderr" else None,
         output_files=("shared.dat",) if colliding_role == "output" else (),
         cache_files=("shared.dat",) if colliding_role == "cache" else (),
+    ),
     )
     with pytest.raises(ValueError, match="Duplicate file declaration"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(tmp_path):
     from kkrunner import ExecutionSpec, FileSpec
 
     spec = ExecutionSpec(
-        ("unused",), directory=tmp_path,
+        ("unused",),
+        file_plan=FilePlan(
+        directory=tmp_path,
         stdin=FileSpec("input.dat", write=True),
-        output_file="out", error_file="err",
+        output_file="out",
+        error_file="err",
         output_files=("out", "err", "result"),
+    ),
     )
-    manifest = FileManifest.from_spec(spec)
+    manifest = FileManifest.from_plan(spec.file_plan)
     assert manifest.stdin.local_path == str(tmp_path / "input.dat")
     assert manifest.stdin.write
     assert tuple(entry.local_path for entry in manifest.outputs) == (str(tmp_path / "result"),)
@@ -424,6 +438,7 @@ def test_primary_input_rejects_optional_taskfile_declaration(tmp_path, primary_i
     primary = tmp_path / "main.inp"
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=FileSpec(primary, optional=True) if primary_is_taskfile else primary,
         input_files=() if primary_is_taskfile else (FileSpec(primary, optional=True),),
@@ -432,9 +447,10 @@ def test_primary_input_rejects_optional_taskfile_declaration(tmp_path, primary_i
         error_file=None,
         output_files=(),
         cache_files=(),
+    ),
     )
     with pytest.raises(ValueError, match="cannot be declared optional|Conflicting optionality"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 @pytest.mark.parametrize("optional_first", [True, False])
@@ -447,6 +463,7 @@ def test_duplicate_input_declarations_with_conflicting_optionality_fail(tmp_path
     required = tmp_path / "./auxiliary.dat"
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=None,
         input_files=(optional, required) if optional_first else (required, optional),
@@ -455,9 +472,10 @@ def test_duplicate_input_declarations_with_conflicting_optionality_fail(tmp_path
         error_file=None,
         output_files=(),
         cache_files=(),
+    ),
     )
     with pytest.raises(ValueError, match="Conflicting optionality"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
@@ -469,6 +487,7 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
     auxiliary = tmp_path / "auxiliary.dat"
     spec = ExecutionSpec(
         argv=("unused",),
+        file_plan=FilePlan(
         directory=str(tmp_path),
         input_file=primary,
         input_files=(primary, FileSpec(auxiliary, optional=True), FileSpec(auxiliary, optional=True)),
@@ -477,8 +496,9 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
         error_file=None,
         output_files=(),
         cache_files=(),
+    ),
     )
-    manifest = FileManifest.from_spec(spec)
+    manifest = FileManifest.from_plan(spec.file_plan)
     assert manifest.input.local_path == str(primary)
     assert not manifest.input.optional
     assert [(item.local_path, item.optional) for item in manifest.inputs] == [
@@ -492,9 +512,9 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
 def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
     from kkrunner import ExecutionSpec
 
-    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (invalid,)})
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{role: (invalid,)}))
     with pytest.raises(ValueError, match="named file or path"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
@@ -514,7 +534,8 @@ def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
 
 def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient, StagingSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.files import FileMapping
     from kkrunner.client.file_session import FileSession
 
     first = tmp_path / "first"
@@ -522,8 +543,14 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     first.mkdir()
     second.mkdir()
     monkeypatch.chdir(first)
-    spec = ExecutionSpec(("unused",), directory="work", output_file="out",
-                         staging=StagingSpec(local_root=".", remote_root="/remote"))
+    spec = ExecutionSpec(
+        ("unused",),
+        file_plan=FilePlan(
+        directory="work",
+        output_file="out",
+        mapping=FileMapping(local_root=".", remote_root="/remote"),
+    ),
+    )
     run = ExecutionClient(target=SshTarget("cluster")).create_run(spec)
     directory, files = run.execution.directory, run.files
     assert not hasattr(run, "_file_session")
@@ -533,7 +560,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     async def prepare(session, **kwargs):
         assert session.working_directory is directory
         assert session.files is files
-        assert session.context.local_root == first
+        assert session._mapping.local_root == str(first.resolve())
         mapped, manifest = await session.submission_footprint_async()
         assert mapped.remote == "/remote/work"
         assert manifest.stdout.remote_path == "/remote/work/out"
@@ -545,7 +572,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
         run.run()
     assert len(opened) == 1
     assert not hasattr(run, "_file_session")
-    assert run._staging_context is None
+    assert run._submission_mapping is None
     assert run.spec is spec
 
 
@@ -558,8 +585,8 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
 
     literal = FileSpec("result[1].dat")
     pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
-    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (literal, pattern)})
-    files = FileManifest.from_spec(spec)
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{role: (literal, pattern)}))
+    files = FileManifest.from_plan(spec.file_plan)
     entries = getattr(files, group)
     assert [entry.kind for entry in entries] == ["file", "pattern"]
     assert entries[0].local_path == entries[1].local_path
@@ -570,20 +597,32 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
 def test_file_and_tree_declarations_still_conflict(tmp_path, role):
     from kkrunner import ExecutionSpec, FileSpec
 
-    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (
+    spec = ExecutionSpec(
+        ("true",),
+        file_plan=FilePlan(
+        directory=tmp_path,
+        **{role: (
         FileSpec("same"), FileSpec("same", kind="directory"),
-    )})
+    )},
+    ),
+    )
     with pytest.raises(ValueError, match="Duplicate file declaration|Conflicting file kinds"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 def test_directory_output_conflicts_with_named_stream(tmp_path):
     from kkrunner import ExecutionSpec, FileSpec
 
-    spec = ExecutionSpec(("true",), directory=tmp_path, output_file="same",
-                         output_files=(FileSpec("same", kind="directory"),))
+    spec = ExecutionSpec(
+        ("true",),
+        file_plan=FilePlan(
+        directory=tmp_path,
+        output_file="same",
+        output_files=(FileSpec("same", kind="directory"),),
+    ),
+    )
     with pytest.raises(ValueError, match="output stream collision"):
-        FileManifest.from_spec(spec)
+        FileManifest.from_plan(spec.file_plan)
 
 
 @pytest.mark.parametrize("first,second,expected", [

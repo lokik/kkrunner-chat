@@ -1,5 +1,6 @@
 """Storage layout keeps active reservation checks independent of history."""
 
+from kkrunner import FilePlan
 import json
 from dataclasses import replace
 
@@ -16,8 +17,8 @@ from kkrunner.runs import records as records_module
 def _record(store, directory, name, state, created):
     record = RunManager(store).new_record(
         directory=directory,
-        files=FileManifest.from_spec(
-            ExecutionSpec(argv=(), directory=directory, output_file=name + ".out"),
+        files=FileManifest.from_plan(
+            ExecutionSpec(argv=(), file_plan=FilePlan(directory=directory, output_file=name + ".out")).file_plan,
         ),
     )
     return replace(record, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING,

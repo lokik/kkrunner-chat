@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts
 from kkrunner.backends.config import BackendConfig
 """Public names and dependency boundaries for the standalone package."""
@@ -69,16 +70,16 @@ def test_file_and_support_layers_do_not_depend_on_orchestration():
 def test_root_exports_common_execution_entry_points():
     assert set(kkrunner.__all__) - {"__version__"} == {
         "ExecutionSpec",
-        "ExecutionOutcome",
+        "ExecutionOutcome", "ExecutionStatus",
         "RunManager",
         "RunStore",
         "MemoryRunStore",
         "RunState", "RunFileState",
         "FileSpec",
         "ProcessingPending",
-        "Run", "run", "submit", "ExecutionClient", "StagingSpec", "MpiSpec",
+        "Run", "run", "submit", "ExecutionClient", "FilePlan", "FileMapping", "MpiSpec",
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
-        "PsijBackend", "ProjectRepository",
+        "PsijBackend", "SlurmBackend", "ProjectRepository",
     }
     for name in (
         "LocalExecutor",
@@ -122,7 +123,7 @@ def test_local_process_backend_selects_one_execution_strategy(tmp_path):
     from kkrunner.runs.run import Run
 
     client = ExecutionClient()
-    spec = ExecutionSpec(argv=("dummy",), directory=str(tmp_path), input_file=None)
+    spec = ExecutionSpec(argv=("dummy",), file_plan=FilePlan(directory=str(tmp_path), input_file=None))
     assert isinstance(create_native_run_parts(client, spec)[0], Run)
     assert isinstance(create_native_run_parts(client, spec, submission_key="run-1")[0], Run)
     assert isinstance(create_native_run_parts(ExecutionClient(SupervisedBackend), spec, submission_key="run-1")[0], Run)
@@ -306,3 +307,24 @@ from kkrunner import SshTarget
 assert remote.target == SshTarget("cluster")
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
+
+
+def test_file_plan_is_the_only_file_declaration_layout():
+    from dataclasses import fields
+    from kkrunner import ExecutionSpec, FilePlan, FileMapping
+
+    assert not issubclass(ExecutionSpec, FilePlan)
+    assert {field.name for field in fields(ExecutionSpec)} == {
+        "argv", "file_plan", "mpi_argv", "mpi", "mpi_uses_stdin",
+    }
+    plan = FilePlan(input_files="input.dat")
+    first = ExecutionSpec(("serial",), file_plan=plan)
+    second = ExecutionSpec(("parallel",), file_plan=plan, mpi=4)
+    assert first.file_plan is second.file_plan is plan
+    assert not hasattr(first, "input_files")
+    with pytest.raises(TypeError, match="file_plan"):
+        ExecutionSpec(("program",), file_plan={})
+    assert not hasattr(kkrunner, "StagingSpec")
+    with pytest.raises(TypeError, match="mapping"):
+        FilePlan(mapping={"local_root": "/local"})
+    assert FileMapping().local_root is None

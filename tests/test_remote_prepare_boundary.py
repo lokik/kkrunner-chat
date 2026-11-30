@@ -1,11 +1,13 @@
 """Staging and persistence contracts at the backend submission boundary."""
 
+from kkrunner import FilePlan
 import asyncio
 
 import pytest
 
 from kkrunner import ExecutionSpec, RunState, RunStore, FileSpec
-from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.client.file_session import FileSession
 from kkrunner.files import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
@@ -23,13 +25,17 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     local.mkdir()
     remote = tmp_path / "remote"
     spec = ExecutionSpec(
-        argv=("ignored",), directory=str(local), output_file="run.out",
-        staging=StagingSpec(local_root=str(tmp_path), remote_root=str(remote)),
+        argv=("ignored",),
+        file_plan=FilePlan(
+        directory=str(local),
+        output_file="run.out",
+        mapping=FileMapping(local_root=str(tmp_path), remote_root=str(remote)),
+    ),
     )
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager, metadata={"example": {"task": "DOS"}})
-    directory, expected = asyncio.run(client.file_session(spec).submission_footprint_async())
+    directory, expected = asyncio.run(client.file_session(spec.file_plan).submission_footprint_async())
     target = str(remote / "local")
     assert directory.target == target
 
@@ -63,17 +69,21 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     directory.mkdir()
     remote = tmp_path / "target"
     spec = ExecutionSpec(
-        argv=("ignored",), directory=str(directory),
+        argv=("ignored",),
+        file_plan=FilePlan(
+        directory=str(directory),
         input_file="main.inp",
         input_files=("main.inp", "main.inp", "extra.inp", "extra.inp"),
-        output_file="main.out", error_file="main.err",
+        output_file="main.out",
+        error_file="main.err",
         output_files=("main.out", "main.err", "one.dat", "two.dat"),
         cache_files=("restart.pot",),
-        staging=StagingSpec(local_root=str(tmp_path), remote_root=str(remote)),
+        mapping=FileMapping(local_root=str(tmp_path), remote_root=str(remote)),
+    ),
     )
-    local = FileManifest.from_spec(spec)
+    local = FileManifest.from_plan(spec.file_plan)
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    working, manifest = asyncio.run(client.file_session(spec).submission_footprint_async())
+    working, manifest = asyncio.run(client.file_session(spec.file_plan).submission_footprint_async())
     assert working.target == str(remote / "local")
 
     assert manifest.input.local_path == str(directory / "main.inp")
@@ -99,13 +109,18 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
     directory.mkdir()
     remote = tmp_path / "remote"
     spec = ExecutionSpec(
-        argv=("ignored",), directory=str(directory), output_file="stdout.out",
+        argv=("ignored",),
+        file_plan=FilePlan(
+        directory=str(directory),
+        output_file="stdout.out",
         output_files=(None, "stdout.out", "one.dat", "cut-*.dat"),
         cache_files=(None, "restart.dat", "checkpoint-*.dat"),
-        staging=StagingSpec(
+        mapping=FileMapping(
             local_root=str(tmp_path), remote_root=str(remote),
-            input_sync="never", output_sync="never",
         ),
+        input_sync="never",
+        output_sync="never",
+    ),
     )
     class NoTransferTransport(SshTarget):
         async def run(self, *args, **kwargs):
@@ -118,7 +133,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
             return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
-    session = client.file_session(spec)
+    session = client.file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec))
     assert request["output_declarations"] == [
         [str(remote / "work" / "one.dat"), "file"],
@@ -138,7 +153,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     failure = SubmissionNotStarted("preflight refused")
     client = ExecutionClient("kkrunner")
     run = client.create_run(
-        ExecutionSpec(("ignored",), directory=str(tmp_path)), tracked=False,
+        ExecutionSpec(("ignored",), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
 
@@ -193,11 +208,16 @@ def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict
     else:
         cache_files = (shared, shared)
     spec = ExecutionSpec(
-        argv=("ignored",), directory=str(local),
-        input_file=input_path, input_files=input_files,
+        argv=("ignored",),
+        file_plan=FilePlan(
+        directory=str(local),
+        input_file=input_path,
+        input_files=input_files,
         output_file=str(local / "stdout.out"),
-        output_files=output_files, cache_files=cache_files,
-        staging=StagingSpec(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
+        output_files=output_files,
+        cache_files=cache_files,
+        mapping=FileMapping(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
+    ),
     )
     client = ExecutionClient("kkrunner", target=NoSideEffectTransport("cluster"))
     with pytest.raises(ValueError, match="Conflicting optionality|Duplicate file declaration"):
@@ -222,8 +242,13 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     client = ExecutionClient(target=SshTarget("loopback"))
     spec = ExecutionSpec(
-        argv=("unused",), directory=local, input_file="input", output_file="out",
-        staging=StagingSpec(local_root=local, remote_root=target),
+        argv=("unused",),
+        file_plan=FilePlan(
+        directory=local,
+        input_file="input",
+        output_file="out",
+        mapping=FileMapping(local_root=local, remote_root=target),
+    ),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager)
@@ -265,7 +290,7 @@ def test_observation_session_cannot_stage_a_new_submission(tmp_path):
     from kkrunner.targets import LocalTarget
 
     session = FileSession.from_attachment(LocalTarget(), FileManifest())
-    spec = ExecutionSpec(("unused",), directory=tmp_path)
+    spec = ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path))
     with pytest.raises(RuntimeError, match="Result collection cannot prepare a submission"):
         asyncio.run(session.prepare_submission_async(spec=spec))
 
@@ -277,7 +302,8 @@ def test_remote_stdin_requires_a_named_file(tmp_path, backend):
 
     client = ExecutionClient(backend, target=SshTarget("cluster"))
     spec = ExecutionSpec(
-        ("ignored",), directory=tmp_path, stdin=BytesIO(b"required input"),
+        ("ignored",),
+        file_plan=FilePlan(directory=tmp_path, stdin=BytesIO(b"required input")),
     )
     with pytest.raises(ValueError, match="Remote execution requires named files"):
         client.create_run(spec)
@@ -321,8 +347,12 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
 
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     run = client.create_run(ExecutionSpec(
-        ("ignored",), directory=tmp_path, output_file="out",
-        staging=StagingSpec(local_root=tmp_path, shared_filesystem=shared),
+        ("ignored",),
+        file_plan=FilePlan(
+        directory=tmp_path,
+        output_file="out",
+        mapping=FileMapping(local_root=tmp_path, shared_filesystem=shared),
+    ),
     ))
 
     async def unexpected(*args, **kwargs):
@@ -348,8 +378,12 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
 
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     run = client.create_run(ExecutionSpec(
-        ("ignored",), directory=tmp_path, output_file="out",
-        staging=StagingSpec(local_root=tmp_path, remote_root="/remote", shared_filesystem=shared),
+        ("ignored",),
+        file_plan=FilePlan(
+        directory=tmp_path,
+        output_file="out",
+        mapping=FileMapping(local_root=tmp_path, remote_root="/remote", shared_filesystem=shared),
+    ),
     ))
 
     # Supply a prepared diagnostic to exercise rejection after the mapping
@@ -361,7 +395,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
 
     async def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")
-        assert run._submission_staging is None
+        assert run._submission_mapping is None
         assert run.files.shared_filesystem is shared
         raise SubmissionNotStarted("native rejection")
 
@@ -382,8 +416,12 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.symlink_to(first, target_is_directory=True)
     spec = ExecutionSpec(
-        ("ignored",), directory=root, output_file="out",
-        staging=StagingSpec(local_root=root, remote_root="/remote"),
+        ("ignored",),
+        file_plan=FilePlan(
+        directory=root,
+        output_file="out",
+        mapping=FileMapping(local_root=root, remote_root="/remote"),
+    ),
     )
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     run = client.create_run(spec)
@@ -398,11 +436,11 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
     assert run.spec is spec
-    assert run._submission_staging is None
+    assert run._submission_mapping is None
 
 
 def test_close_discards_only_unused_submission_declaration(tmp_path):
-    run = ExecutionClient().create_run(ExecutionSpec(("true",), directory=tmp_path))
+    run = ExecutionClient().create_run(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)))
     spec = run.spec
     run.close()
     run.close()

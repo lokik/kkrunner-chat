@@ -1,5 +1,6 @@
 """File reservations distinguish execution from client-side synchronization."""
 
+from kkrunner import FilePlan
 from dataclasses import replace
 
 import pytest
@@ -60,7 +61,7 @@ def test_explicit_local_write_is_reserved_even_without_transfer(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     with path.open("wb") as stream:
-        manifest = FileManifest.from_spec(ExecutionSpec(("true",), directory=str(tmp_path), output_file=stream))
+        manifest = FileManifest.from_plan(ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=stream)).file_plan)
         manifest = replace(
             manifest, stdout=replace(manifest.stdout, remote_path="/work/out"),
             mapping=FileMapping(str(tmp_path), "/work"), output_sync="never",

@@ -1,5 +1,6 @@
 """Behavioral checks for backend/location independence and portable direct I/O."""
 
+from kkrunner import FilePlan
 import asyncio
 import json
 import os
@@ -15,7 +16,8 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
@@ -58,8 +60,12 @@ def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend)
     client = ExecutionClient(backend, target=LoopbackSshTransport())
     spec = ExecutionSpec(
         (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
-        directory=str(local), output_file="stdout", error_file="stderr",
-        staging=StagingSpec(local_root=str(local), remote_root=str(remote)),
+        file_plan=FilePlan(
+        directory=str(local),
+        output_file="stdout",
+        error_file="stderr",
+        mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
+    ),
     )
     run = client.create_run(spec, tracked=False)
     assert run.run().return_code == 0

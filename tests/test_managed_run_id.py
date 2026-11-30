@@ -1,7 +1,9 @@
 """Submission identity belongs to the owning RunRecord, not its binding."""
 
+from kkrunner import FilePlan
 from kkrunner import ExecutionSpec, RunState
-from kkrunner.client import ExecutionClient, StagingSpec, SshTarget
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
 from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native
 
@@ -9,8 +11,11 @@ from tests._helpers import create_native_run_parts, prepare_native_submission, d
 def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
     client = ExecutionClient(SupervisedBackend, target=SshTarget("cluster"))
     spec = ExecutionSpec(
-        argv=("true",), directory=str(tmp_path),
-        staging=StagingSpec(local_root=tmp_path, remote_root="/scratch/work"),
+        argv=("true",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
+        mapping=FileMapping(local_root=tmp_path, remote_root="/scratch/work"),
+    ),
     )
     job, files = create_native_run_parts(client, spec, submission_key="kkrunner-run-id")
     requests = []

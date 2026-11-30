@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from ._helpers import use_test_client
 
 from subprocess import CalledProcessError
@@ -66,7 +67,7 @@ def test_completion_callback_receives_finished_result(tmp_path):
 
     results = []
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(["true"], directory=tmp_path), tracked=False,
+        ExecutionSpec(["true"], file_plan=FilePlan(directory=tmp_path)), tracked=False,
         callback=results.append,
     )
     assert run.run().return_code == 0
@@ -94,7 +95,7 @@ def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path),
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=process,
     )
     if fails:
@@ -162,7 +163,7 @@ def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypa
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path),
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=(lambda outcome: outcome) if processing else None,
     )
     monkeypatch.setattr(run_module,
@@ -481,7 +482,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
     monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: None))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = client.create_run(ExecutionSpec(("instant",), directory=tmp_path, output_file=output_file), tracked=manager,
+    run = client.create_run(ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,
         process_result=process_result,
     )
     return run, manager
@@ -752,7 +753,7 @@ def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tm
                                file_state=RunFileState.DISCOVERING)
     else:
         run = ExecutionClient().create_run(
-            ExecutionSpec(("true",), directory=tmp_path),
+            ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
         )
         record = run.record.update_native(ExecutionStatus(RunState.FINISHED))
     run._record = record
@@ -1279,7 +1280,7 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     processed, acknowledged = [], []
     run = ExecutionClient(DirectBackend).create_run(
-        ExecutionSpec(("true",), directory=tmp_path), tracked=manager,
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), tracked=manager,
         process_result=lambda outcome: processed.append(outcome) or "parsed",
     )
     failure = OSError("publication uncertain")
@@ -1320,7 +1321,7 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     from types import SimpleNamespace
     import asyncio
 
-    run = ExecutionClient().create_run(ExecutionSpec(("true",), directory=tmp_path))
+    run = ExecutionClient().create_run(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)))
     original = OSError("observation failed")
     close_error = OSError("stream close failed")
     closed = []

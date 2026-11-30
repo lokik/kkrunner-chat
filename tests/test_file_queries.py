@@ -1,5 +1,6 @@
 """Portable file service contracts and real CLI round trips."""
 
+from kkrunner import FilePlan
 from ._helpers import discover_and_collect
 
 import asyncio
@@ -415,7 +416,8 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
 
 def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient, StagingSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.files import FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -437,11 +439,15 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
-        argv=("unused",), directory=local,
+        argv=("unused",),
+        file_plan=FilePlan(
+        directory=local,
         cache_files=("*.pot", "*.cache", "exact", "missing"),
-        staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never"),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+        input_sync="never",
+    ),
     )
-    files = client.file_session(spec)
+    files = client.file_session(spec.file_plan)
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
@@ -462,7 +468,8 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
 def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     from pathlib import Path
     from kkrunner import ExecutionSpec, RunState, FileSpec
-    from kkrunner.client import ExecutionClient, StagingSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -488,11 +495,16 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
-        argv=("unused",), directory=local,
+        argv=("unused",),
+        file_plan=FilePlan(
+        directory=local,
         cache_files=("*.pot", "*.cache", "exact", "missing", FileSpec("tree", kind="directory")),
-        staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never", output_sync="never"),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+        input_sync="never",
+        output_sync="never",
+    ),
     )
-    session = client.file_session(spec)
+    session = client.file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     calls.clear()
     files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
@@ -510,7 +522,8 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
 def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path, replace_remote_tree):
     from kkrunner import ExecutionSpec, RunState, FileSpec
-    from kkrunner.client import ExecutionClient, StagingSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -538,11 +551,16 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
             return await super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
-        ("unused",), directory=local,
+        ("unused",),
+        file_plan=FilePlan(
+        directory=local,
         cache_files=("exact", "*.cache", FileSpec("tree", kind="directory")),
-        staging=StagingSpec(local_root=local, remote_root=remote, input_sync="never", output_sync="missing"),
+        mapping=FileMapping(local_root=local, remote_root=remote),
+        input_sync="never",
+        output_sync="missing",
+    ),
     )
-    session = ExecutionClient(target=Observed()).file_session(spec)
+    session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     if replace_remote_tree:
         # A wrong-type remote directory declaration is now rejected during discovery.
@@ -673,7 +691,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
-    session = client.file_session(ExecutionSpec(("unused",), directory=tmp_path))
+    session = client.file_session(ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path)).file_plan)
     paths = {
         str(remote / name): (str(tmp_path / name), kind)
         for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),

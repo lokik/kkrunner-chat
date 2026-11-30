@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
-from kkrunner.client.staging import StagingSpec
 from kkrunner.execution import FailurePhase, MpiSpec, RunState
-from kkrunner.files.file_spec import FileSpec
+from kkrunner.files.plan import FilePlan, _sequence
 
 
 @dataclass
@@ -30,26 +29,15 @@ class ExecutionOutcome:
                    return_code=status.return_code, state=status.state)
 
 
-def _pathlike(value):
-    if isinstance(value, os.PathLike) and not isinstance(value, FileSpec):
-        return os.fspath(value)
-    return value
-
-
-def _sequence(value):
-    """Treat a single path or argument as one item, not an iterable of characters."""
-    return (value,) if isinstance(value, (str, os.PathLike)) else value
-
-
 @dataclass(frozen=True)
 class ExecutionSpec:
-    """Client declaration of a command, files, MPI and staging policy.
+    """A command, its file plan and MPI configuration.
 
     A single string or path is one command argument or file declaration;
     it is never split into shell words. MPI accepts the shortcuts understood
     by MpiSpec.from_value().
 
-    Path-valued file fields are resolved relative to ``directory``. For
+    Path-valued file fields are resolved relative to ``file_plan.directory``. For
     example, ``output_file="stdout.txt"`` saves stdout in that working directory.
     ``input_file`` identifies the main input for tracking and transfer;
     ``stdin`` selects the file connected to the process's standard input.
@@ -59,17 +47,9 @@ class ExecutionSpec:
     """
 
     argv: str | os.PathLike | Sequence[str | os.PathLike]
-    input_file: Any = None
-    output_file: Any = None
-    directory: str = "."
-    stdin: Any = None
-    error_file: Any = None
-    input_files: str | os.PathLike | Sequence[Any] = ()
-    output_files: str | os.PathLike | Sequence[Any] = ()
-    cache_files: str | os.PathLike | Sequence[Any] = ()
+    file_plan: FilePlan = FilePlan()
     mpi_argv: str | os.PathLike | Sequence[str | os.PathLike] | None = None
     mpi: MpiSpec | bool | int | str | Sequence[str] | None = MpiSpec()
-    staging: StagingSpec = StagingSpec()
     # The MPI command may have a different stdin contract from serial argv.
     # Generic executors preserve stdin unless the caller explicitly opts out.
     mpi_uses_stdin: bool = True
@@ -77,21 +57,10 @@ class ExecutionSpec:
     def __post_init__(self):
         mpi = MpiSpec(**self.mpi) if isinstance(self.mpi, dict) else MpiSpec.from_value(self.mpi)
         object.__setattr__(self, "mpi", mpi)
-        staging = StagingSpec(**self.staging) if isinstance(self.staging, dict) else self.staging
-        if not isinstance(staging, StagingSpec):
-            raise TypeError("ExecutionSpec.staging must be a StagingSpec")
-        object.__setattr__(self, "staging", staging)
+        if not isinstance(self.file_plan, FilePlan):
+            raise TypeError("ExecutionSpec.file_plan must be a FilePlan")
         if type(self.mpi_uses_stdin) is not bool:
             raise TypeError("mpi_uses_stdin must be bool")
-        object.__setattr__(self, "directory", os.fspath(self.directory))
-        for name in ("input_file", "output_file", "stdin", "error_file"):
-            object.__setattr__(self, name, _pathlike(getattr(self, name)))
-        for name in ("input_files", "output_files", "cache_files"):
-            object.__setattr__(
-                self,
-                name,
-                tuple(_pathlike(value) for value in _sequence(getattr(self, name))),
-            )
         if self.argv is None:
             raise ValueError("ExecutionSpec requires a command (argv)")
         object.__setattr__(self, "argv", tuple(os.fspath(value) for value in _sequence(self.argv)))

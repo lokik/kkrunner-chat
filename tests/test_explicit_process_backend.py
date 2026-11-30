@@ -1,5 +1,6 @@
 """Direct/supervised process strategy is an explicit backend decision."""
 
+from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts
 
 import pytest
@@ -13,7 +14,7 @@ from kkrunner.backends.config import BackendConfig
 
 def test_direct_mode_never_switches_implicitly(tmp_path):
     backend = ExecutionClient()
-    spec = ExecutionSpec(("echo", "example"), directory=str(tmp_path))
+    spec = ExecutionSpec(("echo", "example"), file_plan=FilePlan(directory=str(tmp_path)))
     assert isinstance(create_native_run_parts(backend, spec)[0], Run)
     assert isinstance(create_native_run_parts(backend, spec, submission_key="run-id")[0], Run)
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -22,7 +23,7 @@ def test_direct_mode_never_switches_implicitly(tmp_path):
 
 def test_supervised_mode_is_explicit_and_persistable(tmp_path):
     backend = ExecutionClient(SupervisedBackend)
-    spec = ExecutionSpec(("echo", "example"), directory=str(tmp_path))
+    spec = ExecutionSpec(("echo", "example"), file_plan=FilePlan(directory=str(tmp_path)))
     assert isinstance(create_native_run_parts(backend, spec)[0], Run)
     assert isinstance(create_native_run_parts(backend, spec, submission_key="run-id")[0], Run)
     assert backend.target == LocalTarget()

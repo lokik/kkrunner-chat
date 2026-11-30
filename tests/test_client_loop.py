@@ -1,5 +1,6 @@
 """Shared internal asyncio loop across callers and cancellation boundaries."""
 
+from kkrunner import FilePlan
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
@@ -82,7 +83,7 @@ def test_public_runs_reuse_one_internal_loop_for_sync_and_async_callers(tmp_path
     client = ExecutionClient(DirectBackend)
     runs = [client.create_run(ExecutionSpec(
         (sys.executable, "-c", "print('done')"),
-        directory=tmp_path, output_file=f"{n}.out",
+        file_plan=FilePlan(directory=tmp_path, output_file=f"{n}.out"),
     )) for n in range(3)]
     loops = []
 

@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from threading import Event
 from types import SimpleNamespace
 
@@ -75,7 +76,10 @@ class _Executor(ExecutionClient):
 
 def _run(manager, executor, directory, *, task="DOS", dataset="case"):
     return executor.create_run(
-        ExecutionSpec(argv=("unused",), directory=str(directory), output_file=str(directory / f"{dataset}.out")), tracked=manager,
+        ExecutionSpec(
+            argv=("unused",),
+            file_plan=FilePlan(directory=str(directory), output_file=str(directory / f"{dataset}.out")),
+        ), tracked=manager,
         process_result=lambda outcome: outcome,
         metadata={"test": {"task": str(task).upper(), "dataset": dataset}},
     )
@@ -299,8 +303,7 @@ run = ExecutionClient(SupervisedBackend).create_run(
          "    if time.monotonic() >= deadline: raise TimeoutError('not released')\\n"
          "    time.sleep(.05)\\n"
          "print(sys.argv[2])", str(root / "release"), name),
-        directory=root / "work",
-        output_file=root / "work" / output,
+        file_plan=FilePlan(directory=root / "work", output_file=root / "work" / output),
     ),
     tracked=manager, detached=True,
 )

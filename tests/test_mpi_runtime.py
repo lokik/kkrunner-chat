@@ -1,5 +1,6 @@
 """MPI intent stays in ExecutionSpec; launchers resolve only on the target."""
 
+from kkrunner import FilePlan
 import json
 import os
 import shutil
@@ -130,8 +131,10 @@ def test_target_prepares_serial_or_parallel_command_without_changing_source(monk
     parallel.write_text("#!/bin/sh\nexit 0\n")
     parallel.chmod(0o755)
     spec = ExecutionSpec(
-        ("serial-program",), mpi_argv=(str(parallel), "run.inp"),
-        mpi=MpiSpec.from_value(16), stdin="run.inp", directory=str(tmp_path),
+        ("serial-program",),
+        mpi_argv=(str(parallel), "run.inp"),
+        mpi=MpiSpec.from_value(16),
+        file_plan=FilePlan(stdin="run.inp", directory=str(tmp_path)),
     )
     request = local_execution_request(spec)
     outcome = mpi_runtime.prepare_mpi(request)
@@ -162,8 +165,12 @@ def test_serial_preparation_validates_only_serial_command(monkeypatch, mpi, para
 def test_required_mpi_without_launcher_fails(monkeypatch, tmp_path):
     monkeypatch.delenv("SLURM_NODELIST", raising=False)
     monkeypatch.setattr(shutil, "which", lambda _: None)
-    spec = ExecutionSpec(("serial",), mpi_argv=("parallel",),
-                         mpi=MpiSpec.from_value(True), directory=str(tmp_path))
+    spec = ExecutionSpec(
+        ("serial",),
+        mpi_argv=("parallel",),
+        mpi=MpiSpec.from_value(True),
+        file_plan=FilePlan(directory=str(tmp_path)),
+    )
     with pytest.raises(FileNotFoundError, match="no MPI launcher"):
         mpi_runtime.prepare_mpi(local_execution_request(spec))
 
@@ -182,8 +189,12 @@ def test_auto_mpi_fallback_retains_serial_command_and_warning_policy(monkeypatch
 
 
 def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
-    spec = ExecutionSpec(("serial",), mpi_argv=(sys.executable,),
-                         mpi=MpiSpec.from_value((sys.executable,)), stdin="separate.inp")
+    spec = ExecutionSpec(
+        ("serial",),
+        mpi_argv=(sys.executable,),
+        mpi=MpiSpec.from_value((sys.executable,)),
+        file_plan=FilePlan(stdin="separate.inp"),
+    )
     with_stdin = mpi_runtime.prepare_mpi(local_execution_request(spec))
     without_stdin = mpi_runtime.prepare_mpi(local_execution_request(replace(spec, mpi_uses_stdin=False)))
     assert with_stdin["request"]["stdin"] is not None
@@ -200,9 +211,11 @@ def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, paralle
     command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
     launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
     spec = ExecutionSpec(
-        command, mpi_argv=command, mpi=MpiSpec.from_value(launcher if parallel else False),
-        mpi_uses_stdin=False, stdin=io.BytesIO(b"payload"),
-        output_file="out", directory=tmp_path,
+        command,
+        mpi_argv=command,
+        mpi=MpiSpec.from_value(launcher if parallel else False),
+        mpi_uses_stdin=False,
+        file_plan=FilePlan(stdin=io.BytesIO(b"payload"), output_file="out", directory=tmp_path),
     )
     result = ExecutionClient(DirectBackend).create_run(spec, detached=False).run()
     assert result.return_code == 0
@@ -230,8 +243,12 @@ def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp
     monkeypatch.delenv("SLURM_NODELIST", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
     command = (sys.executable, "-c", "print('serial')")
-    spec = ExecutionSpec(command, mpi_argv=("missing-parallel",), mpi="auto",
-                         directory=tmp_path, output_file="out")
+    spec = ExecutionSpec(
+        command,
+        mpi_argv=("missing-parallel",),
+        mpi="auto",
+        file_plan=FilePlan(directory=tmp_path, output_file="out"),
+    )
     run = ExecutionClient(DirectBackend).create_run(spec, detached=False)
     with pytest.warns(MpiNotFoundWarning, match="without MPI") as captured:
         assert run.run().return_code == 0

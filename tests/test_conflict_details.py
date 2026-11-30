@@ -1,4 +1,5 @@
 """Collision reporting exposes exact (or conservatively overlapping) file paths."""
+from kkrunner import FilePlan
 import pytest
 
 from kkrunner import RunManager, RunStore
@@ -251,8 +252,8 @@ def test_primary_input_is_reserved_as_a_concrete_path(tmp_path):
     from kkrunner import ExecutionSpec
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(
-        ExecutionSpec(("true",), directory=tmp_path, input_file="input[1]")))
+    first = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file="input[1]")).file_plan))
     for name, expected in (("input[1]", True), ("input1", False)):
         second = manager.new_record(directory=tmp_path, files=FileManifest(
             stdout=FileEntry(str(tmp_path / name))))

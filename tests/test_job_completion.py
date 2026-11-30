@@ -1,5 +1,6 @@
 """Completion behavior on caller-owned execution handles."""
 
+from kkrunner import FilePlan
 from concurrent.futures import ThreadPoolExecutor
 import sys
 from threading import Event
@@ -13,7 +14,7 @@ from kkrunner.client import ExecutionClient
 
 def test_run_retains_submission_failure(tmp_path, monkeypatch):
     run = ExecutionClient().create_run(
-        ExecutionSpec(["program"], directory=tmp_path),
+        ExecutionSpec(["program"], file_plan=FilePlan(directory=tmp_path)),
     )
     failure = SubmissionNotStarted("submission rejected")
 
@@ -39,7 +40,7 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
         assert release.wait(5)
         raise failure
 
-    spec = ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path)
+    spec = ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path))
     run = ExecutionClient().create_run(spec, callback=callback)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -60,7 +61,7 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
 
 def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
     run = ExecutionClient().create_run(
-        ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
+        ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path)),
     )
     from kkrunner.runs import run as run_module
 
@@ -90,7 +91,10 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
         sessions.append(weakref.ref(session))
 
     monkeypatch.setattr(FileSession, "__init__", capture)
-    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
+    spec = ExecutionSpec(
+        (sys.executable, "-c", "pass"),
+        file_plan=FilePlan(directory=tmp_path, output_file="out"),
+    )
     run = ExecutionClient(DirectBackend).create_run(spec)
     assert sessions == []
     assert not hasattr(run, "_file_session")
@@ -99,10 +103,10 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
     if operation == "cancel":
         result.result(timeout=5)
         assert run.state is RunState.CANCELLED
-        assert run._staging_context is not None
+        assert run._submission_mapping is not None
         run.close()
     assert not hasattr(run, "_file_session")
-    assert run._staging_context is None
+    assert run._submission_mapping is None
     assert len(sessions) == 2 * int(operation == "run")
     assert all(session() is None for session in sessions)
     assert run.spec is spec

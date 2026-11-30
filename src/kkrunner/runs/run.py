@@ -61,13 +61,13 @@ class Run:
         self, execution, *, client, record, manager=None, spec=None,
         process_result=None, callback=None,
         preprocess=None, observation_lock=None,
-        initial_status=None, output_listener=None, submission_staging=None,
+        initial_status=None, output_listener=None, submission_mapping=None,
     ):
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
             raise ValueError("Result processing was not declared in RunRecord")
-        self._submission_staging = submission_staging
+        self._submission_mapping = submission_mapping
         self._spec = spec
         self.client = client
         self.manager = manager
@@ -160,8 +160,8 @@ class Run:
         submission_key = uuid4().hex if manager is not None else None
         from kkrunner.client.backend_execution import ExecutionBinding
 
-        directory, files = client._submission_files(spec)
-        staging = spec.staging.canonicalized(client.target)
+        directory, files = client._submission_files(spec.file_plan)
+        mapping = spec.file_plan.mapping.canonicalized(client.target)
         execution = ExecutionBinding(client.backend, client.target)
         record = RunRecord.new(
             files=files, metadata=metadata,
@@ -172,7 +172,7 @@ class Run:
         )
         return cls(
             execution, client=client, manager=manager, record=record, spec=spec,
-            submission_staging=staging,
+            submission_mapping=mapping,
             process_result=process_result, callback=callback,
             preprocess=preprocess,
             output_listener=output_listener,
@@ -511,10 +511,10 @@ class Run:
         if (record.state not in (RunState.NEW, RunState.CANCELLED)
                 or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
             raise RuntimeError(f"Run is already {record.state.value}")
-        staging = self._submission_staging
-        if staging is None:
+        mapping = self._submission_mapping
+        if mapping is None:
             raise RuntimeError("Run has no submission declaration")
-        self._submission_staging = None
+        self._submission_mapping = None
         manager = self.manager
         session = None
         handles = ()
@@ -524,8 +524,8 @@ class Run:
             from kkrunner.client.file_session import FileSession
 
             session = FileSession(self.client.target, self.files, self.execution.directory,
-                                  staging=staging)
-            del staging
+                                  mapping=mapping)
+            del mapping
             if manager is not None:
                 directory, files = await session.submission_footprint_async()
                 record = self._record
@@ -552,7 +552,7 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # The active submission owns output handles from the first file use.
             handles = tuple(
-                value for value in (self._spec.output_file, self._spec.error_file)
+                value for value in (self._spec.file_plan.output_file, self._spec.file_plan.error_file)
                 if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
             # Only disk-backed history requires a durability barrier.
@@ -581,7 +581,7 @@ class Run:
                 elif hasattr(self.client.backend.implementation, "stream"):
                     from kkrunner.client.execution_request import local_call_io
 
-                    local_io = partial(local_call_io, self._spec, self.execution.directory)
+                    local_io = partial(local_call_io, self._spec.file_plan, self.execution.directory)
                 follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
@@ -762,7 +762,7 @@ class Run:
 
     def close(self):
         """Discard an unused submission and release any observation reservation."""
-        self._submission_staging = None
+        self._submission_mapping = None
         self._release_observation()
 
     @property

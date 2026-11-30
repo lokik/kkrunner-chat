@@ -56,7 +56,7 @@ its missing result processor. The command is not submitted again:
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, ProcessingPending, RunManager, RunStore
+   from kkrunner import ExecutionSpec, FilePlan, ProcessingPending, RunManager, RunStore
    from kkrunner.backends import SupervisedBackend
    from kkrunner.client import ExecutionClient
 
@@ -66,8 +66,7 @@ its missing result processor. The command is not submitted again:
    run = ExecutionClient(SupervisedBackend).create_run(
        ExecutionSpec(
            [sys.executable, "-c", "print(43)"],
-           directory=directory,
-           output_file="stdout.txt",
+           file_plan=FilePlan(directory=directory, output_file="stdout.txt"),
        ), tracked=manager,
        processing_required=True,
    )

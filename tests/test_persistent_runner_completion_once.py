@@ -1,5 +1,6 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
+from kkrunner import FilePlan
 from ._helpers import use_test_client
 
 import asyncio
@@ -39,11 +40,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         client.acknowledge_submission_async = acknowledge_submission
     use_test_client(manager, client)
 
-    spec = ExecutionSpec(("true",), directory=str(tmp_path), output_file=output_file)
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=output_file))
     if record is None:
         record = manager.store.save(manager.new_record(
             directory=tmp_path, target=client.target, backend=client.backend,
-            files=FileManifest.from_spec(spec),
+            files=FileManifest.from_plan(spec.file_plan),
         ))
         record = save_snapshot(
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,

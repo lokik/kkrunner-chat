@@ -1,5 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
+from kkrunner import FilePlan
 import asyncio
 import pytest
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
@@ -369,10 +370,14 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
 
     monkeypatch.setattr(availability, "discover_members", unexpected_expansion)
     spec = ExecutionSpec(
-        ("true",), directory=tmp_path, input_file=literal,
+        ("true",),
+        file_plan=FilePlan(
+        directory=tmp_path,
+        input_file=literal,
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
+    ),
     )
-    session = ExecutionClient().file_session(spec)
+    session = ExecutionClient().file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     assert tuple(version.path for version in session.files.input_versions) == (literal,)
 
@@ -395,10 +400,10 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
 
     monkeypatch.setattr(availability, "sync_file_data", synchronize)
     spec = ExecutionSpec(
-        ("true",), directory=tmp_path, input_file=original, stdin=original,
-        input_files=("input-*.dat",),
+        ("true",),
+        file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
     )
-    session = ExecutionClient().file_session(spec)
+    session = ExecutionClient().file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     assert tuple(version.path for version in session.files.input_versions) == (original,)
     assert synced == [str(original)]
@@ -483,10 +488,8 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     source = tmp_path / "input[1].dat"
     source.write_text("input")
     (tmp_path / "input1.dat").write_text("unrelated")
-    spec = ExecutionSpec(
-        ("true",), directory=tmp_path, input_file=source, stdin=source,
-    )
-    session = ExecutionClient().file_session(spec)
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
+    session = ExecutionClient().file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     assert tuple(version.path for version in session.files.input_versions) == (source,)
 
@@ -840,10 +843,14 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
     # Named streams are required regular files, regardless of optionality or
     # kind on a general FileSpec declaration.
     spec = ExecutionSpec(
-        ("true",), directory=tmp_path, output_files=(FileSpec(path),),
+        ("true",),
+        file_plan=FilePlan(
+        directory=tmp_path,
+        output_files=(FileSpec(path),),
         **{field: FileSpec(path, optional=True, kind="directory", write=True)},
+    ),
     )
-    files = FileManifest.from_spec(spec)
+    files = FileManifest.from_plan(spec.file_plan)
     entry = getattr(files, role)
     assert entry == FileEntry(path, availability_state="pending", write=True)
     assert not entry.is_pattern()
@@ -929,9 +936,7 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
 
 
 def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifacts(tmp_path):
-    from kkrunner.client.file_context import FileContext
-    from kkrunner.client import StagingSpec
-    from .test_remote import _OperationLoopbackTransport
+    from kkrunner.files import FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -942,9 +947,9 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
                          outputs=(entry("output"), entry("scratch", collect=False)),
                          caches=(entry("cache", remote_path=remote / "cache", remote_baseline=(10, 20)),
                                  FileEntry(remote_path=remote / "remote-only", remote_baseline=(30, 40))))
-    context = FileContext(_OperationLoopbackTransport(), StagingSpec(local_root=local, remote_root=remote))
+    mapping = FileMapping(local, remote)
     from kkrunner.runs.model import WorkingDirectory
-    mapped, _ = asyncio.run(context.map_footprint(files, WorkingDirectory(str(local))))
+    mapped, _ = mapping.map_footprint(files, WorkingDirectory(str(local)))
     assert tuple(item.remote_path for item in mapped.entries) == tuple(
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
         for item in files.entries

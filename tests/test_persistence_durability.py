@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 import os
 import stat
 from pathlib import Path
@@ -288,8 +289,10 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
     run = ExecutionClient().create_run(
-        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
-                      input_files=(source,), output_file=output),
+        ExecutionSpec(
+            (sys.executable, "-c", "print('output')"),
+            file_plan=FilePlan(directory=tmp_path, input_files=(source,), output_file=output),
+        ),
         tracked=manager,
     )
     assert run.run().return_code == 0

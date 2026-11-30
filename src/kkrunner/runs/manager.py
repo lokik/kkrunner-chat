@@ -198,10 +198,10 @@ class RunManager:
             )
 
     @contextmanager
-    def preprocessing_reservation(self, spec):
+    def preprocessing_reservation(self, plan):
         """Reserve save-only preprocessing paths; the writer owns file durability."""
-        scope = FileReservation(FileManifest.from_spec(spec),
-                                WorkingDirectory(os.path.abspath(os.fspath(spec.directory))))
+        scope = FileReservation(FileManifest.from_plan(plan),
+                                WorkingDirectory(os.path.abspath(os.fspath(plan.directory))))
         with self._scoped_reservation(scope):
             yield
 

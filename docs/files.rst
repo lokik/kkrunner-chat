@@ -7,7 +7,7 @@ for transfers, output checks, captured file versions and managed-run
 reservations. Declare all files the program uses; these declarations do not
 restrict the process's filesystem access.
 
-File paths are relative to ``ExecutionSpec.directory``. Use a plain filename
+File paths are relative to ``FilePlan.directory``. Use a plain filename
 such as ``"stdout.txt"`` for a file in that directory, or an absolute path
 for a file elsewhere.
 
@@ -31,14 +31,13 @@ for a file elsewhere.
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, FileSpec
+   from kkrunner import FilePlan, FileSpec
    from kkrunner.files import FileManifest
 
    workspace = tempfile.TemporaryDirectory()
    directory = Path(workspace.name)
    (directory / "input.txt").write_text("input")
-   spec = ExecutionSpec(
-       [sys.executable, "-c", "import sys; print(sys.stdin.read())"],
+   plan = FilePlan(
        directory=directory,
        input_file="input.txt",
        stdin="input.txt",
@@ -46,7 +45,7 @@ for a file elsewhere.
        output_files=(FileSpec("optional.log", optional=True),),
        cache_files=("cache.bin",),
    )
-   manifest = FileManifest.from_spec(spec)
+   manifest = FileManifest.from_plan(plan)
    print(Path(manifest.input.local_path).name)
    print(len(manifest.inputs), len(manifest.outputs), len(manifest.caches))
    print(manifest.outputs[0].optional)
@@ -130,7 +129,7 @@ the backend. Remote paths are also checked in their target filesystem namespace.
 A :class:`~kkrunner.runs.DuplicateSubmissionError` reports an active conflict.
 
 For host aliases or shared mounts, supply the same ``filesystem_id`` to
-:class:`~kkrunner.client.StagingSpec`. It is persisted in FileMapping and
+:class:`~kkrunner.files.FileMapping`. It is persisted in FileMapping and
 does not partition connection identity. KKRunner does not infer shared mounts
 from different hostnames. Distinct IDs declare distinct target filesystems.
 
@@ -143,7 +142,7 @@ target filesystem needs staging and retrieval. The target's
 ``supports_file_transfer`` capability describes the transport; the run's
 mapping determines whether that capability is used.
 
-Set ``StagingSpec(shared_filesystem=True, local_root=..., remote_root=...)``
+Set ``FileMapping(shared_filesystem=True, local_root=..., remote_root=...)``
 when both roots refer to the same mounted files. Both transfer policies are
 forced to ``never``; input and result versions are captured locally, without
 remote digest comparisons. Reservations include producer reads and writes in
@@ -155,8 +154,8 @@ not try to detect it. Ordinary ``never`` does not imply a shared filesystem.
 Transfers and captured contents
 ---------------------------------
 
-:class:`~kkrunner.client.StagingSpec` provides the local/remote roots and transfer
-policies. ``changed`` transfers differing contents; ``always`` transfers every
+:class:`~kkrunner.files.FileMapping` provides the local/remote roots.
+:class:`~kkrunner.files.FilePlan` selects input and output transfer policies. ``changed`` transfers differing contents; ``always`` transfers every
 existing source; ``missing`` fills only missing destinations; ``never`` disables
 that transfer direction. Missing required inputs remain errors. STDOUT and STDERR
 are synchronized as ordinary result files after completion; live observation

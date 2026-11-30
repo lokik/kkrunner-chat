@@ -1,5 +1,6 @@
 """Independent self-review probes; assertions express the intended contract."""
 
+from kkrunner import FilePlan
 import json
 from dataclasses import replace
 from threading import Event, Thread
@@ -12,7 +13,8 @@ from kkrunner.runs import CorruptRunRecord
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.conflicts import submission_conflicts
@@ -60,7 +62,7 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
     manager = manager_at(tmp_path)
     processed = []
     run = ExecutionClient(SupervisedBackend).create_run(
-        ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
+        ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=lambda outcome: processed.append(outcome) or 42,
     )
     run.submit()
@@ -130,8 +132,8 @@ def test_local_publication_conflict_is_independent_of_backend(tmp_path, transpor
 
 def test_stdin_is_part_of_read_manifest(tmp_path):
     manager = manager_at(tmp_path)
-    spec = ExecutionSpec(["reader"], stdin=tmp_path / "data", directory=tmp_path)
-    reader = manager.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
+    spec = ExecutionSpec(["reader"], file_plan=FilePlan(stdin=tmp_path / "data", directory=tmp_path))
+    reader = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
     writer = manager.new_record(
         directory=tmp_path, files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "data")),))
     )
@@ -145,8 +147,12 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     local.mkdir()
     output = (local / "stdout").open("wb")
     spec = ExecutionSpec(
-        ["unused"], directory=local, output_file=output,
-        staging=StagingSpec(local_root=local, remote_root=tmp_path / "remote"),
+        ["unused"],
+        file_plan=FilePlan(
+        directory=local,
+        output_file=output,
+        mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
+    ),
     )
     run = ExecutionClient(DirectBackend, target=_LoopbackSshTransport()).create_run(spec, tracked=False)
 
@@ -174,8 +180,8 @@ def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkey
 
     monkeypatch.setattr(ExecutionBinding, "submit", submit)
     spec = ExecutionSpec(
-        [sys.executable, "-c", "print('written')"], directory=tmp_path,
-        output_file=tmp_path / "same-output",
+        [sys.executable, "-c", "print('written')"],
+        file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "same-output"),
     )
     first = client.create_run(spec, tracked=manager, run_id=dated_id("same-id"))
     second = client.create_run(spec, tracked=manager, run_id=dated_id("same-id"))

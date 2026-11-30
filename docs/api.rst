@@ -54,6 +54,7 @@ Declared files
 
    FileEntry
    FileMapping
+   FilePlan
    FileManifest
    FileSyncPolicy
    FileAvailabilityState
@@ -94,7 +95,6 @@ Clients and targets
    :toctree: _generated
 
    ExecutionClient
-   StagingSpec
    Target
    LocalTarget
    SshTarget

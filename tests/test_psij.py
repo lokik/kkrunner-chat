@@ -5,6 +5,7 @@ and file transfers are covered by their own suites; none of those mechanisms
 requires a legacy PSI/J executor wrapper.
 """
 
+from kkrunner import FilePlan
 import asyncio
 import io
 from types import SimpleNamespace
@@ -92,8 +93,10 @@ class NativeExecutor:
 
 def request_at(tmp_path, *, spec=None):
     if spec is None:
-        spec = ExecutionSpec(("program",), directory=str(tmp_path),
-                             output_file=str(tmp_path / "run.out"))
+        spec = ExecutionSpec(
+            ("program",),
+            file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "run.out")),
+        )
     return local_execution_request(spec)
 
 
@@ -235,9 +238,10 @@ def test_preparation_error_is_definitively_not_submitted(monkeypatch, tmp_path):
 @pytest.mark.parametrize("process_count", (None, 16))
 def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_count, monkeypatch):
     spec = ExecutionSpec(
-        ("serial",), mpi_argv=("parallel", "input.inp"),
+        ("serial",),
+        mpi_argv=("parallel", "input.inp"),
         mpi=MpiSpec(required=True, autodetect=True, process_count=process_count),
-        directory=str(tmp_path), stdin="input.inp",
+        file_plan=FilePlan(directory=str(tmp_path), stdin="input.inp"),
     )
     job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
     native = job.spec
@@ -252,9 +256,11 @@ def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_co
 
 def test_mpi_stdin_can_be_disabled_independently(tmp_path, monkeypatch):
     spec = ExecutionSpec(
-        ("serial",), mpi_argv=("parallel",),
+        ("serial",),
+        mpi_argv=("parallel",),
         mpi=MpiSpec(required=True, autodetect=True, process_count=2),
-        mpi_uses_stdin=False, stdin="input.inp", directory=str(tmp_path),
+        mpi_uses_stdin=False,
+        file_plan=FilePlan(stdin="input.inp", directory=str(tmp_path)),
     )
     native = submit_native(monkeypatch, request_at(tmp_path, spec=spec)).spec
     assert native.stdin_path is None
@@ -267,9 +273,10 @@ def test_mpi_stdin_can_be_disabled_independently(tmp_path, monkeypatch):
 ])
 def test_scheduler_explicit_launcher_does_not_probe_compute_node_binary(tmp_path, launcher, count, flags, monkeypatch):
     spec = ExecutionSpec(
-        ("serial",), mpi_argv=("/compute-only/programMPI", "input.inp"),
+        ("serial",),
+        mpi_argv=("/compute-only/programMPI", "input.inp"),
         mpi=MpiSpec(required=True, launcher=(f"/compute-only/{launcher}",), process_count=count),
-        directory=str(tmp_path),
+        file_plan=FilePlan(directory=str(tmp_path)),
     )
     job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
     assert job.spec.executable == f"/compute-only/{launcher}"
@@ -284,9 +291,14 @@ def test_psij_output_preparation_preserves_cache_and_cleans_stale_results(tmp_pa
     for file in (cache, stale, stdout, stderr):
         file.write_text("previous")
     request = request_at(tmp_path, spec=ExecutionSpec(
-        ("program",), directory=str(tmp_path),
-        output_file=str(stdout), error_file=str(stderr),
-        output_files=("*.pot",), cache_files=("restart.pot",),
+        ("program",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
+        output_file=str(stdout),
+        error_file=str(stderr),
+        output_files=("*.pot",),
+        cache_files=("restart.pot",),
+    ),
     ))
     prepare_outputs(request)
     assert cache.read_text() == "previous"
@@ -535,8 +547,11 @@ def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdi
     from kkrunner.backends.support.messages import normalize_request
 
     spec = ExecutionSpec(
-        ("serial",), mpi_argv=parallel, mpi=MpiSpec.from_value(mpi),
-        mpi_uses_stdin=use_stdin, stdin="input", directory=str(tmp_path),
+        ("serial",),
+        mpi_argv=parallel,
+        mpi=MpiSpec.from_value(mpi),
+        mpi_uses_stdin=use_stdin,
+        file_plan=FilePlan(stdin="input", directory=str(tmp_path)),
     )
     request = request_at(tmp_path, spec=spec)
     native = submit_native(monkeypatch, request).spec

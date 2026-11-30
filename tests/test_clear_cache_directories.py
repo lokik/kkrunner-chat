@@ -1,5 +1,6 @@
 """Clearing a promoted directory cache must retain file safety checks."""
 
+from kkrunner import FilePlan
 import pytest
 
 from kkrunner.files import FileEntry, FileManifest
@@ -68,8 +69,11 @@ def test_target_request_declares_directory_outputs(tmp_path):
     from kkrunner.runs.base import ExecutionSpec
 
     spec = ExecutionSpec(
-        argv=("true",), directory=str(tmp_path),
+        argv=("true",),
+        file_plan=FilePlan(
+        directory=str(tmp_path),
         output_files=(FileSpec("Fe.tau.dir", kind="directory", optional=True),),
+    ),
     )
     request = local_execution_request(spec)
     assert request["output_declarations"] == [[str(tmp_path / "Fe.tau.dir"), "tree"]]

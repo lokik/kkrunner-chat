@@ -1,3 +1,4 @@
+from kkrunner import FilePlan
 from tests._helpers import native_run, open_native_run_parts
 import asyncio
 import sys
@@ -9,7 +10,8 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.backends import SupervisedBackend, PsijBackend
-from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
+from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.files import FileMapping
 from kkrunner.files.manifest import FileManifest, FileMapping
 from kkrunner.runs.base import ExecutionSpec, RunState
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -31,7 +33,7 @@ def _executor(*, backend=SupervisedBackend):
 
 
 def _launch(local_root, remote_root):
-    return StagingSpec(local_root=local_root, remote_root=remote_root)
+    return FileMapping(local_root=local_root, remote_root=remote_root)
 
 
 def _record(runner):
@@ -92,6 +94,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
             "-c",
             "import pathlib,time\nrelease=pathlib.Path('release')\nprint('ready', flush=True)\nwhile not release.exists():\n    time.sleep(0.01)\npathlib.Path('generated.dat').write_text('generated')\npathlib.Path('cache.dat').write_text('after')\nprint('done')\n",
         ),
+        file_plan=FilePlan(
         input_file=input_file,
         output_file=output_file,
         directory=str(workdir),
@@ -99,7 +102,8 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
         input_files=(input_file,),
         output_files=(output_file, generated),
         cache_files=(cache,),
-        staging=_launch(local_root, remote_root),
+        mapping=_launch(local_root, remote_root),
+    ),
     )
     original = first_executor.create_run(
         spec, tracked=False, process_result=lambda outcome: outcome,
@@ -158,13 +162,15 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     first_executor = _executor()
     spec = ExecutionSpec(
         argv=(sys.executable, "-c", "print('finished')"),
+        file_plan=FilePlan(
         input_file=input_file,
         output_file=output_file,
         directory=str(workdir),
         stdin=input_file,
         input_files=(input_file,),
         output_files=(output_file,),
-        staging=_launch(local_root, remote_root),
+        mapping=_launch(local_root, remote_root),
+    ),
     )
     original = first_executor.create_run(spec, tracked=False)
     assert original.run().return_code == 0
