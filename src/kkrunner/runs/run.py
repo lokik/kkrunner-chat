@@ -342,11 +342,17 @@ class Run:
                     with self._lock:
                         self._record = self._record.update_files(**fields)
 
-                # Transfer ownership before entering collection, including
-                # exceptional exits. It closes the supplied streams on entry.
+                # Staging owns application streams, not result collection.
                 session, self._file_session = self._file_session, None
+                close_error = None
+                if session is not None:
+                    try:
+                        session.close()
+                    except Exception as exc:
+                        close_error = exc
+                del session
                 fields, error = await collect_result_files(
-                    record, session=session, publish_progress=publish_progress,
+                    record, close_error=close_error, publish_progress=publish_progress,
                 )
                 completion = fields
                 state = fields["file_state"]

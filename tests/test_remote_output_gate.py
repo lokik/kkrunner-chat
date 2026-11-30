@@ -239,8 +239,8 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
                      file_state=RunFileState.COLLECTING)
     with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
         asyncio.run(session.finalize_async(record.observed_status()))
-    monkeypatch.setattr(session, "finalize_async", unexpected_transfer)
-    fields, error = asyncio.run(collect_result_files(record, session=session))
+    monkeypatch.setattr(FileSession, "from_attachment", unexpected_transfer)
+    fields, error = asyncio.run(collect_result_files(record))
     assert error is None
     assert fields["file_state"] is RunFileState.DONE
     final = fields["files"]

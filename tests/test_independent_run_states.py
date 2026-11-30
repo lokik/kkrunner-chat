@@ -925,9 +925,8 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("decision", ["publication_error", "launch_failure", "captured"])
-def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, live, decision):
+def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
     from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
@@ -951,19 +950,8 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
     monkeypatch.setattr(FileSession, "from_attachment", unexpected)
-    closed = []
-
-    class LiveSession:
-        finalize_async = unexpected
-
-        def close(self):
-            closed.append(True)
-
-    fields, error = asyncio.run(collect_result_files(
-        record, session=LiveSession() if live else None,
-    ))
+    fields, error = asyncio.run(collect_result_files(record))
     assert error is None
-    assert closed == ([True] if live else [])
     if decision == "publication_error":
         assert fields["file_state"] == RunFileState.FAILED
         assert fields["file_failure_phase"] == FailurePhase.OUTPUT
@@ -982,11 +970,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
         files=FileManifest(stdout=FileEntry(tmp_path / "out", availability_state="pending")),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
 
-    class BrokenSession:
-        def close(self):
-            raise OSError("close failed")
-
-    fields, error = asyncio.run(collect_result_files(record, session=BrokenSession()))
+    fields, error = asyncio.run(collect_result_files(record, close_error=OSError("close failed")))
     assert str(error) == fields["file_message"] == "publisher lost"
     assert fields["file_failure_phase"] == FailurePhase.OUTPUT
     assert fields["files"].stdout.availability_state == "failed"
@@ -1266,24 +1250,16 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         assert manager.store.get(run.id).files == run.files
 
 
-def test_collection_consumes_supplied_session_on_invalid_record(tmp_path):
+def test_collection_rejects_nonterminal_record(tmp_path):
     from kkrunner.runs.processing import collect_result_files
-
-    closed = []
-
-    class Session:
-        def close(self):
-            closed.append(True)
 
     record = RunRecord.new(directory=tmp_path)
     with pytest.raises(ValueError, match="confirmed terminal output"):
-        asyncio.run(collect_result_files(record, session=Session()))
-    assert closed == [True]
+        asyncio.run(collect_result_files(record))
 
 
 @pytest.mark.parametrize("mode", ["local", "shared", "remote"])
-@pytest.mark.parametrize("live", [False, True])
-def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monkeypatch, mode, live):
+def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monkeypatch, mode):
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileManifest, FileMapping
     from kkrunner.runs.processing import collect_result_files
@@ -1303,9 +1279,6 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
         def __init__(self):
             self.files = files
 
-        def close(self):
-            events.append("close")
-
         async def discover_async(self, status):
             events.append("discover")
             raise OSError("discovery started")
@@ -1316,16 +1289,14 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
 
     monkeypatch.setattr(FileSession, "from_attachment", restore)
     fields, error = asyncio.run(collect_result_files(
-        record, session=Session() if live else None, retrieve_ended=False,
+        record, retrieve_ended=False,
     ))
-    expected = ["close"] if live else []
+    expected = []
     if mode == "remote":
         assert error is None
         assert fields["file_state"] is RunFileState.DISCOVERING
     else:
-        if not live:
-            expected.append("restore")
-        expected.append("discover")
+        expected.extend(("restore", "discover"))
         assert isinstance(error, OSError)
         assert fields["file_failure_phase"] is FailurePhase.DISCOVERY
     assert events == expected

@@ -106,6 +106,6 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
         assert run.files.stdout.availability_state == "skipped"
     assert run._file_session is None
     assert run._staging_context is None
-    assert len(sessions) == int(operation == "run")
+    assert len(sessions) == 2 * int(operation == "run")
     assert all(session() is None for session in sessions)
     assert run.spec is spec
