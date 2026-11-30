@@ -599,10 +599,9 @@ class RunManager:
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
         """Refresh stored history; enter the client loop only for pending work."""
-        keys, current = self._refresh_records(records, on_error)
-        pending = self._refresh_pending(current)
+        keys, current, pending = self._prepare_refresh(records, on_error)
         if not pending:
-            return tuple(current[key] for key in keys)
+            return tuple(current[key] for key in keys if key in current)
         return run_on_client_loop_sync(
             self._refresh_current_async, keys, current, pending, retrieve_ended=retrieve_ended,
         )
@@ -637,24 +636,31 @@ class RunManager:
                 current[key] = resolve_record(record, record.store)
         return keys, current
 
-    @staticmethod
-    def _refresh_pending(current):
-        """Select records requiring reconciliation, not merely a history read."""
-        return tuple(
-            key for key, record in current.items()
-            if record.file_state == RunFileState.PREPROCESSING
-            or (
-                record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                and (not record.state.is_terminal or record.is_active)
-                and (
-                    RunManager._collection_pending(record)
-                    or (record.execution.available and (
-                        record.execution.backend_id is not None
-                        or (record.is_active and RunManager._needs_submission_recovery(record))
-                    ))
-                )
-            )
-        )
+    def _prepare_refresh(self, records, on_error):
+        """Read history and recover local preprocessing before scheduling native I/O."""
+        keys, current = self._refresh_records(records, on_error)
+        pending = []
+        for key, record in tuple(current.items()):
+            if record.file_state == RunFileState.PREPROCESSING:
+                try:
+                    record = self.recover_preprocessing(record)
+                except FileNotFoundError:
+                    current.pop(key, None)
+                    continue
+                current[key] = record
+                if record.file_state == RunFileState.PREPROCESSING:
+                    continue
+            if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                    and (not record.state.is_terminal or record.is_active)
+                    and (
+                        self._collection_pending(record)
+                        or (record.execution.available and (
+                            record.execution.backend_id is not None
+                            or (record.is_active and self._needs_submission_recovery(record))
+                        ))
+                    )):
+                pending.append(key)
+        return keys, current, pending
 
     async def refresh_async(self, records=None, *, on_error=None, retrieve_ended=False):
         """Refresh stored records, optionally collecting ended jobs' files.
@@ -662,24 +668,15 @@ class RunManager:
         Explicit records must retain their owning store; omit records to scan
         this manager's active history.
         """
-        keys, current = await run_blocking(self._refresh_records, records, on_error)
+        keys, current, pending = await run_blocking(self._prepare_refresh, records, on_error)
         return await self._refresh_current_async(
-            keys, current, self._refresh_pending(current), retrieve_ended=retrieve_ended,
+            keys, current, pending, retrieve_ended=retrieve_ended,
         )
 
     async def _refresh_current_async(self, keys, current, pending, *, retrieve_ended):
         groups = {}
         for key in pending:
             record = current[key]
-            if record.file_state == RunFileState.PREPROCESSING:
-                try:
-                    record = await run_blocking(self.recover_preprocessing, record)
-                except FileNotFoundError:
-                    current.pop(key, None)
-                    continue
-                current[key] = record
-                if record.file_state == RunFileState.PREPROCESSING:
-                    continue
             if record.is_active and record.execution.available and self._needs_submission_recovery(record):
                 record, handled = await self._recover_submitting_async(record)
                 current[key] = record
