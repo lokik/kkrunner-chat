@@ -441,19 +441,6 @@ class FileManifest:
             return replace(requested, input_versions=self.input_versions)
         return requested
 
-    def with_remote_stream_paths(self, *, stdout=None, stderr=None):
-        """Update recovered stream locations without changing file identity.
-
-        Missing or empty recovered paths do not replace persisted locations.
-        A stream that was not recorded remains absent.
-        """
-        changes = {}
-        for name, remote in (("stdout", stdout), ("stderr", stderr)):
-            current = getattr(self, name)
-            if remote and current is not None and current.remote_path != remote:
-                changes[name] = replace(current, remote_path=remote)
-        return replace(self, **changes) if changes else self
-
     def skip_pending_files(self):
         """Skip unresolved files without retracting already published files."""
         return self.map_entries(

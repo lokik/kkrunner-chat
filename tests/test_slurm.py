@@ -764,7 +764,7 @@ def test_slurm_worker_is_published_only_after_start(monkeypatch):
 
 
 @pytest.mark.parametrize("accounting", [False, True])
-def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, tmp_path, accounting):
+def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, accounting):
     marker = name()
     markers = []
 
@@ -781,7 +781,7 @@ def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, tmp_path, 
     monkeypatch.setattr(slurm, "submission_marker", submission_marker)
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     receipt = SlurmBackend.recover(
-        "run-123", {"directory": str(tmp_path), "backend_options": {"cluster": "test"}},
+        "run-123", {"backend_options": {"cluster": "test"}},
         submitted_at="2026-10-13T08:00:00",
     )
     assert decode_handle(receipt["remote_id"]) == {
@@ -789,8 +789,9 @@ def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, tmp_path, 
     }
     assert markers == ["run-123"]
     if accounting:
-        assert "status" not in receipt
+        assert set(receipt) == {"remote_id"}
     else:
+        assert set(receipt) == {"remote_id", "status"}
         assert receipt["status"]["state"] == "running"
 
 

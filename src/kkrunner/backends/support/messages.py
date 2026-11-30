@@ -26,15 +26,12 @@ class MpiOptions(TypedDict, total=False):
     warning: bool
 
 
-class _DirectoryRequest(TypedDict):
-    directory: str
-
-
-class RecoveryRequest(_DirectoryRequest, total=False):
+class RecoveryRequest(TypedDict, total=False):
     backend_options: BackendOptions
 
 
 class _CommandRequest(RecoveryRequest):
+    directory: str
     argv: List[str]
 
 
@@ -78,9 +75,6 @@ class ExecutionReply(ObservationReply):
 
 class _RecoveryIdentity(TypedDict):
     remote_id: str
-    directory: str
-    output_file: Optional[str]
-    error_file: Optional[str]
 
 
 class RecoveryReceipt(_RecoveryIdentity, total=False):

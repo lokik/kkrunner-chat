@@ -9,7 +9,7 @@ from kkrunner.backends.implementations.slurm import backend as scheduler_operati
 
 def test_direct_remote_process_without_pending_identity_returns_none(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    assert SupervisedBackend.recover("a" * 32, {"directory": "/scratch/case"}) is None
+    assert SupervisedBackend.recover("a" * 32, {}) is None
 
 
 def test_slurm_recovery_uses_backend_native_identity(monkeypatch):
@@ -17,20 +17,16 @@ def test_slurm_recovery_uses_backend_native_identity(monkeypatch):
 
     def recover(run_id, *, submitted_at=None, cluster=None):
         calls.append((run_id, submitted_at))
-        return "42", None
+        return ("42", scheduler_operations.scheduler.submission_marker(run_id)), None
 
     monkeypatch.setattr(scheduler_operations.scheduler, "recover", recover)
     recovered = scheduler_operations.SlurmBackend.recover(
         "client-run",
-        {"backend_options": {}, "directory": "/scratch/case"},
+        {"backend_options": {}},
         submitted_at="2026-10-13T08:00:00+02:00",
     )
     assert calls == [("client-run", "2026-10-13T08:00:00+02:00")]
-    assert "state" not in recovered
-    assert "return_code" not in recovered
-    assert recovered["directory"] == "/scratch/case"
-    assert recovered["output_file"] is None
-    assert recovered["error_file"] is None
+    assert set(recovered) == {"remote_id"}
     handle = decode_handle(recovered["remote_id"])
     assert handle == {"kind": "slurm", "cluster": None, "native_id": "42",
                       "name": scheduler_operations.scheduler.submission_marker("client-run")}
@@ -41,7 +37,7 @@ def test_slurm_recovery_returns_none_when_backend_has_no_match(monkeypatch):
     monkeypatch.setattr(scheduler_operations.scheduler, "recover", lambda *args, **kwargs: None)
     assert (
         scheduler_operations.SlurmBackend.recover(
-            "client-run", {"backend_options": {}, "directory": "/scratch/case"}
+            "client-run", {"backend_options": {}}
         )
         is None
     )
@@ -59,7 +55,7 @@ def test_slurm_accounting_delay_keeps_recovery_retryable(monkeypatch):
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
 
-    request = {"directory": "/scratch/case"}
+    request = {}
     since = "2026-10-13T08:00:00+02:00"
     assert scheduler_operations.SlurmBackend.recover(
         "client-run", request, submitted_at=since,

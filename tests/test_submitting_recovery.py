@@ -35,8 +35,7 @@ class _RecoveringExecutor(ExecutionClient):
             raise self.recovered
         if self.recovered is None:
             return None
-        return dict(remote_id=self.recovered, directory=execution.directory.target,
-                    output_file=None, error_file=None)
+        return {"remote_id": self.recovered}
 
 
 def _record(manager, client, tmp_path):
@@ -180,3 +179,53 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     assert recovered.execution.backend_id is None
     assert recovered.is_active
     assert manager.store.get(record.id) == recovered
+
+
+@pytest.mark.parametrize("with_status", [False, True])
+def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, monkeypatch, with_status):
+    from kkrunner.backends import SlurmBackend
+    from kkrunner.backends.support.messages import status_reply
+    from kkrunner.client import SshTarget
+    from kkrunner.files.manifest import FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+
+    client = ExecutionClient(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    files = FileManifest(
+        stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"),
+        stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err"),
+        mapping=FileMapping(str(tmp_path), "/scratch/case"),
+    )
+    record = manager.reserve(manager.new_record(
+        directory=WorkingDirectory(str(tmp_path), "/scratch/case"),
+        target=client.target, backend=client.backend, files=files,
+        submission_key="submission-key",
+    ))
+    calls = []
+
+    async def invoke(name, key, request, **kwargs):
+        assert name == "recover"
+        assert key == record.execution.submission_key
+        assert request == {"backend_options": {"cluster": "test"}}
+        assert kwargs["submitted_at"] == record.updated_at
+        result = {"remote_id": "native-job"}
+        if with_status:
+            result["status"] = status_reply(RunState.QUEUED)
+        return result
+
+    async def status(*executions):
+        saved = manager.store.get(record.id)
+        assert saved.execution.backend_id == "native-job"
+        calls.extend(executions)
+        return (ExecutionStatus(RunState.QUEUED),)
+
+    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(client, "status_async", status)
+    recovered, = manager.refresh((record,))
+    assert recovered.state == RunState.QUEUED
+    assert recovered.execution.backend_id == "native-job"
+    assert recovered.execution.directory == record.execution.directory
+    assert recovered.files == record.files
+    assert manager.store.get(record.id).files == record.files
+    assert len(calls) == (0 if with_status else 1)

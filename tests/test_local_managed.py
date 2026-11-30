@@ -85,7 +85,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
     assert decode_handle(handle)["kind"] == "kkrunner"
-    assert recover_submission(RUN_ID)["remote_id"] == handle
+    assert recover_submission(RUN_ID) == {"remote_id": handle}
     assert drive_native(runner).return_code == 0
     assert runner.state == RunState.FINISHED
     assert not ProcessIdentity.from_dict({"pid": 1, "start_time": 0, "time_basis": "epoch"}).is_running()
@@ -96,12 +96,11 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
             pytest.fail("Recovering a submission receipt must not observe the process")
 
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
-        # The receipt, not the recovery request, identifies the launched directory.
+        # Recovery establishes only native identity; the record owns paths.
         recovered = asyncio.run(executor.recover_submission_async(
-            _record(tmp_path / "other", None).execution,
+            _record(tmp_path, None).execution,
         ))
-        assert recovered["remote_id"] == handle
-        assert recovered["directory"] == str(tmp_path)
+        assert recovered == {"remote_id": handle}
     executor.acknowledge_submission(_record(tmp_path, handle).execution)
     assert recover_submission(RUN_ID) is None
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED

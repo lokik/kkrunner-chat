@@ -331,12 +331,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             # Only a caller with a submission key can recover a lost acceptance
             # reply. The backend handle and outcome receipt do not depend on it.
             if request.get("detached") and submission_key is not None:
-                mailbox.publish_submission(run_id, {
-                    "remote_id": remote_id,
-                    "directory": os.fspath(directory),
-                    "output_file": output_path,
-                    "error_file": error_path,
-                })
+                mailbox.publish_submission(run_id, {"remote_id": remote_id})
                 committed = True
 
             os.write(release_fd, b"1")
