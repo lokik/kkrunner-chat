@@ -59,12 +59,7 @@ class FileReservation:
 
 def reservation_references(entries, directory, *, remote):
     """Project explicit operation paths without inferring the other side."""
-    return frozenset(
-        FileReference(os.path.normpath(os.path.join(directory, path)),
-                      entry.is_pattern(), entry.kind in ("directory", "tree"))
-        for entry in entries
-        if (path := entry.remote_path if remote else entry.local_path) is not None
-    )
+    return frozenset(ref for _, ref in _entry_references(entries, directory, remote=remote))
 
 
 def _remote_reservation(record):
@@ -73,36 +68,31 @@ def _remote_reservation(record):
     return record.execution.directory.remote is not None
 
 
-def _entry_references(files, directory, entries, *, remote):
-    def path(entry):
-        if entry is None:
-            return None
-        value = entry.remote_path if remote else entry.local_path
-        if remote and value is None and entry.local_path is not None and files.mapping is None:
-            # Unmapped legacy declarations are relative to the working
-            # directory. A resolved mapping is explicit: a missing side
-            # means that side is not accessed (e.g. historical retrieval).
-            local = entry.local_path
-            if not os.path.isabs(local):
-                local = os.path.join(directory.local, local)
-            relative = os.path.relpath(local, directory.local)
-            return os.path.normpath(os.path.join(directory.remote, relative))
-        if value is None:
-            return None
-        return os.path.normpath(value if os.path.isabs(value) else os.path.join(directory.remote if remote else directory.local, value))
-
+def _entry_references(entries, directory, *, remote, local_root=None):
     for entry in entries:
-        target = path(entry)
-        if target is None:
+        if entry is None:
             continue
-        yield entry, FileReference(target, entry.is_pattern(), entry.kind in ("directory", "tree"))
+        path = entry.remote_path if remote else entry.local_path
+        if path is None and local_root is not None and entry.local_path is not None:
+            # Unmapped target declarations follow the local working directory.
+            path = os.path.relpath(os.path.join(local_root, entry.local_path), local_root)
+        if path is not None:
+            yield entry, FileReference(os.path.normpath(os.path.join(directory, path)),
+                                       entry.is_pattern(), entry.kind in ("directory", "tree"))
+
+
+def _manifest_references(files, directory, entries, *, remote):
+    return _entry_references(
+        entries, directory.remote if remote else directory.local, remote=remote,
+        local_root=directory.local if remote and files.mapping is None else None,
+    )
 
 
 def _manifest_accesses(files, directory, *, remote, collecting=False):
     """Resolve declared read/write paths on the execution host."""
 
     def accesses(entries):
-        return {ref for _, ref in _entry_references(files, directory, entries, remote=remote)}
+        return {ref for _, ref in _manifest_references(files, directory, entries, remote=remote)}
 
     caches = files.caches
     outputs = chain(files.outputs.stream_entries, files.outputs.entries)
@@ -123,18 +113,18 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
     produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
     upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
-    for entry, ref in _entry_references(files, directory, files.inputs, remote=remote):
+    for entry, ref in _manifest_references(files, directory, files.inputs, remote=remote):
         reads.add(ref)
         if upload or (not remote and entry.write):
             writes.add(ref)
-    for entry, ref in _entry_references(files, directory, caches, remote=remote):
+    for entry, ref in _manifest_references(files, directory, caches, remote=remote):
         reads.add(ref)
         if produce or (not remote and entry.write):
             writes.add(ref)
     # Uncollected outputs on a separate filesystem have no local access,
     # unless the caller explicitly writes them.
     outputs = (entry for entry in outputs if not separate_local or entry.collect or entry.write)
-    for entry, ref in _entry_references(files, directory, outputs, remote=remote):
+    for entry, ref in _manifest_references(files, directory, outputs, remote=remote):
         if not separate_local or entry.collect:
             (writes if produce else reads).add(ref)
         if not remote and entry.write:
@@ -188,12 +178,12 @@ def _record_accesses(record, *, remote):
 
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
-    reads = {ref for _, ref in _entry_references(
+    reads = {ref for _, ref in _manifest_references(
         files, directory, (entry for entry in files.caches if not entry.is_pattern()),
         remote=False,
     )}
     # A recorded directory is a namespace declaration, not a content version.
-    reads.update(ref for _, ref in _entry_references(
+    reads.update(ref for _, ref in _manifest_references(
         files, directory, (entry for entry in chain(files.inputs, files.outputs.collected())
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
@@ -223,7 +213,7 @@ def referenced_paths(record, *, remote=None):
     """All declared references and captured local versions, without expanding globs."""
     if remote is None:
         remote = record.execution.directory.remote is not None
-    references = {ref for _, ref in _entry_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
+    references = {ref for _, ref in _manifest_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
     if remote:
         return references
     references.update(_version_references(record.files))
