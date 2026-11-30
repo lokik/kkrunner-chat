@@ -128,6 +128,20 @@ async def stop_process_group(pid, exited=None, *, timeout=1.0):
 
 
 @portable
+async def finish_owned_task(task):
+    """Retrieve an owned cleanup task even after repeated caller interruption."""
+    import asyncio
+
+    while not task.done():
+        try:
+            await asyncio.wait((task,))
+        except asyncio.CancelledError:
+            pass
+    return task.result()
+
+
+@portable
+@depends_on(stop_process_group, finish_owned_task)
 async def start_piped_process(argv, *, cwd, stdin, exited, merge_stderr=False, limit=65536):
     """Start an owned child and signal native exit independently of pipe EOF."""
     import asyncio
@@ -140,17 +154,33 @@ async def start_piped_process(argv, *, cwd, stdin, exited, merge_stderr=False, l
             if not exited.done():
                 exited.set_result(None)
 
-    transport, protocol = await loop.subprocess_exec(
+    launch = asyncio.create_task(loop.subprocess_exec(
         lambda: ExitProtocol(limit=limit, loop=loop),
         *argv, cwd=cwd, stdin=stdin, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
         start_new_session=True,
-    )
+    ))
+    try:
+        transport, protocol = await asyncio.shield(launch)
+    except asyncio.CancelledError:
+        # A successfully spawned process still belongs to this operation
+        # until the transport and exit observer can be handed to the caller.
+        try:
+            transport, _ = await finish_owned_task(launch)
+        except Exception as exc:
+            raise asyncio.CancelledError() from exc
+        try:
+            await finish_owned_task(asyncio.create_task(
+                stop_process_group(transport.get_pid(), exited),
+            ))
+        finally:
+            transport.close()
+        raise
     return asyncio.subprocess.Process(transport, protocol, loop)
 
 
 @portable
-@depends_on(stop_process_group)
+@depends_on(stop_process_group, finish_owned_task)
 async def collect_piped_process(process, exited, stop_requested, emit, *,
                                 on_exit=None, on_output_error=None, chunk_size=65536):
     """Own the two pipe readers, native exit and at most one group stop.
@@ -210,13 +240,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
         if stopping is None and (not exited.done() or any(not task.done() for task in pumps)):
             stopping = asyncio.create_task(stop_process_group(process.pid, exited))
         if stopping is not None:
-            while not stopping.done():
-                try:
-                    await asyncio.wait((stopping,))
-                except asyncio.CancelledError:
-                    # Repeated interruption must not abandon the owned group.
-                    pass
-            stopping.result()
+            await finish_owned_task(stopping)
         raise
     finally:
         for task in pumps:
