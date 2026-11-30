@@ -305,40 +305,36 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
                     tree_members[target] = entry.kind
         cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
                                       for path in (*exact, *tree_members))))
-        sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
-                                                 for path in observation_paths)))
-        observations = endpoint.call(
-            Operation.standalone(query_files), list(sources), root=remote_root,
-            grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
-        )
-        groups = observations.items() if observation_paths else ((None, observations),)
+        observations = checked_files(endpoint.call(
+            Operation.standalone(query_files), list(cache_sources), root=remote_root,
+            additional_sources=[rooted_literal_pattern(path, remote_root) for path in observation_paths],
+            digest=dict.fromkeys(digest_paths) if digest_paths else False,
+        ))
     elif observation_paths:
         digest = (True if len(digest_paths) == len(observation_paths)
                   else dict.fromkeys(digest_paths) if digest_paths else False)
-        groups = ((None, file_transport.query_target_files(
+        observations = file_transport.query_target_files(
             endpoint, observation_paths, digest=digest,
-        )),)
+        )
     else:
         return caches, set()
 
     present, signatures = set(), {}
-    for source, entries in groups:
-        cache_source = capture_caches and (source is None or source in cache_sources)
-        for item in checked_files(entries):
-            if item["status"] != "ok":
-                continue
-            path, kind = item["path"], item["type"]
-            if observation_paths:
-                if kind == "file":
-                    present.add(path)
-                if "digest" in item:
-                    digests[path] = item["digest"]
-            if not cache_source or path in signatures:
-                continue
+    for item in observations:
+        if item["status"] != "ok":
+            continue
+        path, kind = item["path"], item["type"]
+        if observation_paths:
             if kind == "file":
-                signatures[path] = tuple(item["fingerprint"])
-            elif kind == "directory" and tree_members.get(path) == "directory":
-                signatures[path] = ("directory",)
+                present.add(path)
+            if "digest" in item:
+                digests[path] = item["digest"]
+        if not capture_caches or not item["matched"]:
+            continue
+        if kind == "file":
+            signatures[path] = tuple(item["fingerprint"])
+        elif kind == "directory" and tree_members.get(path) == "directory":
+            signatures[path] = ("directory",)
     if capture_caches:
         from kkrunner.files.availability import bind_cache_baselines
 
