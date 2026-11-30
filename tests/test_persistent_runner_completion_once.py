@@ -22,7 +22,7 @@ from kkrunner.files import FileManifest
 
 
 def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, output_file=None):
-    """Use a real Run and FileSession, controlling only backend observation."""
+    """Use an attached Run, controlling only backend observation."""
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
     client = client or ExecutionClient(SupervisedBackend)
     acknowledgements = getattr(client, "_test_acknowledgements", None)
@@ -49,8 +49,10 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )
-    binding, part_files = client.create_run_parts(spec)
-    run = Run(binding, part_files, client=client, manager=manager, record=record, callback=callback,
+    from kkrunner.client.backend_execution import bind_execution
+
+    binding = bind_execution(client.backend, client.target)
+    run = Run(binding, None, client=client, manager=manager, record=record, callback=callback,
               initial_status=ExecutionStatus(RunState.RUNNING))
     job = run
     complete = Event()
@@ -190,14 +192,18 @@ def test_new_observer_can_complete_after_unknown_observation(tmp_path):
 def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypatch, terminal):
     run, job, manager, _ = _run(tmp_path)
     entered, release = Event(), Event()
-    finalize = run._file_session.finalize_async
+    from kkrunner.client.file_session import FileSession
 
-    async def blocked_finalize(status, **kwargs):
+    assert run._file_session is None
+    finalize = FileSession.finalize_async
+
+    async def blocked_finalize(session, status, **kwargs):
+        assert run.state == terminal
         entered.set()
         assert await asyncio.to_thread(release.wait, 5), "Finalization was never released"
-        return await finalize(status, **kwargs)
+        return await finalize(session, status, **kwargs)
 
-    monkeypatch.setattr(run._file_session, "finalize_async", blocked_finalize)
+    monkeypatch.setattr(FileSession, "finalize_async", blocked_finalize)
     job.finish(terminal)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)

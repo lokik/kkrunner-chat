@@ -212,7 +212,7 @@ class _Files:
         self.events.append("stage")
         return {"directory": "."}
 
-    async def finalize_async(self, status, *, on_resolved=None, sync=True):
+    async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         try:
@@ -220,7 +220,8 @@ class _Files:
                 self.files = self.files.fail_pending_files(str(self.error))
                 raise self.error
             from kkrunner.files.availability import snapshot_result_files
-            self.files = snapshot_result_files(self.files.skip_pending_files())
+            self.files = snapshot_result_files(self.files.skip_pending_files(), sync=sync,
+                                               digest_regular_files=digest_regular_files)
         finally:
             self.close()
 
@@ -320,8 +321,8 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     job = _FinishedExecution(events)
     def fail_preparation(*args, **kwargs):
         raise ValueError("invalid mapped files")
-    files.observation = fail_preparation
     run = _run_with_job(job, files)
+    run._configure_observation = fail_preparation
     with pytest.raises(SubmissionNotStarted, match="invalid mapped files"):
         run.run()
     assert run.state == RunState.NEW
