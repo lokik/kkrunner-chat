@@ -199,9 +199,9 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("command", ["wait", "follow"])
+@pytest.mark.parametrize("output", [False, True])
 @pytest.mark.parametrize("offsets", [None, {}, {"out": 0}])
-def test_supervisor_requires_complete_cursors_for_observation(tmp_path, command, offsets):
+def test_supervisor_requires_complete_cursors_for_observation(tmp_path, output, offsets):
     import json
     from kkrunner.backends.implementations.supervised.streams import MAGIC
 
@@ -211,7 +211,7 @@ def test_supervisor_requires_complete_cursors_for_observation(tmp_path, command,
         try:
             reader, writer = await asyncio.open_unix_connection(streams.socket_path)
             try:
-                request = {"command": command, "offsets": offsets}
+                request = {"command": "observe", "output": output, "offsets": offsets}
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
                 assert await asyncio.wait_for(reader.read(), 2) == b""
@@ -219,16 +219,42 @@ def test_supervisor_requires_complete_cursors_for_observation(tmp_path, command,
             finally:
                 writer.close()
                 await writer.wait_closed()
-            # A complete request is accepted for either command.
+            # A complete request is accepted with or without output.
             reader, writer = await asyncio.open_unix_connection(streams.socket_path)
             try:
                 writer.write(json.dumps({
-                    "command": command, "offsets": {"out": 0, "err": 0},
+                    "command": "observe", "output": output, "offsets": {"out": 0, "err": 0},
                 }).encode() + b"\n")
                 await writer.drain()
                 assert await asyncio.wait_for(reader.readexactly(len(MAGIC)), 2) == MAGIC
                 follower, = _registered(streams)
-                assert follower.enabled == (command == "follow")
+                assert follower.enabled is output
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            await streams.finish()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("output", [None, 0, "true"])
+def test_supervisor_requires_explicit_boolean_subscription(tmp_path, output):
+    import json
+
+    async def check():
+        streams = _streams()
+        await streams.start(_socket_path())
+        try:
+            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+            try:
+                request = {"command": "observe", "offsets": {"out": 0, "err": 0}}
+                if output is not None:
+                    request["output"] = output
+                writer.write(json.dumps(request).encode() + b"\n")
+                await writer.drain()
+                assert await asyncio.wait_for(reader.read(), 2) == b""
+                assert not _registered(streams)
             finally:
                 writer.close()
                 await writer.wait_closed()
@@ -266,7 +292,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
             # connection is still being installed during supervisor startup.
             reader, writer = await asyncio.open_unix_connection(streams.socket_path)
             try:
-                writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
                 assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
                 subscriber = next(iter(_registered(streams)))
@@ -313,7 +339,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
         try:
             for _ in range(3):
                 reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-                writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
                 assert await reader.readexactly(8) == b"A2SFOLL1"
                 assert len(_registered(streams)) == 1
@@ -409,7 +435,7 @@ def test_terminal_drains_slow_client_and_closes_connection(tmp_path):
         streams = _streams(output, None)
         await streams.start(_socket_path())
         reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-        writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+        writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
         await writer.drain()
         # Wait until the observer is registered, without consuming its greeting.
         while not _registered(streams):
@@ -770,7 +796,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
             await streams.publish("out", b"before")
             subscriber_reader, subscriber_writer = await asyncio.open_unix_connection(streams.socket_path)
             try:
-                subscriber_writer.write(b'{"command":"follow","offsets":{"out":0,"err":null}}\n')
+                subscriber_writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":null}}\n')
                 await subscriber_writer.drain()
                 subscriber = receive(subscriber_reader)
                 assert await asyncio.wait_for(subscriber.__anext__(), 2) == ("out", 0, b"before")
@@ -930,7 +956,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             reader, writer = await asyncio.open_unix_connection(streams.socket_path)
         try:
             if not initial:
-                writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
+                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
             assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
 

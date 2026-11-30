@@ -276,9 +276,10 @@ class SupervisorStreams:
                     writer.write(CANCEL_ACK)
                     await writer.drain()
                     return
-                if command not in ("wait", "follow"):
-                    raise ValueError("Unknown supervisor command")
-                self._register_follower(follower, request.get("offsets"), output=command == "follow")
+                output = request.get("output")
+                if command != "observe" or type(output) is not bool:
+                    raise ValueError("Invalid supervisor observation request")
+                self._register_follower(follower, request.get("offsets"), output=output)
             # Detached clients can disconnect while a calculation is silent.
             # Observe EOF for *every* follower so an idle socket does not
             # remain registered until the next output or terminal event.
@@ -415,7 +416,7 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
     try:
         if connection is None:
             try:
-                request = {"command": "follow" if output else "wait", "offsets": offsets}
+                request = {"command": "observe", "offsets": offsets, "output": output}
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
