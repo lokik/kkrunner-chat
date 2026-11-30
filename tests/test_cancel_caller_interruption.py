@@ -58,18 +58,39 @@ def test_confirmed_cancellation_is_committed_on_requester_after_publication_inte
 
 
 def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypatch):
-    run, binding = running()
+    import asyncio
+    from kkrunner.backends import configured_backend
+    from kkrunner.client import backend_execution
+
     entered, release, joined = Event(), Event(), Event()
     status = ExecutionStatus(RunState.CANCELLED, return_code=-15)
     interruption = KeyboardInterrupt("requester interrupted")
     calls = []
-    def cancel(identity, *, detached):
-        calls.append(identity)
-        entered.set()
-        assert release.wait(5)
-        return status, interruption
+    original_wait = backend_execution.wait_on_client_loop
 
-    monkeypatch.setattr(binding, "cancel", cancel)
+    class Call:
+        observe_only = False
+
+        async def cancel(self):
+            calls.append("native-1")
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 5)
+
+        async def wait(self):
+            return {"state": "cancelled", "return_code": -15}
+
+    binding = backend_execution.ExecutionBinding(configured_backend("direct"), object())
+    binding._call = Call()
+    run = native_run(binding, initial_status=ExecutionStatus(RunState.RUNNING),
+                     backend_id="native-1", detached=True)
+
+    def wait_for_native(*args, **kwargs):
+        assert kwargs["cancel_on_interrupt"] is False
+        completed, interrupted = original_wait(*args, **kwargs)
+        assert interrupted is None
+        return completed, interruption
+
+    monkeypatch.setattr(backend_execution, "wait_on_client_loop", wait_for_native)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(run.cancel)
