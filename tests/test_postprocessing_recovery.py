@@ -462,3 +462,63 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert manager.retry_postprocessing(run.id, lambda outcome: None) is None
     assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSED
+
+
+@pytest.mark.parametrize("file_state", [RunFileState.READY, RunFileState.POSTPROCESSING])
+def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, file_state):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.runs import manager as manager_module
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    output = tmp_path / "out"
+    output.write_text("result")
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, processing_required=True,
+        files=FileManifest(stdout=FileEntry(str(output))),
+    ))
+    ready = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0, file_state=file_state,
+        files=capture_result_files(record.files),
+    )
+
+    def forbid(*args, **kwargs):
+        pytest.fail("A locally reserved processing retry requires no event loop")
+
+    monkeypatch.setattr(manager_module, "run_coro_sync", forbid)
+    monkeypatch.setattr(manager_module, "run_on_client_loop_sync", forbid)
+    assert manager.retry_postprocessing(ready, lambda outcome: output.read_text()) == "result"
+    assert manager.store.get(ready.id).file_state == RunFileState.POSTPROCESSED
+
+
+def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.runs import manager as manager_module
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    output = tmp_path / "out"
+    output.write_text("result")
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, processing_required=True,
+        files=FileManifest(stdout=FileEntry(str(output))),
+    ))
+    failed = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
+        file_message="original error", files=capture_result_files(record.files),
+    )
+    dispatch = manager_module.run_on_client_loop_sync
+
+    def interrupt(*args, **kwargs):
+        claimed = dispatch(*args, **kwargs)
+        assert claimed.file_state == RunFileState.POSTPROCESSING
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(manager_module, "run_on_client_loop_sync", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
+    restored = manager.store.get(failed.id)
+    assert restored.file_state == failed.file_state
+    assert restored.file_failure_phase == failed.file_failure_phase
+    assert restored.file_message == failed.file_message
+    assert restored.finished_at == failed.finished_at
+    assert not restored.is_active

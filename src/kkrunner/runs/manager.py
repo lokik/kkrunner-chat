@@ -540,29 +540,31 @@ class RunManager:
         await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
         return current
 
-    async def _claim_processing_retry_async(self, record):
-        """Reacquire a historical reservation only when a retry needs one."""
-        if record.is_active:
-            return await run_blocking(begin_processing, record, retry=True)
-
-        check_processing(record, retry=True)
-        claimed = await self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
-        try:
-            await run_blocking(verify_processing_files, claimed)
-        except BaseException:
-            await run_blocking(claimed.update, lambda current: _changed_record(
-                current, file_state=record.file_state, finished_at=record.finished_at,
-                file_failure_phase=record.file_failure_phase, file_message=record.file_message,
-            ))
-            raise
-        return claimed
-
     def retry_postprocessing(self, run, process_result):
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
         with self._history_edit(run, busy_error=ProcessingPending("Another client owns postprocessing")) as record:
-            claimed = run_coro_sync(self._claim_processing_retry_async(record))
+            if record.is_active:
+                claimed = begin_processing(record, retry=True)
+            else:
+                check_processing(record, retry=True)
+                try:
+                    claimed = run_on_client_loop_sync(
+                        self._reactivate_file_reservation, record, RunFileState.POSTPROCESSING,
+                    )
+                    verify_processing_files(claimed)
+                except BaseException:
+                    # An interrupted waiter may have lost the return value of
+                    # an already committed claim. File ownership excludes any
+                    # other processor; roll back only if this claim exists.
+                    current = resolve_record(record, record.store)
+                    if current.file_state == RunFileState.POSTPROCESSING:
+                        current.update(lambda latest: _changed_record(
+                            latest, file_state=record.file_state, finished_at=record.finished_at,
+                            file_failure_phase=record.file_failure_phase, file_message=record.file_message,
+                        ))
+                    raise
             result, fields, error = process_captured_outcome(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
