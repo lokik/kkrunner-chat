@@ -1,8 +1,8 @@
-from ._helpers import save_snapshot
-
-from kkrunner.execution import ExecutionStatus
 """Administrative project reassignment for completed run records."""
 from __future__ import annotations
+
+from ._helpers import save_snapshot
+from kkrunner.execution import ExecutionStatus
 
 from dataclasses import replace
 
