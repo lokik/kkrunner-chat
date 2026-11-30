@@ -291,10 +291,10 @@ def test_read_error_does_not_wait_for_scheduler_job_to_end(tmp_path, monkeypatch
         release.wait(10)
         return "finished"
 
-    def unreadable(self, *args, **kwargs):
+    def unreadable(*args, **kwargs):
         raise PermissionError("output inaccessible")
 
-    monkeypatch.setattr(GrowingFileTail, "read_available", unreadable)
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.read_output_chunks", unreadable)
 
     async def check():
         try:
@@ -341,11 +341,12 @@ def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkey
     async def check():
         path = tmp_path / "out"
         path.write_bytes(b"X" * (65536 * 3))
-        original_snapshot = GrowingFileTail.snapshot_sizes
+        from kkrunner.support.growing_file_tail import output_sizes
+
         snapshots = []
 
-        def snapshot(tail):
-            sizes = original_snapshot(tail)
+        def snapshot(paths, sources):
+            sizes = output_sizes(paths, sources)
             snapshots.append(sizes)
             if len(snapshots) == 1:
                 if change == "remove":
@@ -354,7 +355,7 @@ def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkey
                     path.write_bytes(b"")
             return sizes
 
-        monkeypatch.setattr(GrowingFileTail, "snapshot_sizes", snapshot)
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", snapshot)
 
         async def terminal():
             return "finished"
@@ -408,7 +409,7 @@ def test_continuous_output_yields_to_scheduler_completion(tmp_path):
 def test_completed_wakeup_does_not_spin_while_confirmation_lags(tmp_path, installed_reader):
     """A one-shot notification must not trigger a busy loop."""
     import time
-    from kkrunner.support.growing_file_tail import follow_polled_files
+    from kkrunner.support.growing_file_tail import follow_file_output
 
     async def check():
         wakeup = asyncio.get_running_loop().create_future()
@@ -419,7 +420,7 @@ def test_completed_wakeup_does_not_spin_while_confirmation_lags(tmp_path, instal
             queries.append(time.monotonic())
             return "finished" if len(queries) == 2 else None
 
-        reader = follow_growing_files if installed_reader else follow_polled_files
+        reader = follow_growing_files if installed_reader else follow_file_output
         result, drained = await asyncio.wait_for(
             reader(
                 {"out": tmp_path / "missing"},
@@ -572,7 +573,7 @@ def test_control_eof_ends_observation_without_requesting_native_cancellation():
 @pytest.mark.parametrize("installed_reader", [False, True])
 def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_reader):
     import io
-    from kkrunner.support.growing_file_tail import follow_polled_files, observe_file_subscription
+    from kkrunner.support.growing_file_tail import follow_file_output, observe_file_subscription
 
     async def check():
         path = tmp_path / "out"
@@ -587,7 +588,7 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_
             await completed.wait()
             return 0
 
-        selected = follow_growing_files if installed_reader else follow_polled_files
+        selected = follow_growing_files if installed_reader else follow_file_output
 
         async def reader(*args, **kwargs):
             starts.append(True)
@@ -638,7 +639,7 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, installed_
 @pytest.mark.parametrize("pause", [False, True])
 def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed_reader, pause):
     import io
-    from kkrunner.support.growing_file_tail import follow_polled_files, observe_file_subscription
+    from kkrunner.support.growing_file_tail import follow_file_output, observe_file_subscription
 
     async def check():
         path = tmp_path / "out"
@@ -649,7 +650,7 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed
         first_chunk = asyncio.Event()
         release = asyncio.Event()
         stopped = asyncio.Event()
-        selected = follow_growing_files if installed_reader else follow_polled_files
+        selected = follow_growing_files if installed_reader else follow_file_output
         async def completion():
             await completed.wait()
             return 0
@@ -827,13 +828,16 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset,
     reads = []
     snapshots = []
 
-    def read(limits):
-        reads.append(limits)
+    def read(paths, offsets, sources, *, max_sizes):
+        reads.append(max_sizes)
         return ()
 
-    def sizes():
+    def sizes(paths, sources):
         snapshots.append(True)
         return {"out": size}
+
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.read_output_chunks", read)
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", sizes)
 
     async def wait(*args, **kwargs):
         pytest.fail("A known terminal range must not wait for further output")
@@ -845,8 +849,8 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset,
         if already_completed:
             wakeup.set_result(None)
         return await follow_file_output(
-            read, sizes, {"out": offset}, lambda *_: pytest.fail("No data available"),
-            lambda: "finished", poll_interval=.02, wakeup=wakeup,
+            {"out": None}, lambda *_: pytest.fail("No data available"), lambda: "finished",
+            offsets={"out": offset}, sources={}, poll_interval=.02, wakeup=wakeup,
         )
 
     result = asyncio.run(check())
@@ -867,13 +871,14 @@ def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
     async def check():
         stop = asyncio.get_running_loop().create_future()
 
-        def sizes():
+        def sizes(paths, sources):
             stop.set_result(None)
             return {"out": 0}
 
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", sizes)
         return await follow_file_output(
-            lambda _: (), sizes, {"out": 0}, lambda *_: None,
-            lambda: "finished", poll_interval=.02, stop=stop,
+            {"out": None}, lambda *_: None, lambda: "finished",
+            offsets={"out": 0}, sources={}, poll_interval=.02, stop=stop,
         )
 
     assert asyncio.run(check()) == ("finished", False)
@@ -990,7 +995,7 @@ def test_named_file_observation_projects_both_streams_and_offsets(tmp_path):
 @pytest.mark.parametrize("installed_reader", [False, True])
 def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path, installed_reader):
     import io
-    from kkrunner.support.growing_file_tail import controlled_named_files, follow_polled_files
+    from kkrunner.support.growing_file_tail import controlled_named_files, follow_file_output
 
     path = tmp_path / "out"
     original = b"x" * (65536 * 2)
@@ -1010,7 +1015,7 @@ def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path
         reply = await asyncio.wait_for(controlled_named_files(
             completed, sink, None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=None, output=True, control=None, poll_interval=.02,
-            reader=follow_growing_files if installed_reader else follow_polled_files,
+            reader=follow_growing_files if installed_reader else follow_file_output,
         ), 2)
         assert reply == facts
         assert sink.getvalue() == original
@@ -1035,7 +1040,7 @@ def test_completed_wakeup_does_not_hide_unsubscribe():
 
 @pytest.mark.parametrize("installed_reader", [False, True])
 def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, installed_reader):
-    from kkrunner.support.growing_file_tail import follow_polled_files
+    from kkrunner.support.growing_file_tail import follow_file_output
 
     async def check():
         loop = asyncio.get_running_loop()
@@ -1043,7 +1048,7 @@ def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, installe
         stop.set_result(None)
         wakeup.set_result(None)
         sources = {}
-        reader = follow_growing_files if installed_reader else follow_polled_files
+        reader = follow_growing_files if installed_reader else follow_file_output
         path = tmp_path / "out"
         path.write_bytes(b"output")
         result = await reader(
@@ -1073,10 +1078,10 @@ def test_shared_reader_owns_wait_arguments(with_notification, monkeypatch):
 
         monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
         result = await follow_file_output(
-            lambda _: (), lambda: {"out": 0}, {"out": 0},
-            lambda *_: pytest.fail("Unexpected output"),
+            {"out": None}, lambda *_: pytest.fail("Unexpected output"),
             lambda: wakeup.result() if wakeup.done() else None,
-            poll_interval=.25, stop=stop, wakeup=wakeup, changed=changed,
+            offsets={"out": 0}, sources={}, poll_interval=.25,
+            stop=stop, wakeup=wakeup, changed=changed,
         )
         assert result == ("finished", True)
         assert calls == [(.25, {"wakeup": wakeup, "stop": stop, "changed": changed})]

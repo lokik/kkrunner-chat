@@ -209,8 +209,8 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-@depends_on(wait_for_output_change)
-async def follow_file_output(read, sizes, offsets, emit, terminal, *, poll_interval,
+@depends_on(wait_for_output_change, read_output_chunks, output_sizes)
+async def follow_file_output(paths, emit, terminal, *, offsets, sources, poll_interval,
                              stop=None, wakeup=None, changed=None):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
@@ -223,10 +223,10 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, *, poll_inter
     result = terminal() if checked and active() else None
     if inspect.isawaitable(result):
         result = await result
-    limits = sizes() if result is not None and active() else None
+    limits = output_sizes(paths, sources) if result is not None and active() else None
     while active():
         copied = False
-        for kind, data in read(limits):
+        for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
             if not active():
                 break
             pending = emit(kind, data)
@@ -241,7 +241,7 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, *, poll_inter
         if result is not None:
             just_completed = limits is None
             if just_completed and active():
-                limits = sizes()
+                limits = output_sizes(paths, sources)
             if not active() or limits is None:
                 return result, False
             if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
@@ -270,25 +270,14 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
     async with GrowingFileTail(paths, offsets=offsets, poll_interval=poll_interval,
                                sources=sources) as tail:
         return await follow_file_output(
-            lambda limits: tail.read_available(max_sizes=limits), tail.snapshot_sizes, tail.offsets,
-            on_chunk, terminal, poll_interval=tail.poll_interval, stop=stop, wakeup=wakeup,
+            tail.paths, on_chunk, terminal, offsets=tail.offsets, sources=tail._sources,
+            poll_interval=tail.poll_interval, stop=stop, wakeup=wakeup,
             changed=tail._changed if tail._fd is not None else None,
         )
 
 
 @portable
-@depends_on(read_output_chunks, output_sizes, follow_file_output)
-async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interval, wakeup, stop, sources):
-    """Portable reader using timed filesystem checks instead of inotify."""
-    return await follow_file_output(
-        lambda limits: read_output_chunks(paths, offsets, sources, max_sizes=limits),
-        lambda: output_sizes(paths, sources), offsets, on_chunk, terminal,
-        poll_interval=poll_interval, stop=stop, wakeup=wakeup,
-    )
-
-
-@portable
-@depends_on(follow_polled_files, close_output_sources)
+@depends_on(follow_file_output, close_output_sources)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
                                     output, poll_interval, reader=None, cancel=None):
     """Wait for native completion independently of an optional file reader.
@@ -308,7 +297,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     import inspect
 
     if reader is None:
-        reader = follow_polled_files
+        reader = follow_file_output
 
     if completion is None:
         if control is None:
