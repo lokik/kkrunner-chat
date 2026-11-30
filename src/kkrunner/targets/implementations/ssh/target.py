@@ -68,17 +68,10 @@ class SshTarget(Target):
         return SshCall(process, on_output, observe_only=observe_only, output=output)
 
     async def follow(self, operation, identity, on_output, *, subscription=None, completion=None, **options):
-        from .follow import follow_framed_command
-        controlled = subscription is not None or completion is not None
-        enabled = options.get("output", True) if subscription is None else subscription.enabled
-        if controlled:
-            options["output"] = enabled
-        process = await self._start_framed(
-            operation, identity, options, mode="observe" if controlled else "follow",
-        )
-        if not controlled:
-            return await follow_framed_command(process, on_output)
         from .call import SshCall
+        enabled = options.get("output", True) if subscription is None else subscription.enabled
+        options["output"] = enabled
+        process = await self._start_framed(operation, identity, options, mode="observe")
         call = SshCall(process, on_output, observe_only=True, output=enabled, submitting=False)
         return await call.observe(subscription, completion)
 

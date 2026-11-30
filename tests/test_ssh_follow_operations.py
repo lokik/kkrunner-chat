@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets import SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.support.decorators import portable
 
 
@@ -44,7 +44,7 @@ async def inspect_invocation(argument, stdout, stderr, **options):
 
 
 @pytest.mark.parametrize("mode, output", [
-    ("execute", True), ("execute", False), ("follow", None),
+    ("execute", True), ("execute", False), ("observe", None),
     ("observe", True), ("observe", False),
 ])
 def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
@@ -63,15 +63,15 @@ def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
             finally:
                 await call.close()
         else:
-            subscription = None if mode == "follow" else OutputSubscription(lambda: output)
+            subscription = None if output is None else OutputSubscription(lambda: output)
             facts = await target.follow(operation, argument, lambda *_: None,
                                         subscription=subscription, stdout_offset=7)
         assert facts == {
             "state": "finished",
             "argument": argument,
-            "controlled": mode != "follow",
+            "controlled": True,
             "execution": mode == "execute",
-            "output": None if mode == "execute" and output else output,
+            "output": None if mode == "execute" and output else True if output is None else output,
             "offset": None if mode == "execute" else 7,
         }
 
@@ -111,11 +111,12 @@ asyncio.run(check())
     assert result.stdout.strip() == "notified"
 
 
-def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path):
+@pytest.mark.parametrize("local", [False, True])
+def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path, local):
     from kkrunner.support.growing_file_tail import controlled_named_files
 
     monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
-    target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
+    target = LocalTarget() if local else SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
     path = tmp_path / "out"
     path.write_bytes(b"saved output")
 
@@ -127,7 +128,7 @@ def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path):
             lambda data, kind: chunks.append((kind, data)),
             stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=0,
         )
-        assert result == facts
+        assert result == dict(facts, output_drained=True)
         assert chunks == [("out", b"saved output")]
 
     asyncio.run(exercise())

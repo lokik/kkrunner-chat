@@ -128,8 +128,7 @@ def _framed_call(function, protocol_factory, mode):
         async def started(facts):
             await write(protocol.encode("started", facts))
 
-        # The transport owns stdin. Starting and controlled observation
-        # operations consume control messages; a passive observer watches EOF.
+        # Both execution and observation receive the transport control channel.
         control = asyncio.StreamReader()
         pipe = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
         try:
@@ -141,34 +140,12 @@ def _framed_call(function, protocol_factory, mode):
             os.set_blocking(descriptor, blocking)
             raise
 
-        async def invoke():
-            options = dict(payload["kwargs"], stdout=Sink("out"), stderr=Sink("err"))
-            if mode == "execute":
-                options["started"] = started
-            if mode != "follow":
-                options["control"] = control
-            return await function(*payload["args"], **options)
-
         try:
             await write(protocol.magic)
-            if mode == "follow":
-                running = asyncio.create_task(invoke())
-                disconnected = asyncio.create_task(control.read(1))
-                try:
-                    done, _ = await asyncio.wait(
-                        (running, disconnected), return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if running not in done:
-                        if disconnected.result():
-                            raise ValueError("Observation-only call received unexpected input")
-                        return
-                    facts = running.result()
-                finally:
-                    for task in (running, disconnected):
-                        task.cancel()
-                    await asyncio.gather(running, disconnected, return_exceptions=True)
-            else:
-                facts = await invoke()
+            options = dict(payload["kwargs"], stdout=Sink("out"), stderr=Sink("err"), control=control)
+            if mode == "execute":
+                options["started"] = started
+            facts = await function(*payload["args"], **options)
             await write(protocol.encode("terminal", facts))
         finally:
             transport.close()

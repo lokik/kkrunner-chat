@@ -50,7 +50,7 @@ class Target:
 
     async def follow(self, operation, identity, on_output, *, subscription=None,
                      completion=None, **options):
-        """Observe output, optionally forwarding subscription changes or native completion."""
+        """Observe through a control channel, optionally forwarding subscription or completion."""
         raise NotImplementedError
 
     def run(self, argv, *, cwd=None, input=None, check=True):
