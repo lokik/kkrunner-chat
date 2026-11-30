@@ -103,34 +103,34 @@ async def _transfer_files(target, files, source_directory, destination_directory
                 for _, target in pairs}
 
     receipts = {}
-    completed = {}
-    rejected = {} if best_effort else None
 
     def receive(*, stream):
+        nonlocal receipts
         # Keep ownership even if the RPC fails after the callback returns.
-        receipts.update(receive_archive(destination_root, compression, stream=stream,
-                                        names=names, digest=selection, failures=rejected))
+        receipts = receive_archive(destination_root, compression, stream=stream,
+                                   names=names, digest=selection, best_effort=best_effort)
 
     try:
         await target.call_stream(
             Operation.standalone(send_archive), os.fspath(source_root), compression,
-            files=pairs, allow_member_errors=rejected is not None, stream_to=receive,
+            files=pairs, allow_member_errors=best_effort, stream_to=receive,
         )
-        publish_archive(receipts, conditions=publication, published=completed, failures=rejected)
     except BaseException:
-        # A failed RPC cannot report individual archive rejections as final.
-        rejected = None
-        raise
-    finally:
-        # Only an RPC failure can leave stages here; publication consumes them.
         discard_archive(receipts)
+        raise
+    try:
+        publish_archive(receipts, conditions=publication, best_effort=best_effort)
+    finally:
         for name in names:
+            if name not in receipts:
+                continue
+            receipt = receipts[name]
             path = destination_root / name
-            if name in completed:
-                fingerprint, digest = completed[name]
+            if isinstance(receipt, str):
+                results[os.fspath(path)] = receipt
+            else:
+                _, _, fingerprint, digest = receipt
                 results[os.fspath(path)] = FileVersion(path, fingerprint, digest)
-            elif rejected is not None and name in rejected:
-                results[os.fspath(path)] = rejected[name]
     return results
 
 

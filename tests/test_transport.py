@@ -1429,9 +1429,8 @@ def test_archive_receive_and_publish_are_separate_operations(tmp_path):
 
     archive.seek(0)
     receipts = receive_archive(destination, stream=archive, names=["result"])
-    assert publish_archive(receipts, conditions={"result": (True, digest)}) == {
-        "result": (stat_identity(result.stat()), digest)
-    }
+    assert publish_archive(receipts, conditions={"result": (True, digest)}) is receipts
+    assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
     assert not receipts
     assert result.read_bytes() == b"payload"
     assert list(destination.iterdir()) == [result]
@@ -1697,11 +1696,10 @@ def test_archive_publication_conditions_apply_to_individual_members(tmp_path, fa
         "blocked": (False, "wrong" if failure == "digest" else file_digest(source / "blocked")),
         "accepted": (True, file_digest(source / "accepted")),
     }
-    published = {}
     with pytest.raises(OSError if failure == "digest" else FileExistsError):
-        publish_archive(receipts, conditions=conditions, published=published)
-    assert not receipts
-    assert set(published) == {"accepted"}
+        publish_archive(receipts, conditions=conditions)
+    assert set(receipts) == {"accepted"}
+    assert receipts["accepted"][0] is None
     assert (destination / "accepted").read_bytes() == b"second"
     if failure == "exists":
         assert blocked.read_bytes() == b"keep"
@@ -1726,23 +1724,23 @@ def test_archive_reports_member_failures_without_blocking_other_publications(tmp
     archive = BytesIO()
     send_archive(source, compression, stream=archive, files=names, allow_member_errors=True)
     archive.seek(0)
-    failures = {}
-    receipts = receive_archive(destination, compression, stream=archive, names=names, failures=failures)
-    assert set(failures) == {"missing"}
+    receipts = receive_archive(destination, compression, stream=archive, names=names, best_effort=True)
+    assert isinstance(receipts["missing"], str)
     assert not (destination / "valid").exists()
-    published = publish_archive(receipts, conditions={
+    assert publish_archive(receipts, conditions={
         "valid": (False, file_digest(source / "valid")),
         "missing": (False, "missing"),
         "changed": (False, "old"),
         "collision": (False, file_digest(source / "collision")),
-    }, failures=failures)
-    assert set(published) == {"valid"}
-    assert set(failures) == {"missing", "changed", "collision"}
-    assert "overwritten" in failures["changed"]
+    }, best_effort=True) is receipts
+    assert receipts["valid"][0] is None
+    assert {name for name, value in receipts.items() if isinstance(value, str)} == {
+        "missing", "changed", "collision",
+    }
+    assert "overwritten" in receipts["changed"]
     assert (destination / "valid").read_bytes() == b"valid"
     assert (destination / "collision").read_bytes() == b"keep"
     assert not (destination / "changed").exists()
-    assert not receipts
     assert not list(destination.glob(".*.tmp"))
 
 
@@ -1756,11 +1754,9 @@ def test_archive_member_failures_are_not_reported_from_invalid_archive(tmp_path)
     (source / "valid").write_bytes(b"valid")
     archive = BytesIO()
     send_archive(source, stream=archive, files=["valid", "missing"], allow_member_errors=True)
-    failures = {}
     with pytest.raises(ValueError):
         receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
-                        names=["valid", "missing"], failures=failures)
-    assert not failures
+                        names=["valid", "missing"], best_effort=True)
     assert not list(destination.iterdir())
 
 
@@ -1846,18 +1842,16 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
     send_archive(source, compression, stream=archive,
                  files=[("bad", names[0]), ("good", names[1])])
     archive.seek(0)
-    failures = {} if best_effort else None
     if not best_effort:
         with pytest.raises(OSError):
-            receive_archive(destination, compression, stream=archive,
-                            names=names, failures=failures)
+            receive_archive(destination, compression, stream=archive, names=names)
     else:
         receipts = receive_archive(destination, compression, stream=archive,
-                                   names=names, failures=failures)
-        assert set(failures) == {"blocked/bad"}
-        assert set(receipts) == {"good"}
+                                   names=names, best_effort=True)
+        assert isinstance(receipts["blocked/bad"], str)
         assert not (destination / "good").exists()
-        assert set(publish_archive(receipts, failures=failures)) == {"good"}
+        assert publish_archive(receipts, best_effort=True) is receipts
+        assert receipts["good"][0] is None
         assert (destination / "good").read_text() == "good"
     assert not list(destination.rglob(".*.tmp"))
     assert not (destination / "blocked" / "bad").exists()
@@ -1876,11 +1870,9 @@ def test_local_staging_failure_does_not_hide_invalid_archive(tmp_path):
     archive = BytesIO()
     send_archive(source, stream=archive,
                  files=[("bad", "blocked/bad"), ("good", "good")])
-    failures = {}
     with pytest.raises(ValueError):
         receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
-                        names=["blocked/bad", "good"], failures=failures)
-    assert not failures
+                        names=["blocked/bad", "good"], best_effort=True)
     assert list(destination.iterdir()) == [destination / "blocked"]
 
 
@@ -1901,9 +1893,7 @@ def test_archive_read_error_is_not_a_member_staging_failure(tmp_path):
                 raise OSError("archive stream broken")
             return super().read(size)
 
-    failures = {}
     with pytest.raises(OSError, match="archive stream broken"):
         receive_archive(destination, stream=BrokenStream(archive.getvalue()),
-                        names=["file"], failures=failures)
-    assert not failures
+                        names=["file"], best_effort=True)
     assert not list(destination.iterdir())
