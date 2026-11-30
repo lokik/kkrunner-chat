@@ -749,7 +749,7 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
 
 @pytest.mark.parametrize("message", [None, "first failure"])
 @pytest.mark.parametrize("transfers", [False, True])
-def test_collection_reports_first_failed_file(tmp_path, message, transfers):
+def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, transfers):
     from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
     from kkrunner.runs.processing import collection_fields
 
@@ -757,9 +757,22 @@ def test_collection_reports_first_failed_file(tmp_path, message, transfers):
         FileEntry(tmp_path / "first", availability_state="failed", availability_message=message),
         FileEntry(tmp_path / "second", availability_state="failed", availability_message="later failure"),
     )))
-    fields = collection_fields(files, status=ExecutionStatus(RunState.FINISHED),
-                               file_state=RunFileState.COLLECTING, processing_required=False,
-                               transfers_files=transfers)
+    from kkrunner.runs import RunRecord
+    from kkrunner.targets import SshTarget
+
+    record = RunRecord.new(
+        directory=tmp_path, files=files,
+        target=SshTarget("loopback") if transfers else None,
+        remote_directory="/remote" if transfers else None,
+    ).update_native(ExecutionStatus(RunState.FINISHED))
+
+    def unexpected(self):
+        pytest.fail("A collection decision must not construct the full failure projection")
+
+    monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
+    assert files.first_failed_file is files.outputs[0]
+    assert files.availability_message == message
+    fields = collection_fields(record, file_state=RunFileState.COLLECTING)
     assert fields["files"] is files
     assert fields["file_state"] == RunFileState.FAILED
     assert fields["file_failure_phase"] == (FailurePhase.DOWNLOAD if transfers else FailurePhase.FILES)

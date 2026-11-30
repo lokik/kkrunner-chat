@@ -527,3 +527,25 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
                                      versions={str(path): version}) is published
     assert published.publish_results(availability={str(path): ("failed", "error")}).stdout.version is version
     assert published.publish_results(versions={}).stdout.version is None
+
+
+def test_file_state_reads_final_literal_versions_without_sorted_projection(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry, FileManifest, OutputFiles
+
+    path = tmp_path / "out"
+    path.write_text("before")
+    old = FileVersion.capture(path)
+    path.write_text("after")
+    final = FileVersion.capture(path)
+    files = FileManifest(outputs=OutputFiles(
+        (FileEntry(path, version=final),), stdout=FileEntry(path, version=old),
+        captured_at="2026-11-30T12:00:00+00:00",
+    ))
+
+    def unexpected(self):
+        pytest.fail("Verification must not construct the sorted public version projection")
+
+    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
+    assert files.state is FileState.CURRENT
+    path.write_text("different")
+    assert files.state is FileState.OVERWRITTEN
