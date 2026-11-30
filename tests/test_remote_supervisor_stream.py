@@ -25,6 +25,11 @@ def _registered(streams):
             if connection.offsets is not None]
 
 
+async def _wait_registered(streams):
+    while not _registered(streams):
+        await asyncio.sleep(0)
+
+
 def test_supervisor_live_replay_and_terminal(tmp_path):
 
     async def run():
@@ -47,7 +52,7 @@ def test_supervisor_live_replay_and_terminal(tmp_path):
             follower = asyncio.create_task(follow())
             await asyncio.sleep(0.05)
             await streams.publish("out", b"after\n")
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             outcome = await asyncio.wait_for(follower, 2)
             assert outcome == {"state": "finished", "return_code": 0}
             assert received == [("out", 0, b"before\n"), ("err", 0, b"warning\n"), ("out", 7, b"after\n")]
@@ -72,7 +77,7 @@ def test_supervisor_follow_resumes_from_offset(tmp_path):
                 follow_socket(streams.socket_path, {"out": 3, "err": 2}, lambda *args: got.append(args))
             )
             await asyncio.sleep(0.05)
-            streams.terminal({"state": "failed", "return_code": 7})
+            await asyncio.wait_for(streams.finish({"state": "failed", "return_code": 7}), 2)
             result = await asyncio.wait_for(follower, 2)
             assert got == [("out", 3, b"def"), ("err", 2, b"345")]
             assert result["return_code"] == 7
@@ -96,7 +101,7 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path):
                 follow_socket(streams.socket_path, {"out": 0}, lambda *args: got.append(args))
             )
             await asyncio.sleep(0.05)
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             await asyncio.wait_for(follower, 2)
             assert got == [("out", 0, b"stdoutstderr")]
             assert target.read_bytes() == b"stdoutstderr"
@@ -124,14 +129,17 @@ def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monke
         try:
             await streams.publish("out", b"stdout")
             await streams.publish("out", b"stderr")
-            streams.terminal(facts)
             if finished:
-                await streams.finish()
+                await streams.finish(facts)
             out, err = io.BytesIO(), io.BytesIO()
-            result = await asyncio.wait_for(backend.SupervisedBackend.follow(
+            follower = asyncio.create_task(backend.SupervisedBackend.follow(
                 "unused", out, err, stdout_path=target, stderr_path=alias,
                 stdout_offset=3,
-            ), 2)
+            ))
+            if not finished:
+                await asyncio.wait_for(_wait_registered(streams), 2)
+                await asyncio.wait_for(streams.finish(facts), 2)
+            result = await asyncio.wait_for(follower, 2)
             assert result == facts
             assert out.getvalue() == b"outstderr"
             assert err.getvalue() == b""
@@ -350,7 +358,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 await asyncio.wait_for(task, 2)
                 assert not _registered(streams)
                 assert not streams.stop_requested.done()
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
         finally:
             await streams.finish()
 
@@ -371,7 +379,7 @@ def test_none_streams_live_only_without_spool_files(tmp_path):
             await streams.publish("out", b"observed")
             await streams.publish("err", b"warning")
             streams.sync()
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             assert (await asyncio.wait_for(task, 2))["return_code"] == 0
             assert [item[2] for item in received] == [b"observed", b"warning"]
             assert list(tmp_path.iterdir()) == []
@@ -396,7 +404,7 @@ def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path):
             )
             await asyncio.sleep(0.05)
             await streams.publish("out", b"new")
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             await asyncio.wait_for(follower, 2)
             assert seen == [("out", 3, b"new")]
         finally:
@@ -418,7 +426,7 @@ def test_supervisor_writes_declared_output_during_execution(tmp_path):
             await streams.publish("err", b"diagnostic")
             assert output.read_bytes() == b"partial"
             assert error.read_bytes() == b"diagnostic"
-            streams.terminal({"state": "cancelled", "return_code": -15})
+            await asyncio.wait_for(streams.finish({"state": "cancelled", "return_code": -15}), 2)
         finally:
             await streams.finish()
         assert output.read_bytes() == b"partial"
@@ -443,10 +451,12 @@ def test_terminal_drains_slow_client_and_closes_connection(tmp_path):
         try:
             for _ in range(1024):
                 await streams.publish("out", b"x" * 8192)
-            streams.terminal({"state": "finished", "return_code": 0})
-            finishing = asyncio.create_task(streams.finish())
+            finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
             await asyncio.sleep(.1)
             assert not finishing.done()
+            assert not Path(streams.socket_path).exists()
+            with pytest.raises(FileNotFoundError):
+                await asyncio.open_unix_connection(streams.socket_path)
 
             # A new calculation can use the same path once native completion
             # was published, while the old subscriber is still draining.
@@ -580,8 +590,7 @@ def test_attached_live_only_backpressure(tmp_path, disconnect):
         async def produce():
             for _ in range(64):
                 await streams.publish("out", payload)
-            streams.terminal({"state": "finished", "return_code": 0})
-            await streams.finish()
+            await streams.finish({"state": "finished", "return_code": 0})
 
         producer = asyncio.create_task(produce())
         try:
@@ -730,13 +739,15 @@ def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initia
                 await streams.attach_initial(supervisor, owner=False)
             await streams.publish("out", b"first")
             await streams.publish("err", b"warning")
-            streams.terminal({"state": "finished", "return_code": 0})
             offsets = {"out": 0, "err": 0}
             out, err = AsyncSink(), AsyncSink()
-            terminal = await asyncio.wait_for(follow_socket(
+            follower = asyncio.create_task(follow_socket(
                 None if initial else streams.socket_path, offsets,
                 output_callback(out, err, offsets), connection=connection,
-            ), 5)
+            ))
+            await asyncio.wait_for(_wait_registered(streams), 2)
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 5)
+            terminal = await asyncio.wait_for(follower, 5)
             assert terminal["return_code"] == 0
             assert out.getvalue() == b"first"
             assert err.getvalue() == b"warning"
@@ -807,7 +818,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
                 subscriber_writer.close()
             await streams.publish("out", b"after")
             assert not streams.stop_requested.done()
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             async def collect():
                 return [kind async for kind, _, _ in receive(owner_reader)]
             assert await asyncio.wait_for(collect(), 2) == ["terminal"]
@@ -848,7 +859,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
             await asyncio.wait_for(wait_for_unsubscribe(), 2)
             await streams.publish("out", b"after")
             assert not streams.stop_requested.done()
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             assert await asyncio.wait_for(frames.__anext__(), 2) == (
                 "terminal", 0, {"state": "finished", "return_code": 0, "output_drained": False},
             )
@@ -971,7 +982,6 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             await streams.publish("out", b"result")
             assert pending.offsets is None
             assert not pending.wake.is_set()
-            streams.terminal({"state": "finished", "return_code": 0})
             from kkrunner.backends.implementations.supervised.streams import _HEADER
             import json
 
@@ -982,7 +992,9 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
                 assert code == b"T"
                 assert json.loads(await reader.readexactly(length))["return_code"] == 0
 
-            await asyncio.wait_for(asyncio.gather(streams.finish(), drain()), 2)
+            await asyncio.wait_for(asyncio.gather(
+                streams.finish({"state": "finished", "return_code": 0}), drain(),
+            ), 2)
             assert await asyncio.wait_for(pending_reader.read(), 2) == b""
             assert not _registered(streams)
             assert not streams._connections
@@ -1048,7 +1060,7 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
         try:
             # Exercise registration before the follower's replay loop runs.
             await streams.publish("out", b"first")
-            streams.terminal({"state": "finished", "return_code": 0})
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             async def collect():
                 return [item async for item in receive(reader)]
 

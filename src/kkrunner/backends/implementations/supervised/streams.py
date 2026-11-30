@@ -194,12 +194,6 @@ class SupervisorStreams:
         for directory in directories:
             fsync_directory(directory)
 
-    def terminal(self, outcome):
-        self._terminal = dict(outcome)
-        for connection in self._connections:
-            if connection.offsets is not None:
-                connection.wake.set()
-
     def _register_follower(self, connection, offsets, *, output):
         validate_offsets(self.channels, offsets)
         cursors = {}
@@ -366,8 +360,13 @@ class SupervisorStreams:
             self._server.close()
             Path(self.socket_path).unlink(missing_ok=True)
 
-    async def finish(self):
-        """Let active clients drain their replay and close their connections."""
+    async def finish(self, outcome=None):
+        """Retire the endpoint, optionally delivering a final outcome to registered observers."""
+        if outcome is not None:
+            self._terminal = dict(outcome)
+            for connection in self._connections:
+                if connection.offsets is not None:
+                    connection.wake.set()
         self.stop_accepting()
         # Only registered followers of a completed calculation can drain.
         # All handlers (including the inherited connection) have one task
