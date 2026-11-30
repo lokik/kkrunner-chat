@@ -36,7 +36,7 @@ class LoopbackSshTransport(SshTarget):
 
 def test_remote_helper_sources_are_valid_python():
     target = LoopbackSshTransport()
-    archives = tuple(target._archive_command(function, ".", "", remote=False)[2]
+    archives = tuple(target._archive_command(function, ".", "")[2]
                      for function in (send_archive, receive_archive))
     for source in (WORKER_SOURCE, *archives, _QUERY_SOURCE):
         compile(source, "<ssh direct target>", "exec")
