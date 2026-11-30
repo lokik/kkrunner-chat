@@ -361,7 +361,7 @@ def test_one_mapping_has_independent_run_policies(tmp_path):
         assert set(serialized["mapping"]) == {
             "local_root", "remote_root", "filesystem_id", "shared_filesystem",
         }
-        assert FileManifest(**serialized) == files
+        assert FileManifest.from_dict(serialized) == files
     with pytest.raises(TypeError):
         FileMapping(tmp_path, "/remote", input_sync="never")
 

@@ -1168,7 +1168,7 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
     assert not failed.outputs
     assert not tuple(failed.namespace_entries())
     assert failed.retry_failed_files() is failed
-    assert FileManifest(**asdict(failed)) == failed
+    assert FileManifest.from_dict(asdict(failed)) == failed
     def unexpected(*args, **kwargs):
         pytest.fail("A failed expansion is not a new discovery request")
     monkeypatch.setattr(availability, "discover_members", unexpected)

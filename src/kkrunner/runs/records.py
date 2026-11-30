@@ -111,7 +111,7 @@ class RunRecord:
                 execution["target"] = execution.pop("transport")
             object.__setattr__(self, "execution", ExecutionMetadata(**execution))
         if isinstance(self.files, dict):
-            object.__setattr__(self, "files", FileManifest(**self.files))
+            object.__setattr__(self, "files", FileManifest.from_dict(self.files))
         if not isinstance(self.execution, ExecutionMetadata):
             raise TypeError("execution must be ExecutionMetadata")
         if not isinstance(self.files, FileManifest):

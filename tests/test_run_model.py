@@ -40,7 +40,7 @@ def test_manifest_roundtrip_includes_streams_and_cache_baseline():
         outputs=OutputDeclarations((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/out", "/remote/out"), stderr=FileEntry("/local/err", "/remote/err")),
     )
     import json
-    restored = FileManifest(**json.loads(json.dumps(asdict(original))))
+    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(original))))
     assert restored == original
     assert restored.caches[0].remote_baseline == (100, 123)
 
@@ -58,7 +58,7 @@ def test_manifest_versions_and_availability_roundtrip():
         inputs=(FileEntry("/local/in", "/remote/in"),),
         outputs=OutputDeclarations((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
-    restored = FileManifest(**asdict(manifest))
+    restored = FileManifest.from_dict(asdict(manifest))
     assert restored == manifest
     assert restored.input_file == "/local/in"
     assert restored.output_file == "/local/stdout"
@@ -84,7 +84,7 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
     manifest = manifest.publish_results(availability={"/local/cache": ("skipped", None)})
     assert [entry.availability_state for entry in manifest.result_files] == ["available", "failed", "skipped"]
     assert manifest.availability_message == "connection lost"
-    assert FileManifest(**asdict(manifest)) == manifest
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 def test_individual_wildcard_matches_are_recorded_separately():
@@ -96,7 +96,7 @@ def test_individual_wildcard_matches_are_recorded_separately():
     assert len(manifest.outputs) == 3
     assert manifest.outputs[1].availability_state == "available"
     assert manifest.outputs[2].availability_state == "failed"
-    assert FileManifest(**asdict(manifest)) == manifest
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 def test_merged_stdout_stderr_has_only_one_file_status():
@@ -107,7 +107,7 @@ def test_merged_stdout_stderr_has_only_one_file_status():
     assert len(manifest.result_files) == 1
     assert manifest.stdout.availability_state == "available"
     assert manifest.stderr.availability_state == "available"
-    assert FileManifest(**asdict(manifest)) == manifest
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
@@ -127,7 +127,7 @@ def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     diagnostic, = manifest.failed_declarations
     assert diagnostic.kind == "pattern" and diagnostic.availability_state == "failed"
     assert manifest.retry_failed_files().failed_declarations == (diagnostic,)
-    assert FileManifest(**asdict(manifest)) == manifest
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 def test_successful_pattern_is_replaced_before_collection():
@@ -206,7 +206,7 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
         str(tmp_path / "result.dat"),
     )
     assert len(files.caches) == 1
-    assert FileManifest(**asdict(files)) == files
+    assert FileManifest.from_dict(asdict(files)) == files
 
 
 def test_legacy_duplicate_stderr_declaration_is_updated_together():
@@ -254,7 +254,7 @@ def test_file_sync_policy_validation_uses_the_runtime_enum():
             assert type(manifest.output_sync) is str
             assert manifest.input_sync == input_policy.value
             assert manifest.output_sync == output_policy.value
-            assert FileManifest(**asdict(manifest)) == manifest
+            assert FileManifest.from_dict(asdict(manifest)) == manifest
     with pytest.raises(ValueError, match="synchronization policy"):
         FileManifest(input_sync="unsupported")
     with pytest.raises(ValueError, match="synchronization policy"):
@@ -346,7 +346,7 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
     )
     manifest = FileManifest.from_plan(spec.file_plan)
     assert tuple((cache.optional for cache in manifest.caches)) == (True, False)
-    assert FileManifest(**asdict(manifest)) == manifest
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 @pytest.mark.parametrize("colliding_role", ["stdout", "stderr", "output", "cache"])
@@ -465,7 +465,7 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
     assert [(item.local_path, item.optional) for item in manifest.inputs] == [
         (str(primary), False), (str(auxiliary), True),
     ]
-    assert FileManifest(**asdict(manifest)) == manifest
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
@@ -551,7 +551,7 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
     entries = getattr(files, group)
     assert [entry.kind for entry in entries] == ["file", "pattern"]
     assert entries[0].local_path == entries[1].local_path
-    assert FileManifest(**asdict(files)) == files
+    assert FileManifest.from_dict(asdict(files)) == files
 
 
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
