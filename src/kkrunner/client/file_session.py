@@ -35,7 +35,6 @@ class _StagedInput:
     entry: FileEntry
     required: bool
     is_input: bool
-    selected: bool = False
     digest: str | None = None
 
 
@@ -148,8 +147,6 @@ class FileSession:
                             raise ValueError(f"Conflicting input member kinds or paths: {path}")
                         paths.add(path)
             for path, member in members.items():
-                selected = (self.is_local and syntax == "pattern"
-                            or member.kind == "directory" and path in remote_paths)
                 # Destination-only directory members survive ALWAYS as well.
                 member_required = required and not (
                     separate and policy == FileSyncPolicy.ALWAYS
@@ -157,14 +154,28 @@ class FileSession:
                 )
                 previous = plan.get(path)
                 if previous is None:
-                    plan[path] = _StagedInput(member, member_required, role == "input", selected=selected)
+                    plan[path] = _StagedInput(member, member_required, role == "input")
                     continue
                 first = previous.entry
                 if first.local_path != member.local_path or first.kind != member.kind:
                     raise ValueError(f"Input target collision: {path}")
                 previous.required |= member_required
                 previous.is_input |= role == "input"
-                previous.selected |= selected
+        if not separate:
+            # Discovery already observed local wildcard members. Select
+            # named paths here as well; no later staging decision is needed
+            # for a filesystem shared with the execution target.
+            observed = {path for (_, syntax), members in local.items()
+                        if self.is_local and syntax == "pattern" for path, _ in members}
+            for target, item in tuple(plan.items()):
+                entry = item.entry
+                exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
+                if entry.local_path in observed or (
+                        entry.local_path is not None and exists(entry.local_path)):
+                    continue
+                if item.required and not self.is_local:
+                    raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
+                del plan[target]
         return plan
 
     def _needs_input_digest(self, item, digest_inputs):
@@ -177,32 +188,19 @@ class FileSession:
         ))
 
     async def _stage_inputs(self, plan, remote_root, *, digest_inputs=True):
-        """Apply one staging policy to all concrete input and cache files."""
+        """Stage concrete files, returning only paths selected for execution."""
         policy = self.context.input_files
         if policy == FileSyncPolicy.NEVER:
-            for item in plan.values():
-                entry, required = item.entry, item.required
-                if not self.context.transfers_files:
-                    # Local named inputs retain their existing missing-file
-                    # contract; shared remote inputs require local presence.
-                    if self.is_local and item.selected:
-                        continue
-                    exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-                    if entry.local_path is None or not exists(entry.local_path):
-                        if required and not self.is_local:
-                            raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
-                        continue
-                item.selected = True
-            return
+            return plan
 
-        directories = {target: item for target, item in plan.items() if item.entry.kind == "directory"}
+        directories = [target for target, item in plan.items() if item.entry.kind == "directory"]
         if directories:
-            await self.context.target.call(Operation.standalone(ensure_directories), list(directories), root=remote_root)
-            for item in directories.values():
-                item.selected = True
+            await self.context.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
         regular = {target: item for target, item in plan.items() if item.entry.kind == "file"}
         if regular:
-            await self._stage_regular_inputs(regular, remote_root, digest_inputs=digest_inputs)
+            for target in await self._stage_regular_inputs(regular, remote_root, digest_inputs=digest_inputs):
+                del plan[target]
+        return plan
 
     async def _stage_regular_inputs(self, group, remote_root, *, digest_inputs=True):
         """Compare and transfer one group of already resolved regular files."""
@@ -245,7 +243,7 @@ class FileSession:
                 if item["status"] == "ok" and item["type"] == "file"
             }
 
-        uploads = []
+        uploads, missing = [], []
         for target, item in group.items():
             entry, required = item.entry, item.required
             source = entry.local_path
@@ -253,7 +251,6 @@ class FileSession:
             if policy == FileSyncPolicy.MISSING:
                 if remote is not None:
                     item.digest = remote.get("digest")
-                    item.selected = True
                     continue
                 local_value = local_file_signature(source)
             else:
@@ -277,6 +274,7 @@ class FileSession:
             if local_value is None and remote_value is None:
                 if required:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
+                missing.append(target)
                 continue
             if policy.should_transfer(local_value, remote_value):
                 # Exact declarations may use a local alias. The mapped
@@ -284,7 +282,6 @@ class FileSession:
                 uploads.append((os.path.realpath(source), target))
             else:
                 item.digest = remote.get("digest") if remote is not None else None
-            item.selected = True
 
         if uploads:
             received = await file_transport.put_files(
@@ -296,6 +293,7 @@ class FileSession:
             for target, digest in received.items():
                 if target in group:
                     group[target].digest = digest
+        return missing
 
     async def _cache_observations(self, manifest, plan, digest_paths):
         """Capture cache metadata and remaining input digests in one observation."""
@@ -308,7 +306,7 @@ class FileSession:
                 trees.add(PurePosixPath(entry.remote_path))
 
         tree_members = {target: item.entry.kind for target, item in plan.items()
-                        if item.selected and any(
+                        if any(
                             PurePosixPath(target).is_relative_to(tree) for tree in trees
                         )}
         cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
@@ -617,7 +615,7 @@ class FileSession:
 
     async def _capture_staged_files(self, manifest, plan, *, sync, digest_inputs=True):
         """Complete the receipts of selected inputs and capture cache baselines."""
-        inputs = {target: item for target, item in plan.items() if item.selected and item.is_input}
+        inputs = {target: item for target, item in plan.items() if item.is_input}
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
@@ -719,7 +717,7 @@ class FileSession:
 
             plan = await self._resolve_inputs(manifest)
             remote_root = None if self.is_local else manifest.mapping.remote_root
-            await self._stage_inputs(
+            plan = await self._stage_inputs(
                 plan, remote_root, digest_inputs=digest_inputs,
             )
             caches, baselines, versions = await self._capture_staged_files(
@@ -728,11 +726,10 @@ class FileSession:
             if not self.is_local:
                 request = target_request(
                     spec, directory, manifest,
-                    staged_paths={target: item.entry.local_path for target, item in plan.items()
-                                  if item.selected},
+                    staged_paths={target: item.entry.local_path for target, item in plan.items()},
                 )
             selected = {item.entry.local_path: item.entry for item in plan.values()
-                        if item.selected and item.is_input}
+                        if item.is_input}
 
             def presence(entry):
                 if entry is None or entry.kind != "directory":
