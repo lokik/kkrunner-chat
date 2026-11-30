@@ -13,13 +13,13 @@ import pytest
 from kkrunner.backends.implementations.supervised import worker as remote_process_worker
 
 
-def _spec(tmp_path, ready_fd, *, detached, argv=None):
+def _spec(tmp_path, handshake_fd, *, detached, argv=None):
     return {
         "argv": argv or [sys.executable, "-c", "import time; time.sleep(20)"],
         "directory": str(tmp_path),
         "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
         "receipt_id": "a" * 32,
-        "ready_fd": ready_fd,
+        "handshake_fd": handshake_fd,
         "socket_path": os.path.join(tempfile.mkdtemp(prefix="kkrunner-test-"), "socket"),
         "detached": detached,
     }

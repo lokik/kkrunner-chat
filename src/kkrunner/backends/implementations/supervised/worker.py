@@ -26,14 +26,6 @@ def _exception_message(exc):
     return message
 
 
-def _wait_for_parent_release(fd):
-    try:
-        if os.read(fd, 1) != b"1":
-            raise RuntimeError("Remote supervisor launch was not released by parent")
-    finally:
-        os.close(fd)
-
-
 async def _start_process(spec, stdin, streams, exited):
     """Observe process exit independently of subprocess pipe closure."""
     loop = asyncio.get_running_loop()
@@ -112,11 +104,11 @@ async def _run(spec):
                     initial_socket, owner=not detached, output=spec.get("initial_output", True),
                 )
                 initial_socket = None  # The asyncio stream now owns the socket.
-            os.write(int(spec["ready_fd"]), b"1")
+            os.write(int(spec["handshake_fd"]), b"1")
         finally:
             # Closing the handshake FD also wakes a waiting parent when the
             # supervisor cannot create its FOLLOW socket.
-            os.close(int(spec["ready_fd"]))
+            os.close(int(spec["handshake_fd"]))
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
@@ -236,7 +228,14 @@ def main():
     if raw is None:
         raise RuntimeError(f"Missing {_SPEC_ENV}")
     spec = json.loads(raw)
-    _wait_for_parent_release(spec.pop("start_fd"))
+    fd = spec["handshake_fd"]
+    try:
+        if os.read(fd, 1) != b"1":
+            raise RuntimeError("Remote supervisor launch was not released by parent")
+    except BaseException:
+        os.close(fd)
+        raise
+    # The worker closes the same endpoint after reporting readiness.
     return asyncio.run(_run(spec))
 
 

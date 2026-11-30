@@ -79,7 +79,7 @@ class SupervisedBackend(Backend):
         with client, supervisor:
             try:
                 # The launch handshake is bounded by the lifetime of the child
-                # pipe, not by a deadline. The supervisor already owns a socket
+                # handshake connection, not by a deadline. The supervisor already owns a socket
                 # endpoint before the program can begin.
                 reply, paths = _submit(request, initial_follower=supervisor, initial_output=output)
             except SubmissionNotStarted as exc:
@@ -294,13 +294,10 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             with ExitStack() as inherited_fds:
                 if initial_follower is not None:
                     inherited_fds.callback(initial_follower.close)
-                start_fd, release_fd = os.pipe()
-                inherited_fds.callback(os.close, start_fd)
-                parent_fds.callback(os.close, release_fd)
-                ready_read_fd, ready_write_fd = os.pipe()
-                parent_fds.callback(os.close, ready_read_fd)
-                inherited_fds.callback(os.close, ready_write_fd)
-                worker_spec.update(start_fd=start_fd, ready_fd=ready_write_fd)
+                launcher, worker = socket.socketpair()
+                parent_fds.enter_context(launcher)
+                inherited_fds.enter_context(worker)
+                worker_spec["handshake_fd"] = worker.fileno()
                 env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
                 process = subprocess.Popen(
                     [sys.executable, "-m", "kkrunner.backends.implementations.supervised.worker"],
@@ -311,10 +308,10 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                     env=env,
                     start_new_session=True,
                     close_fds=True,
-                    pass_fds=(start_fd, ready_write_fd) + (() if initial_follower is None else (initial_follower.fileno(),)),
+                    pass_fds=(worker.fileno(),) + (() if initial_follower is None else (initial_follower.fileno(),)),
                 )
-            # The child owns its inherited endpoints; only the parent ends
-            # remain open for the release/readiness handshake.
+            # The worker owns its inherited endpoints. The launcher retains
+            # only its side of the release/readiness handshake.
 
             identity = ProcessIdentity.read(process.pid)
             if identity is None:
@@ -334,9 +331,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 mailbox.publish_submission(run_id, remote_id)
                 committed = True
 
-            os.write(release_fd, b"1")
+            launcher.sendall(b"1")
             committed = True
-            if os.read(ready_read_fd, 1) != b"1":
+            if launcher.recv(1) != b"1":
                 raise RuntimeError("Remote supervisor did not create its follow socket")
         except BaseException as exc:
             if not committed and process is not None:

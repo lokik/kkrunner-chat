@@ -343,36 +343,41 @@ def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeyp
     assert status["return_code"] == 0
 
 
-@pytest.mark.parametrize("release", [b"", b"1"])
+@pytest.mark.parametrize("release", [b"", b"0", b"1"])
 def test_supervisor_requires_parent_launch_release(monkeypatch, release):
     import os
+    import socket
 
-    read_fd, write_fd = os.pipe()
-    try:
-        if release:
-            os.write(write_fd, release)
-    finally:
-        os.close(write_fd)
+    launcher, worker = socket.socketpair()
+    fd = worker.detach()
 
     async def run(spec):
-        assert spec == {"test": "worker"}
+        assert spec == {"handshake_fd": fd, "test": "worker"}
+        os.write(fd, b"1")
+        os.close(fd)
         return 42
 
     monkeypatch.setattr(remote_process_worker, "_run", run)
-    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({"start_fd": read_fd, "test": "worker"}))
-    if release:
-        assert remote_process_worker.main() == 42
-    else:
-        with pytest.raises(RuntimeError, match="not released"):
-            remote_process_worker.main()
+    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({"handshake_fd": fd, "test": "worker"}))
+    with launcher:
+        if release:
+            launcher.sendall(release)
+        launcher.shutdown(socket.SHUT_WR)
+        if release == b"1":
+            assert remote_process_worker.main() == 42
+            assert launcher.recv(1) == b"1"
+        else:
+            with pytest.raises(RuntimeError, match="not released"):
+                remote_process_worker.main()
+        assert launcher.recv(1) == b""
     with pytest.raises(OSError):
-        os.fstat(read_fd)
+        os.fstat(fd)
 
 
 def test_supervisor_worker_cannot_bypass_release_barrier(monkeypatch):
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, "{}")
     monkeypatch.setattr(remote_process_worker, "_run", lambda *_: pytest.fail("worker must not start"))
-    with pytest.raises(KeyError, match="start_fd"):
+    with pytest.raises(KeyError, match="handshake_fd"):
         remote_process_worker.main()
 
 
@@ -416,7 +421,7 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
             "directory": str(tmp_path),
             "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
             "receipt_id": "a" * 32,
-            "ready_fd": wr,
+            "handshake_fd": wr,
             "socket_path": worker_socket_path,
             "detached": True,
         }
@@ -614,7 +619,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         "directory": str(tmp_path),
         "channels": {"out": None, "err": None},
         "receipt_id": receipt,
-        "ready_fd": write_fd,
+        "handshake_fd": write_fd,
         "socket_path": worker_socket_path,
         "detached": True,
     }
@@ -719,7 +724,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         "stdin": str(original_input),
         "channels": {"out": None, "err": None},
         "receipt_id": receipt_id,
-        "ready_fd": writer,
+        "handshake_fd": writer,
         "socket_path": worker_socket_path,
         "detached": True,
     }
@@ -745,7 +750,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         assert receipt["error"] is None
 
 
-@pytest.mark.parametrize("failure_point", ("socket_directory", "first_pipe", "second_pipe", "popen"))
+@pytest.mark.parametrize("failure_point", ("socket_directory", "socketpair", "popen"))
 def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, failure_point):
     """No supervisor can have started; all owned prelaunch IPC must be released."""
     import os
@@ -754,8 +759,7 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
 
     directory = tmp_path / "socket-directory"
     created = []
-    real_pipe = os.pipe
-    attempts = []
+    real_socketpair = process_operations.socket.socketpair
 
     def directory_factory(*, prefix):
         assert prefix.startswith("kkrunner-follow-")
@@ -764,19 +768,18 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
         directory.mkdir()
         return str(directory)
 
-    def pipe():
-        attempts.append(True)
-        if failure_point == "first_pipe" or (failure_point == "second_pipe" and len(attempts) == 2):
-            raise OSError("cannot allocate pipe")
-        pair = real_pipe()
-        created.extend(pair)
+    def socketpair():
+        if failure_point == "socketpair":
+            raise OSError("cannot allocate handshake socket")
+        pair = real_socketpair()
+        created.extend(sock.fileno() for sock in pair)
         return pair
 
     monkeypatch.setattr(process_operations.tempfile, "mkdtemp", directory_factory)
-    monkeypatch.setattr(process_operations.os, "pipe", pipe)
+    monkeypatch.setattr(process_operations.socket, "socketpair", socketpair)
     def fail_popen(*args, **kwargs):
         assert failure_point == "popen"
-        assert set(kwargs["pass_fds"]) == {created[0], created[3]}
+        assert set(kwargs["pass_fds"]) == {created[1]}
         for fd in created:
             os.fstat(fd)
         raise OSError("cannot allocate process")
@@ -785,7 +788,7 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
     with pytest.raises(SubmissionNotStarted, match="cannot allocate"):
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
     assert not directory.exists()
-    assert len(created) == {"socket_directory": 0, "first_pipe": 0, "second_pipe": 2, "popen": 4}[failure_point]
+    assert len(created) == {"socket_directory": 0, "socketpair": 0, "popen": 2}[failure_point]
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
@@ -806,28 +809,28 @@ def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monke
         })
 
 
-def test_remote_submit_json_setup_failure_cleans_pipes_and_directory(tmp_path, monkeypatch):
-    """Even a non-I/O failure before Popen cannot strand raw pipe ends."""
+def test_remote_submit_json_setup_failure_cleans_handshake_and_directory(tmp_path, monkeypatch):
+    """Even a non-I/O failure before Popen cannot strand handshake endpoints."""
     import os
 
     directory = tmp_path / "socket-directory"
-    real_pipe = os.pipe
+    real_socketpair = process_operations.socket.socketpair
     created = []
 
     def directory_factory(*, prefix):
         directory.mkdir()
         return str(directory)
 
-    def pipe():
-        pair = real_pipe()
-        created.extend(pair)
+    def socketpair():
+        pair = real_socketpair()
+        created.extend(sock.fileno() for sock in pair)
         return pair
 
     def broken_json(*args, **kwargs):
         raise TypeError("invalid worker specification")
 
     monkeypatch.setattr(process_operations.tempfile, "mkdtemp", directory_factory)
-    monkeypatch.setattr(process_operations.os, "pipe", pipe)
+    monkeypatch.setattr(process_operations.socket, "socketpair", socketpair)
     monkeypatch.setattr(process_operations, "json", SimpleNamespace(dumps=broken_json))
     monkeypatch.setattr(
         process_operations.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("supervisor must not start")
@@ -836,7 +839,7 @@ def test_remote_submit_json_setup_failure_cleans_pipes_and_directory(tmp_path, m
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
     assert not directory.exists()
     # A serialization failure after allocating IPC must close every descriptor.
-    assert len(created) == 4
+    assert len(created) == 2
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
