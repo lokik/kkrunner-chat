@@ -992,7 +992,7 @@ class Run:
         require_sync_caller()
         with self._control_lock:
             future = self._cancel_future
-            if future is not None and not future.done():
+            if future is not None:
                 owner = False
             else:
                 if self.state.is_terminal:
@@ -1037,11 +1037,15 @@ class Run:
                             self._publish_cancellation(status, before)
                             interrupted = interrupted or exc
         except BaseException as exc:
-            future.set_exception(exc)
+            with self._control_lock:
+                self._cancel_future = None
+                future.set_exception(exc)
             if interrupted is not None:
                 raise interrupted from exc
             raise
-        future.set_result(status)
+        with self._control_lock:
+            self._cancel_future = None
+            future.set_result(status)
         if interrupted is not None:
             raise interrupted
         return status
