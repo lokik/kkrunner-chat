@@ -32,7 +32,7 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
-from kkrunner.support.async_utils import finish_blocking, run_blocking
+from kkrunner.support.async_utils import finish_blocking, run_blocking, wait_for_completion
 from kkrunner.support.client_loop import (
     run_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
 )
@@ -928,12 +928,7 @@ class Run:
                     if cancellation is not None and not cancellation.done():
                         # Wait for committed cancellation before closing the binding.
                         completion = asyncio.wrap_future(cancellation)
-                        interrupted = None
-                        while not completion.done():
-                            try:
-                                await asyncio.wait((completion,))
-                            except asyncio.CancelledError as exc:
-                                interrupted = exc
+                        interrupted = await wait_for_completion(completion)
                         # Cancellation failures belong to the cancellation
                         # requester, not to the observer closing the binding.
                         completion.exception()
