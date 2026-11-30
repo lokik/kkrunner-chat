@@ -67,7 +67,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         return job.status()
 
     def finish(state, message=None, *, file_error=None):
-        job._apply_status(ExecutionStatus(
+        run._record_native(ExecutionStatus(
             state,
             return_code=0 if state == RunState.FINISHED else None,
             message=message, file_error=file_error,

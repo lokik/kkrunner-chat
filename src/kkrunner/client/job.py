@@ -144,22 +144,21 @@ class Job:
         observed = _run_sync(self.execution.status(record.execution.backend_id))
         with self._lock:
             if observed is not None:
-                self._apply_status(observed, before=record)
+                self._run._record_native(observed, before=record)
             return self._run.record.observed_status()
-
-    def _apply_status(self, status, *, before=None, backend_id=None):
-        self._run._record_native(status, before=before, backend_id=backend_id)
 
     def _observation_lost(self, message, *, before=None, backend_id=None):
         with self._lock:
-            if not self.state.is_terminal:
+            record = self._run.record
+            if not record.state.is_terminal:
                 # A lost submission reply without an identity remains recoverable.
                 state = (RunState.SUBMITTING
-                         if self.state == RunState.SUBMITTING and self.backend_id is None and backend_id is None
+                         if record.state == RunState.SUBMITTING and record.execution.backend_id is None and backend_id is None
                          else RunState.UNKNOWN)
-                self._apply_status(replace(self.status(), state=state,
-                                           failure_phase=None, message=message), before=before,
-                                   backend_id=backend_id)
+                self._run._record_native(
+                    replace(record.observed_status(), state=state, failure_phase=None, message=message),
+                    before=before, backend_id=backend_id,
+                )
 
     def add_output_listener(self, callback):
         self._output_observers.add(callback)
@@ -212,7 +211,7 @@ class Job:
                         submit_only=submit_only,
                     )
                 except SubmissionNotStarted as exc:
-                    self._apply_status(exc.status or ExecutionStatus(
+                    self._run._record_native(exc.status or ExecutionStatus(
                         RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
                     ))
                     raise
@@ -222,7 +221,7 @@ class Job:
                 except BaseException as exc:
                     self._observation_lost(str(exc), before=before)
                     raise
-                self._apply_status(status, before=before, backend_id=identity)
+                self._run._record_native(status, before=before, backend_id=identity)
                 if on_submitted is not None:
                     await on_submitted()
             before = self._run.record
@@ -258,7 +257,7 @@ class Job:
                     except Exception:
                         status = None
                     if status is not None and (status.state.is_terminal or status.file_error is not None):
-                        self._apply_status(status, before=queried)
+                        self._run._record_native(status, before=queried)
                 if not self.state.is_terminal:
                     self._observation_lost(str(exc), before=before)
                 return
@@ -269,7 +268,7 @@ class Job:
             if not status.state.is_terminal and not self.state.is_terminal:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
-            self._apply_status(status, before=before)
+            self._run._record_native(status, before=before)
         finally:
             with self._lock:
                 self._observer = None
@@ -357,7 +356,7 @@ class Job:
         # A cancel request can discover that execution has already ended.
         # Acceptance of the request alone is not proof of termination.
         if status is not None and (status.state.is_terminal or status.file_error is not None):
-            self._apply_status(status)
+            self._run._record_native(status)
 
     def cancel(self):
         """Cancel in the active caller loop, or synchronously when idle."""
@@ -374,7 +373,7 @@ class Job:
             self._cancel_task = None
             if self.state == RunState.NEW:
                 try:
-                    self._apply_status(replace(self.status(), state=RunState.CANCELLED))
+                    self._run._record_native(replace(self.status(), state=RunState.CANCELLED))
                 except BaseException as exc:
                     future.set_exception(exc)
                 else:

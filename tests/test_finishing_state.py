@@ -122,7 +122,7 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
 
     async def fail_run(*, on_submitted=None):
         from kkrunner.execution import ExecutionStatus
-        run._job._apply_status(ExecutionStatus(RunState.RUNNING))
+        run._record_native(ExecutionStatus(RunState.RUNNING))
         await on_submitted()
         run._job._observation_lost("original execution failure")
         await fail_wait()
@@ -327,7 +327,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path), tracked=False,
     )
     job = run._job
-    job._apply_status(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
+    run._record_native(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
                       backend_id="native")
 
     async def unknown(backend_id):
@@ -336,7 +336,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     monkeypatch.setattr(job.execution, "status", unknown)
     assert run.refresh() == RunState.UNKNOWN
     assert run.failure_message == "old connection error"
-    job._apply_status(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",
+    run._record_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",
                                 message="process exited with 7"))
     assert run.state == RunState.FAILED
     assert run.return_code == 7
