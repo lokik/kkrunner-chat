@@ -452,7 +452,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
     asyncio.run(files.prepare_submission_async(spec=spec))
-    caches = {entry.remote_path: entry.remote_baseline for entry in files.files.initial_caches
+    caches = {entry.remote_path: entry.remote_baseline for entry in files.files.caches
               if entry.remote_baseline is not None}
     assert calls == [
         ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),

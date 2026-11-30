@@ -1552,9 +1552,8 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
             outputs=(FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),),
-            caches=(FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
-                    if fail_kind == "cache" else (),
-            initial_caches=initial,
+            caches=((FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
+                    if fail_kind == "cache" else ()) + initial,
             mapping=FileMapping(local, remote),
         ),
     )
@@ -1593,7 +1592,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert not tuple(local.iterdir())
     assert all(entry.kind in ("pattern", "file") for entry in files.result_files)
     assert files.failed_declarations
-    assert files.initial_caches == initial
+    assert files.caches == initial
     assert set(initial) <= set(files.entries)
     assert not any(entry.kind in ("pattern", "tree") for entry in files.collected_output_entries)
     assert not any(entry.kind in ("pattern", "tree") for entry in files.caches)

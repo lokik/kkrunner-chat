@@ -1072,8 +1072,12 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
     root = FileEntry(remote_path="/remote/cache", kind="directory", remote_baseline=("directory",))
     existing = FileEntry(remote_path="/remote/cache/kept", remote_baseline=(1, 2))
     disappeared = FileEntry(remote_path="/remote/cache/gone", remote_baseline=(3, 4))
-    files = FileManifest(caches=(declaration,), initial_caches=(root, existing, disappeared))
-    assert files.caches == (declaration,)
+    from kkrunner.files.availability import bind_cache_baselines
+
+    files = FileManifest(caches=bind_cache_baselines((declaration, root, existing, disappeared)))
+    declaration = files.caches[0]
+    assert declaration.remote_baseline == root.remote_baseline
+    assert files.caches == (declaration, existing, disappeared)
     assert set(files.concrete_entries) == {declaration, existing, disappeared}
     result = record_result_patterns(
         files, [("cache", declaration, [("/remote/cache", "directory"),
@@ -1082,7 +1086,6 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
         remote_to_local=lambda path: local / path.rsplit("/", 1)[-1],
     )
     by_path = {entry.remote_path: entry for entry in result.caches}
-    assert not result.initial_caches
     assert len(result.caches) == len(by_path) == 4
     assert by_path[existing.remote_path].local_path == str(local / "kept")
     assert by_path[existing.remote_path].remote_baseline == existing.remote_baseline
@@ -1130,12 +1133,14 @@ def test_exact_cache_baseline_is_consumed_without_expansion(tmp_path):
 
     declaration = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat")
     initial = FileEntry(remote_path=declaration.remote_path, remote_baseline=(1, 2))
-    files = FileManifest(caches=(declaration,), initial_caches=(initial,))
-    assert files.caches[0].remote_baseline is None
-    assert files.concrete_entries == (declaration,)
+    from kkrunner.files.availability import bind_cache_baselines
+
+    bound = replace(declaration, remote_baseline=initial.remote_baseline)
+    files = FileManifest(caches=bind_cache_baselines((declaration, initial)))
+    assert files.caches == (bound,)
+    assert files.concrete_entries == (bound,)
     result = record_result_patterns(files, (), remote_to_local=lambda path: tmp_path / "cache.dat")
-    assert result.initial_caches == ()
-    assert result.caches == (replace(declaration, remote_baseline=initial.remote_baseline),)
+    assert result.caches == (bound,)
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
@@ -1181,3 +1186,34 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
     (tmp_path / "later.dat").write_text("later")
     assert discover_local_files(frozen) is frozen
     assert isinstance(frozen.skip_pending_files().outputs, OutputFiles)
+
+
+
+def test_cache_observation_is_not_a_literal_pattern_identity(tmp_path):
+    from kkrunner.files.availability import bind_cache_baselines
+
+    # A glob spelling can itself be the name of a concrete remote file.
+    pattern = FileEntry(tmp_path / "data[1]", "/remote/data[1]", kind="pattern")
+    observed = FileEntry(remote_path="/remote/data[1]", remote_baseline=(1, 2))
+    assert bind_cache_baselines((pattern, observed)) == (pattern, observed)
+    literal = FileEntry(tmp_path / "data[1]", "/remote/data[1]")
+    bound, = bind_cache_baselines((literal, observed))
+    assert bound.remote_baseline == observed.remote_baseline
+
+
+def test_output_boundary_rejects_unexpanded_caches(tmp_path):
+    files = FileManifest(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),))
+    with pytest.raises(ValueError, match="concrete result manifest"):
+        files.freeze_outputs()
+
+
+
+def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
+    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree",
+                     remote_baseline=("directory",))
+    failed = FileManifest(caches=(root,)).fail_pending_files("discovery failed")
+    assert len(failed.failed_declarations) == 1
+    assert failed.caches == (FileEntry(remote_path="/remote/cache", kind="directory",
+                                      remote_baseline=("directory",)),)
+    assert failed.entries == failed.caches
+    assert failed.retry_failed_files() is failed

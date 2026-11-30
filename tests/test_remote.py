@@ -1281,7 +1281,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
         assert not queries
         return
     assert len(queries) == 1 and queries[0][1] is False
-    before = {entry.remote_path: entry.remote_baseline for entry in session.files.initial_caches
+    before = {entry.remote_path: entry.remote_baseline for entry in session.files.caches
                   if entry.remote_baseline is not None}
     assert before == {
         **{str(remote / name): ("directory",) for name in ("first", "second")},
@@ -1336,7 +1336,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     assert {version.path: version.digest for version in session.files.input_versions} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
-    assert {entry.remote_path: entry.remote_baseline for entry in session.files.initial_caches
+    assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
               if entry.remote_baseline is not None} == (
         {str(remote / "cache-only"): ("directory",),
          str(remote / "cache-only" / "data"): tuple(file_fingerprint(remote / "cache-only" / "data"))}
@@ -1375,7 +1375,7 @@ def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
     assert len(calls) == 1
     assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
     assert session.files.input_version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
-    assert {entry.remote_path: entry.remote_baseline for entry in session.files.initial_caches
+    assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
               if entry.remote_baseline is not None} == {
         str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
     }
@@ -1604,7 +1604,7 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
     assert {version.path: version.digest for version in session.files.input_versions} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
-    assert {entry.remote_path: entry.remote_baseline for entry in session.files.initial_caches
+    assert {entry.remote_path: entry.remote_baseline for entry in session.files.caches
               if entry.remote_baseline is not None} == {
         str(remote / names[2]): ("directory",),
         str(remote / names[2] / "data"): tuple(file_fingerprint(remote / names[2] / "data")),
@@ -1800,7 +1800,9 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
     initial = tuple(FileEntry(remote_path=path, remote_baseline=before,
                               kind="directory" if before == ("directory",) else "file")
                     for path, before in baselines.items())
-    files = FileManifest(caches=caches, initial_caches=initial, mapping=mapping, output_sync=policy)
+    from kkrunner.files.availability import bind_cache_baselines
+
+    files = FileManifest(caches=bind_cache_baselines((*caches, *initial)), mapping=mapping, output_sync=policy)
     calls = []
     ensure = file_session.ensure_directories
 
@@ -1840,13 +1842,15 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
     initial = tuple(FileEntry(remote_path=path, remote_baseline=before,
                               kind="directory" if before == ("directory",) else "file")
                     for path, before in baselines.items())
-    files = FileManifest(caches=caches, initial_caches=initial, mapping=mapping)
+    from kkrunner.files.availability import bind_cache_baselines
+
+    files = FileManifest(caches=bind_cache_baselines((*caches, *initial)), mapping=mapping)
     (remote / "changed").write_text("new and longer")
     target = _OperationLoopbackTransport()
     session = FileSession(target, files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     assert transfer_log.downloads == [(remote / "changed", local / "changed")]
-    assert not session.files.initial_caches
+    assert all(entry.remote_baseline is None for entry in session.files.caches)
     assert len({entry.remote_path for entry in session.files.caches}) == len(session.files.caches)
     assert (local / "same").read_text() == "same"
     assert (local / "changed").read_text() == "new and longer"
@@ -1979,7 +1983,7 @@ def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeyp
         assert auxiliary.digest == original(remote / "aux" / "data")
     else:
         assert auxiliary is None
-    before = {entry.remote_path: entry.remote_baseline for entry in session.files.initial_caches
+    before = {entry.remote_path: entry.remote_baseline for entry in session.files.caches
                   if entry.remote_baseline is not None}
     assert before == {str(remote / "cache"): ("directory",),
                       str(remote / "cache" / "data"): tuple(file_fingerprint(remote / "cache" / "data"))}
@@ -2110,7 +2114,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     assert {version.path.name: version.digest for version in session.files.input_versions} == {
         name: original(remote / name) for name in names[:2]
     }
-    baselines = {entry.remote_path: entry.remote_baseline for entry in session.files.initial_caches
+    baselines = {entry.remote_path: entry.remote_baseline for entry in session.files.caches
               if entry.remote_baseline is not None}
     assert baselines == {
         str(remote / name): tuple(file_fingerprint(remote / name))

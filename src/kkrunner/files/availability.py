@@ -139,6 +139,30 @@ def _result_availability(kind, entry, state, required, *, remote=False):
     return state, None
 
 
+def bind_cache_baselines(entries):
+    """Attach target observations to named cache entries, retaining unmatched paths.
+
+    At staging, exact declarations and tree roots can already own their
+    observations. At discovery, expanded members can own the remaining ones.
+    Unmatched observations remain remote-only cleanup references.
+    """
+    named = []
+    before = {}
+    for entry in entries:
+        if entry.local_path is None and entry.remote_baseline is not None:
+            before[entry.remote_path] = entry
+        else:
+            named.append(entry)
+    if not before:
+        return tuple(named)
+
+    def bind(entry):
+        observation = before.pop(entry.remote_path, None) if not entry.is_pattern() else None
+        return entry if observation is None else replace(entry, remote_baseline=observation.remote_baseline)
+
+    return (*map(bind, named), *before.values())
+
+
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
     """Freeze concrete results and decide requiredness before synchronization.
 
@@ -244,18 +268,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 entry = replace(entry, optional=False)
             yield entry
 
-    caches = tuple(resolved_entries("cache", files.caches))
-    if remote and files.initial_caches:
-        # Consume the initial cache observations at the result boundary.
-        # Paths no longer present remain known for explicit remote cleanup.
-        initial = {entry.remote_path: entry for entry in files.initial_caches}
-        def with_baseline(entry):
-            before = initial.pop(entry.remote_path, None) if entry.kind in ("file", "directory") else None
-            return entry if before is None else replace(entry, remote_baseline=before.remote_baseline)
-
-        caches = (*map(with_baseline, caches), *initial.values())
+    caches = resolved_entries("cache", files.caches)
     return replace(files, outputs=type(files.outputs)(tuple(resolved_entries("output", files.outputs))),
-                   caches=caches, initial_caches=() if remote else files.initial_caches,
+                   caches=bind_cache_baselines(caches) if remote else tuple(caches),
                    failed_declarations=(*files.failed_declarations, *diagnostics))
 
 
