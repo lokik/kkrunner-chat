@@ -203,3 +203,73 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
             assert changes == expected
 
     asyncio.run(exercise())
+
+
+def test_output_delivery_reuses_registration_snapshot(monkeypatch):
+    received = []
+    observers = OutputObservers()
+
+    def first(text, kind):
+        received.append(("first", text))
+        observers.remove(first)
+        observers.add(third)
+
+    def second(text, kind):
+        received.append(("second", text))
+
+    def third(text, kind):
+        received.append(("third", text))
+
+    observers.add(first)
+    observers.add(second)
+    original_emit = observers._emit
+    snapshots = []
+
+    def emit(text, kind, listeners):
+        assert listeners is observers._listeners
+        snapshots.append(listeners)
+        original_emit(text, kind, listeners)
+
+    monkeypatch.setattr(observers, "_emit", emit)
+    observers.emit_bytes(b"one", "out")
+    observers.emit_bytes(b"two", "out")
+    observers.emit_bytes(b"three", "out")
+    assert received == [
+        ("first", "one"), ("second", "one"),
+        ("second", "two"), ("third", "two"),
+        ("second", "three"), ("third", "three"),
+    ]
+    assert snapshots[0] is not snapshots[1]
+    assert snapshots[1] is snapshots[2]
+
+
+def test_duplicate_listener_removal_removes_one_registration():
+    received = []
+    observers = OutputObservers()
+    listener = lambda text, kind: received.append(text)
+    observers.add(listener)
+    observers.add(listener)
+    observers.remove(listener)
+    observers.emit_bytes(b"once", "out")
+    assert received == ["once"]
+    observers.remove(listener)
+    assert not observers.has_listeners
+
+
+def test_flush_uses_updated_listener_registrations_between_streams():
+    received = []
+    observers = OutputObservers()
+
+    def first(text, kind):
+        received.append(("first", kind, text))
+        observers.remove(first)
+        observers.add(second)
+
+    def second(text, kind):
+        received.append(("second", kind, text))
+
+    observers.add(first)
+    observers.emit_bytes(b"\xc5", "out")
+    observers.emit_bytes(b"\xc5", "err")
+    observers.finish_bytes()
+    assert received == [("first", "out", "\ufffd"), ("second", "err", "\ufffd")]
