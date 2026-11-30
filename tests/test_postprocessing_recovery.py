@@ -490,7 +490,8 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
     assert manager.store.get(ready.id).file_state == RunFileState.POSTPROCESSED
 
 
-def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatch):
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatch, committed):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import manager as manager_module
 
@@ -507,16 +508,28 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
         file_message="original error", files=capture_result_files(record.files),
     )
     dispatch = manager_module.run_on_client_loop_sync
+    decode = manager.store._decode
+    rollback_reads = []
+
+    def counted(path):
+        rollback_reads.append(path)
+        return decode(path)
 
     def interrupt(*args, **kwargs):
-        claimed = dispatch(*args, **kwargs)
-        assert claimed.file_state == RunFileState.POSTPROCESSING
+        if committed:
+            claimed = dispatch(*args, **kwargs)
+            assert claimed.file_state == RunFileState.POSTPROCESSING
+        # Count only reads after the interrupted claim, not initial acquisition.
+        monkeypatch.setattr(manager.store, "_decode", counted)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(manager_module, "run_on_client_loop_sync", interrupt)
     with pytest.raises(KeyboardInterrupt):
         manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
+    assert len(rollback_reads) == 1
     restored = manager.store.get(failed.id)
+    if not committed:
+        assert restored == failed
     assert restored.file_state == failed.file_state
     assert restored.file_failure_phase == failed.file_failure_phase
     assert restored.file_message == failed.file_message
