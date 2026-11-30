@@ -649,7 +649,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         return original(path)
 
     monkeypatch.setattr(os.path, "isfile", observe)
-    plan = session._resolve_inputs(session.files)
+    plan = asyncio.run(session._resolve_inputs(session.files))
     assert list(plan) == [str(first), str(second)]
     assert calls == list(plan)
     assert plan[str(first)].required

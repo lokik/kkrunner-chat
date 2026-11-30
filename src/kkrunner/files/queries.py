@@ -186,13 +186,46 @@ def directory_members(paths, *, root=None):
             result[value] = []
             continue
         if not stat.S_ISDIR(info.st_mode):
-            raise ValueError(f"Declared output directory is not a directory: {path}")
+            raise ValueError(f"Declared directory is not a directory: {path}")
         members = [(os.fspath(path), "directory")]
         for relative, kind, _ in directory_entries(path):
             if kind not in ("file", "directory"):
                 raise ValueError(f"Invalid directory member: {path / relative}")
             members.append((os.fspath(path / relative), kind))
         result[value] = members
+    return result
+
+
+@portable
+def ensure_directories(paths, *, root, create=True):
+    """Observe or create literal directories without following destination aliases."""
+    import os
+    import stat
+    from pathlib import Path
+
+    root = Path(root).absolute()
+    boundary = root.resolve()
+    result = {}
+    for value in dict.fromkeys(paths):
+        relative = Path(value).absolute().relative_to(root)
+        if ".." in relative.parts:
+            raise ValueError(f"Directory destination is outside root: {value}")
+        path = boundary / relative
+        if path.parent.resolve() != path.parent:
+            raise ValueError(f"Directory destination crosses a symbolic link: {value}")
+        try:
+            mode = path.lstat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            result[value] = False
+        else:
+            if not stat.S_ISDIR(mode):
+                raise ValueError(f"Directory destination is not a directory: {value}")
+            result[value] = True
+    if create:
+        for value, exists in result.items():
+            if not exists:
+                (boundary / Path(value).absolute().relative_to(root)).mkdir(parents=True, exist_ok=True)
+                result[value] = True
     return result
 
 
