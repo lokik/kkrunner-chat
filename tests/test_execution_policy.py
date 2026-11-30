@@ -61,12 +61,9 @@ def test_callback_failure_does_not_change_local_execution_state(tmp_path):
     runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False,
         callback=lambda result: (_ for _ in ()).throw(ValueError("callback failed")),
     )
-    with pytest.raises(ValueError, match="callback failed"):
-        runner.run()
+    assert runner.run().state == RunState.FINISHED
     assert runner.state == RunState.FINISHED
     assert runner.exception is None
-    with pytest.raises(ValueError, match="callback failed"):
-        runner.wait()
 
 
 def test_completion_callback_does_not_replace_processing_failure(tmp_path):

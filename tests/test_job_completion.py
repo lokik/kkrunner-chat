@@ -11,7 +11,7 @@ from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.client import ExecutionClient
 
 
-def test_run_wait_repeats_submission_failure(tmp_path, monkeypatch):
+def test_run_retains_submission_failure(tmp_path, monkeypatch):
     run = ExecutionClient().create_run(
         ExecutionSpec(["program"], directory=tmp_path),
     )
@@ -24,16 +24,13 @@ def test_run_wait_repeats_submission_failure(tmp_path, monkeypatch):
     try:
         with pytest.raises(SubmissionNotStarted) as original:
             run.run()
-        with pytest.raises(SubmissionNotStarted) as repeated:
-            run.wait()
-        assert repeated.value is original.value
         assert run.exception is original.value
         assert run.state == RunState.FAILED
     finally:
         run.close()
 
 
-def test_result_is_not_published_before_completion_callback_finishes(tmp_path, caplog):
+def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
     entered, release = Event(), Event()
     failure = ValueError("callback failed")
 
@@ -49,13 +46,12 @@ def test_result_is_not_published_before_completion_callback_finishes(tmp_path, c
             first = pool.submit(run.run)
             try:
                 assert entered.wait(5)
-                with pytest.raises(RuntimeError, match="active caller"):
-                    run.wait()
+                assert not first.done()
             finally:
                 release.set()
             outcome = first.result(timeout=5)
         assert outcome.return_code == 0
-        assert run.wait() is outcome
+        assert run.result is outcome
         assert run.exception is None
         assert "Completion observer failed" in caplog.text
     finally:
@@ -77,7 +73,7 @@ def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr(FileSession, "close", unexpected)
     run.close()
     run.close()
-    assert run.wait() is outcome
+    assert run.result is outcome
 
 
 @pytest.mark.parametrize("operation", ["close", "cancel", "run"])
@@ -103,7 +99,8 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
     if operation == "cancel":
         result.result(timeout=5)
         assert run.state is RunState.CANCELLED
-        assert run.files.stdout.availability_state == "skipped"
+        assert run._staging_context is not None
+        run.close()
     assert run._file_session is None
     assert run._staging_context is None
     assert len(sessions) == 2 * int(operation == "run")

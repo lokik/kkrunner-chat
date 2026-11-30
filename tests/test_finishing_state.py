@@ -132,8 +132,7 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
     assert run.state == RunState.UNKNOWN
     assert run.failure_phase is None
     assert run.failure_message == "original execution failure"
-    with pytest.raises(ValueError, match="original execution failure"):
-        run.wait()
+    assert str(run.exception) == "original execution failure"
 
 
 def test_manager_refresh_owns_remote_transfer_boundary(tmp_path):

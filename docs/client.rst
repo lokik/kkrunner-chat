@@ -90,6 +90,17 @@ the Run is tracked. Use ``run.record`` for its record (stored only if tracked) a
 ``run.file_state`` for independent collection and processing progress.
 Run drives native operations directly through its backend binding. It owns
 client completion, exceptions, cancellation coordination and output listeners.
+A Run is a caller-owned, one-operation handle: serialize ``run()``,
+``submit()``, ``wait()`` and ``close()``. A standalone ``submit()`` may be
+followed by one ``wait()``; do not repeat completion to retrieve a result.
+Use the returned result (or ``run.result`` / ``run.exception`` after the
+operation returns). To retry or observe again, create or attach a fresh
+handle as appropriate. These lifecycle methods are not mutually thread-safe.
+Cancellation, stopping observation and output listener changes may be
+requested concurrently. Before native submission, cancellation only latches
+the cancellation decision; the submission caller releases its resources.
+If the caller abandons an unstarted Run instead, it must call ``close()``.
+File ownership and reservation checks between tracked runs are unchanged.
 Native execution facts and producer publication evidence are held only in
 the RunRecord.
 ``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed

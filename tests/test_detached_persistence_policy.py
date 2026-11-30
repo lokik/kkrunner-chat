@@ -231,14 +231,12 @@ def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path, t
         future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
         try:
             assert accepted.wait(5)
-            with pytest.raises(RuntimeError, match="Cannot close resources"):
-                run.close()
             run.stop_observation()
             assert future.result(timeout=5).return_code is None
         finally:
             run.stop_observation()
     try:
-        assert run.wait().return_code is None
+        assert run.result.return_code is None
         assert run.state == RunState.UNKNOWN
         if tracked:
             before = manager.store.get(run.id)
