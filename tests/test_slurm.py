@@ -952,3 +952,21 @@ def test_accounting_equal_latest_attempts_keep_conflict_and_skip_older_facts(mon
         ("COMPLETED", None), ("COMPLETED", "0:0"),
         ("FAILED", "7:0"), ("COMPLETED", "0:0"),
     ]
+
+
+def test_failed_slurm_observation_setup_does_not_start_native_wait(monkeypatch):
+    async def wait(*args, **kwargs):
+        pytest.fail("Native wait must be owned by an established observation")
+
+    monkeypatch.setattr(waits, "wait_slurm", wait)
+
+    class Target:
+        async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
+            assert callable(completion)
+            await asyncio.sleep(0)
+            raise OSError("cannot open observation")
+
+    with pytest.raises(OSError, match="cannot open observation"):
+        asyncio.run(waits.follow_slurm(
+            Target(), handle(), lambda *_: None, stdout_path="stdout",
+        ))
