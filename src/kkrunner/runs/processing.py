@@ -170,17 +170,19 @@ def captured_outcome(files, status):
         path = os.path.abspath(outcome.input_file)
         if files.input is not None and files.input.kind in ("tree", "directory"):
             from pathlib import Path
+            from kkrunner.files.versions import FileState, directory_state
 
             members = [entry for entry in files.input_entries
                        if entry.local_path is not None and Path(entry.local_path).is_relative_to(path)
-                       and not files.is_pattern(entry)]
+                       and entry.kind != "pattern"]
             current = (any(entry.local_path == path and entry.kind == "directory" for entry in members)
-                       and os.path.isdir(path) and not os.path.islink(path)) and all(
-                os.path.isdir(entry.local_path) and not os.path.islink(entry.local_path)
+                       and directory_state(path) is FileState.CURRENT) and all(
+                directory_state(entry.local_path) is FileState.CURRENT
                 if entry.kind == "directory" else
                 entry.version is not None and entry.version.is_current()
                 for entry in members
-                if entry.availability_state == "available" or entry.version is not None
+                if (entry.local_path != path or entry.kind != "directory")
+                and (entry.availability_state == "available" or entry.version is not None)
             )
         elif files.input_members is None and files.captured_at is None:
             current = os.path.isfile(path)

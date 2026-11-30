@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat as stat_module
 from dataclasses import dataclass
 from enum import Enum
@@ -20,6 +21,17 @@ class FileState(str, Enum):
     OVERWRITTEN = "overwritten"
     MISSING = "missing"
     UNAVAILABLE = "unavailable"
+
+
+def directory_state(path) -> FileState:
+    """Observe a concrete directory, without following a substituted symlink."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return FileState.MISSING
+    except OSError:
+        return FileState.UNAVAILABLE
+    return FileState.CURRENT if stat_module.S_ISDIR(mode) else FileState.OVERWRITTEN
 
 
 class FileVersionCaptureError(OSError):
