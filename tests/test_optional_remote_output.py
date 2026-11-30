@@ -26,7 +26,7 @@ def _runner(tmp_path):
 
 def test_optional_missing_remote_output_is_skipped(tmp_path):
     runner, local = _runner(tmp_path)
-    asyncio.run(runner.finalize_async(ExecutionStatus(RunState.FAILED, return_code=1)))
+    runner.finalize(ExecutionStatus(RunState.FAILED, return_code=1))
     assert runner.files.outputs[0].availability_state == "skipped"
     assert not (tmp_path / "local-optional.out").exists()
 
@@ -34,5 +34,5 @@ def test_optional_missing_remote_output_is_skipped(tmp_path):
 def test_required_missing_remote_output_is_failed(tmp_path):
     runner, local = _runner(tmp_path)
     with pytest.raises(FileNotFoundError, match="was not created"):
-        asyncio.run(runner.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        runner.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert runner.files.outputs[0].availability_state == "failed"

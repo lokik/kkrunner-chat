@@ -381,8 +381,8 @@ class Run:
                 return
 
             if record.file_state != RunFileState.READY:
-                fields, error = run_on_client_loop_sync(
-                    collect_result_files, record, close_error=close_error, publish_progress=self._set_file_state,
+                fields, error = collect_result_files(
+                    record, close_error=close_error, publish_progress=self._set_file_state,
                 )
                 if fields is None:
                     self._exception = error

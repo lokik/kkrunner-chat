@@ -1007,7 +1007,10 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
         raise OSError("capture interrupted")
 
     monkeypatch.setattr(availability, "snapshot_result_files", interrupt)
-    fields, error = asyncio.run(collect_result_files(record, publish_progress=publish))
+    from kkrunner.client import file_session
+    monkeypatch.setattr(file_session, "run_on_client_loop_sync",
+                        lambda *args, **kwargs: pytest.fail("Local collection must not enter client loop"))
+    fields, error = collect_result_files(record, publish_progress=publish)
     assert isinstance(error, OSError)
     assert fields["file_failure_phase"] == FailurePhase.FILES
 
@@ -1015,7 +1018,7 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
     monkeypatch.setattr(availability, "snapshot_result_files", original)
     monkeypatch.setattr(availability, "local_manifest",
                         lambda *a: pytest.fail("A committed plan must not be rediscovered"))
-    fields, error = asyncio.run(collect_result_files(saved[0], publish_progress=publish))
+    fields, error = collect_result_files(saved[0], publish_progress=publish)
     assert error is None
     assert len(saved) == 1
     assert fields["file_state"] == RunFileState.DONE

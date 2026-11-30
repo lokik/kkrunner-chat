@@ -157,7 +157,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
 
     target_input.write_bytes(b"changed after launch")
     target_cache.write_bytes(b"new cache")
-    manifest = asyncio.run(discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=None)))
+    manifest = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert manifest.input_version(local / "input.txt") == version
     assert manifest.caches[0].local_path == str(local / "cache.dat")
     assert target_cache.read_bytes() == b"new cache"
@@ -1020,11 +1020,11 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if rewrite:
         with pytest.raises(OSError, match="Published output changed before capture"):
-            asyncio.run(discover_and_collect(session, status))
+            discover_and_collect(session, status)
         assert hashes == ["exact.dat"]
         assert session.files.captured_at is None
         return
-    files = asyncio.run(discover_and_collect(session, status))
+    files = discover_and_collect(session, status)
     assert not hashes
     assert {version.path.name for version in files.output_versions} == {
         "exact.dat", "part-1.dat", "part-2.dat",
@@ -1074,11 +1074,11 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if rewrite:
         with pytest.raises(OSError, match="Published output changed before capture"):
-            asyncio.run(discover_and_collect(session, status))
+            discover_and_collect(session, status)
         assert session.files.captured_at is None
         assert sorted(hashes) == sorted((*names, "exact.dat"))
         return
-    files = asyncio.run(discover_and_collect(session, status))
+    files = discover_and_collect(session, status)
     assert sorted(hashes) == sorted(names)
     assert {version.path.name for version in files.output_versions} == set(names)
     for version in files.output_versions:
@@ -1118,7 +1118,7 @@ def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch
         return digest(path, **kwargs)
 
     monkeypatch.setattr(versions, "file_digest", observe_hash)
-    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     if policy == FileSyncPolicy.CHANGED:
         assert hashes == []
         assert {version.path.name for version in files.output_versions} == set(names)
@@ -1161,7 +1161,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     asyncio.run(session.prepare_submission_async(spec=spec))
     (remote / "result-one.dat").write_text("result")
     (remote / "cache-one.dat").write_text("cache")
-    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert (local / "result-one.dat").read_text() == "result"
     assert (local / "cache-one.dat").read_text() == "cache"
     assert {version.path.name for version in files.output_versions} == {"result-one.dat"}
@@ -1450,7 +1450,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
         if role == "input":
             asyncio.run(session._resolve_inputs(files))
         else:
-            asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+            discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert (remote / "data").read_text() == "remote"
     if kind == "file":
         assert local.read_text() == "local"
@@ -1736,12 +1736,12 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
     session = FileSession(target, files, WorkingDirectory(str(local), str(remote)))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
-        result = asyncio.run(discover_and_collect(session, status, sync=False))
+        result = discover_and_collect(session, status, sync=False)
         assert destination.read_bytes() == b"payload"
         assert result.outputs[0].availability_state == "available"
     else:
         with pytest.raises(ValueError):
-            asyncio.run(discover_and_collect(session, status, sync=False))
+            discover_and_collect(session, status, sync=False)
         assert not destination.exists()
         assert session.files.outputs[0].availability_state == "failed"
     assert source.read_bytes() == b"payload"
@@ -1767,12 +1767,12 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
     session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(str(local), str(remote)))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
-        result = asyncio.run(discover_and_collect(session, status, sync=False))
+        result = discover_and_collect(session, status, sync=False)
         assert (destination / "data").read_bytes() == b"payload"
         assert result.outputs[0].availability_state == "available"
     else:
         with pytest.raises(ValueError):
-            asyncio.run(discover_and_collect(session, status, sync=False))
+            discover_and_collect(session, status, sync=False)
         assert not destination.exists()
         assert session.files.outputs[0].availability_state == "failed"
 
@@ -1810,7 +1810,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
 
     monkeypatch.setattr(file_session, "ensure_directories", observe)
     session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
-    asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False))
+    discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     assert calls == [
         ((str(local),), [] if baseline_exists else [str(local)]),
         ((str(local),), False),
@@ -1844,7 +1844,7 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
     (remote / "changed").write_text("new and longer")
     target = _OperationLoopbackTransport()
     session = FileSession(target, files, WorkingDirectory(str(tmp_path), str(tmp_path)))
-    asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False))
+    discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     assert transfer_log.downloads == [(remote / "changed", local / "changed")]
     assert not session.files.initial_caches
     assert len({entry.remote_path for entry in session.files.caches}) == len(session.files.caches)
@@ -1923,8 +1923,8 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
         local / "tree", source / "tree" if remote_run else None, kind="tree",
     ),), mapping=mapping)
     session = FileSession(target, files, WorkingDirectory(str(local), str(remote) if remote_run else None))
-    result = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0),
-                                                sync=False))
+    result = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0),
+                                                sync=False)
     expected = {local / "tree" / name for name in (".hidden", "changed")}
     if not remote_run:
         expected.add(local / "tree" / "extra")
@@ -2159,10 +2159,10 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
     names = ("result.dat", "part-one.dat")
     for name in names:
         (remote / name).write_text(name)
-    files = asyncio.run(discover_and_collect(session,
+    files = discover_and_collect(session,
         ExecutionStatus(RunState.FINISHED, return_code=0),
         sync=False, digest_regular_files=digest,
-    ))
+    )
     assert [options["digest"] for direction, _, options in transfer_log.batches if direction == "get"] == [digest]
     assert len(hashes) == (len(names) if digest else 0)
     assert {version.path.name for version in files.output_versions} == set(names)

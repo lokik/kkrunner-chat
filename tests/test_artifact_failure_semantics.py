@@ -119,7 +119,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     )
     from kkrunner.client.file_session import FileSession
 
-    async def collect(session, status, **kwargs):
+    def collect(session, status, **kwargs):
         resumed = manager.store.get(initial.id)
         assert session.files == resumed.files
         assert resumed.state is RunState.FINISHED
@@ -132,12 +132,12 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
         assert output.read_bytes() == b"partial"
         assert manager.store.get(initial.id) == resumed
         with pytest.raises(RuntimeError, match="live client"):
-            await manager.collect_files_async(resumed)
+            manager.collect_files(resumed)
         output.write_bytes(b"complete")
         from kkrunner.files.availability import snapshot_result_files
         session._files = snapshot_result_files(resumed.files.with_file_availabilities({str(output): ("available", None)}))
 
-    monkeypatch.setattr(FileSession, "finalize_async", collect)
+    monkeypatch.setattr(FileSession, "finalize", collect)
     complete = manager.collect_files(initial.id)
     assert complete.state is RunState.FINISHED
     assert complete.files.failed_files == ()
@@ -175,7 +175,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     )
     from kkrunner.client.file_session import FileSession
 
-    async def collect(session, status, **kwargs):
+    def collect(session, status, **kwargs):
         retried = manager.store.get(record.id)
         assert session.files == retried.files
         assert retried.files.stdout.availability_state == "available"
@@ -186,7 +186,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         from kkrunner.files.availability import snapshot_result_files
         session._files = snapshot_result_files(retried.files.with_file_availabilities({str(other): ("available", None)}))
 
-    monkeypatch.setattr(FileSession, "finalize_async", collect)
+    monkeypatch.setattr(FileSession, "finalize", collect)
     assert manager.collect_files(record.id).file_state == RunFileState.READY
 
 
@@ -271,9 +271,9 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     monkeypatch.setattr(client, "acknowledge", Mock(side_effect=lambda *args: None))
     from kkrunner.client.file_session import FileSession
     monkeypatch.setattr(FileSession, "discover",
-                        Mock(side_effect=AssertionError("No execution files to discover")))
-    monkeypatch.setattr(FileSession, "finalize_async",
-                        AsyncMock(side_effect=AssertionError("No execution files to retrieve")))
+                        lambda *args: pytest.fail("No execution files to discover"))
+    monkeypatch.setattr(FileSession, "finalize",
+                        lambda *args: pytest.fail("No execution files to retrieve"))
     saved = manager._apply_file_observation(record.update_native(status)) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
     assert saved.state == RunState.FAILED
     assert saved.failure_phase == FailurePhase.LAUNCH
