@@ -1,6 +1,5 @@
 """File operations over a target's generic RPC and binary stream channel."""
 
-import asyncio
 import os
 import posixpath
 import shutil
@@ -16,6 +15,7 @@ from kkrunner.files.transfer import (
     publish_archive, discard_archive, receive_and_publish_archive,
 )
 from kkrunner.files.versions import FileVersion
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 def requires_file_transfer(target, *, shared_filesystem=False):
@@ -161,17 +161,16 @@ def query_target_files(target, sources, *, root=None, digest=False):
     ))
 
 
-async def snapshot_file(target, source, *, destination=None, source_directory=None):
+def snapshot_file(target, source, *, destination=None, source_directory=None):
     if target.is_local:
-        return await asyncio.to_thread(local_snapshot, source, destination=destination,
-                                       source_directory=source_directory)
+        return local_snapshot(source, destination=destination, source_directory=source_directory)
 
     def read(*, stream):
         return stream.read()
 
     with (nullcontext(None) if destination is None else snapshot_destination(destination)) as output:
-        result = await target.call_stream(
-            Operation.standalone(stream_snapshot), os.fsdecode(source),
+        result = run_on_client_loop_sync(
+            target.call_stream, Operation.standalone(stream_snapshot), os.fsdecode(source),
             None if source_directory is None else os.fsdecode(source_directory),
             stream_to=read if output is None else lambda *, stream: shutil.copyfileobj(stream, output),
         )

@@ -47,12 +47,11 @@ def test_local_transport_run_start_and_files(tmp_path):
         assert returncode == 0
         assert stdout == b"stream\n"
         assert stderr == b"err\n"
-        source = tmp_path / "source"
-        source.write_bytes(b"content")
-        assert await file_transport.snapshot_file(transport, source) == b"content"
-        assert not transport.supports_file_transfer
-
     asyncio.run(run_test())
+    source = tmp_path / "source"
+    source.write_bytes(b"content")
+    assert file_transport.snapshot_file(transport, source) == b"content"
+    assert not transport.supports_file_transfer
 
 
 def test_local_transport_drains_stdout_and_stderr_concurrently():
@@ -178,11 +177,8 @@ def test_ssh_snapshot_returns_bytes_or_publishes_to_destination(tmp_path):
     destination.write_bytes(b"old snapshot")
     transport = _LoopbackSshTransport(compression=None)
 
-    async def check():
-        assert await file_transport.snapshot_file(transport, source) == payload
-        assert await file_transport.snapshot_file(transport, source, destination=destination) == destination
-
-    asyncio.run(check())
+    assert file_transport.snapshot_file(transport, source) == payload
+    assert file_transport.snapshot_file(transport, source, destination=destination) == destination
     assert destination.read_bytes() == payload
     assert source.read_bytes() == payload
     assert not tuple(tmp_path.glob(".snapshot.*.tmp"))
@@ -333,8 +329,7 @@ async def _cancel_and_check_reaped(task, pid):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="PID cleanup assertion is POSIX-only")
-@pytest.mark.parametrize("factory", (LocalTarget, _LoopbackSshTransport))
-def test_transport_run_cancellation_reaps_subprocess(tmp_path, factory):
+def test_async_ssh_command_cancellation_reaps_subprocess(tmp_path):
     pid_file = tmp_path / "command.pid"
 
     async def check():
@@ -343,7 +338,7 @@ def test_transport_run_cancellation_reaps_subprocess(tmp_path, factory):
             "-c",
             f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)",
         )
-        task = asyncio.create_task(factory().run(command))
+        task = asyncio.create_task(_LoopbackSshTransport()._run_async(command))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -399,7 +394,7 @@ def test_ssh_archive_cancellation_reaps_remote_and_joins_worker(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
 @pytest.mark.parametrize("method", ["download", "snapshot_file"])
-def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path, method):
+def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path, method, monkeypatch):
     pid_file = tmp_path / "download.pid"
     source = tmp_path / "source"
     destination = tmp_path / "downloaded"
@@ -419,7 +414,7 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
             return super()._command(argv, cwd)
 
     async def check():
-        task = asyncio.create_task((_download_one if method == "download" else file_transport.snapshot_file)(SlowDownloadTransport(compression=None), source, destination=destination))
+        task = asyncio.create_task(_download_one(SlowDownloadTransport(compression=None), source, destination=destination))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -434,7 +429,45 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
                 except ProcessLookupError:
                     pass
 
-    asyncio.run(check())
+    if method == "download":
+        asyncio.run(check())
+    else:
+        # Interrupt the synchronous wait only after its real SSH process has
+        # started. The production loop bridge must cancel and drain it before
+        # the caller's snapshot context discards its temporary file.
+        from kkrunner.support import client_loop
+
+        original_submit = client_loop._submit
+        pid = None
+
+        def submit(*args, **kwargs):
+            future, cancel = original_submit(*args, **kwargs)
+            original_result = future.result
+
+            def interrupt(*args, **kwargs):
+                nonlocal pid
+                future.result = original_result
+                pid = asyncio.run(_wait_for_command_pid(pid_file))
+                raise KeyboardInterrupt
+
+            future.result = interrupt
+            return future, cancel
+
+        monkeypatch.setattr(client_loop, "_submit", submit)
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                file_transport.snapshot_file(
+                    SlowDownloadTransport(compression=None), source, destination=destination,
+                )
+            assert pid is not None
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+        finally:
+            if pid is not None:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
     assert destination.read_bytes() == b"old destination"
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
 
@@ -455,7 +488,11 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
             return super()._command(argv, cwd)
 
     with pytest.raises(OSError, match="exit status 17.*download failed") as failure:
-        asyncio.run((_download_one if method == "download" else file_transport.snapshot_file)(FailingDownloadTransport(compression=None), source, destination=destination))
+        target = FailingDownloadTransport(compression=None)
+        if method == "download":
+            asyncio.run(_download_one(target, source, destination=destination))
+        else:
+            file_transport.snapshot_file(target, source, destination=destination)
     assert isinstance(failure.value.__cause__, subprocess.CalledProcessError)
     assert not destination.exists()
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
