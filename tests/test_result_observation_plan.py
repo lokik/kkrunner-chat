@@ -247,6 +247,36 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
+@pytest.mark.parametrize("remote_kind", ["missing", "directory", "empty"])
+def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_path, monkeypatch, policy, remote_kind):
+    local, remote = tmp_path / "source", tmp_path / "target"
+    if remote_kind == "directory":
+        remote.mkdir()
+    elif remote_kind == "empty":
+        remote.touch()
+    entry = FileEntry(local, remote, optional=True)
+    path = str(remote)
+
+    def observe(target, paths, *, digest=False):
+        return query_files(paths, digest=digest)
+
+    def unexpected_upload(*args, **kwargs):
+        pytest.fail("An absent local source must not be uploaded")
+
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    monkeypatch.setattr(transport, "put_files", unexpected_upload)
+    session = FileSession(SshTarget("cluster"),
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy), None)
+    missing, digests = session._stage_regular_inputs({path: entry}, tmp_path, {path})
+    if remote_kind == "empty":
+        assert missing == []
+        assert digests == {path: query_files([path], digest=True)[0]["digest"]}
+    else:
+        assert missing == [path]
+        assert digests == {}
+
+
+@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
 @pytest.mark.parametrize("explicit_required", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
