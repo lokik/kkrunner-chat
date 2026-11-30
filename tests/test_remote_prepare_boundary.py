@@ -149,13 +149,16 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
 
-    async def rejected(**kwargs):
+    from kkrunner.client.file_session import FileSession
+
+    async def rejected(session, **kwargs):
+        assert session is run._file_session
         raise failure
 
     async def unexpected_submit(*args, **kwargs):
         pytest.fail("Preflight failed before the native launch")
 
-    monkeypatch.setattr(run._file_session, "prepare_submission_async", rejected)
+    monkeypatch.setattr(FileSession, "prepare_submission_async", rejected)
     monkeypatch.setattr(run._binding, "submit", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
         getattr(run, method)()
@@ -205,7 +208,7 @@ def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict
     )
     client = ExecutionClient("kkrunner", target=NoSideEffectTransport("cluster"))
     with pytest.raises(ValueError, match="Conflicting optionality|Duplicate file declaration"):
-        client.create_run_parts(spec)
+        client.create_run(spec)
 
 
 def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch):

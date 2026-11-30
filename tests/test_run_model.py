@@ -500,11 +500,38 @@ def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
         RunRecord.new(directory=directory, remote_directory="/other")
 
 
-def test_new_run_shares_working_directory_with_file_session(tmp_path):
+def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient
+    from kkrunner.client import ExecutionClient, StagingSpec
+    from kkrunner.client.file_session import FileSession
 
-    run = ExecutionClient(target=LocalTarget()).create_run(
-        ExecutionSpec(("unused",), directory=tmp_path),
-    )
-    assert run.record.execution.directory is run._file_session.working_directory
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.chdir(first)
+    spec = ExecutionSpec(("unused",), directory="work", output_file="out",
+                         staging=StagingSpec(local_root=".", remote_root="/remote"))
+    run = ExecutionClient(target=SshTarget("cluster")).create_run(spec)
+    directory, files = run.execution.directory, run.files
+    assert run._file_session is None
+    monkeypatch.chdir(second)
+    opened = []
+
+    async def prepare(session, **kwargs):
+        assert session.working_directory is directory
+        assert session.files is files
+        assert session.context.local_root == first
+        mapped, manifest = await session.submission_footprint_async()
+        assert mapped.remote == "/remote/work"
+        assert manifest.stdout.remote_path == "/remote/work/out"
+        opened.append(session)
+        raise ValueError("stop before submission")
+
+    monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+    with pytest.raises(ValueError, match="stop before submission"):
+        run.run()
+    assert len(opened) == 1
+    assert run._file_session is None
+    assert run._staging_context is None
+    assert run.spec is spec

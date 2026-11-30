@@ -231,7 +231,7 @@ class ExecutionClient:
             raise RuntimeError("Recovered submission has no valid remote_id")
         return state
 
-    def file_session(self, spec):
+    def _submission_files(self, spec):
         from kkrunner.client.execution_request import require_named_files
         from kkrunner.files.manifest import FileManifest
         from kkrunner.runs.model import WorkingDirectory
@@ -240,12 +240,12 @@ class ExecutionClient:
         files = FileManifest.from_spec(spec, directory=directory.local)
         if not self.target.is_local:
             require_named_files(spec, files, message="Remote execution requires named files")
-        return FileSession(FileContext(self.target, spec.staging), files, directory)
+        return directory, files
 
-    def create_run_parts(self, spec):
-        files = self.file_session(spec)
-        execution = bind_execution(self.backend, self.target)
-        return execution, files
+    def file_session(self, spec):
+        """Create a standalone file session for explicit file operations."""
+        directory, files = self._submission_files(spec)
+        return FileSession(FileContext(self.target, spec.staging), files, directory)
 
     async def open_execution_async(self, execution):
         """Open an existing native execution without opening its filesystem."""

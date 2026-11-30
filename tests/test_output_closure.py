@@ -36,7 +36,7 @@ def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backen
     stdout = _TrackedOutput(str(tmp_path / "stdout.out"))
     stderr = stdout if merged else _TrackedOutput(str(tmp_path / "stderr.err"))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=stdout, error_file=stderr)
-    part_job, part_files = ExecutionClient(backend).create_run_parts(spec)
+    part_files = ExecutionClient(backend).file_session(spec)
     # Creating an unstarted session only borrows application streams.
     assert stdout.close_calls == stderr.close_calls == 0
     if acquire:
@@ -190,7 +190,7 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
     spec = ExecutionSpec(
         ("true",), directory=tmp_path, output_file=output, error_file=output,
     )
-    part_job, part_files = ExecutionClient(backend).create_run_parts(spec)
+    part_files = ExecutionClient(backend).file_session(spec)
 
     def fail(_self, spec):
         raise OSError("flush failed")

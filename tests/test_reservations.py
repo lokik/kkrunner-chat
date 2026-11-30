@@ -39,7 +39,8 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     assert first.record.execution.directory.remote is None
     assert first.record.files.stdout.remote_path is None
     assert calls == []
-    directory, files = asyncio.run(first._file_session.submission_footprint_async())
+    with_session = client.file_session(spec)
+    directory, files = asyncio.run(with_session.submission_footprint_async())
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     manager.reserve(resolved)
 

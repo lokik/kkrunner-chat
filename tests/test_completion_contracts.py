@@ -488,10 +488,10 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
         raise OSError("cleanup also failed")
 
     async def failed_submit(*args, **kwargs):
+        monkeypatch.setattr(run._file_session, "close", failed_cleanup)
         raise original
 
     monkeypatch.setattr(run._binding, "submit", failed_submit)
-    monkeypatch.setattr(run._file_session, "close", failed_cleanup)
     with pytest.raises(SubmissionNotStarted) as caught:
         (run.run if operation == "run" else run.submit)()
     assert "cleanup also failed" in caplog.text

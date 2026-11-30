@@ -61,12 +61,11 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert not hasattr(backend, "create_job")
         assert not hasattr(backend, "create_run_parts")
         endpoint = ExecutionClient(backend)
-        assert callable(endpoint.create_run_parts)
+        assert not hasattr(endpoint, "create_run_parts")
         spec = ExecutionSpec(("true",), directory=str(tmp_path))
-        binding, files = endpoint.create_run_parts(spec)
-        assert not isinstance(binding, Run)
-        assert not hasattr(files, "spec")
         run = endpoint.create_run(spec)
+        assert run._file_session is None
+        assert not isinstance(run._binding, Run)
         assert run.spec is spec
         assert type(run) is Run
         assert run.record.state is RunState.NEW
