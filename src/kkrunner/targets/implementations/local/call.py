@@ -33,9 +33,3 @@ class LocalCall(_Call):
         if self._task.done():
             raise ConnectionError("Execution call is closed")
         self._control.feed_data(command + b"\n")
-
-    async def close(self):
-        self._control.feed_eof()
-        if not self._task.done():
-            self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
