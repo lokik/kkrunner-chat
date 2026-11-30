@@ -30,13 +30,17 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     if acknowledgements is None:
         acknowledgements = []
         client._test_acknowledgements = acknowledgements
-        async def acknowledge(execution):
+        def acknowledge(execution):
             acknowledgements.append(execution.backend_id)
+
+        async def acknowledge_async(execution):
+            acknowledge(execution)
 
         async def acknowledge_submission(key, execution):
             pass
 
-        client.acknowledge_async = acknowledge
+        client.acknowledge = acknowledge
+        client.acknowledge_async = acknowledge_async
         client.acknowledge_submission_async = acknowledge_submission
     use_test_client(manager, client)
 
@@ -254,13 +258,13 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
     run, job, manager, client = _run(tmp_path)
     entered, release = Event(), Event()
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert execution.backend_id == run.backend_id
         assert manager.store.get(run.id).file_state == RunFileState.DONE
         entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
+        assert release.wait(5)
 
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
     job.finish(RunState.FINISHED)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
