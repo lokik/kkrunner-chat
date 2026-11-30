@@ -56,11 +56,13 @@ class _Executor(ExecutionClient):
     async def acknowledge_submission_async(self, record):
         return False
 
-    def create_run_parts(self, spec, *, submission_key=None):
-        self.run_id = submission_key
+    def create_run(self, spec, **kwargs):
+        run = super().create_run(spec, **kwargs)
+        self.run_id = run.execution.submission_key
         self.runner = _Runner()
         self.runner.spec = spec
-        return self.runner, self.file_session(spec)
+        run._binding = self.runner
+        return run
 
 def _fixture(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")

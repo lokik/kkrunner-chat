@@ -442,16 +442,18 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         tracked=manager, process_result=(lambda outcome: outcome) if process else None,
     )
 
-    async def finalize(status, **kwargs):
+    from kkrunner.client.file_session import FileSession
+
+    async def finalize(session, status, **kwargs):
         # A collection policy can skip an output even when a local path exists.
-        session = run._file_session
+        assert session is run._file_session
         session.close()
         session._files = capture_result_files(
             session.files.with_file_availabilities({str(output): ("skipped", None)}), require_outputs=False,
         )
         return session.files
 
-    monkeypatch.setattr(run._file_session, "finalize_async", finalize)
+    monkeypatch.setattr(FileSession, "finalize_async", finalize)
     result = run.run()
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
@@ -514,10 +516,18 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     spec = ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
                          output_file="out")
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=manager, detached=True)
-    session = weakref.ref(run._file_session)
+    assert run._file_session is None
+    sessions = []
+    original_init = FileSession.__init__
+
+    def initialize(session, *args, **kwargs):
+        original_init(session, *args, **kwargs)
+        sessions.append(weakref.ref(session))
+
+    monkeypatch.setattr(FileSession, "__init__", initialize)
     run.submit()
     assert run._file_session is None
-    assert session() is None
+    assert len(sessions) == 1 and sessions[0]() is None
     assert run.spec is spec
     opened = []
     original = FileSession.from_attachment
@@ -682,17 +692,19 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
 
         monkeypatch.setattr(run.client, "acknowledge_submission_async", acknowledge)
 
-    original_close = run._file_session.close
+    from kkrunner.client.file_session import FileSession
+
+    original_close = FileSession.close
     failed = False
 
-    def close():
+    def close(session):
         nonlocal failed
         if not failed:
             failed = True
             raise OSError("local file session close failed")
-        original_close()
+        original_close(session)
 
-    monkeypatch.setattr(run._file_session, "close", close)
+    monkeypatch.setattr(FileSession, "close", close)
     with pytest.raises(OSError, match="local file session close failed"):
         run.submit()
     assert run.backend_id == "accepted-job"

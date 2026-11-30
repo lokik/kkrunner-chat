@@ -65,11 +65,13 @@ class _Executor(ExecutionClient):
     async def acknowledge_async(self, record):
         pass
 
-    def create_run_parts(self, spec):
+    def create_run(self, spec, **kwargs):
+        run = super().create_run(spec, **kwargs)
         runner = _Runner()
         runner.spec = spec
         self.runners.append(runner)
-        return runner, self.file_session(spec)
+        run._binding = runner
+        return run
 
 def _run(manager, executor, directory, *, task="DOS", dataset="case"):
     return executor.create_run(

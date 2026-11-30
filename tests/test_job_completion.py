@@ -66,30 +66,46 @@ def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
     run = ExecutionClient().create_run(
         ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
     )
-    session = run._file_session
+    from kkrunner.client.file_session import FileSession
+
     outcome = run.run()
     assert run._file_session is None
 
-    def unexpected():
+    def unexpected(*args):
         pytest.fail("A settled Run has already released its file session")
 
-    monkeypatch.setattr(session, "close", unexpected)
+    monkeypatch.setattr(FileSession, "close", unexpected)
     run.close()
     run.close()
     assert run.wait() is outcome
 
 
 @pytest.mark.parametrize("operation", ["close", "cancel", "run"])
-def test_direct_client_drops_file_session_after_last_operation(tmp_path, operation):
+def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation, monkeypatch):
     import weakref
     from kkrunner.backends import DirectBackend
+    from kkrunner.client.file_session import FileSession
 
-    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path)
+    sessions = []
+    initialize = FileSession.__init__
+
+    def capture(session, *args, **kwargs):
+        initialize(session, *args, **kwargs)
+        sessions.append(weakref.ref(session))
+
+    monkeypatch.setattr(FileSession, "__init__", capture)
+    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
     run = ExecutionClient(DirectBackend).create_run(spec)
-    session = weakref.ref(run._file_session)
+    assert sessions == []
+    assert run._file_session is None
+    assert run.files.stdout.local_path == str(tmp_path / "out")
     result = getattr(run, operation)()
     if operation == "cancel":
         result.result(timeout=5)
+        assert run.state is RunState.CANCELLED
+        assert run.files.stdout.availability_state == "skipped"
     assert run._file_session is None
-    assert session() is None
+    assert run._staging_context is None
+    assert len(sessions) == int(operation == "run")
+    assert all(session() is None for session in sessions)
     assert run.spec is spec

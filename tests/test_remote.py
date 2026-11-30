@@ -130,7 +130,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     )
     target_input = _expose_shared_input(remote, "input.txt", b"already on target")
     target_cache = _expose_shared_input(remote, "cache.dat", b"old cache")
-    part_job, part_files = client.create_run_parts(spec)
+    part_files = client.file_session(spec)
     asyncio.run(part_files.prepare_submission_async(spec=spec))
     version = part_files.files.input_version(local / "input.txt")
     assert version.digest == file_digest(target_input)
@@ -169,19 +169,18 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     assert result.error == b""
     assert seen == [("HELLO\n", "out")]
     assert runner.backend_id is not None
-    # An untracked loopback transport is intentionally not persistable;
-    # inspect the runtime binding and mapped workspace, not a RunRecord.
     assert runner._binding.target is executor.target
-    assert Path(runner._file_session.working_directory.remote) == remote_root
+    assert Path(runner.execution.directory.remote) == remote_root
+    assert runner._file_session is None
 
 
 def test_remote_input_file_and_stdin_staged_only_once(tmp_path):
     transport = _SpyTransport()
     executor, spec, _, remote_root = _text_run(tmp_path, transport)
-    runner = executor.create_run(spec, tracked=False)
+    session = executor.file_session(spec)
 
     try:
-        request = asyncio.run(runner._file_session.prepare_submission_async(spec=spec))
+        request = asyncio.run(session.prepare_submission_async(spec=spec))
         target = remote_root / "calculation" / "input.txt"
         assert request["input_file"] == str(target)
         assert request["stdin"] == str(target)
@@ -669,10 +668,12 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
         output_file=None,
         staging=StagingSpec(local_root=str(tmp_path), remote_root=str(tmp_path / "remote"), input_sync="always"),
     )
-    runner = _executor().create_run(spec, tracked=False)
+    client = _executor()
+    runner = client.create_run(spec, tracked=False)
     if preflight:
+        session = client.file_session(spec)
         with pytest.raises(SubmissionNotStarted, match="Local input file"):
-            asyncio.run(runner._file_session.prepare_submission_async(spec=spec))
+            asyncio.run(session.prepare_submission_async(spec=spec))
         # File preparation alone does not submit or mutate Run state.
         assert runner.state == RunState.NEW
         assert runner.failure_phase is None

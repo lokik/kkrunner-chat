@@ -38,7 +38,7 @@ def test_run_and_job_ownership_boundaries_are_explicit():
     for backend in (DirectBackend, SupervisedBackend, PsijBackend):
         assert not hasattr(backend, "create_job")
         client = ExecutionClient(backend, target=LocalTarget())
-        assert callable(client.create_run_parts)
+        assert not hasattr(client, "create_run_parts")
     assert BackendCapability.REATTACH in BackendConfig("direct").supports
     assert BackendCapability.REATTACH in BackendConfig("kkrunner").supports
 

@@ -64,7 +64,7 @@ class Run:
         self, execution, file_session, *, client, record, manager=None, spec=None,
         process_result=None, callback=None, owned_resources=None,
         preprocess=None, observation_lock=None,
-        initial_status=None, output_listener=None,
+        initial_status=None, output_listener=None, staging_context=None,
     ):
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
@@ -75,6 +75,7 @@ class Run:
         self._owned_resources = owned_resources
         self._phase = _ClientPhase.IDLE
         self._file_session = file_session
+        self._staging_context = staging_context
         self._spec = spec
         self.client = client
         self.manager = manager
@@ -164,16 +165,22 @@ class Run:
             raise ValueError("A result callback requires processing_required=True")
 
         submission_key = uuid4().hex if manager is not None else None
-        execution, file_session = client.create_run_parts(spec)
+        from kkrunner.client.backend_execution import bind_execution
+        from kkrunner.client.file_context import FileContext
+
+        directory, files = client._submission_files(spec)
+        context = FileContext(client.target, spec.staging)
+        execution = bind_execution(client.backend, client.target)
         record = RunRecord.new(
-            files=file_session.files, metadata=metadata,
+            files=files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
-            directory=file_session.working_directory, target=client.target, backend=client.backend,
+            directory=directory, target=client.target, backend=client.backend,
             run_id=run_id, project_id=project_id, submission_key=submission_key,
             detached=detached,
         )
         return cls(
-            execution, file_session, client=client, manager=manager, record=record, spec=spec,
+            execution, None, client=client, manager=manager, record=record, spec=spec,
+            staging_context=context,
             process_result=process_result, callback=callback,
             owned_resources=owned_resources, preprocess=preprocess,
             output_listener=output_listener,
@@ -476,6 +483,11 @@ class Run:
             self._phase = _ClientPhase.ACTIVE
         manager = self.manager
         try:
+            if self._file_session is None:
+                from kkrunner.client.file_session import FileSession
+
+                self._file_session = FileSession(self._staging_context, self.files, self.execution.directory)
+                self._staging_context = None
             if manager is not None:
                 directory, files = await self._file_session.submission_footprint_async()
                 with self._lock:
@@ -584,17 +596,19 @@ class Run:
                         "File cleanup after failed submission also failed: %s", close_error,
                     )
                 if definitely_absent:
+                    session = self._file_session
+                    files = record.files if session is None else session.files
                     if not submitted and not cancelled:
                         fields = dict(
-                            files=self._file_session.files.skip_pending_files(),
+                            files=files.skip_pending_files(),
                             file_state=RunFileState.FAILED,
                             file_failure_phase=FailurePhase.PREPROCESSING,
                             file_message=str(exc),
                         )
                     else:
-                        fields = skipped_collection_fields(
-                            self._file_session.files, transfers_files=not self._file_session.files_are_local,
-                        )
+                        transfers = (self._staging_context.transfers_files if session is None
+                                     else not session.files_are_local)
+                        fields = skipped_collection_fields(files, transfers_files=transfers)
                     cleanup_error = self._persist_completion(self._record, **fields)
                     if cleanup_error is not None:
                         raise cleanup_error
@@ -630,6 +644,7 @@ class Run:
             # File progress has been published; the working session is no
             # longer owned by this handle, even if resource cleanup fails.
             self._file_session = None
+            self._staging_context = None
             try:
                 self._release_resources(preserve=preserve, suppress_errors=suppress_errors)
             finally:

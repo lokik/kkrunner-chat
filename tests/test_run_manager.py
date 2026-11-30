@@ -74,11 +74,13 @@ class _Executor(ExecutionClient):
         self.status_calls = []
         self.on_submit = None
 
-    def create_run_parts(self, spec):
+    def create_run(self, spec, **kwargs):
+        run = super().create_run(spec, **kwargs)
         runner = _RawRunner(on_submit=self.on_submit)
         runner.spec = spec
         self.runners.append(runner)
-        return runner, self.file_session(spec)
+        run._binding = runner
+        return run
 
     async def acknowledge_submission_async(self, key, execution):
         pass
