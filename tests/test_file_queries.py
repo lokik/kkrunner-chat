@@ -558,8 +558,8 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
     plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True, False)
             for remote, (local, kind) in paths.items()}
     try:
-        versions = asyncio.run(session._input_versions(
-            plan, dict.fromkeys(paths),
+        _, versions = asyncio.run(session._capture_staged_files(
+            session.files, plan, dict.fromkeys(paths),
         ))
     finally:
         session.close()

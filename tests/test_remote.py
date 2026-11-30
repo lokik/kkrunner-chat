@@ -1140,8 +1140,8 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
                                 (missing, "directory"), (second, "directory"))}
     plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True, False)
             for remote, (local, kind) in paths.items()}
-    versions = asyncio.run(session._input_versions(
-        plan, dict.fromkeys(paths),
+    _, versions = asyncio.run(session._capture_staged_files(
+        session.files, plan, dict.fromkeys(paths),
     ))
     assert calls == [(str(first), str(missing), str(second))]
     assert [(v.path.name, v.kind, v.digest) for v in versions] == [
@@ -1184,7 +1184,8 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     context = SimpleNamespace(target=Target(), transfers_files=True,
                               input_files=FileSyncPolicy.NEVER, output_files=policy)
     session = FileSession(context, None, files=manifest, local_directory=local)
-    caches = asyncio.run(session._cache_baselines(manifest))
+    caches, versions = asyncio.run(session._capture_staged_files(manifest, {}, {}))
+    assert versions == ()
     if policy == FileSyncPolicy.NEVER:
         assert caches is manifest.caches
         assert not calls and not queries
@@ -1199,14 +1200,15 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER))
-def test_staged_directory_input_reuses_cache_baseline_digest(tmp_path, policy):
+def test_staged_input_and_cache_directories_share_one_digest_batch(tmp_path, policy):
     from kkrunner import FileSpec
     from kkrunner.files.queries import directory_digest, directory_digests
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
-    (remote / "tree").mkdir(parents=True)
-    (remote / "tree" / "data").write_text("staged")
+    for name in ("tree", "input-only", "cache-only"):
+        (remote / name).mkdir(parents=True)
+        (remote / name / "data").write_text(name)
     calls = []
 
     class Target(LoopbackFileTransfer):
@@ -1217,16 +1219,21 @@ def test_staged_directory_input_reuses_cache_baseline_digest(tmp_path, policy):
 
     tree = FileSpec("tree", kind="directory")
     session = _executor(Target()).file_session(ExecutionSpec(
-        ("unused",), directory=local, input_files=(tree,), cache_files=(tree,),
+        ("unused",), directory=local,
+        input_files=(tree, FileSpec("input-only", kind="directory")),
+        cache_files=(tree, FileSpec("cache-only", kind="directory")),
         staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER, output_files=policy),
     ))
     try:
         asyncio.run(session.prepare_submission_async(sync=False))
         expected = directory_digest(remote / "tree")
-        assert calls == [(str(remote / "tree"),)]
+        names = ("tree", "input-only", "cache-only") if policy == FileSyncPolicy.CHANGED else ("tree", "input-only")
+        assert calls == [tuple(str(remote / name) for name in names)]
         assert session.files.input_version(local / "tree").digest == expected
-        assert session.files.caches[0].before == (
-            ("directory", expected) if policy == FileSyncPolicy.CHANGED else None
+        assert session.files.input_version(local / "input-only").digest == directory_digest(remote / "input-only")
+        assert [cache.before for cache in session.files.caches] == (
+            [("directory", expected), ("directory", directory_digest(remote / "cache-only"))]
+            if policy == FileSyncPolicy.CHANGED else [None, None]
         )
     finally:
         session.close()

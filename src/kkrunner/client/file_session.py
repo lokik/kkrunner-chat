@@ -270,17 +270,14 @@ class FileSession:
             raise FileNotFoundError(f"Required directory exists neither locally nor on target: {source}")
         return remote_exists, transferred
 
-    async def _cache_baselines(self, manifest):
-        """Observe target cache contents after all input staging is complete."""
-        if not manifest.caches or self.context.output_files == FileSyncPolicy.NEVER:
-            return manifest.caches
+    async def _cache_observations(self, manifest):
+        """Observe the pre-run cache namespace without hashing directory trees."""
         exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
         for cache in manifest.caches:
             entry = cache.file
             (patterns if manifest.is_pattern(entry) else exact).append(entry.remote_path)
 
-        # Capture pre-run baselines after staging in one metadata request.
         entries = await self.context.target.query_files(
             [*patterns, *(rooted_literal_pattern(path, remote_root) for path in exact)],
             root=remote_root,
@@ -296,23 +293,7 @@ class FileSession:
             cache.file.remote_path for cache in manifest.caches
             if cache.file.kind == "directory" and cache.file.remote_path in directories
         ]
-        if cache_directories:
-            digests = await self.context.target.call(
-                Operation.standalone(directory_digests), cache_directories,
-            )
-            for path in cache_directories:
-                digest = digests[path]
-                if digest is None:
-                    raise ValueError(f"Cannot identify cache directory contents: {path}")
-                signatures[path] = ("directory", digest)
-
-        exact = set(exact)
-        return (
-            *(replace(cache, before=signatures.get(cache.file.remote_path))
-              if cache.file.remote_path in exact else cache for cache in manifest.caches),
-            *(CacheEntry(FileEntry(remote_path=remote), before)
-              for remote, before in signatures.items() if remote not in exact),
-        )
+        return set(exact), signatures, cache_directories
 
     def _remote_result_entries(self):
         """Group transferable declarations, excluding remote-only cache observations."""
@@ -633,18 +614,16 @@ class FileSession:
                 fsync_directory(directory)
 
         used = await self._stage_inputs(plan, manifest.mapping.remote_root)
-        caches = await self._cache_baselines(manifest)
+        caches, versions = await self._capture_staged_files(manifest, plan, used)
         request = target_request(
             self.spec, remote_directory, manifest,
             path=lambda entry: entry.remote_path,
             staged_paths={target: plan[target][0].local_path for target in used},
         )
-        versions = await self._input_versions(
-            plan, used, caches=caches if self.context.output_files != FileSyncPolicy.NEVER else (),
-        )
         return request, replace(manifest, caches=caches, input_versions=versions)
 
-    async def _input_versions(self, plan, used, *, caches=()):
+    async def _capture_staged_files(self, manifest, plan, used):
+        """Capture input provenance and cache baselines at one staging boundary."""
         paths = {
             target: (plan[target][0].local_path, plan[target][0].kind)
             for target in used if plan[target][2]
@@ -652,9 +631,14 @@ class FileSession:
         if not self.context.transfers_files:
             # Shared input staging already selected and validated exact members.
             # Do not expand the original declarations again after synchronization.
-            return tuple(FileVersion.capture(local, kind=kind, require_digest=True)
-                         for local, kind in sorted(paths.values()))
+            versions = tuple(FileVersion.capture(local, kind=kind, require_digest=True)
+                             for local, kind in sorted(paths.values()))
+            return manifest.caches, versions
 
+        capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
+        cache_directories = ()
+        if capture_caches:
+            exact, signatures, cache_directories = await self._cache_observations(manifest)
         transport = self.context.target
         digests = {target: used[target] for target in paths if used[target] is not None}
         files = [target for target, (_, kind) in paths.items()
@@ -662,23 +646,33 @@ class FileSession:
         if files:
             observed = await transport.query_files(files, digest=True)
             digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
-        # Cache baselines were captured after all staging, at the same
-        # boundary as input provenance. Reuse the identity of a shared tree.
-        for cache in caches:
-            target = cache.file.remote_path
-            if (target in paths and paths[target][1] == "directory"
-                    and cache.file.kind == "directory" and cache.before is not None
-                    and cache.before[0] == "directory"):
-                digests[target] = cache.before[1]
-        directories = [target for target, (_, kind) in paths.items()
-                       if kind == "directory" and target not in digests]
+        directories = list(dict.fromkeys((
+            *(target for target, (_, kind) in paths.items() if kind == "directory"),
+            *cache_directories,
+        )))
         if directories:
             digests.update(await transport.call(Operation.standalone(directory_digests), directories))
-        return tuple(
+
+        caches = manifest.caches
+        if capture_caches:
+            for path in cache_directories:
+                digest = digests[path]
+                if digest is None:
+                    raise ValueError(f"Cannot identify cache directory contents: {path}")
+                signatures[path] = ("directory", digest)
+            caches = (
+                *(replace(cache, before=signatures.get(cache.file.remote_path))
+                  if cache.file.remote_path in exact else cache for cache in caches),
+                *(CacheEntry(FileEntry(remote_path=remote), before)
+                  for remote, before in signatures.items() if remote not in exact),
+            )
+
+        versions = tuple(
             FileVersion(local, fingerprint=None, digest=digest, kind=kind)
             for target, (local, kind) in paths.items()
             if (digest := digests.get(target)) is not None
         )
+        return caches, versions
 
     def _flush_declared_handles(self):
         """Use live descriptors only after the caller has reserved their paths."""
