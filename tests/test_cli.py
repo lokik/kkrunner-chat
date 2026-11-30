@@ -156,6 +156,8 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
     shared_loop = run_on_client_loop_sync(current_loop)
 
     class FakeTarget:
+        is_local = host is None
+
         def __init__(self, *args, **kwargs):
             seen.append(("target", args, kwargs))
 
@@ -175,6 +177,14 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
             seen.append(("follow", identity, options))
             return {"state": "finished"}
 
+    if host is None and action == "status":
+        def status(identities):
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            seen.append(("status", identities))
+            return [{"state": "running"} for _ in identities]
+
+        monkeypatch.setattr(backend, "status", staticmethod(status))
     monkeypatch.setattr(targets, "SshTarget", FakeTarget)
     monkeypatch.setattr(targets, "LocalTarget", FakeTarget)
     args = SimpleNamespace(host=host, ssh_option=["-p", "2222"], remote_id=handle,
@@ -374,7 +384,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     from kkrunner.client import ExecutionClient, LocalTarget
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.observation import status_record
-    from kkrunner.targets.contracts import Operation
+    from kkrunner.support import client_loop
 
     execution = ExecutionMetadata(
         target=LocalTarget(), backend=BackendConfig("kkrunner"),
@@ -387,8 +397,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     )
     calls = []
 
-    async def call(target, operation, identities):
-        assert operation == Operation.for_backend(SupervisedBackend, "status")
+    def status(identities):
         calls.extend(identities)
         if unreachable:
             raise OSError("host unreachable")
@@ -399,7 +408,8 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
 
     monkeypatch.setattr(ExecutionClient, "from_config", unexpected)
     monkeypatch.setattr(SupervisedBackend, "__new__", unexpected)
-    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(status))
+    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
     facts = status_record(record)
     assert calls == ["native-id"]
     assert facts["state"] == ("unknown" if unreachable else "finished")
@@ -414,15 +424,17 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
 
 
 def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch, capsys):
-    from kkrunner.targets import LocalTarget
+    from kkrunner.backends import DirectBackend
+    from kkrunner.support import client_loop
     from kkrunner_cli.client import main
 
-    async def call(target, operation, identities):
-        assert operation.method == "status"
+    def status(identities):
         assert identities == ["direct:42:123:00000000-0000-0000-0000-000000000000"]
         raise OSError("disconnected")
 
-    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr(DirectBackend, "status", staticmethod(status))
+    monkeypatch.setattr(client_loop, "_client_loop",
+                        lambda: pytest.fail("Local status must not enter the client loop"))
     result = main(["status", "--remote-id", "direct:42:123:00000000-0000-0000-0000-000000000000"])
     assert result["state"] == "unknown"
     assert result["error"] == "Cannot query execution status: disconnected"
