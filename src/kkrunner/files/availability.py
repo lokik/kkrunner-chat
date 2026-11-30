@@ -10,13 +10,12 @@ import os
 import stat
 from dataclasses import replace
 from datetime import datetime, timezone
-from functools import cache
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.manifest import CacheEntry, FileEntry
 from kkrunner.support.durability import fsync_directory, sync_file_data
-from kkrunner.files.paths import directory_entry_path, expand_local_candidates
-from kkrunner.files.queries import directory_members
+from kkrunner.files.paths import directory_entry_path
+from kkrunner.files.queries import discover_members
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -166,8 +165,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         matched = collected = False
         local_available = False
         is_directory = declaration.kind == "directory"
-        for match in matches:
-            path, member_kind = match if is_directory else (match, "file")
+        for path, member_kind in matches:
             matched = True
             if kind == "output" and (not is_directory or path != (
                     declaration.remote_path if remote else declaration.local_path)):
@@ -239,32 +237,29 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
             elif entry.availability_state in (None, "pending"):
                 (patterns if files.is_pattern(entry) or tree else exact).append((kind, entry))
 
-    @cache
-    def exists(path, kind):
-        return os.path.isdir(path) if kind == "directory" else os.path.isfile(path)
+    requests = list(dict.fromkeys(
+        (entry.local_path, files.discovery_kind(entry)) for _, entry in (*exact, *patterns)
+    ))
+    if not requests:
+        return files
+    discovered = dict(zip(requests, discover_members(requests)))
 
-    # Publish exact observations together so patterns see existing status.
+    # Explicit paths retain their existing priority over expanded members.
     changes = {}
     for kind, entry in exact:
         path = entry.local_path
         changes[path] = _local_availability(
-            kind, entry, "available" if exists(path, entry.kind) else "skipped", require_outputs,
+            kind, entry, "available" if discovered[path, files.discovery_kind(entry)] else "skipped",
+            require_outputs,
         )
     files = files.with_file_availabilities(changes)
-    if not patterns:
-        return files
-    @cache
-    def members(pattern):
-        return tuple(path for path in expand_local_candidates(pattern) if exists(path, "file"))
-
-    trees = directory_members(entry.local_path for kind, entry in patterns
-                              if entry.kind == "directory")
+    observations = []
     for kind, entry in patterns:
-        if entry.kind == "directory" and entry.availability_state == "available" and not trees[entry.local_path]:
+        matches = discovered[entry.local_path, files.discovery_kind(entry)]
+        if entry.kind == "directory" and entry.availability_state == "available" and not matches:
             raise FileNotFoundError(f"Published output directory is missing: {entry.local_path}")
-    observations = ((kind, entry, trees[entry.local_path] if entry.kind == "directory"
-                     else members(entry.local_path)) for kind, entry in patterns)
-    return record_result_patterns(files, observations, require_outputs=require_outputs)
+        observations.append((kind, entry, matches))
+    return record_result_patterns(files, observations, require_outputs=require_outputs) if observations else files
 
 
 def local_manifest(files, status):

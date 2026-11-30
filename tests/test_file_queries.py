@@ -473,10 +473,10 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
             calls.append((tuple(sources), root, digest))
             return await super().query_files(sources, root=root, digest=digest)
 
-        async def query_file_groups(self, sources, *, root):
-            sources = tuple(sources)
-            calls.append((sources, root, False))
-            return await super().query_file_groups(sources, root=root)
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is queries.discover_members:
+                calls.append((tuple(args[0]), kwargs["root"], False))
+            return await super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
@@ -493,7 +493,8 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
                               for cache in files.caches if cache.file.remote_path is not None}
         # Discovery freezes membership without historical cache hashing.
         assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
-            ((str(remote / "*.pot"), str(remote / "*.cache")), str(remote), False),
+            (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),
+              (str(remote / "tree"), "directory")), str(remote), False),
         ]
         assert not any(digest for _, _, digest in calls)
     finally:
@@ -699,10 +700,6 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
 
 @pytest.mark.parametrize("directory_alias", [False, True])
 def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
-    from kkrunner.client.file_context import FileContext
-    from kkrunner.client.staging import StagingSpec
-    from kkrunner.files.manifest import FileEntry
-
     root = tmp_path.resolve()
     actual = root / "actual"
     actual.mkdir()
@@ -718,18 +715,11 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     items = queries.query_files(pattern, root=root)
     assert len(items) == 1 and items[0]["type"] == "file"
 
-    context = FileContext(_LoopbackSshTransport(), StagingSpec(local_root=root, remote_root="/remote"))
-    entry = FileEntry(root / pattern, "/remote/" + pattern)
     with pytest.raises(ValueError, match="symbolic-link alias"):
-        context.expand_inputs({entry.remote_path: entry}, "/remote")
-
-    actual_entry = FileEntry(root / "actual/*.dat", "/remote/actual/*.dat")
-    concrete = context.expand_inputs(
-        {actual_entry.remote_path: actual_entry}, "/remote",
-    )[actual_entry.remote_path]
-    assert [(item.local_path, item.remote_path) for item in concrete] == [
-        (str(actual / "one.dat"), "/remote/actual/one.dat"),
-    ]
+        queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)
+    assert queries.discover_members(
+        [("actual/*.dat", "pattern")], root=root, reject_file_aliases=True,
+    ) == [[(str(actual / "one.dat"), "file")]]
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
@@ -830,34 +820,75 @@ def test_grouped_query_observes_overlapping_members_once(tmp_path, monkeypatch):
 
 
 
-def test_mapped_input_patterns_observe_overlapping_paths_once(tmp_path, monkeypatch):
-    from kkrunner.client.file_context import FileContext
-    from kkrunner.client.staging import StagingSpec
-    from kkrunner.files.manifest import FileEntry
-
+def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
     root = tmp_path.resolve()
     for name in ("part-a.dat", "part-b.dat"):
         (root / name).write_bytes(b"input")
     observed = []
-    original = queries.stat_identity
+    original = queries._file_kind
 
-    def observe(info):
-        observed.append(info.st_ino)
-        return original(info)
+    def observe(mode):
+        observed.append(mode)
+        return original(mode)
 
-    monkeypatch.setattr(queries, "stat_identity", observe)
-    context = FileContext(_LoopbackSshTransport(), StagingSpec(
-        local_root=root, remote_root="/remote",
-    ))
-    entries = {
-        "/remote/" + pattern: FileEntry(root / pattern, "/remote/" + pattern)
-        for pattern in ("part-*.dat", "part-a*.dat", "missing-*")
-    }
-    groups = context.expand_inputs(entries, "/remote")
+    monkeypatch.setattr(queries, "_file_kind", observe)
+    requests = [(pattern, "pattern") for pattern in ("part-*.dat", "part-a*.dat", "missing-*")]
+    groups = queries.discover_members(requests, root=root, reject_file_aliases=True)
     assert len(observed) == 2
-    assert {pattern: [entry.remote_path for entry in members]
-            for pattern, members in groups.items()} == {
-        "/remote/part-*.dat": ["/remote/part-a.dat", "/remote/part-b.dat"],
-        "/remote/part-a*.dat": ["/remote/part-a.dat"],
-        "/remote/missing-*": [],
-    }
+    assert groups == [
+        [(str(root / name), "file") for name in ("part-a.dat", "part-b.dat")],
+        [(str(root / "part-a.dat"), "file")],
+        [],
+    ]
+
+
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
+    from kkrunner.targets.contracts import Operation
+
+    root = tmp_path / "work[1]"
+    tree = root / "TAU[1]"
+    (tree / "empty").mkdir(parents=True)
+    (tree / ".hidden.dat").write_text("hidden")
+    (tree / "a.dat").write_text("data")
+    (root / "literal[1].dat").write_text("literal")
+    (root / "literal1.dat").write_text("other")
+    requests = [
+        ("literal[1].dat", "file"), ("literal[1].dat", "pattern"),
+        ("TAU[1]", "directory"), ("TAU*/**/*.dat", "pattern"),
+        ("TAU[1]/empty", "directory"), ("absent", "directory"),
+        ("TAU[1]", "directory"),
+    ]
+    reply = asyncio.run(factory().call(Operation.standalone(queries.discover_members),
+                                       requests, root=str(root)))
+    groups = [list(map(tuple, members)) for members in reply]
+    assert groups == [
+        [(str(root / "literal[1].dat"), "file")],
+        [(str(root / "literal1.dat"), "file")],
+        [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"),
+         (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
+        [(str(tree / "a.dat"), "file")],
+        [(str(tree / "empty"), "directory")],
+        [],
+        [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"),
+         (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
+    ]
+
+
+def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    member = tree / "a.dat"
+    member.touch()
+    original = os.stat
+
+    def observe(path, *args, **kwargs):
+        if os.fspath(path) == str(member):
+            pytest.fail("A known tree member does not require another stat")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", observe)
+    groups = queries.discover_members([
+        (str(tree), "directory"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
+    ])
+    assert groups[1] == groups[2] == [(str(member), "file")]

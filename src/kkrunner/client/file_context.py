@@ -9,7 +9,6 @@ from pathlib import Path, PurePosixPath
 
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.files.paths import relative_local_path
-from kkrunner.files.queries import checked_files, query_files
 from kkrunner.client.staging import StagingSpec
 
 
@@ -88,24 +87,3 @@ class FileContext:
         local = self.local_root.joinpath(*PurePosixPath(relative).parts)
         relative_local_path(local, self.local_root)
         return local
-
-    def expand_inputs(self, entries, remote_root):
-        """Expand reserved remote patterns together into exact local/target pairs.
-
-        Never follow a wildcard match into a different reserved namespace.
-        """
-        sources = {pattern: os.fspath(self._unmap_path(pattern, remote_root))
-                   for pattern in entries}
-        grouped = query_files(sources.values(), root=self.local_root,
-                              reject_file_aliases=True, grouped=True)
-        return {
-            pattern: tuple(
-                replace(entries[pattern], local_path=item["path"],
-                        source_pattern=entries[pattern].local_path, remote_path=posixpath.join(
-                            remote_root, *Path(item["path"]).relative_to(self.local_root).parts,
-                        ))
-                for item in checked_files(grouped[source])
-                if item["status"] == "ok" and item["type"] == "file"
-            )
-            for pattern, source in sources.items()
-        }

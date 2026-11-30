@@ -27,10 +27,16 @@ def loopback_file_transport(monkeypatch):
     """
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
 
-    async def query_groups(self, sources, *, root):
-        return await LocalTarget().query_file_groups(sources, root=root)
+    from kkrunner.files.queries import discover_members
 
-    monkeypatch.setattr(SshTarget, "query_file_groups", query_groups)
+    original = SshTarget.call
+
+    async def call(self, operation, *args, **kwargs):
+        if operation.resolve() is discover_members:
+            return await LocalTarget().call(operation, *args, **kwargs)
+        return await original(self, operation, *args, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
@@ -1487,18 +1493,22 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
             mapping=FileMapping(local, remote),
         ),
     )
+    from kkrunner.files.queries import discover_members
     queries = []
-    async def discover(self, sources, *, root):
-        sources = tuple(sources)
-        queries.extend(sources)
-        if any("bad*" in path for path in sources):
-            raise PermissionError("cannot expand source")
-        return await LocalTarget().query_file_groups(sources, root=root)
+    original = SshTarget.call
+
+    async def discover(self, operation, *args, **kwargs):
+        if operation.resolve() is discover_members:
+            sources = [path for path, _ in args[0]]
+            queries.extend(sources)
+            if any("bad*" in path for path in sources):
+                raise PermissionError("cannot expand source")
+        return await original(self, operation, *args, **kwargs)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("No download may start before every pattern is resolved")
 
-    monkeypatch.setattr(SshTarget, "query_file_groups", discover)
+    monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(SshTarget, "get_file", unexpected_transfer)
     monkeypatch.setattr(SshTarget, "get_files", unexpected_transfer)
     client = ExecutionClient(target=target)

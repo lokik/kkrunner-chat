@@ -46,7 +46,40 @@ def _file_kind(mode):
 
 
 @portable
-@depends_on(_sources, file_digest, _file_kind, stat_identity)
+def expand_file_patterns(sources, *, root=None):
+    """Expand glob syntax, keeping an optional mapping root literal."""
+    import glob
+    import os
+    from pathlib import Path
+
+    boundary = None if root is None else Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
+    expanded = {}
+    groups = {}
+    for source in sources:
+        given = Path(os.fspath(source)).expanduser() if boundary is not None else Path(source)
+        path = given if boundary is None or given.is_absolute() else boundary / given
+        pattern = os.path.abspath(path)
+        if boundary is None:
+            relative = pattern
+            rooted_pattern = pattern
+        else:
+            try:
+                relative = os.path.relpath(pattern, boundary)
+            except ValueError as exc:
+                raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
+            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+                raise ValueError(f"File pattern {source!r} is outside source root {root}")
+            rooted_pattern = os.path.join(glob.escape(os.fspath(boundary)), relative)
+        if pattern not in expanded:
+            expanded[pattern] = (tuple(dict.fromkeys(os.path.abspath(match) for match in
+                                                    sorted(glob.glob(rooted_pattern, recursive=True))))
+                                 if glob.has_magic(relative) else (pattern,))
+        groups[os.fsdecode(source)] = expanded[pattern]
+    return groups
+
+
+@portable
+@depends_on(_sources, file_digest, _file_kind, stat_identity, expand_file_patterns)
 def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, grouped=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
@@ -60,7 +93,6 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
     retain each original source's membership while observing each path once.
     """
     import errno
-    import glob
     import os
     from pathlib import Path
 
@@ -75,32 +107,11 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
         paths = (os.fsdecode(path) for path in sources)
         real_root = None
     else:
-        absolute_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
-        real_root = absolute_root.resolve()
-        paths = {}
-        expanded = {}
-        for source in sources:
-            given = Path(os.fspath(source)).expanduser()
-            path = given if given.is_absolute() else absolute_root / given
-            pattern = os.path.abspath(os.fspath(path))
-            try:
-                relative = os.path.relpath(pattern, absolute_root)
-            except ValueError as exc:
-                raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
-            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-                raise ValueError(f"File pattern {source!r} is outside source root {root}")
-            if pattern not in expanded:
-                if glob.has_magic(relative):
-                    # The root is a concrete directory, not part of the glob.
-                    rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
-                    members = tuple(dict.fromkeys(os.path.abspath(match) for match in
-                                                  sorted(glob.glob(rooted_pattern, recursive=True))))
-                else:
-                    members = (pattern,)
-                expanded[pattern] = members
-                paths.update(dict.fromkeys(members))
-            if grouped:
-                groups[os.fsdecode(source)] = expanded[pattern]
+        real_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root)))).resolve()
+        expanded = expand_file_patterns(sources, root=root)
+        paths = dict.fromkeys(path for members in expanded.values() for path in members)
+        if grouped:
+            groups = expanded
 
     observations = {}
     results = []
@@ -213,6 +224,82 @@ def directory_members(paths, *, root=None):
 
     return {value: [(os.fspath(member), kind) for member, kind in trees[path]]
             for value, path in requested.items()}
+
+
+@portable
+@depends_on(directory_members, expand_file_patterns, _file_kind)
+def discover_members(declarations, *, root=None, reject_file_aliases=False):
+    """Resolve typed declarations into ordered lists of (absolute path, kind).
+
+    The response is aligned with the request, including repeated declarations.
+    A directory is literal and includes its root and empty subdirectories.
+    Patterns select regular files; exact files are never interpreted as globs.
+    No content digest, transfer policy or persistent state belongs here.
+    """
+    import os
+    from pathlib import Path
+
+    declarations = [(os.fsdecode(path), kind) for path, kind in declarations]
+    if any(kind not in ("file", "pattern", "directory") for _, kind in declarations):
+        raise ValueError("Invalid discovery declaration kind")
+    if reject_file_aliases and root is None:
+        raise ValueError("Rejecting file aliases requires a source root")
+
+    boundary = None if root is None else Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
+    real_root = None if boundary is None else boundary.resolve()
+
+    def literal(source):
+        path = Path(source)
+        if boundary is not None:
+            path = path.expanduser()
+            if not path.is_absolute():
+                path = boundary / path
+        return os.fspath(path.absolute())
+
+    trees = directory_members(
+        (literal(path) for path, kind in declarations if kind == "directory"), root=boundary,
+    )
+    expanded = expand_file_patterns(
+        (path for path, kind in declarations if kind == "pattern"), root=boundary,
+    )
+    # A tree already provides the kind of its members. A wildcard or exact
+    # declaration that names one of them does not need another stat.
+    observed = {path: kind for members in trees.values() for path, kind in members}
+    resolved = {}
+
+    def regular(path, *, pattern):
+        if path not in observed:
+            try:
+                observed[path] = _file_kind(os.stat(path).st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                observed[path] = None
+        kind = observed[path]
+        if real_root is not None and kind is not None:
+            if path not in resolved:
+                resolved[path] = Path(path).resolve()
+                try:
+                    resolved[path].relative_to(real_root)
+                except ValueError as exc:
+                    raise ValueError(f"Expanded file {resolved[path]} is outside source root {root}") from exc
+            if pattern and reject_file_aliases and kind == "file" and os.fspath(resolved[path]) != path:
+                raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
+        return kind == "file"
+
+    groups = {}
+    for path, kind in dict.fromkeys(declarations):
+        if kind == "directory":
+            members = trees[literal(path)]
+        elif kind == "pattern":
+            members = [(member, "file") for member in expanded[path] if regular(member, pattern=True)]
+        else:
+            member = literal(path)
+            if boundary is not None:
+                relative = Path(member).relative_to(boundary)
+                if ".." in relative.parts:
+                    raise ValueError(f"File outside source root: {member}")
+            members = [(member, "file")] if regular(member, pattern=False) else []
+        groups[path, kind] = members
+    return [groups[key] for key in declarations]
 
 
 @portable
