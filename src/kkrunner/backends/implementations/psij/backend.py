@@ -19,10 +19,10 @@ from kkrunner.backends.support.messages import (
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
 
-from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_status
+from kkrunner.backends.support.process import mpi_launcher_arguments
+from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload, scheduler_status
 from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.support.growing_file_tail import controlled_named_files
-from .submission import prepare_job
 
 
 _STATE_MAP = {
@@ -104,7 +104,28 @@ class PsijBackend(Backend):
             options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
             request = normalize_request(request)
             psij, executor = _create_executor(options)
-            job = prepare_job(psij, request)
+            argv, stdin, mpi = scheduler_payload(request)
+            resources = launcher = None
+            if mpi is not None:
+                if mpi["launcher"]:
+                    # This builds a future compute-node command. The submission host's
+                    # PATH/filesystem cannot establish whether that payload exists.
+                    argv = [*mpi_launcher_arguments(mpi["launcher"], mpi["process_count"]), *argv]
+                else:
+                    if mpi["process_count"] is not None:
+                        resources = psij.ResourceSpecV1(process_count=mpi["process_count"])
+                    launcher = "mpirun"
+            job_spec = psij.JobSpec(
+                executable=argv[0],
+                arguments=argv[1:],
+                directory=request["directory"],
+                stdin_path=stdin,
+                stdout_path=request["output_file"],
+                stderr_path=request["error_file"],
+                resources=resources,
+                launcher=launcher,
+            )
+            job = psij.Job(job_spec)
             prepare_outputs(request)
         except Exception as exc:
             raise SubmissionNotStarted(str(exc)) from exc
