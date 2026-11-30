@@ -102,16 +102,6 @@ class RunRecord:
             raise TypeError("processing_required must be a bool")
         if self.project_id is not None:
             object.__setattr__(self, "project_id", str(self.project_id))
-        if isinstance(self.execution, dict):
-            execution = dict(self.execution)
-            # The version-1 JSON field is independent of the Python attribute name.
-            if "transport" in execution:
-                if "target" in execution:
-                    raise ValueError("Duplicate execution target declaration")
-                execution["target"] = execution.pop("transport")
-            object.__setattr__(self, "execution", ExecutionMetadata(**execution))
-        if isinstance(self.files, dict):
-            object.__setattr__(self, "files", FileManifest.from_dict(self.files))
         if not isinstance(self.execution, ExecutionMetadata):
             raise TypeError("execution must be ExecutionMetadata")
         if not isinstance(self.files, FileManifest):
@@ -128,6 +118,25 @@ class RunRecord:
         if type(self.schema_version) is not int or self.schema_version != _RUN_RECORD_SCHEMA_VERSION:
             raise ValueError(f"unsupported schema version {self.schema_version}; expected {_RUN_RECORD_SCHEMA_VERSION}")
 
+
+    @classmethod
+    def from_dict(cls, data, *, store=None):
+        """Decode current persisted history before constructing typed runtime data."""
+        if not isinstance(data, dict):
+            raise TypeError("Run record must be a JSON object")
+        version = data.get("schema_version")
+        if type(version) is not int or version != _RUN_RECORD_SCHEMA_VERSION:
+            raise ValueError(
+                f"unsupported schema version {version!r}; expected {_RUN_RECORD_SCHEMA_VERSION}. "
+                "Finish or recover existing runs with their original KKRunner version, "
+                "then explicitly archive the old store or select a new empty store."
+            )
+        if not isinstance(data["files"], dict):
+            raise TypeError("Run files must be a JSON object")
+        data = dict(data)
+        data["execution"] = ExecutionMetadata.from_dict(data["execution"])
+        data["files"] = FileManifest.from_dict(data["files"])
+        return cls(**data, store=store)
 
     @classmethod
     def new(
@@ -496,16 +505,7 @@ class RunStore:
         try:
             with path.open() as file:
                 data = json.load(file)
-            if not isinstance(data, dict):
-                raise TypeError("Run record must be a JSON object")
-            version = data.get("schema_version")
-            if type(version) is not int or version != _RUN_RECORD_SCHEMA_VERSION:
-                raise ValueError(
-                    f"unsupported schema version {version!r}; expected {_RUN_RECORD_SCHEMA_VERSION}. "
-                    "Finish or recover existing runs with their original KKRunner version, "
-                    "then explicitly archive the old store or select a new empty store."
-                )
-            record = RunRecord(**data, store=self)
+            record = RunRecord.from_dict(data, store=self)
             if record.id != path.stem or (
                 path.parent.name != "active"
                 and validate_run_id(record.id) != path.parent.name

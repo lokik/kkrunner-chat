@@ -11,7 +11,7 @@ from ._helpers import save_snapshot, dated_id
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
+from kkrunner.files import FileEntry, FileManifest, InputFiles, OutputDeclarations
 from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 
@@ -27,7 +27,7 @@ def test_record_owner_and_serialization(tmp_path, memory):
     assert store.runs()[0].store is store
     assert replace(saved, message="test").store is store
     assert "store" not in saved.to_dict()
-    restored = RunRecord(**saved.to_dict())
+    restored = RunRecord.from_dict(saved.to_dict())
     assert restored == saved and restored.store is None
     other = MemoryRunStore()
     assert other.save(restored).store is other
@@ -191,9 +191,9 @@ def test_session_record_json_roundtrip_with_file_version(tmp_path):
     path.write_text("test")
     store = MemoryRunStore()
     record = RunManager(store).new_record(
-        directory=tmp_path, files=FileManifest(input_versions=(FileVersion.capture(path),)),
+        directory=tmp_path, files=FileManifest(inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),))),
     )
-    restored = RunRecord(**json.loads(json.dumps(record.to_dict())))
+    restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored == record
     assert restored.store is None
 
@@ -206,7 +206,7 @@ def test_run_exposes_actual_detached_policy(tmp_path, detached):
     run = client.create_run(spec, tracked=RunManager(MemoryRunStore()), detached=detached)
     assert run.detached is detached
     assert run.record.detached is detached
-    assert RunRecord(**run.record.to_dict()).detached is detached
+    assert RunRecord.from_dict(run.record.to_dict()).detached is detached
     run.close()
 
 
@@ -685,7 +685,7 @@ def test_refresh_rejects_unbound_snapshot_without_changing_history(tmp_path, mem
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.reserve(RunRecord.new(directory=tmp_path))
-    stale = RunRecord(**record.to_dict())
+    stale = RunRecord.from_dict(record.to_dict())
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     with pytest.raises(ValueError, match="store-bound RunRecords"):
         manager.refresh((stale,))
@@ -715,7 +715,7 @@ def test_conflicts_exclude_only_the_candidate_store_identity(tmp_path, memory):
         RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files),
     )
     manager = RunManager(store, conflict_stores=[foreign])
-    unbound = RunRecord(**first.to_dict())
+    unbound = RunRecord.from_dict(first.to_dict())
 
     assert manager.conflicts(unbound) == (second,)
     assert manager.conflicts(second) == (first,)
