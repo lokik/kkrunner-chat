@@ -90,7 +90,7 @@ class Run:
         self._control_lock = RLock()
         self._observation_lock = observation_lock
         self._binding = execution
-        self._native_active = False
+        self._native_scope = None
         self._cancel_future = None
         self._cancel_task = None
         self._observer = None
@@ -754,7 +754,7 @@ class Run:
         self._output_observers.remove(callback)
 
     def _output_listeners_changed(self):
-        if self._native_active:
+        if self._native_scope == "open":
             schedule_on_client_loop(self._update_output_subscription, immediate=True)
 
     def _update_output_subscription(self):
@@ -794,7 +794,7 @@ class Run:
 
     async def _observe_native(self, before, *, follow_options):
         with self._control_lock:
-            self._ensure_cancel_task(starting=True)
+            self._ensure_cancel_task()
             if self._observation_stopped.is_set() and self._can_stop_observation():
                 return None
             self._observer = asyncio.current_task()
@@ -873,10 +873,11 @@ class Run:
 
     async def _close_native(self):
         with self._control_lock:
-            # Submission-only and interrupted acceptance may have queued a
-            # cancellation without starting observation. The binding is still live.
-            if self._observer is None:
-                self._ensure_cancel_task(starting=True)
+            # Accept any pending request before retiring the live binding.
+            # A request made by a submission callback can already dispatch:
+            # observation is not a prerequisite for native cancellation.
+            self._ensure_cancel_task()
+            self._native_scope = "closing"
             self._observer = None
             self._output_requested = None
             cancellation = self._cancel_future if self._cancel_task is not None else None
@@ -905,7 +906,7 @@ class Run:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run()")
         with self._control_lock:
-            if self._native_active:
+            if self._native_scope is not None:
                 raise RuntimeError("Run already has an active caller")
             starting = submit_only or request is not None or self.backend_id is None
             if starting:
@@ -916,7 +917,7 @@ class Run:
                     raise RuntimeError("Run is not prepared for submission")
             # Register the native scope before its durable submission boundary.
             prelaunch = self._cancel_future if starting else None
-            self._native_active = True
+            self._native_scope = "open"
         try:
             if starting:
                 try:
@@ -949,7 +950,7 @@ class Run:
                         _logger.warning("Output decoder cleanup failed: %s", exc)
         finally:
             with self._control_lock:
-                self._native_active = False
+                self._native_scope = None
                 future = self._cancel_future if self._cancel_task is None else None
                 if future is not None and not future.done():
                     # Retire an undispatched request before another thread or
@@ -977,13 +978,13 @@ class Run:
                 raise SubmissionNotStarted("Run was cancelled before submission")
             self._record = self._record.begin_submission()
 
-    def _ensure_cancel_task(self, *, starting=False):
+    def _ensure_cancel_task(self):
         with self._control_lock:
             future = self._cancel_future
             record = self.record
             if (future is None or future.done() or self._cancel_task is not None
                     or record.execution.backend_id is None
-                    or (self._native_active and not starting and self._observer is None)):
+                    or self._native_scope == "closing"):
                 return
             if not record.state.is_terminal:
                 task = asyncio.create_task(self._cancel_and_publish())
@@ -1023,7 +1024,7 @@ class Run:
     def _publish_cancellation(self, status, before):
         with self._lock:
             record = self._record_native(status, before=before)
-            if self._native_active and self._observation_lock is not None:
+            if self._native_scope is not None and self._observation_lock is not None:
                 # The native scope drains this cancellation before releasing
                 # its file ownership. Its completion path owns file progress.
                 return
@@ -1042,10 +1043,10 @@ class Run:
                 future.set_result(None)
                 return future
             self._cancel_future = future
-            if self._native_active or self.state != RunState.NEW:
+            if self._native_scope is not None or self.state != RunState.NEW:
                 if self.record.execution.backend_id is not None:
                     schedule_on_client_loop(self._ensure_cancel_task)
-                elif not self._native_active:
+                elif self._native_scope is None:
                     future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 # An active submission without an identity owns dispatch when
                 # acceptance arrives, or settles the undispatched request on exit.
