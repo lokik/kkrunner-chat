@@ -150,7 +150,7 @@ class FileSession:
         declarations = [
             (role, entry)
             for role, entries in (
-                ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
+                ("input", manifest.input_entries),
                 ("cache", () if self.is_local else manifest.caches),
             )
             for entry in entries if entry is not None
@@ -206,7 +206,8 @@ class FileSession:
         for role, entry in declarations:
             syntax = entry.kind
             required = role == "input" and (
-                entry is manifest.input or entry is manifest.stdin or not entry.optional
+                not entry.optional or (not entry.is_pattern() and
+                    entry.local_path in (manifest.input_path, manifest.stdin_path))
             )
             if syntax in ("file", "directory"):
                 select(entry, role, required)

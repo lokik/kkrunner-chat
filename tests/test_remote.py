@@ -2271,6 +2271,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     session.prepare_submission(staging_directory, spec=spec, sync=False, digest_inputs=False)
     assert isinstance(session.files.inputs, InputFiles)
     main, retained = session.files.inputs.entries
+    assert session.files.input is main
     assert [entry.local_path for entry in (main, retained)] == [
         str(local / "main.dat"), str(local / "retained.dat"),
     ]

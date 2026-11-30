@@ -243,8 +243,7 @@ class FileMapping:
         else:
             inputs = tuple(map(mapped, inputs))
         files = replace(
-            manifest, mapping=self, input=mapped(manifest.input), stdin=mapped(manifest.stdin),
-            inputs=inputs,
+            manifest, mapping=self, inputs=inputs,
             outputs=replace(manifest.outputs, entries=tuple(map(mapped, manifest.outputs.entries)),
                             caches=tuple(map(mapped, manifest.outputs.caches)),
                             stdout=mapped(manifest.stdout), stderr=mapped(manifest.stderr)),
@@ -389,8 +388,8 @@ class OutputFiles(OutputDeclarations):
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
-    # One active input representation. The pre-launch auxiliary declarations
-    # are replaced by InputFiles, including when no input member exists.
+    # One active input representation. All declarations, including named input
+    # roles, are replaced by InputFiles at staging.
     inputs: tuple[FileEntry, ...] | InputFiles = ()
     outputs: OutputDeclarations | OutputFiles = OutputDeclarations()
     mapping: Optional[FileMapping] = None
@@ -398,8 +397,10 @@ class FileManifest:
     output_sync: str = FileSyncPolicy.CHANGED.value
     # Terminal expansion diagnostics, never members of the collection plan.
     failed_declarations: tuple[FileEntry, ...] = ()
-    stdin: Optional[FileEntry] = None
-    input: Optional[FileEntry] = None
+    # Named roles select local paths; their metadata belongs to the collection.
+    # A role may retain its requested path even when staging finds no member.
+    input_path: Optional[str] = None
+    stdin_path: Optional[str] = None
 
     @classmethod
     def from_plan(cls, plan, *, directory=None):
@@ -481,9 +482,15 @@ class FileManifest:
             outputs[key] = entry
 
         stdin = declared_entry(plan.stdin, literal=True)
-        read_keys = set(inputs)
         if stdin is not None:
-            read_keys.add(stdin._local_identity())
+            if not stdin.collect:
+                raise ValueError("collect=False is only supported for output_files")
+            key = stdin._local_identity()
+            previous = inputs.get(key)
+            if previous is not None and previous.kind != stdin.kind:
+                raise ValueError(f"Conflicting file kinds for input {stdin.local_path}")
+            inputs[key] = replace(stdin, optional=False, write=stdin.write or (previous is not None and previous.write))
+        read_keys = set(inputs)
         write_keys = outputs.keys() | stream_keys
         if read_keys & write_keys:
             raise ValueError("Duplicate file declaration: input/output collision")
@@ -499,12 +506,15 @@ class FileManifest:
             if key in caches or key in read_keys or key in write_keys:
                 raise ValueError(f"Duplicate file declaration: cache {entry.local_path}")
             caches[key] = entry
+        # Keep the named roles first, as in the staging order. A shared role
+        # or auxiliary declaration addresses the same entry, not a second copy.
+        keys = dict.fromkeys((*[entry._local_identity() for entry in (primary, stdin) if entry is not None], *inputs))
         return cls(
-            input=None if primary is None else inputs.pop(primary._local_identity()),
-            inputs=tuple(inputs.values()),
+            input_path=None if primary is None else primary.local_path,
+            stdin_path=None if stdin is None else stdin.local_path,
+            inputs=tuple(inputs[key] for key in keys),
             outputs=OutputDeclarations(tuple(outputs.values()), tuple(caches.values()),
                                        stdout=stdout, stderr=stderr),
-            stdin=stdin,
             input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
 
@@ -524,12 +534,12 @@ class FileManifest:
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
             raise ValueError("Failed declarations require failed collectable expansions")
-        for name in ("input", "stdin"):
-            item = getattr(self, name)
-            if isinstance(item, dict):
-                object.__setattr__(self, name, FileEntry(**item))
-            elif item is not None and not isinstance(item, FileEntry):
-                raise TypeError(f"FileManifest.{name} must be a FileEntry or None")
+        for name in ("input_path", "stdin_path"):
+            path = getattr(self, name)
+            if path is not None:
+                object.__setattr__(self, name, os.fspath(path))
+                if not isinstance(self.inputs, InputFiles) and self._named_input(getattr(self, name)) is None:
+                    raise ValueError(f"{name} must select a literal input declaration")
         if isinstance(self.mapping, dict):
             object.__setattr__(self, "mapping", FileMapping(**self.mapping))
         elif self.mapping is not None and not isinstance(self.mapping, FileMapping):
@@ -740,9 +750,23 @@ class FileManifest:
             raise ValueError("An output version requires a concrete collected file")
         return manifest
 
+    def _named_input(self, path):
+        if path is None:
+            return None
+        return next((entry for entry in self.input_entries
+                     if entry.local_path == path and not entry.is_pattern()), None)
+
+    @property
+    def input(self):
+        return self._named_input(self.input_path)
+
+    @property
+    def stdin(self):
+        return self._named_input(self.stdin_path)
+
     @property
     def input_file(self):
-        return None if self.input is None else self.input.local_path
+        return self.input_path
 
     @property
     def output_file(self):
@@ -760,8 +784,7 @@ class FileManifest:
         """Effective input paths: declarations before staging, literal members after it."""
         if isinstance(self.inputs, InputFiles):
             return self.inputs.entries
-        return (*((self.input,) if self.input is not None else ()), *self.inputs,
-                *((self.stdin,) if self.stdin is not None else ()))
+        return self.inputs
 
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""

@@ -54,7 +54,8 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
 
 def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
-        input=FileEntry("/local/in", "/remote/in"),
+        input_path="/local/in",
+        inputs=(FileEntry("/local/in", "/remote/in"),),
         outputs=OutputDeclarations((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
     restored = FileManifest(**asdict(manifest))
@@ -462,7 +463,7 @@ def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
     assert manifest.input.local_path == str(primary)
     assert not manifest.input.optional
     assert [(item.local_path, item.optional) for item in manifest.inputs] == [
-        (str(auxiliary), True),
+        (str(primary), False), (str(auxiliary), True),
     ]
     assert FileManifest(**asdict(manifest)) == manifest
 

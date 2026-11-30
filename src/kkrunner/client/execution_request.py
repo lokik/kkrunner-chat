@@ -35,6 +35,7 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
     def path(entry):
         return os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
 
+    primary, stdin = files.input, files.stdin
     protected, staged, patterns = {}, {}, {}
     # Use the concrete materialization directly for both cleanup and argument
     # mapping. Cache declarations still protect target-side files not staged.
@@ -44,8 +45,11 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
             protected[target] = None
             if directory.remote is not None:
                 staged[entry.local_path] = target
-    for entries, protect_patterns in ((files.inputs, selected_entries is None), (files.caches, True)):
+    for entries, protect_patterns in ((files.input_entries, selected_entries is None), (files.caches, True)):
         for entry in entries:
+            # Named roles are already explicit protection candidates in the request.
+            if entry is primary or entry is stdin:
+                continue
             if not entry.is_pattern():
                 protected[path(entry)] = None
             elif protect_patterns:
@@ -62,8 +66,8 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
         "mpi_uses_stdin": spec.mpi_uses_stdin,
         "mpi": spec.mpi.to_dict(),
         "directory": directory.target,
-        "input_file": None if files.input is None else path(files.input),
-        "stdin": None if files.stdin is None else path(files.stdin),
+        "input_file": None if primary is None else path(primary),
+        "stdin": None if stdin is None else path(stdin),
         "output_file": None if files.stdout is None else path(files.stdout),
         "error_file": None if files.stderr is None else path(files.stderr),
         "protected_files": list(protected),

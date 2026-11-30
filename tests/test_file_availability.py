@@ -501,9 +501,9 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         return FileEntry(local_path=tmp_path / name, remote_path=str(root / name), **kwargs)
 
     files = FileManifest(
-        input=entry("input.dat"),
-        stdin=entry("stdin.dat"),
-        inputs=(entry("additional.dat"),),
+        input_path=tmp_path / "input.dat",
+        stdin_path=tmp_path / "stdin.dat",
+        inputs=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
         outputs=OutputDeclarations((entry("scratch*.dat", kind="pattern", collect=False), entry("*.dat", kind="pattern")), caches=(entry("cache[1]", kind="tree"),)),
     )
     for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
@@ -546,7 +546,7 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     uncollected = FileEntry(tmp_path / "uncollected", collect=False)
     cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest(
-        inputs=(source,), stdin=stdin,
+        inputs=(source, stdin), stdin_path=stdin.local_path,
         outputs=OutputDeclarations((output, uncollected), caches=(cache,), stdout=stdout, stderr=stderr),
     )
     assert files.outputs.stream_entries == (stdout, stderr)
@@ -956,7 +956,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     local.mkdir()
     remote.mkdir()
     entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
-    files = FileManifest(input=entry("main"), inputs=(entry("input"),), stdin=entry("stdin"),
+    files = FileManifest(input_path=local / "main", inputs=(entry("main"), entry("input"), entry("stdin")), stdin_path=local / "stdin",
                          outputs=OutputDeclarations((entry("output"), entry("scratch", collect=False)), caches=(entry("cache", remote_path=remote / "cache", remote_baseline=(10, 20)),
                                  FileEntry(remote_path=remote / "remote-only", remote_baseline=(30, 40))), stdout=entry("stdout"), stderr=entry("stderr")),)
     mapping = FileMapping(local, remote)

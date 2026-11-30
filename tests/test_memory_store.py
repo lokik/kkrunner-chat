@@ -255,14 +255,15 @@ def test_conflicting_ids_have_distinct_file_details(tmp_path):
 
 
 def test_file_operations_follow_record_owner(tmp_path):
-    from kkrunner.files import FileVersion
+    from kkrunner.files import FileVersion, InputFiles
     path = tmp_path / "input"
     path.write_text("test")
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
     disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
     record = b.store.save(b.new_record(directory=tmp_path, run_id=dated_id("same"), files=FileManifest(
-        input=FileEntry(str(path)), input_versions=(FileVersion.capture(path),),
+        input_path=str(path),
+        inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
     )))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     assert a.input_file_is_current(record)

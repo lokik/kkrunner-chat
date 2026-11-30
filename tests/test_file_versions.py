@@ -392,7 +392,7 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     path.write_text("input")
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
-    files = FileManifest(inputs=InputFiles((entry,)), stdin=FileEntry(path))
+    files = FileManifest(inputs=InputFiles((entry,)), stdin_path=path)
     assert files.input_versions == (version,)
     assert files.input_version(path) is version
     with pytest.raises(ValueError, match="concrete local file"):

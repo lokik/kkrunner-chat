@@ -1854,9 +1854,12 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     (local / "stream1.dat").write_text("unrelated")
     (remote / "stream1.dat").write_text("unrelated remote")
     (remote / path.name).write_text("historical")
+    entry = FileEntry(path, remote / path.name)
     manifest = FileManifest(
-        **{name: FileEntry(path, remote / path.name)
-           for name in (("stdout", "stderr") if role == "merged" else (role,))},
+        inputs=(entry,) if role == "stdin" else (),
+        stdin_path=path if role == "stdin" else None,
+        outputs=OutputDeclarations(stdout=entry if role in ("stdout", "merged") else None,
+                                   stderr=entry if role in ("stderr", "merged") else None),
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))

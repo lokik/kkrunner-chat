@@ -240,7 +240,7 @@ imports. FilePlan declares files and synchronization policy. ExecutionSpec conta
 only the target ExecutionRequest with MPI options and target paths. File reservations
 use generic path matching and the persisted transport/mapping namespace.
 The manifest and execution identity are separate models. A pre-launch manifest
-holds auxiliary input declarations; preprocessing replaces that collection
+holds named and auxiliary input declarations; preprocessing replaces that collection
 with an immutable InputFiles containing only the selected literal members.
 An empty InputFiles is a materialized empty set, not an unresolved declaration.
 Output discovery likewise replaces the active output declarations with OutputFiles.
@@ -254,8 +254,9 @@ remain literal named files, including when both roles identify the same path.
 Cache declarations and observations use one collection:
 exact paths own their pre-launch baselines immediately; remote-only observations
 are bound to expanded cache members at discovery, or retained for cleanup.
-Named primary input and stdin roles remain available for outcome interpretation
-and native request preparation.
+Named primary input and stdin roles select paths in the same input collection.
+The requested path survives even when no member was materialized. Roles remain
+available for outcome interpretation and native request preparation.
 `runs` owns persistence and end-to-end completion; backend implementations report
 execution facts. `projects` adds project membership to that existing lifecycle.
 A scheduler job is the backend part of a run, while a run also includes staging,
