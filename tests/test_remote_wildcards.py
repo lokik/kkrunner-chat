@@ -563,15 +563,16 @@ def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("local_copy", ["absent", "present", "during-query"])
-def test_wildcard_output_hashes_only_when_batch_needs_comparison(tmp_path, policy, local_copy):
+@pytest.mark.parametrize("local_copy", ["absent", "present", "during-query", "during-recheck"])
+def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy, local_copy):
     from .test_remote import _SpyTransport
 
     work = tmp_path / "local" / "calculation"
     work.mkdir(parents=True)
     first, second = work / "part-a.dat", work / "part-b.dat"
     remote = tmp_path / "remote" / "calculation"
-    paths = {str(remote / first.name), str(remote / second.name)}
+    first_remote, second_remote = str(remote / first.name), str(remote / second.name)
+    paths = {first_remote, second_remote}
     calls = []
 
     if local_copy == "present":
@@ -580,10 +581,12 @@ def test_wildcard_output_hashes_only_when_batch_needs_comparison(tmp_path, polic
     class Observed(_SpyTransport):
         async def query_files(self, sources, *, root=None, digest=False):
             result = await super().query_files(sources, root=root, digest=digest)
-            if set(sources) == paths and root is None:
-                calls.append(digest)
-                if local_copy == "during-query" and not digest:
+            if root is None and set(sources) and set(sources) <= paths:
+                calls.append((set(sources), digest))
+                if local_copy in ("during-query", "during-recheck") and not digest and first_remote in sources:
                     first.write_text("local")
+                if local_copy == "during-recheck" and digest and first_remote in sources:
+                    second.write_text("local")
             return result
 
     client, spec, _, _ = _text_run(
@@ -593,13 +596,19 @@ def test_wildcard_output_hashes_only_when_batch_needs_comparison(tmp_path, polic
     )
     runner = _processed_run(client, spec)
     assert runner.run().return_code == 0
-    assert calls == {"absent": [False], "present": [True], "during-query": [False, True]}[local_copy]
+    assert calls == {
+        "absent": [(paths, False)],
+        "present": [({first_remote}, True), ({second_remote}, False)],
+        "during-query": [(paths, False), ({first_remote}, True)],
+        "during-recheck": [(paths, False), ({first_remote}, True), ({second_remote}, True)],
+    }[local_copy]
     preserved = local_copy != "absent" and policy == FileSyncPolicy.MISSING
     assert first.read_text() == ("local" if preserved else "a")
-    assert second.read_text() == "b"
+    second_preserved = local_copy == "during-recheck" and policy == FileSyncPolicy.MISSING
+    assert second.read_text() == ("local" if second_preserved else "b")
     entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
     assert entries[str(first)] == ("skipped" if preserved else "available")
-    assert entries[str(second)] == "available"
+    assert entries[str(second)] == ("skipped" if second_preserved else "available")
 
 
 @pytest.mark.parametrize("present", [True, False])
