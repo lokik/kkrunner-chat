@@ -152,7 +152,7 @@ def test_file_finalization_owns_pending_artifact_failures(tmp_path):
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     session.discover(status)
     with pytest.raises(FileNotFoundError, match="was not created"):
-        asyncio.run(session.finalize_async(status))
+        session.finalize(status)
     assert session.files.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 
@@ -242,9 +242,9 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
                      state=RunState.FAILED, return_code=127, failure_phase=phase,
                      file_state=RunFileState.COLLECTING)
     with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
-        asyncio.run(session.finalize_async(record.observed_status()))
+        session.finalize(record.observed_status())
     monkeypatch.setattr(FileSession, "from_attachment", unexpected_transfer)
-    fields, error = asyncio.run(collect_result_files(record))
+    fields, error = collect_result_files(record)
     assert error is None
     assert fields["file_state"] is RunFileState.DONE
     final = fields["files"]

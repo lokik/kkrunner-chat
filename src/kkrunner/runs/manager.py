@@ -21,7 +21,6 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes, validate_record_identity
 from kkrunner.runs.stores import resolve_record, store_for
-from kkrunner.support.client_loop import run_on_client_loop_sync
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
@@ -431,8 +430,8 @@ class RunManager:
             nonlocal record
             record = record.update_files(**fields)
 
-        fields, error = run_on_client_loop_sync(
-            collect_result_files, record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
+        fields, error = collect_result_files(
+            record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
         )
         if fields is None:
             raise error

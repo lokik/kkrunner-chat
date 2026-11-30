@@ -264,12 +264,12 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
         assert not hasattr(run, "_file_session")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    async def unexpected_collection(*args, **kwargs):
+    def unexpected_collection(*args, **kwargs):
         pytest.fail("Collection requires successful stream closure")
 
     monkeypatch.setattr(run._binding, "submit", submit)
     monkeypatch.setattr(run._binding, "observe", observe)
-    monkeypatch.setattr(FileSession, "finalize_async", unexpected_collection)
+    monkeypatch.setattr(FileSession, "finalize", unexpected_collection)
     with pytest.raises(OSError, match="close failed"):
         run.run()
     saved = manager.store.get(run.id)
@@ -313,7 +313,7 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    async def collect(record, **kwargs):
+    def collect(record, **kwargs):
         assert run.result is None
         return dict(files=record.files, file_state=RunFileState.FAILED,
                     file_failure_phase=FailurePhase.FILES, file_message=str(failure)), failure
@@ -578,7 +578,7 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
         await on_submitted()
         finalized()
 
-    async def collect(*args, **kwargs):
+    def collect(*args, **kwargs):
         pytest.fail("Finalized files cannot be collected again")
 
     monkeypatch.setattr(run, "_execute_native", observe)
@@ -1417,11 +1417,11 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
         assert state != RunFileState.FAILED
         return original(record, **fields)
 
-    async def finalize(*args, **kwargs):
+    def finalize(*args, **kwargs):
         pytest.fail("Collection cannot start before its checkpoint is confirmed")
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(FileSession, "finalize_async", finalize)
+    monkeypatch.setattr(FileSession, "finalize", finalize)
     with pytest.raises(error_type) as caught:
         if historical:
             manager.collect_files(record)

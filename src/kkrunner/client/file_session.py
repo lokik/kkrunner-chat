@@ -26,6 +26,7 @@ from kkrunner.files.queries import (
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.support.async_utils import run_blocking
+from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.targets.contracts import Operation
 
 
@@ -775,7 +776,7 @@ class FileSession:
             raise
         return self._files
 
-    async def finalize_async(self, status, *, sync=True, digest_regular_files=True):
+    def finalize(self, status, *, sync=True, digest_regular_files=True):
         """Collect the previously selected files; never expand declarations."""
         self._check_finalization(status)
         if not self.files_are_local and (
@@ -789,15 +790,17 @@ class FileSession:
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
             if not self.files_are_local:
-                await self._collect_remote_results(required, digest_regular_files=digest_regular_files)
+                run_on_client_loop_sync(
+                    self._collect_remote_results, required, digest_regular_files=digest_regular_files,
+                )
                 self._files = self._files.skip_pending_files()
             if failures := self._files.failed_files:
                 error = FileNotFoundError if self.files_are_local else OSError
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = await run_blocking(
-                snapshot_result_files, self._files, sync=sync, digest_regular_files=digest_regular_files,
+            self._files = snapshot_result_files(
+                self._files, sync=sync, digest_regular_files=digest_regular_files,
             )
             return self._files
         except Exception as exc:

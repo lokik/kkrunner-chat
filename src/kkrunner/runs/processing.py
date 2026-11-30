@@ -6,7 +6,6 @@ Processing is coordinated by Run and durably claimed by RunManager.
 
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.files.transport import requires_file_transfer
-from kkrunner.support.async_utils import run_blocking
 
 
 def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING):
@@ -53,7 +52,7 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-async def collect_result_files(record, *, close_error=None, publish_progress=None,
+def collect_result_files(record, *, close_error=None, publish_progress=None,
                                retrieve_ended=True):
     """Plan and collect confirmed output under the caller's file ownership.
 
@@ -96,12 +95,12 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
     error = None
     try:
         if phase == RunFileState.DISCOVERING:
-            await run_blocking(session.discover, status)
+            session.discover(status)
             # The state and the complete selected file set form one durable
             # checkpoint. No collection I/O precedes that commit.
             if publish_progress is not None:
                 try:
-                    await run_blocking(publish_progress, files=session.files, file_state=RunFileState.COLLECTING)
+                    publish_progress(files=session.files, file_state=RunFileState.COLLECTING)
                 except BaseException as exc:
                     # Do not publish a second, classified outcome over an
                     # unconfirmed discovery checkpoint, including interruption.
@@ -109,7 +108,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
             elif record.store is not None:
                 raise RuntimeError("Tracked discovery requires a file progress owner")
             phase = RunFileState.COLLECTING
-        await session.finalize_async(
+        session.finalize(
             status, sync=record.durable, digest_regular_files=record.requires_file_digests,
         )
     except Exception as exc:
@@ -117,7 +116,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
     except BaseException:
         # Preserve concrete progress before propagating interruption.
         if phase == RunFileState.COLLECTING and publish_progress is not None:
-            await run_blocking(publish_progress, files=session.files, file_state=phase)
+            publish_progress(files=session.files, file_state=phase)
         raise
 
     fields = collection_fields(record, files=session.files, file_state=phase, collection_error=error)

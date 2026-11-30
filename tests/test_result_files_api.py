@@ -105,7 +105,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     (tau / "mesh").write_text("different mesh")
     output.write_text("run output")
     cache.write_text("new cache")
-    result = asyncio.run(discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    result = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert result.input_versions == before.input_versions
     assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
     assert result.output_versions[0].is_current()

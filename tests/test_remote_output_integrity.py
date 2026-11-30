@@ -40,7 +40,7 @@ def test_equal_size_stale_output_is_replaced(tmp_path, channel):
         stdout=b"bad!" if channel == "stdout" else b"same",
         stderr=b"wrong" if channel == "stderr" else b"error",
     )
-    asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert getattr(session.files, channel).availability_state == "available"
     assert local_out.read_bytes() == b"same"
     assert local_err.read_bytes() == b"error"
@@ -51,14 +51,14 @@ def test_missing_authoritative_stream_is_not_accepted(tmp_path, channel):
     session, _, _, remote_out, remote_err = _session(tmp_path)
     (remote_out if channel == "stdout" else remote_err).unlink()
     with pytest.raises(FileNotFoundError, match="was not created"):
-        asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert getattr(session.files, channel).availability_state == "failed"
 
 
 def test_matching_output_is_not_rewritten(tmp_path):
     session, local_out, local_err, _, _ = _session(tmp_path)
     before = (local_out.stat(), local_err.stat())
-    asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert local_out.stat().st_mtime_ns == before[0].st_mtime_ns
     assert local_err.stat().st_mtime_ns == before[1].st_mtime_ns
     assert session.files.failed_files == ()

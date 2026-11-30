@@ -510,7 +510,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     session = client.file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec))
     calls.clear()
-    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert set(names) <= {Path(cache.remote_path).name
                           for cache in files.caches if cache.remote_path is not None}
     # Discovery freezes membership without historical cache hashing.
@@ -573,10 +573,10 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     calls.clear()
     if replace_remote_tree:
         with pytest.raises(ValueError, match="not a directory"):
-            asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+            discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
         assert (local / "tree" / "data").read_text() == "local"
         return
-    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert all(entry.availability_state == "skipped" for entry in files.result_files
                if entry.kind == "file" and not entry.is_pattern())
     assert not [sources for sources, root, digest in calls if root is None and not digest]

@@ -454,7 +454,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
 
     from kkrunner.client.file_session import FileSession
 
-    async def finalize(session, status, **kwargs):
+    def finalize(session, status, **kwargs):
         # A collection policy can skip an output even when a local path exists.
         assert not hasattr(run, "_file_session")
         session._files = capture_result_files(
@@ -462,7 +462,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         )
         return session.files
 
-    monkeypatch.setattr(FileSession, "finalize_async", finalize)
+    monkeypatch.setattr(FileSession, "finalize", finalize)
     result = run.run()
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
@@ -639,12 +639,12 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
         assert identity == "native-job"
         return {"state": "cancelled", "return_code": -15, "output_pending": pending}
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Cancellation must not collect files or acknowledge the result")
 
     monkeypatch.setattr(type(target), "call", cancel)
     monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
-    monkeypatch.setattr(FileSession, "finalize_async", unexpected)
+    monkeypatch.setattr(FileSession, "finalize", unexpected)
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15
@@ -962,7 +962,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
     monkeypatch.setattr(FileSession, "from_attachment", unexpected)
-    fields, error = asyncio.run(collect_result_files(record))
+    fields, error = collect_result_files(record)
     assert error is None
     if decision == "publication_error":
         assert fields["file_state"] == RunFileState.FAILED
@@ -982,7 +982,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
         files=FileManifest(stdout=FileEntry(tmp_path / "out", availability_state="pending")),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
 
-    fields, error = asyncio.run(collect_result_files(record, close_error=OSError("close failed")))
+    fields, error = collect_result_files(record, close_error=OSError("close failed"))
     assert str(error) == fields["file_message"] == "publisher lost"
     assert fields["file_failure_phase"] == FailurePhase.OUTPUT
     assert fields["files"].stdout.availability_state == "failed"
@@ -1067,7 +1067,7 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     )
     failure = OSError("raw transfer exception")
 
-    async def collect(record, **kwargs):
+    def collect(record, **kwargs):
         return dict(
             files=record.files, file_state=RunFileState.FAILED,
             file_failure_phase=FailurePhase.FILES,
@@ -1094,14 +1094,14 @@ def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tra
     store = None if tracking == "none" else (
         MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "runs")
     )
-    finalize = FileSession.finalize_async
+    finalize = FileSession.finalize
     calls = []
 
-    async def observe(session, status, *, sync=True, **kwargs):
+    def observe(session, status, *, sync=True, **kwargs):
         calls.append(sync)
-        return await finalize(session, status, sync=sync, **kwargs)
+        return finalize(session, status, sync=sync, **kwargs)
 
-    monkeypatch.setattr(FileSession, "finalize_async", observe)
+    monkeypatch.setattr(FileSession, "finalize", observe)
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=False if store is None else RunManager(store),
@@ -1201,13 +1201,13 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     progress = files.with_file_availabilities({str(path): ("available", None)})
     saved = []
 
-    async def interrupted(session, status, **kwargs):
+    def interrupted(session, status, **kwargs):
         session._files = progress
         raise asyncio.CancelledError("collection interrupted")
 
-    monkeypatch.setattr(FileSession, "finalize_async", interrupted)
+    monkeypatch.setattr(FileSession, "finalize", interrupted)
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
-        asyncio.run(collect_result_files(record, publish_progress=lambda **fields: saved.append(fields)))
+        collect_result_files(record, publish_progress=lambda **fields: saved.append(fields))
     assert saved == [dict(files=progress, file_state=RunFileState.COLLECTING)]
 
 
@@ -1229,13 +1229,13 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         run.submit()
         assert not hasattr(run, "_file_session")
 
-    async def interrupted(session, status, **kwargs):
+    def interrupted(session, status, **kwargs):
         assert not hasattr(run, "_file_session")
         assert status.state is RunState.FINISHED
         session._files = session.files.with_file_availabilities({str(output): ("available", None)})
         raise asyncio.CancelledError("collection interrupted")
 
-    monkeypatch.setattr(FileSession, "finalize_async", interrupted)
+    monkeypatch.setattr(FileSession, "finalize", interrupted)
     original = run._set_file_state
 
     def persist(file_state, **fields):
@@ -1262,7 +1262,7 @@ def test_collection_rejects_nonterminal_record(tmp_path):
 
     record = RunRecord.new(directory=tmp_path)
     with pytest.raises(ValueError, match="confirmed terminal output"):
-        asyncio.run(collect_result_files(record))
+        collect_result_files(record)
 
 
 @pytest.mark.parametrize("mode", ["local", "shared", "remote"])
@@ -1295,9 +1295,9 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
         return Session()
 
     monkeypatch.setattr(FileSession, "from_attachment", restore)
-    fields, error = asyncio.run(collect_result_files(
+    fields, error = collect_result_files(
         record, retrieve_ended=False,
-    ))
+    )
     expected = []
     if mode == "remote":
         assert error is None

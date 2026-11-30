@@ -150,7 +150,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     session = FileSession(Target(), files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     session.discover(status)
-    result = asyncio.run(session.finalize_async(status, sync=False))
+    result = session.finalize(status, sync=False)
     assert calls == [tuple(str(remote / name) for name in names)]
     assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
         tuple((remote / name, local / name) for name in names)
@@ -419,7 +419,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     session = FileSession(
         _OperationLoopbackTransport(), files, WorkingDirectory(local, remote),
     )
-    files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    files = session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.captured_at is not None
     assert not files.failed_files
     assert stale.read_text() == "unrelated old local data"
@@ -814,12 +814,12 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
                           files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     with pytest.raises(ValueError, match="concrete result manifest"):
-        asyncio.run(session.finalize_async(status, sync=False))
+        session.finalize(status, sync=False)
     session.discover(status)
     assert all(entry.kind in ("file", "directory")
                for entry in session.files.outputs)
     (parent / "part-later.dat").write_text("later")
-    captured = asyncio.run(session.finalize_async(status, sync=False))
+    captured = session.finalize(status, sync=False)
     destination = local / "tree" if tree else local
     assert (destination / "part-first.dat").read_text() == "first"
     assert not (destination / "part-later.dat").exists()
