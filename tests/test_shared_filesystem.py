@@ -121,7 +121,7 @@ def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypa
     )
     client = ExecutionClient(target=SharedMount() if shared else LocalTarget())
     session = client.file_session(spec.file_plan)
-    _, manifest = session.submission_footprint()
+    manifest = session.files
     original_discovery = file_session.discover_members
     discovered = False
     checked = []

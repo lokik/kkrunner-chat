@@ -99,17 +99,14 @@ def _file_pair_evidence(local, remote, info):
 class FileSession:
     """Work with the mapped files of one staging or collection operation."""
 
-    def __init__(self, target, files, directory, *, mapping=None):
+    def __init__(self, target, files, directory):
         self.target = target
         if files.mapping is not None:
-            if mapping is not None:
-                raise ValueError("A committed mapping cannot have a new mapping declaration")
             committed = files.mapping.validated()
             if committed is not files.mapping:
                 files = replace(files, mapping=committed)
         self._files = files
         self._directory = directory
-        self._mapping = mapping
 
     @property
     def input_policy(self):
@@ -624,14 +621,14 @@ class FileSession:
     def working_directory(self):
         return self._directory
 
-    def submission_footprint(self):
-        """Resolve names once, without creating or transferring files."""
+    def map_submission(self, mapping):
+        """Resolve the submission namespace before reserving or staging it."""
         if self._directory is None:
             raise RuntimeError("Result collection cannot prepare a submission")
-        if not self.is_local and self._directory.remote is None:
-            if self._mapping is None:
-                raise RuntimeError("Submission requires a file mapping declaration")
-            mapping = self._mapping.resolve(self.target)
+        if not self.is_local:
+            if self._directory.remote is not None or self._files.mapping is not None:
+                raise ValueError("Submission mapping is already committed")
+            mapping = mapping.resolve(self.target)
             transfer = file_transport.requires_file_transfer(
                 self.target, shared_filesystem=mapping.shared_filesystem,
             )
@@ -639,14 +636,19 @@ class FileSession:
                 self._files, input_sync=FileSyncPolicy.NEVER.value, output_sync=FileSyncPolicy.NEVER.value,
             )
             self._files, self._directory = mapping.map_footprint(files, self._directory)
-        self._mapping = None
-        return self.working_directory, self._files
+        return self._directory, self._files
 
-    def prepare_submission(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
+    def prepare_submission(self, *, spec, mapping=None, allow_live_streams=False, sync=True, digest_inputs=True):
         """Stage the declared inputs and prepare a native request for this submission."""
         # The caller has reserved the paths and owns the output handles.
         try:
-            directory, manifest = self.submission_footprint()
+            if self._directory is None:
+                raise RuntimeError("Result collection cannot prepare a submission")
+            if not self.is_local and self._directory.remote is None:
+                if mapping is None:
+                    raise RuntimeError("Submission requires a file mapping declaration")
+                self.map_submission(mapping)
+            directory, manifest = self._directory, self._files
             if self.is_local:
                 require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
             elif (manifest.stdout is not None and manifest.stderr is not None

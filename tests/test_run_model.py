@@ -520,8 +520,9 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     def prepare(session, **kwargs):
         assert session.working_directory is directory
         assert session.files is files
-        assert session._mapping.local_root == str(first.resolve())
-        mapped, manifest = session.submission_footprint()
+        assert not hasattr(session, "_mapping")
+        assert kwargs["mapping"].local_root == str(first.resolve())
+        mapped, manifest = session.map_submission(kwargs["mapping"])
         assert mapped.remote == "/remote/work"
         assert manifest.stdout.remote_path == "/remote/work/out"
         opened.append(session)

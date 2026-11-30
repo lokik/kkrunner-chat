@@ -36,7 +36,8 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager, metadata={"example": {"task": "DOS"}})
-    directory, expected = client.file_session(spec.file_plan).submission_footprint()
+    session = client.file_session(spec.file_plan)
+    directory, expected = session.working_directory, session.files
     target = str(remote / "local")
     assert directory.target == target
 
@@ -84,7 +85,8 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     )
     local = FileManifest.from_plan(spec.file_plan)
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    working, manifest = client.file_session(spec.file_plan).submission_footprint()
+    session = client.file_session(spec.file_plan)
+    working, manifest = session.working_directory, session.files
     assert working.target == str(remote / "local")
 
     assert manifest.input.local_path == str(directory / "main.inp")
@@ -394,7 +396,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
     def prepare(session, **kwargs):
-        directory, files = session.submission_footprint()
+        directory, files = session.map_submission(kwargs["mapping"])
         session._files = files.fail_pending_files("existing file failure")
         return {"directory": directory.target}
 

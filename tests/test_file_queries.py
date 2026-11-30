@@ -696,7 +696,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
-    session = client.file_session(ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path)).file_plan)
+    session = client.file_session(ExecutionSpec(
+        ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote)),
+    ).file_plan)
     paths = {
         str(remote / name): (str(tmp_path / name), kind)
         for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),
