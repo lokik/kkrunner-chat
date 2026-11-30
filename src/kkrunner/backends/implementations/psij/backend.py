@@ -21,7 +21,7 @@ from kkrunner.remote.handles import decode_handle, encode_handle
 
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_status
 from kkrunner.execution import ExecutionStatus, RunState
-from kkrunner.support.growing_file_tail import follow_growing_files, controlled_named_files
+from kkrunner.support.growing_file_tail import controlled_named_files
 from .submission import prepare_job
 
 
@@ -163,7 +163,7 @@ class PsijBackend(Backend):
             return await controlled_named_files(
                 finished, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
                 stdout_offset=stdout_offset, stderr_offset=stderr_offset,
-                poll_interval=max(poll_interval, 1.0), output=output, control=control, reader=follow_growing_files,
+                poll_interval=max(poll_interval, 1.0), output=output, control=control,
             )
         finally:
             finished.cancel()

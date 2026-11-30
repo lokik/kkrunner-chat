@@ -7,76 +7,78 @@ filesystems). Ordinary file EOF is not a waitable event, even under asyncio.
 
 from __future__ import annotations
 
-import asyncio
-import ctypes
-import os
-import sys
-from contextlib import contextmanager
-from pathlib import Path
-
 from kkrunner.support.decorators import depends_on, portable
 
-# Directory watches also detect an output file created after observation starts
-# or atomically renamed into place.
-_WATCH_MASK = 0x00000002 | 0x00000004 | 0x00000008 | 0x00000080 | 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800
 
-
-@contextmanager
+@portable
 def output_notifications(paths):
     """Provide an optional inotify event; own only the directory watches."""
-    loop = asyncio.get_running_loop()
-    if sys.platform != "linux" or not hasattr(loop, "add_reader"):
-        yield None
-        return
-    libc = ctypes.CDLL(None, use_errno=True)
-    init = getattr(libc, "inotify_init1", None)
-    add_watch = getattr(libc, "inotify_add_watch", None)
-    if init is None or add_watch is None:
-        yield None
-        return
-    init.argtypes = [ctypes.c_int]
-    init.restype = ctypes.c_int
-    add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-    add_watch.restype = ctypes.c_int
-    fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
-    if fd < 0:
-        yield None
-        return
-    changed = asyncio.Event()
-    registered = False
+    import asyncio
+    import ctypes
+    import os
+    import sys
+    from contextlib import contextmanager
+    from pathlib import Path
 
-    def notify():
-        try:
-            while os.read(fd, 65536):
-                pass
-        except BlockingIOError:
-            pass
-        changed.set()
+    @contextmanager
+    def watch():
+        # Directory watches detect files created or renamed into place.
+        mask = 0x00000002 | 0x00000004 | 0x00000008 | 0x00000080 | 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800
+        loop = asyncio.get_running_loop()
+        if sys.platform != "linux" or not hasattr(loop, "add_reader"):
+            yield None
+            return
+        libc = ctypes.CDLL(None, use_errno=True)
+        init = getattr(libc, "inotify_init1", None)
+        add_watch = getattr(libc, "inotify_add_watch", None)
+        if init is None or add_watch is None:
+            yield None
+            return
+        init.argtypes = [ctypes.c_int]
+        init.restype = ctypes.c_int
+        add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        add_watch.restype = ctypes.c_int
+        fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
+        if fd < 0:
+            yield None
+            return
+        changed = asyncio.Event()
+        registered = False
 
-    try:
-        try:
-            directories = {os.path.abspath(os.fspath(Path(path).parent))
-                           for path in paths.values() if path is not None}
-            watched = False
-            for directory in directories:
-                if add_watch(fd, os.fsencode(directory), _WATCH_MASK) >= 0:
-                    watched = True
-            if watched:
-                loop.add_reader(fd, notify)
-                registered = True
-        except (OSError, NotImplementedError):
-            pass
-        if not registered:
-            os.close(fd)
-            fd = None
-        yield changed if registered else None
-    finally:
-        if fd is not None:
+        def notify():
             try:
-                if registered:
-                    loop.remove_reader(fd)
-            finally:
+                while os.read(fd, 65536):
+                    pass
+            except BlockingIOError:
+                pass
+            changed.set()
+
+        try:
+            try:
+                directories = {os.path.abspath(os.fspath(Path(path).parent))
+                               for path in paths.values() if path is not None}
+                watched = False
+                for directory in directories:
+                    if add_watch(fd, os.fsencode(directory), mask) >= 0:
+                        watched = True
+                if watched:
+                    loop.add_reader(fd, notify)
+                    registered = True
+            except (OSError, NotImplementedError):
+                pass
+            if not registered:
                 os.close(fd)
+                fd = None
+            yield changed if registered else None
+        finally:
+            if fd is not None:
+                try:
+                    if registered:
+                        loop.remove_reader(fd)
+                finally:
+                    os.close(fd)
+
+    return watch()
 
 
 @portable
@@ -224,6 +226,8 @@ async def follow_file_output(paths, emit, completion, *, offsets, sources, poll_
     return False
 
 
+@portable
+@depends_on(output_notifications, follow_file_output, close_output_sources)
 async def follow_growing_files(paths, on_chunk, completion, *, offsets=None, poll_interval=1.0,
                                stop=None, sources=None):
     """Observe growing files with filesystem notifications when available.
@@ -251,7 +255,7 @@ async def follow_growing_files(paths, on_chunk, completion, *, offsets=None, pol
 
 
 @portable
-@depends_on(follow_file_output, close_output_sources)
+@depends_on(follow_growing_files, close_output_sources)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
                                     output, poll_interval, reader=None, cancel=None):
     """Wait for native completion independently of an optional file reader.
@@ -271,7 +275,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     import inspect
 
     if reader is None:
-        reader = follow_file_output
+        reader = follow_growing_files
 
     if completion is None:
         if control is None:
