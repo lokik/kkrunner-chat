@@ -83,6 +83,17 @@ class SshTarget(Target):
         call = SshCall(process, on_output, observe_only=True, output=enabled)
         return await call.observe(subscription, completion)
 
+    def call_sync(self, operation: Operation, *args, **kwargs):
+        if self.pool_size and type(self) is SshTarget:
+            from .sessions import call_pooled_sync
+            return call_pooled_sync(self, operation, *args, **kwargs)
+        payload = operation_payload(args, kwargs).encode("utf-8")
+        command = operation_command(operation, python=self.python_command)
+        with _transport_errors("operation"):
+            result = subprocess.run(self._command(command), input=payload,
+                                    capture_output=True, check=True)
+        return operation_result(result.stdout)
+
     async def call(self, operation: Operation, *args, **kwargs):
         if self.pool_size and type(self) is SshTarget:
             from .sessions import call_pooled

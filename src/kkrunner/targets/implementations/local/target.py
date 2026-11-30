@@ -46,6 +46,9 @@ class LocalTarget(Target):
                          output=enabled, follow_options=options)
         return await call.observe(subscription, completion)
 
+    def call_sync(self, operation: Operation, *args, **kwargs):
+        return operation.resolve()(*args, **kwargs)
+
     async def call(self, operation: Operation, *args, **kwargs):
         import inspect
 

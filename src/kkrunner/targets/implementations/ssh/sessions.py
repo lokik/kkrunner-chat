@@ -229,7 +229,7 @@ _CHANGED = threading.Condition()
 _EXPIRY_THREAD = None
 
 
-async def call_pooled(transport, operation, *args, **kwargs):
+def _submit_pooled(transport, operation, args, kwargs):
     """Acquire a pool and enqueue a request as one registry operation."""
     global _EXPIRY_THREAD
     with _CHANGED:
@@ -243,6 +243,23 @@ async def call_pooled(transport, operation, *args, **kwargs):
         if pool is None:
             pool = _POOLS[transport] = SshSessionPool(transport)
         future, token = pool._submit(operation, args, kwargs)
+    return pool, future, token
+
+
+def call_pooled_sync(transport, operation, *args, **kwargs):
+    pool, future, token = _submit_pooled(transport, operation, args, kwargs)
+    try:
+        return future.result()
+    except KeyboardInterrupt:
+        if not future.done():
+            with _CHANGED:
+                pool._cancel(token)
+            future.cancel()
+        raise
+
+
+async def call_pooled(transport, operation, *args, **kwargs):
+    pool, future, token = _submit_pooled(transport, operation, args, kwargs)
     try:
         return await asyncio.wrap_future(future)
     except asyncio.CancelledError:
