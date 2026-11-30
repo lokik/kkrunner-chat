@@ -360,13 +360,9 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
             capture_result_files(files)
 
 
-def test_missing_unpublished_input_can_still_be_omitted_from_snapshot(tmp_path):
-    from kkrunner.files.availability import snapshot_file_entries
-
-    assert snapshot_file_entries((FileEntry(tmp_path / "optional", optional=True),)) == ()
-
-
-def test_input_snapshot_uses_only_selected_literal_names(tmp_path, monkeypatch):
+def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(tmp_path, monkeypatch):
+    from kkrunner import ExecutionSpec, FileSpec
+    from kkrunner.client import ExecutionClient
     from kkrunner.files import availability
 
     literal = tmp_path / "input[1].dat"
@@ -377,10 +373,15 @@ def test_input_snapshot_uses_only_selected_literal_names(tmp_path, monkeypatch):
         pytest.fail(f"Version capture must not expand {path}")
 
     monkeypatch.setattr(availability, "expand_local_candidates", unexpected_expansion)
-    entries = (FileEntry(literal), FileEntry(tmp_path / "missing*.dat", optional=True))
-    versions = availability.snapshot_file_entries(entries)
-    assert tuple(version.path for version in versions) == (literal,)
-
+    session = ExecutionClient().file_session(ExecutionSpec(
+        ("true",), directory=tmp_path, input_file=literal,
+        input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert tuple(version.path for version in session.files.input_versions) == (literal,)
+    finally:
+        session.close()
 
 
 def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, monkeypatch):

@@ -272,23 +272,8 @@ def local_manifest(files, status):
     )
 
 
-def snapshot_file_entries(entries, *, sync=False):
-    """Capture already selected concrete local files and directories."""
-    paths = {}
-    for entry in entries:
-        if entry.local_path is None:
-            continue
-        path, kind = os.path.abspath(entry.local_path), entry.kind
-        # Once selected, the strict capture below owns validation.
-        if paths.get(path) == kind:
-            continue
-        exists = os.path.isdir if kind == "directory" else os.path.isfile
-        if entry.availability_state == "available" or exists(entry.local_path):
-            paths[path] = kind
-    return _snapshot_paths(paths, sync=sync)
-
-
-def _snapshot_paths(paths, *, sync, previous=None):
+def snapshot_paths(paths, *, sync, previous=None):
+    """Synchronize and capture a selected mapping of concrete paths to kinds."""
     versions = []
     directories = set()
     for path, kind in sorted(paths.items()):
@@ -347,6 +332,6 @@ def snapshot_result_files(result_files, *, sync=True, previous=None):
         previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
     return replace(
         result_files,
-        output_versions=_snapshot_paths(paths, sync=sync, previous=previous),
+        output_versions=snapshot_paths(paths, sync=sync, previous=previous),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )

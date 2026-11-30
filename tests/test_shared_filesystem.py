@@ -192,7 +192,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
 
 
 def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, monkeypatch):
-    from kkrunner.support import durability
+    from kkrunner.files import availability
 
     local = tmp_path / "local"
     local.mkdir()
@@ -201,13 +201,15 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
     original = local / "input[1].dat"
     original.write_text("input")
     later = local / "input2.dat"
-    sync = durability.sync_file
+    sync = availability.sync_file_data
+    synced = []
 
     def synchronize(path):
         sync(path)
+        synced.append(path)
         later.write_text("appeared after selection")
 
-    monkeypatch.setattr(durability, "sync_file", synchronize)
+    monkeypatch.setattr(availability, "sync_file_data", synchronize)
     spec = ExecutionSpec(
         ("true",), directory=local, input_files=("input*.dat",),
         staging=StagingSpec(local_root=local, remote_root=remote, shared_filesystem=True),
@@ -217,6 +219,7 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
         asyncio.run(session.prepare_submission_async())
         assert tuple(version.path for version in session.files.input_versions) == (original,)
         assert session.files.input_versions[0].is_current()
+        assert synced == [str(original)]
         assert later.exists()
     finally:
         session.close()
