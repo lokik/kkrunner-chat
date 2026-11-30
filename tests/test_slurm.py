@@ -399,7 +399,7 @@ def test_slurm_live_recovery_needs_only_queue(monkeypatch):
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     identity, facts = slurm.recover("run-1")
     assert identity == ("123", slurm.submission_marker("run-1"))
-    assert facts.state is RunState.RUNNING
+    assert facts == status_reply(RunState.RUNNING)
 
 
 def test_slurm_accounting_recovers_id_without_file_fields(monkeypatch):
@@ -460,7 +460,7 @@ def test_slurm_recovery_parses_only_matching_numeric_ids(monkeypatch, accounting
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     identity, facts = slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00")
     assert identity == ("456", marker)
-    assert facts is None if accounting else facts.state is RunState.QUEUED
+    assert facts is None if accounting else facts == status_reply(RunState.QUEUED)
     assert calls == (["squeue", "sacct"] if accounting else ["squeue"])
 
 
@@ -665,14 +665,12 @@ def test_controller_does_not_choose_conflicting_duplicate_records(monkeypatch, s
 ])
 def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_error, state, raises):
     from kkrunner.backends.implementations.slurm import backend
-    from kkrunner.execution import ExecutionStatus
 
     identity = handle(cluster="test")
     decoded = []
     queries = []
-    replies = []
+    native_reply = status_reply(state)
     original_decode = backend.decode_handle
-    original_reply = backend.native_status_reply
     failure = subprocess.CalledProcessError(1, ["scancel"])
 
     def decode(value, **kwargs):
@@ -687,24 +685,17 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
 
     def statuses(ids, cluster):
         queries.append((ids, cluster))
-        return {("123", name()): ExecutionStatus(state)}
-
-    def reply(facts):
-        replies.append(facts)
-        return original_reply(facts)
+        return {("123", name()): native_reply}
 
     monkeypatch.setattr(backend, "decode_handle", decode)
-    monkeypatch.setattr(backend, "native_status_reply", reply)
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     monkeypatch.setattr(slurm, "statuses", statuses)
     if raises:
         with pytest.raises(subprocess.CalledProcessError) as caught:
             SlurmBackend.cancel(identity)
         assert caught.value is failure
-        assert replies == []
     else:
-        assert SlurmBackend.cancel(identity)["state"] == state.value
-        assert replies == [ExecutionStatus(state)]
+        assert SlurmBackend.cancel(identity) is native_reply
     assert decoded == [identity]
     assert queries == [({("123", name())}, "test")]
 

@@ -8,7 +8,7 @@ import subprocess
 from uuid import uuid4
 
 from kkrunner.backends.contracts import Backend, BackendCapability, SubmissionNotStarted
-from kkrunner.backends.support.messages import normalize_request, status_reply, native_status_reply
+from kkrunner.backends.support.messages import normalize_request, status_reply
 from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
 from kkrunner.execution import RunState
@@ -49,7 +49,7 @@ def _submission(request, options, name):
 
 
 def _statuses(handles):
-    """Observe validated handles, retaining native facts until the reply boundary."""
+    """Observe validated handles, preserving input order."""
     keys = [(handle.get("cluster"), (handle["native_id"], handle["name"])) for handle in handles]
     groups = {}
     for cluster, identity in keys:
@@ -109,7 +109,7 @@ class SlurmBackend(Backend):
     @staticmethod
     def status_many(remote_ids):
         handles = [decode_handle(ref, expected_kind="slurm") for ref in remote_ids]
-        return [native_status_reply(facts) for facts in _statuses(handles)]
+        return _statuses(handles)
 
     @staticmethod
     def cancel(remote_id):
@@ -120,11 +120,11 @@ class SlurmBackend(Backend):
             ))
         except subprocess.CalledProcessError:
             facts = _statuses([handle])[0]
-            if not facts.state.is_terminal:
+            if not RunState(facts["state"]).is_terminal:
                 raise
-            return native_status_reply(facts)
+            return facts
         # scancel acceptance is not proof of termination.
-        return native_status_reply(_statuses([handle])[0])
+        return _statuses([handle])[0]
 
     @staticmethod
     def recover(run_id, backend_options, *, submitted_at=None):
@@ -136,5 +136,5 @@ class SlurmBackend(Backend):
         (native_id, name), status = recovered
         receipt = {"remote_id": _handle(native_id, cluster, name)}
         if status is not None:
-            receipt["status"] = native_status_reply(status)
+            receipt["status"] = status
         return receipt

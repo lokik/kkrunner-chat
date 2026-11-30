@@ -156,12 +156,6 @@ def status_reply(
     return reply
 
 
-def native_status_reply(status) -> StatusReply:
-    """Project native facts without invocation or client file diagnostics."""
-    return status_reply(status.state, status.return_code,
-                        failure_phase=status.failure_phase, error=status.message)
-
-
 @portable
 @depends_on(status_reply)
 def collect_statuses(observe, remote_ids):
