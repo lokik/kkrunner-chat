@@ -843,6 +843,7 @@ def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
 
 @pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd"))
 def test_ssh_directory_roundtrip_uses_native_compression(tmp_path, compression):
+    from kkrunner.files.queries import directory_digest
     from kkrunner.files.transfer import archive_compressions
     if compression not in (None, "auto") and compression not in archive_compressions():
         pytest.skip(f"{compression} unavailable in this Python")
@@ -851,14 +852,19 @@ def test_ssh_directory_roundtrip_uses_native_compression(tmp_path, compression):
     (source / "empty").mkdir()
     (source / "nested").mkdir()
     (source / "nested" / ".file").write_bytes(b"payload")
+    (source / "nested" / "deeper").mkdir()
+    (source / "nested" / "deeper" / "data").write_bytes(b"more")
+    (source / "z-last-root-file").write_bytes(b"root")
     target, returned = tmp_path / "target", tmp_path / "returned"
     transport = _LoopbackSshTransport(compression=compression)
+    expected = directory_digest(source)
 
     async def transfer():
-        await transport.put_directory(source, target)
-        await transport.get_directory(target, returned)
+        assert await transport.put_directory(source, target) == expected
+        assert await transport.get_directory(target, returned) == expected
 
     asyncio.run(transfer())
+    assert directory_digest(target) == directory_digest(returned) == expected
     assert (returned / "empty").is_dir()
     assert (returned / "nested" / ".file").read_bytes() == b"payload"
 

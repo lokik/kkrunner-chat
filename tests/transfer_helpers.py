@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from kkrunner.targets import LocalTarget
-from kkrunner.files.queries import file_digest, local_file_signature
+from kkrunner.files.queries import directory_digest, file_digest, local_file_signature
 from kkrunner.files.fingerprints import file_fingerprint
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.staging import staged_directory, staged_local_file
@@ -70,11 +70,12 @@ class LoopbackFileTransfer(LocalTarget):
             raise ValueError(f"Cannot replace symbolic link with directory: {destination}")
         source_path, destination_path = source.resolve(), destination.resolve()
         if source_path == destination_path:
-            return
+            return directory_digest(source)
         if source_path in destination_path.parents or destination_path in source_path.parents:
             raise ValueError("Directory source and destination overlap")
         with staged_directory(destination) as received:
             await asyncio.to_thread(shutil.copytree, source, received, dirs_exist_ok=True)
+        return directory_digest(destination)
 
     get_directory = put_directory
 

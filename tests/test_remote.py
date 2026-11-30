@@ -736,7 +736,7 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
 
         async def put_directory(self, source, destination):
             self.directory_uploads.append((Path(source), Path(destination)))
-            await super().put_directory(source, destination)
+            return await super().put_directory(source, destination)
 
     transport = DirectorySpy()
     local = tmp_path / "local/calculation/tree"
@@ -1417,6 +1417,32 @@ def test_retained_input_directory_digest_is_invalidated_only_by_transfer(tmp_pat
         assert calls == [(target,)] * (2 if later_child == "changed" else 1)
         assert session.files.input_version(local / "tree").digest == directory_digest(remote / "tree")
         assert (remote / "tree" / "child.dat").read_text() == ("changed" if later_child == "changed" else "same")
+    finally:
+        session.close()
+
+
+def test_uploaded_directory_digest_reused_for_input_capture(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files.queries import directory_digest, directory_digests
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "tree").mkdir(parents=True)
+    (local / "tree" / "data").write_bytes(b"payload")
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() in (directory_digest, directory_digests):
+                pytest.fail("A published directory already has its content digest")
+            return await super().call(operation, *args, **kwargs)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=(FileSpec("tree", kind="directory"),),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert session.files.input_version(local / "tree").digest == directory_digest(remote / "tree")
     finally:
         session.close()
 

@@ -4,7 +4,7 @@ from pathlib import PurePath
 import os
 
 from kkrunner.files.staging import _staged_local_file, _staged_directory
-from kkrunner.files.queries import directory_entries
+from kkrunner.files.queries import directory_entries, update_directory_digest
 from kkrunner.files.fingerprints import stat_identity
 from kkrunner.support.decorators import depends_on, portable
 
@@ -169,11 +169,12 @@ def send_archive(directory, compression="", tree=False):
 
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
-            stat_identity)
+            stat_identity, update_directory_digest)
 def receive_archive(directory, compression="", tree=False):
     """Stage files and return content identities after successful publication.
 
-    Whole-tree transfers retain their separate directory identity policy.
+    Whole-tree transfers return the digest of the complete received tree;
+    exact-file transfers return individual published file identities.
     """
     import hashlib
     import os
@@ -186,6 +187,8 @@ def receive_archive(directory, compression="", tree=False):
     seen = set()
     directories = []
     receipts = {}
+    tree_digest = hashlib.sha256() if tree else None
+    previous_member = None
 
     with ExitStack() as staged:
         root = (staged.enter_context(contextmanager(_staged_directory)(directory))
@@ -207,6 +210,8 @@ def receive_archive(directory, compression="", tree=False):
                         # stream's footer, including its checksum if present.
                         if archive.fileobj.read(1):
                             raise ValueError("Unexpected data after transfer completion")
+                        if tree and root not in seen:
+                            raise ValueError("Missing tree root in transfer")
                         break
                     if tree and member.isdir() and member.name == ".":
                         destination = root
@@ -214,6 +219,18 @@ def receive_archive(directory, compression="", tree=False):
                         destination = transfer_path(root, member.name, source=False)
                     if destination in seen:
                         raise ValueError(f"Duplicate transfer destination: {destination}")
+                    if tree and destination != root:
+                        relative = destination.relative_to(root)
+                        # Match directory_entries(): sorted immediate members,
+                        # then recursively visit sorted child directories.
+                        key = (relative.parent.parts, relative.name)
+                        if (destination.parent not in seen or
+                                previous_member is not None and key <= previous_member):
+                            raise ValueError("Invalid tree archive member order")
+                        previous_member = key
+                        update_directory_digest(tree_digest, os.fspath(relative),
+                                                "directory" if member.isdir() else "file",
+                                                member.size)
                     seen.add(destination)
                     if tree and member.isdir():
                         destination.mkdir(parents=True, exist_ok=True)
@@ -229,16 +246,15 @@ def receive_archive(directory, compression="", tree=False):
                         temporary = staged.enter_context(contextmanager(_staged_local_file)(
                             destination, receipt=receipt,
                         ))
-                    digest = None if tree else hashlib.sha256()
+                    digest = tree_digest if tree else hashlib.sha256()
                     with archive.extractfile(member) as incoming, temporary.open("wb") as output:
                         while chunk := incoming.read(1024 * 1024):
                             output.write(chunk)
-                            if digest is not None:
-                                digest.update(chunk)
+                            digest.update(chunk)
                     timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
                     os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
                     os.chmod(temporary, member.mode & 0o777)
-                    if digest is not None:
+                    if not tree:
                         receipt.digest = digest.hexdigest()
                         receipt.fingerprint = stat_identity(temporary.stat())
                 else:
@@ -247,6 +263,6 @@ def receive_archive(directory, compression="", tree=False):
         # extraction or traversal while restoring descendant permissions.
         for destination, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
             os.chmod(destination, mode)
-    return None if tree else {
+    return tree_digest.hexdigest() if tree else {
         name: (receipt.digest, receipt.fingerprint) for name, receipt in receipts.items()
     }
