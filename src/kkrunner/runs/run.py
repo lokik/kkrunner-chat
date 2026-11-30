@@ -24,7 +24,9 @@ from kkrunner.runs.base import (
     ExecutionOutcome,
     SubmissionNotStarted,
 )
-from kkrunner.runs.files import acknowledge_receipts
+from kkrunner.runs.files import (
+    acknowledge_receipts, acknowledge_selected_receipts, receipt_acknowledgements,
+)
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, collection_failure_phase, collect_result_files,
     process_captured_outcome, skipped_collection_fields, verify_processing_files,
@@ -466,7 +468,11 @@ class Run:
         # already captured files for processing.
         if receipt is not None:
             try:
-                run_on_client_loop_sync(acknowledge_receipts, receipt, result=True, client=self.client)
+                _, result = receipt_acknowledgements(receipt, result=True)
+                if result:
+                    acknowledge_selected_receipts(
+                        receipt, submission=False, result=result, client=self.client,
+                    )
             except BaseException as exc:
                 if self._exception is None:
                     self._exception = exc
