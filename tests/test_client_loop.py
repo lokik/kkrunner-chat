@@ -231,3 +231,62 @@ def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypa
 
     run_on_client_loop_sync(scenario)
     assert loops == [shared] * 3
+
+def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.support import client_loop
+
+    class InterruptedFuture(Future):
+        interrupted = False
+
+        def result(self, timeout=None):
+            value = super().result(timeout)
+            if not self.interrupted:
+                self.interrupted = True
+                raise KeyboardInterrupt
+            return value
+
+    async def work():
+        return "confirmed"
+
+    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
+    reply, interruption = client_loop.finish_on_client_loop(work)
+    assert reply == "confirmed"
+    assert isinstance(interruption, KeyboardInterrupt)
+
+
+def test_native_cleanup_is_drained_without_forwarding_interrupt(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.support import client_loop
+
+    entered, release, cleaned = Event(), Event(), Event()
+
+    class InterruptedFuture(Future):
+        interrupted = False
+
+        def result(self, timeout=None):
+            if not self.interrupted:
+                self.interrupted = True
+                assert entered.wait(5)
+                release.set()
+                raise KeyboardInterrupt
+            return super().result(timeout)
+
+    async def work():
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        cleaned.set()
+        return "closed"
+
+    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
+    original_submit = client_loop._submit
+
+    def submit(*args):
+        future, _ = original_submit(*args)
+        return future, lambda: pytest.fail("Cleanup must not be cancelled by its waiter")
+
+    monkeypatch.setattr(client_loop, "_submit", submit)
+    reply, interruption = client_loop.finish_on_client_loop(work, cancel_on_interrupt=False)
+    assert reply == "closed"
+    assert isinstance(interruption, KeyboardInterrupt)
+    assert cleaned.is_set()

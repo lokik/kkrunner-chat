@@ -165,14 +165,6 @@ class ExecutionClient:
         """Release a delivered receipt for an accepted native execution."""
         return self._acknowledge(execution, "acknowledge", execution.backend_id)
 
-    async def acknowledge_submission_async(self, execution):
-        """Release the submission receipt without blocking live observation."""
-        identity = execution.submission_key
-        if not self._can_acknowledge(execution, "acknowledge_submission", identity):
-            return False
-        operation = Operation.for_backend(self.backend.implementation, "acknowledge_submission")
-        return await self.target.call_async(operation, identity)
-
     def status(self, *executions):
         """Query each distinct native job once, returning facts in caller order."""
         for execution in executions:

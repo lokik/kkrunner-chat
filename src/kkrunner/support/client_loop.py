@@ -1,7 +1,8 @@
 """One lazy process-local asyncio loop for internal client operations.
 
-Synchronous callers enter the loop here. A caller interrupt cancels the
-operation and waits for its actual completion before returning control.
+Only this boundary schedules operations across loops. Cancellation of an
+external waiter is forwarded to the operation, and its actual completion
+is awaited before control returns to the caller.
 """
 
 import asyncio
@@ -110,8 +111,8 @@ def _submit(loop, function, args, kwargs):
     return completion, lambda: loop.call_soon_threadsafe(cancel)
 
 
-def run_on_client_loop_sync(function, /, *args, **kwargs):
-    """Wait for an operation on the client loop without constructing a caller loop."""
+def finish_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs):
+    """Drain an internal operation, retaining a reply obtained during interruption."""
     loop = _client_loop()
     try:
         current = asyncio.get_running_loop()
@@ -121,18 +122,28 @@ def run_on_client_loop_sync(function, /, *args, **kwargs):
         raise RuntimeError("Use the async API inside the KKRunner client loop")
     future, cancel = _submit(loop, function, args, kwargs)
     try:
-        return future.result()
-    except KeyboardInterrupt:
-        if not future.done():
+        return future.result(), None
+    except KeyboardInterrupt as interrupted:
+        if not future.done() and cancel_on_interrupt:
             cancel()
-            # A caller interrupt must not release ownership before the
-            # internal operation has finished its cancellation cleanup.
-            while not future.done():
-                try:
-                    future.result()
-                except BaseException:
-                    pass
-        raise
+        # A caller interrupt must not release ownership before internal
+        # cancellation or cleanup actually finishes.
+        while not future.done():
+            try:
+                future.result()
+            except BaseException:
+                pass
+        if future.exception() is not None:
+            raise interrupted
+        return future.result(), interrupted
+
+
+def run_on_client_loop_sync(function, /, *args, **kwargs):
+    """Wait for an operation on the client loop without constructing a caller loop."""
+    result, interrupted = finish_on_client_loop(function, *args, **kwargs)
+    if interrupted is not None:
+        raise interrupted
+    return result
 
 
 def schedule_on_client_loop(callback, *, immediate=False):
