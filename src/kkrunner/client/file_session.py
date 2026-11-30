@@ -11,7 +11,7 @@ import stat
 from dataclasses import replace
 from pathlib import PurePosixPath
 
-from kkrunner.client.execution_request import local_request, require_named_files, target_request
+from kkrunner.client.execution_request import require_named_files, target_request
 from kkrunner.files.manifest import (
     CacheEntry,
     FileEntry,
@@ -737,7 +737,7 @@ class FileSession:
         try:
             directory, manifest = await self.submission_footprint_async()
             if self.is_local:
-                request = local_request(
+                request = target_request(
                     self.spec, directory, manifest,
                     allow_live_streams=self._allow_live_streams,
                 )
