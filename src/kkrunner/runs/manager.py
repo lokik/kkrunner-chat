@@ -391,13 +391,7 @@ class RunManager:
                 return record
             if not current.file_state.is_finalizing or not current.state.is_terminal:
                 return current
-            files = current.files
-            fields = collection_fields(
-                files, status=current.observed_status(), file_state=current.file_state,
-                processing_required=current.processing_required,
-                transfers_files=requires_file_transfer(current.execution.target, shared_filesystem=files.shared_filesystem),
-            )
-            return self._publish_collection(current, fields)
+            return self._publish_collection(current, collection_fields(current))
 
     @staticmethod
     def _publish_collection(record, fields):

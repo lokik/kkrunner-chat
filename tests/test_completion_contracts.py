@@ -658,7 +658,11 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
     monkeypatch.setattr(FileManifest, "availability_message", property(unexpected))
     status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
               if launch_failed else ExecutionStatus(RunState.FINISHED, return_code=0))
-    fields = collection_fields(files, status=status, processing_required=False, transfers_files=False, file_state=RunFileState.COLLECTING)
+    from dataclasses import replace
+    observed = replace(record, state=status.state, return_code=status.return_code,
+                       failure_phase=status.failure_phase, files=files,
+                       file_state=RunFileState.COLLECTING)
+    fields = collection_fields(observed)
     if launch_failed:
         assert fields["files"].outputs[2].availability_state == "skipped"
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
@@ -678,8 +682,10 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
     record = manager.reserve(run.record, preprocessing=True)
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="skipped"))
     files = capture_result_files(files)
-    fields = collection_fields(files, status=ExecutionStatus(RunState.FINISHED, return_code=0),
-                               processing_required=False, transfers_files=False, file_state=RunFileState.COLLECTING)
+    from dataclasses import replace
+    observed = replace(record, state=RunState.FINISHED, return_code=0,
+                       files=files, file_state=RunFileState.COLLECTING)
+    fields = collection_fields(observed)
     assert fields["file_state"] is RunFileState.DONE
 
     def unexpected(_):
@@ -991,3 +997,20 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     files = FileManifest(input=FileEntry(source), input_versions=versions, captured_at=captured)
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.input_file == (str(source) if expected else None)
+
+
+@pytest.mark.parametrize("processing_required", [False, True])
+def test_collection_classifies_new_progress_without_replacing_committed_record(tmp_path, processing_required):
+    from kkrunner.runs.processing import collection_fields
+    from kkrunner.runs.records import RunRecord
+
+    record = RunRecord.new(
+        directory=tmp_path, processing_required=processing_required,
+        files=FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="pending")),
+    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    captured = capture_result_files(record.files.skip_pending_files())
+    fields = collection_fields(record, files=captured, file_state=RunFileState.COLLECTING)
+    assert fields["files"] == captured
+    assert fields["file_state"] is (RunFileState.READY if processing_required else RunFileState.DONE)
+    assert record.file_state is RunFileState.DISCOVERING
+    assert record.files.captured_at is None
