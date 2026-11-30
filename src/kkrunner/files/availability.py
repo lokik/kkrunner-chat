@@ -232,11 +232,11 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     files = files.with_file_availabilities(changes)
     if not patterns:
         return files
-    observations = (
-        (kind, entry, tuple(path for path in expand_local_candidates(entry.local_path)
-                            if exists(path, "file")))
-        for kind, entry in patterns
-    )
+    @cache
+    def members(pattern):
+        return tuple(path for path in expand_local_candidates(pattern) if exists(path, "file"))
+
+    observations = ((kind, entry, members(entry.local_path)) for kind, entry in patterns)
     return record_result_patterns(files, observations, require_outputs=require_outputs)
 
 
