@@ -10,11 +10,11 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENCE"]
-dependencies = ["platformdirs", "psutil>=5.8.0"]
+dependencies = ["platformdirs", "psutil>=5.8.0; sys_platform != 'linux'"]
 
 [project.optional-dependencies]
 psij = ["psij-python>=0.9.11"]
-test = ["pytest"]
+test = ["pytest", "psutil>=5.8.0"]
 docs = ["sphinx>=7", "sphinx-rtd-theme>=3", "myst-parser>=3"]
 
 [project.scripts]

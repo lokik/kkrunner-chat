@@ -51,15 +51,13 @@ jobs:
         with:
           name: python-distributions
           path: dist/
-      - name: Install the candidate wheel
+      - name: Install the candidate wheel without test dependencies
         run: |
-          python -m pip install pytest dist/*.whl
-          python -m pip check
-      - name: Check the minimum supported psutil on Python 3.9
-        if: matrix.python == '3.9'
-        run: |
-          python -m pip install psutil==5.8.0
-          python -m pip check
+          python -m venv .runtime-venv
+          .runtime-venv/bin/python -m pip install dist/*.whl
+          .runtime-venv/bin/python -m pip check
+          .runtime-venv/bin/python -c "import importlib.util; assert importlib.util.find_spec('psutil') is None"
+          echo "$PWD/.runtime-venv/bin" >> "$GITHUB_PATH"
       - name: Test packaged sources against the installed wheel
         env:
           PYTHONPATH: ''
@@ -78,6 +76,11 @@ jobs:
               assert (root / path).is_file(), path
           subprocess.run([sys.executable, str(root / 'tests/smoke_distribution.py')],
                          cwd=directory, check=True)
+          wheel = next(Path('dist').glob('*.whl')).resolve()
+          subprocess.run([sys.executable, '-m', 'pip', 'install', f'{wheel}[test]'], check=True)
+          if sys.version_info[:2] == (3, 9):
+              subprocess.run([sys.executable, '-m', 'pip', 'install', 'psutil==5.8.0'], check=True)
+          subprocess.run([sys.executable, '-m', 'pip', 'check'], check=True)
           subprocess.run([sys.executable, '-m', 'pytest', '-q'], cwd=root, check=True)
           PY
 
