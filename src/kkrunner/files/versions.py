@@ -160,8 +160,11 @@ class FileVersion:
             before = file_fingerprint(self.path)
             if not _matches_kind(before, self.kind):
                 return FileState.OVERWRITTEN
-            if self.kind == "file" and self.fingerprint is not None and before == self.fingerprint:
-                return FileState.CURRENT
+            if self.kind == "file" and self.fingerprint is not None:
+                if before == self.fingerprint:
+                    return FileState.CURRENT
+                if before.size != self.fingerprint.size:
+                    return FileState.OVERWRITTEN
             if self.digest is None:
                 return FileState.OVERWRITTEN
 
