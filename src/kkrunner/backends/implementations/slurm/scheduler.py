@@ -118,12 +118,21 @@ def _facts(state, code=None, message=None):
     return scheduler_status(state, return_code, message)
 
 
-def _queue_rows(cluster):
+def _queue_statuses(cluster, accepts):
+    """Observe matching controller identities without choosing conflicting rows."""
     output = _scheduler_output(scheduler_command(
         "squeue", cluster, "--local", "--noheader", "--me",
         "--states=all", "--format=%i|%j|%T",
     ))
-    return _identity_rows(output, 3)
+    observed = {}
+    for identity, (state,) in _identity_rows(output, 3):
+        if not accepts(identity):
+            continue
+        facts = _facts(state)
+        if identity in observed and observed[identity] != facts:
+            facts = ExecutionStatus(RunState.UNKNOWN, message="Ambiguous Slurm queue states")
+        observed[identity] = facts
+    return observed
 
 
 def statuses(identities, cluster=None):
@@ -137,8 +146,7 @@ def statuses(identities, cluster=None):
     if not identities:
         return {}
     try:
-        queue = {identity: _facts(state) for identity, (state,) in _queue_rows(cluster)
-                 if identity in identities}
+        queue = _queue_statuses(cluster, identities.__contains__)
     except (OSError, subprocess.SubprocessError) as exc:
         return {key: ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for key in identities}
     results = {key: facts for key, facts in queue.items() if not facts.state.is_terminal}
@@ -190,16 +198,10 @@ def statuses(identities, cluster=None):
 def recover(run_id, *, submitted_at=None, cluster=None):
     """Recover the native ID and any unambiguous active controller state."""
     marker = submission_marker(run_id)
-    matches = {}
-    for (native_id, name), (state,) in _queue_rows(cluster):
-        if name != marker:
-            continue
-        facts = _facts(state)
-        if facts.state not in (RunState.QUEUED, RunState.RUNNING):
-            facts = None  # Terminal states need exit details; unknown states need a fresh query.
-        if native_id in matches and matches[native_id] != facts:
-            facts = None
-        matches[native_id] = facts
+    matches = {
+        native_id: facts if facts.state in (RunState.QUEUED, RunState.RUNNING) else None
+        for (native_id, _), facts in _queue_statuses(cluster, lambda identity: identity[1] == marker).items()
+    }
     if not matches and submitted_at is not None:
         matches = dict.fromkeys(_matching_ids(_scheduler_output(scheduler_command(
             "sacct", cluster, "--local", "-X", "--duplicates", "-n", "-P",
