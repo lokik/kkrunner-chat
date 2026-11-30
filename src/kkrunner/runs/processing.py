@@ -62,6 +62,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
     supply a closure error. No staging session participates in collection.
     Do not open a filesystem session if the recorded decision is sufficient.
     The caller publishes the returned fields after its own resource cleanup.
+    None fields mean a checkpoint write failed, not a file collection failure.
     """
     from subprocess import SubprocessError
 
@@ -99,7 +100,12 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
             # The state and the complete selected file set form one durable
             # checkpoint. No collection I/O precedes that commit.
             if publish_progress is not None:
-                await run_blocking(publish_progress, files=session.files, file_state=RunFileState.COLLECTING)
+                try:
+                    await run_blocking(publish_progress, files=session.files, file_state=RunFileState.COLLECTING)
+                except BaseException as exc:
+                    # Do not publish a second, classified outcome over an
+                    # unconfirmed discovery checkpoint, including interruption.
+                    return None, exc
             elif record.store is not None:
                 raise RuntimeError("Tracked discovery requires a file progress owner")
             phase = RunFileState.COLLECTING

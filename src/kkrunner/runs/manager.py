@@ -448,9 +448,11 @@ class RunManager:
             nonlocal record
             record = record.update_files(**fields)
 
-        fields, _ = await collect_result_files(
+        fields, error = await collect_result_files(
             record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
         )
+        if fields is None:
+            raise error
         return await run_blocking(self._publish_collection, record, fields)
 
     def complete(self, record, status: ExecutionStatus):
