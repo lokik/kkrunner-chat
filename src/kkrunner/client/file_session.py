@@ -440,15 +440,15 @@ class FileSession:
                 changes[local] = ("available" if available else "skipped", None)
 
         if downloads:
+            root = self._files.mapping.remote_root if self._files.mapping is not None else None
             if declaration is None:
                 for remote, local in downloads:
-                    version = await transport.get_file(remote, local)
+                    version = await transport.get_file(remote, local, source_directory=root)
                     record_version(local, version)
                     changes[local] = ("available", None)
             else:
                 received = await transport.get_files(
-                    downloads, source_directory=(self._files.mapping.remote_root
-                        if self._files.mapping is not None else await self.context._resolved_remote_root()),
+                    downloads, source_directory=root if root is not None else await self.context._resolved_remote_root(),
                     destination_directory=self.context.local_root,
                 )
                 if kind == "output":
