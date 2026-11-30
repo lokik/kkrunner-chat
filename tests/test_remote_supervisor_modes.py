@@ -286,7 +286,9 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
     assert outcome["failure_phase"] == (None if outcome["return_code"] == 0 else "execution")
     if failure == "sync":
         assert outcome["return_code"] == 0
-    assert outcome["error"] is None
+    assert outcome["error"] == (
+        None if outcome["return_code"] == 0 else f'Process exited with status {outcome["return_code"]}'
+    )
     assert outcome["file_error"] == expected_message
     if failure == "read":
         assert len(read_attempts) == 1

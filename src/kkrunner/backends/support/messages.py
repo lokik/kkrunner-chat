@@ -169,6 +169,18 @@ def status_reply(
 
 
 @portable
+@depends_on(status_reply)
+def process_exit_reply(code, *, cancelled=False):
+    """Classify a confirmed owned process exit, independently of output delivery."""
+    if cancelled:
+        return status_reply("cancelled", code)
+    if code == 0:
+        return status_reply("finished", code)
+    return status_reply("failed", code, failure_phase="execution",
+                        error=f"Process exited with status {code}")
+
+
+@portable
 def validate_status_ids(remote_ids):
     if not isinstance(remote_ids, (list, tuple)) or any(
         not isinstance(identity, str) or not identity for identity in remote_ids
