@@ -61,11 +61,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     observed = None
     observation_entered = Event()
 
-    async def wait_for_backend(**kwargs):
+    def wait_for_backend(**kwargs):
         nonlocal observed
         observed = run.record
         observation_entered.set()
-        assert await asyncio.to_thread(complete.wait, 5), "fake backend never completed"
+        assert complete.wait(5), "fake backend never completed"
 
     def finish(state, message=None, *, file_error=None):
         run._record_native(ExecutionStatus(

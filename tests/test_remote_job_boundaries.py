@@ -88,7 +88,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
 
         job = native_run(SlowSubmission(), detached=True)
         request = _configure(job, tmp_path)
-        task = asyncio.create_task(job._execute_native(request=request, submit_only=True, follow_options=native_observation(job)))
+        task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True, follow_options=native_observation(job)))
         await entered.wait()
         try:
             assert job.state == job.record.observed_status().state == RunState.SUBMITTING
@@ -666,7 +666,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         cancellation = asyncio.create_task(execution.cancel("existing", detached=True))
         await entered.wait()
         job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-        assert await job._execute_native(follow_options=native_observation(job)) is None
+        assert await asyncio.to_thread(job._execute_native, follow_options=native_observation(job)) is None
         release.set()
         assert (await cancellation).state == RunState.RUNNING
         assert _refresh(job) == job.record.observed_status()

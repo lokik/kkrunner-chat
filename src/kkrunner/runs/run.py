@@ -336,8 +336,8 @@ class Run:
             # Fresh execution still owns its live call and must drain it.
             if observe:
                 try:
-                    run_on_client_loop_sync(
-                        self._execute_native, request=request, on_submitted=mark_accepted if request is not None else None,
+                    self._execute_native(
+                        request=request, on_submitted=mark_accepted if request is not None else None,
                         local_io=local_io, follow_options=follow_options,
                     )
                 except BaseException as exc:
@@ -596,8 +596,8 @@ class Run:
                         logging.getLogger(__name__).exception("Submission observer failed")
 
             if not observe:
-                run_on_client_loop_sync(
-                    self._execute_native, request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
+                self._execute_native(
+                    request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
                 closing, handles = handles, ()
@@ -851,8 +851,8 @@ class Run:
                              message=status.message or "Observation ended without terminal backend status")
         await run_blocking(self._record_native, status, before=before)
 
-    async def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
-        """Submit or observe, committing native facts to the owning RunRecord."""
+    def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
+        """Own the native lifecycle on the caller thread; the live I/O uses the client loop."""
         if submit_only and not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run()")
@@ -871,19 +871,45 @@ class Run:
             # record is still NEW. No backend call precedes the store commit.
             prelaunch = self._cancel_future if starting else None
             self._native_active = True
+        try:
+            if starting:
+                try:
+                    self._begin_native_submission(prelaunch)
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    # No producer has been called, even if the store write
+                    # succeeded before the caller was interrupted.
+                    self._record_native(ExecutionStatus(
+                        RunState.CANCELLED, message="Cancelled before backend submission",
+                    ))
+                    raise
+            run_on_client_loop_sync(
+                self._native_io, request=request, on_submitted=on_submitted, submit_only=submit_only,
+                local_io=local_io, follow_options=follow_options,
+            )
+        finally:
+            with self._control_lock:
+                self._native_active = False
+                future = self._cancel_future if self._cancel_task is None else None
+                if future is not None and not future.done():
+                    # Retire an undispatched request before another thread or
+                    # an already scheduled dispatcher can claim it.
+                    self._cancel_future = None
+                terminal = self.state.is_terminal
+            if future is not None and not future.done():
+                if terminal:
+                    future.set_result(None)
+                else:
+                    future.set_exception(RuntimeError(
+                        "Observation ended before cancellation was dispatched"
+                    ))
+
+    async def _native_io(self, *, follow_options, request, on_submitted, submit_only, local_io):
+        """Drain the live binding and its dispatched control operations on the client loop."""
+        with self._control_lock:
             self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
         completed = False
         try:
             try:
-                if starting:
-                    _, interrupted = await finish_blocking(self._begin_native_submission, prelaunch)
-                    if interrupted is not None:
-                        # No producer has been called: this is a confirmed local
-                        # cancellation, not an ambiguous remote submission.
-                        await finish_blocking(self._record_native, ExecutionStatus(
-                            RunState.CANCELLED, message="Cancelled before backend submission",
-                        ))
-                        raise interrupted
                 await self._monitor_native(request, on_submitted, submit_only=submit_only,
                                            local_io=local_io, follow_options=follow_options)
             finally:
@@ -921,17 +947,6 @@ class Run:
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
                     _logger.warning("Output decoder cleanup failed: %s", exc)
-            with self._control_lock:
-                self._native_active = False
-                future = self._cancel_future if self._cancel_task is None else None
-                terminal = self.state.is_terminal
-            if future is not None and not future.done():
-                if terminal:
-                    future.set_result(None)
-                else:
-                    future.set_exception(RuntimeError(
-                        "Observation ended before cancellation was dispatched"
-                    ))
 
     def _begin_native_submission(self, prelaunch=None):
         # A request registered before the native scope owns the local
