@@ -585,7 +585,7 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
 
 
 @pytest.mark.parametrize("reply", [None, {"state": "unknown"}, {"state": "finished", "return_code": None}])
-def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply):
+def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply, monkeypatch):
     from kkrunner.backends import DirectBackend
     from kkrunner.client.backend_execution import ExecutionBinding
 
@@ -602,6 +602,8 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         BackendConfig("direct"), Transport(),
     )
     job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
+    monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
+                        pytest.fail("Confirmed terminal state needs no loss publication"))
     result = drive_native(job)
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
@@ -633,6 +635,8 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
 
     monkeypatch.setattr(execution, "observe", follow)
     monkeypatch.setattr(execution, "status", status)
+    monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
+                        pytest.fail("Recovered terminal state needs no loss publication"))
     result = drive_native(job)
     assert queried == ["existing"]
     assert result.state is RunState.FINISHED
