@@ -31,7 +31,7 @@ class _Waiters:
         self.thread = Thread(target=self._run, name="kkrunner-slurm-wait", daemon=True)
 
     def _run(self):
-        states = {}
+        observed = {}
         last_query = 0.0
         queued_delay = _POLL_INTERVAL
         max_delay = 5 * _POLL_INTERVAL
@@ -46,44 +46,43 @@ class _Waiters:
                     ids = list(dict.fromkeys(item[0] for item in self.pending.values()))
                     # Keep one batch for the whole target. Deferring individual
                     # jobs would not save the shared squeue query.
-                    if all(identity in states for identity in ids):
+                    if all(identity in observed for identity in ids):
                         elapsed = monotonic() - last_query
-                        all_queued = all(states[identity] == RunState.QUEUED for identity in ids)
+                        all_queued = all(observed[identity][0] == RunState.QUEUED for identity in ids)
                         all_active = all(
-                            states[identity] != RunState.UNKNOWN and recent is not None and recent()
+                            observed[identity][0] != RunState.UNKNOWN and recent is not None and recent()
                             for identity, _, recent in self.pending.values()
                         )
                         if elapsed < (max_delay if all_active else queued_delay if all_queued else 0):
                             _condition.wait_for(lambda: not self.pending, timeout=_POLL_INTERVAL)
                             continue
-                was_queued = bool(states) and all(state == RunState.QUEUED for state in states.values())
+                was_queued = bool(observed) and all(state == RunState.QUEUED for state, _ in observed.values())
                 try:
                     replies = asyncio.run(self.target.call(
                         Operation.for_backend(SlurmBackend, "status_many"), ids,
                     ))
                     if len(replies) != len(ids):
                         raise ValueError("Slurm status batch cardinality mismatch")
-                    observed = dict(zip(ids, replies))
-                    states = {key: RunState(reply["state"]) for key, reply in observed.items()}
+                    observed = {key: (RunState(reply["state"]), reply) for key, reply in zip(ids, replies)}
                 except Exception as exc:
-                    observed = {key: status_reply(RunState.UNKNOWN, error=str(exc)) for key in ids}
-                    states = {key: RunState.UNKNOWN for key in ids}
+                    observed = {key: (RunState.UNKNOWN, status_reply(RunState.UNKNOWN, error=str(exc)))
+                                for key in ids}
                 last_query = monotonic()
                 queued_delay = (
                     min(queued_delay * 2, max_delay)
-                    if was_queued and all(state == RunState.QUEUED for state in states.values())
+                    if was_queued and all(state == RunState.QUEUED for state, _ in observed.values())
                     else _POLL_INTERVAL
                 )
                 with _condition:
                     for future, (identity, unknown, recent) in list(self.pending.items()):
                         if identity not in observed:
                             continue
-                        state = states[identity]
+                        state, reply = observed[identity]
                         unknown = unknown + 1 if state == RunState.UNKNOWN else 0
                         if state.is_terminal or unknown >= 2:
                             self.pending.pop(future)
                             if future.set_running_or_notify_cancel():
-                                future.set_result(observed[identity])
+                                future.set_result(reply)
                         else:
                             self.pending[future] = (identity, unknown, recent)
                     if not self.pending:
