@@ -583,10 +583,14 @@ def test_failed_session_handshake_reaps_worker(monkeypatch, source):
         return process
 
     monkeypatch.setattr(sessions.subprocess, "Popen", start)
-    with pytest.raises(ConnectionError, match="Remote Python session did not start"):
-        sessions._Session(LoopbackTransport())
-    assert len(processes) == 1
-    assert processes[0].poll() is not None
+    target = LoopbackTransport()
+    try:
+        with pytest.raises(ConnectionError, match="Remote Python session did not start"):
+            sessions.call_pooled(target, Operation.standalone(_remote_pid))
+        assert len(processes) == 1
+        assert processes[0].poll() is not None
+    finally:
+        sessions.close_pool(target)
 
 
 def test_cancelled_session_handshake_reaps_worker(monkeypatch):
@@ -594,21 +598,29 @@ def test_cancelled_session_handshake_reaps_worker(monkeypatch):
     from threading import Event
 
     monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
-    processes = []
-    original = sessions.subprocess.Popen
+    target = LoopbackTransport()
+    entered = Event()
+    original = sessions._Session.handshake
 
-    def start(*args, **kwargs):
-        process = original(*args, **kwargs)
-        processes.append(process)
-        return process
+    def handshake(session):
+        entered.set()
+        return original(session)
 
-    monkeypatch.setattr(sessions.subprocess, "Popen", start)
-    cancelled = Event()
-    cancelled.set()
-    with pytest.raises(CancelledError):
-        sessions._Session(LoopbackTransport(), cancelled)
-    assert len(processes) == 1
-    assert processes[0].poll() is not None
+    monkeypatch.setattr(sessions._Session, "handshake", handshake)
+    pool, future, token = sessions._submit_pooled(
+        target, Operation.standalone(_remote_pid), (), {},
+    )
+    try:
+        assert entered.wait(5)
+        with sessions._CHANGED:
+            session = pool._pending[token]
+            assert session is not None
+            pool._cancel(token)
+        with pytest.raises(CancelledError):
+            future.result(timeout=5)
+        assert session.process.poll() is not None
+    finally:
+        sessions.close_pool(target)
 
 
 @pytest.mark.parametrize("failed_reader", ["_drain_stderr", "read_handshake"])
@@ -631,14 +643,16 @@ def test_failed_session_reader_start_reaps_worker(monkeypatch, failed_reader):
 
     monkeypatch.setattr(sessions.subprocess, "Popen", start_process)
     monkeypatch.setattr(sessions.threading.Thread, "start", start_thread)
+    target = LoopbackTransport()
     try:
         with pytest.raises(RuntimeError, match="reader thread unavailable"):
-            sessions._Session(LoopbackTransport())
+            sessions.call_pooled(target, Operation.standalone(_remote_pid))
         assert len(processes) == 1
         process, = processes
         assert process.poll() is not None
         assert all(stream.closed for stream in (process.stdin, process.stdout, process.stderr))
     finally:
+        sessions.close_pool(target)
         for process in processes:
             if process.poll() is None:
                 process.kill()
