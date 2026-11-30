@@ -834,7 +834,8 @@ class Run:
                     status = None
                 if status is not None and (status.state.is_terminal or status.file_error is not None):
                     await run_blocking(self._record_native, status, before=queried)
-            await finish_blocking(self._observation_lost, str(exc), before=before)
+            if not self.state.is_terminal:
+                await finish_blocking(self._observation_lost, str(exc), before=before)
             return
         except BaseException as exc:
             await finish_blocking(self._observation_lost, str(exc), before=before)
