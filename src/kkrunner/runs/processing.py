@@ -11,17 +11,17 @@ def collection_failure_phase(transfers_files):
     return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.FILES
 
 
-def collection_fields(files, *, processing_required, failure_phase, transfers_files,
-                      file_error=None, collection_error=None):
+def collection_fields(files, *, status, processing_required, transfers_files,
+                      collection_error=None):
     """Classify confirmed publication and collection without I/O or persistence."""
     phase = message = None
     state = RunFileState.FAILED
-    if file_error is not None:
-        phase, message = FailurePhase.OUTPUT, file_error
+    if status.file_error is not None:
+        phase, message = FailurePhase.OUTPUT, status.file_error
         files = files.fail_pending_files(message)
     elif collection_error is not None:
         phase, message = collection_failure_phase(transfers_files), str(collection_error)
-    elif failure_phase in NO_EXECUTION_FAILURES:
+    elif status.failure_phase in NO_EXECUTION_FAILURES:
         files, state = files.skip_pending_files(), RunFileState.DONE
     elif (failed := files.failed_files):
         phase = collection_failure_phase(transfers_files)
@@ -33,36 +33,55 @@ def collection_fields(files, *, processing_required, failure_phase, transfers_fi
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-async def collect_result_files(source, status, *, processing_required=False,
-                               on_resolved=None, sync=True):
-    """Complete collection from a live session or saved record under file ownership.
+async def collect_result_files(record, *, session=None, on_resolved=None, sync=True,
+                               retrieve_ended=True):
+    """Plan and collect confirmed output under the caller's file ownership.
 
-    Both callers retain responsibility for persistence and resource cleanup.
-    Preserve partial collection progress, including a failed session setup.
+    Live and historical callers use the committed producer decision. Only
+    the live caller can supply a session that already owns application streams.
+    Do not open a filesystem session if the recorded decision is sufficient.
+    The caller publishes the returned fields after its own resource cleanup.
     """
     from subprocess import SubprocessError
 
     from kkrunner.client.file_session import FileSession
-    from kkrunner.runs.records import RunRecord
 
+    status = record.observed_status()
     if not status.state.is_terminal or status.output_pending:
         raise ValueError("File collection requires confirmed terminal output")
-    files = source.files
-    error = None
-    if isinstance(source, RunRecord):
-        processing_required = source.processing_required
-        transfers = source.execution.target.transfers_files(shared_filesystem=files.shared_filesystem)
-        session = None
-        if files.captured_at is None:
-            try:
-                session = FileSession.from_attachment(source.execution.target, source.execution, files)
-            except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-                error = exc
-                files = files.fail_pending_files(str(exc))
-    else:
-        session = source
-        transfers = not session.files_are_local
+    files = record.files
+    transfers = (record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem)
+                 if session is None else not session.files_are_local)
 
+    def classify(files, error=None):
+        return collection_fields(
+            files, status=status, processing_required=record.processing_required,
+            collection_error=error, transfers_files=transfers,
+        )
+
+    fields = classify(files)
+    if fields["file_state"] != RunFileState.COLLECTING:
+        # Even when no collection I/O is needed, a live session must release
+        # its streams before processing or publishing completion.
+        if session is not None:
+            try:
+                session.close()
+            except Exception as exc:
+                if status.file_error is not None:
+                    # A stream-close error cannot replace the producer error.
+                    return fields, OSError(status.file_error)
+                return classify(files.fail_pending_files(str(exc)), exc), exc
+        return fields, None
+    if transfers and not retrieve_ended:
+        return fields, None
+
+    error = None
+    if session is None:
+        try:
+            session = FileSession.from_attachment(record.execution.target, record.execution, files)
+        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+            error = exc
+            files = files.fail_pending_files(str(exc))
     if session is not None:
         try:
             await session.finalize_async(status, on_resolved=on_resolved, sync=sync)
@@ -70,11 +89,7 @@ async def collect_result_files(source, status, *, processing_required=False,
             error = exc
         files = session.files
 
-    fields = collection_fields(
-        files, processing_required=processing_required,
-        failure_phase=status.failure_phase, file_error=status.file_error,
-        collection_error=error, transfers_files=transfers,
-    )
+    fields = classify(files, error)
     if fields["file_state"] == RunFileState.COLLECTING:
         raise RuntimeError("Successful file collection did not capture its artifacts")
     return fields, error

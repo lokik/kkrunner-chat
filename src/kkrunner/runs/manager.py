@@ -404,8 +404,7 @@ class RunManager:
         status = current.observed_status()
         files = current.files
         fields = collection_fields(
-            files, processing_required=current.processing_required,
-            failure_phase=current.failure_phase, file_error=status.file_error,
+            files, status=status, processing_required=current.processing_required,
             transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
         )
         # Native facts have already been committed. Under file ownership,
@@ -448,21 +447,16 @@ class RunManager:
 
     async def _collect_observed_files_owned(self, record, *, retrieve_ended=False):
         """Finalize recorded producer evidence without another native observation."""
-        current = self._apply_file_observation(record)
-        if current.file_state != RunFileState.COLLECTING:
-            return current, current.file_state != record.file_state
-        if not current.state.is_terminal:
-            return current, False
-        transfers = current.execution.target.transfers_files(shared_filesystem=current.files.shared_filesystem)
-        # A separate target copy requires explicit retrieval.
-        if transfers and not retrieve_ended:
-            return current, False
+        if record.file_state != RunFileState.COLLECTING or not record.state.is_terminal:
+            return record, False
         fields, _ = await collect_result_files(
-            current, current.observed_status(),
-            on_resolved=lambda manifest: current.update_files(files=manifest),
-            sync=current.store.durable,
+            record, on_resolved=lambda manifest: record.update_files(files=manifest),
+            sync=record.store.durable, retrieve_ended=retrieve_ended,
         )
-        return current.update_files(**fields), True
+        # A deferred remote retrieval may leave the plan exactly as it was.
+        if all(getattr(record, key) == value for key, value in fields.items()):
+            return record, False
+        return record.update_files(**fields), fields["file_state"] != RunFileState.COLLECTING
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
