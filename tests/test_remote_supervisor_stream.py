@@ -859,6 +859,38 @@ def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initia
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("payload", [b"", b"bad"])
+def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, monkeypatch, payload):
+    from kkrunner.backends.implementations.supervised import backend
+    from kkrunner.backends.implementations.supervised.streams import MAGIC, _HEADER
+
+    async def check():
+        path = str(tmp_path / "socket")
+        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+
+        def unexpected_status(handle):
+            pytest.fail("A malformed protocol frame is not a lost connection")
+
+        monkeypatch.setattr(backend, "_status", unexpected_status)
+
+        async def send(reader, writer):
+            try:
+                await reader.readline()
+                writer.write(MAGIC + _HEADER.pack(b"X", 0, 3) + payload)
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        async with await asyncio.start_unix_server(send, path):
+            with pytest.raises(ValueError, match="Invalid supervisor channel"):
+                await asyncio.wait_for(backend.SupervisedBackend.follow(
+                    "unused", io.BytesIO(), io.BytesIO(),
+                ), 2)
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("failure", ["write", "flush", "offset", None])
 def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
     from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
