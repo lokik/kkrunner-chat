@@ -529,18 +529,20 @@ class FileManifest:
         return (*self.stream_entries,
                 *(entry for entry in self.outputs if entry.collect))
 
-    def result_entry_groups(self, *, include_streams=True):
-        """Result roles in discovery order, retaining every declaration and cache baseline path."""
-        outputs = (self.collected_output_entries if include_streams
-                   else tuple(entry for entry in self.outputs if entry.collect))
-        return (("output", outputs), ("cache", self.caches))
+    def result_entry_groups(self, *, include_streams=True, remote=False):
+        """Collectable local destinations by role; remote collection requires both paths."""
+        def selected(entries):
+            return tuple(entry for entry in entries if entry.collect and entry.local_path is not None
+                         and (not remote or entry.remote_path is not None))
+
+        outputs = chain(self.stream_entries, self.outputs) if include_streams else self.outputs
+        return (("output", selected(outputs)), ("cache", selected(self.caches)))
 
     @property
     def result_files(self):
         """Output streams, outputs and caches, deduplicated by concrete or pattern identity."""
         unique = {entry._local_identity(): entry
-                  for _, entries in self.result_entry_groups() for entry in entries
-                  if entry.local_path is not None}
+                  for _, entries in self.result_entry_groups() for entry in entries}
         # A failed expression is a diagnostic, not a pathname. In
         # particular it must not replace a literal result of the same spelling.
         return (*unique.values(), *self.failed_declarations)
@@ -549,7 +551,7 @@ class FileManifest:
     def failed_files(self):
         return tuple(dict.fromkeys(chain(
             (entry for _, entries in self.result_entry_groups() for entry in entries
-             if entry.local_path is not None and entry.availability_state == "failed"),
+             if entry.availability_state == "failed"),
             self.failed_declarations,
         )))
 
@@ -559,8 +561,7 @@ class FileManifest:
         if self.failed_declarations:
             return "failed"
         statuses = {entry.availability_state
-                    for _, entries in self.result_entry_groups() for entry in entries
-                    if entry.local_path is not None}
+                    for _, entries in self.result_entry_groups() for entry in entries}
         if not statuses and self.captured_at is not None:
             return "skipped"
         if "failed" in statuses:
@@ -575,7 +576,7 @@ class FileManifest:
     def availability_message(self):
         return next((entry.availability_message for entry in chain(
             (entry for _, entries in self.result_entry_groups() for entry in entries
-             if entry.local_path is not None and entry.availability_state == "failed"),
+             if entry.availability_state == "failed"),
             self.failed_declarations,
         )), None)
 
@@ -628,18 +629,16 @@ class FileManifest:
 
         def mapped(entry, role):
             nonlocal changed
-            if entry is None:
-                return None
+            if entry is None or results_only and (not entry.collect or entry.local_path is None):
+                return entry
             result = transform(entry, role)
             changed |= result is not entry
             return result
 
         changes = dict(
             stdout=mapped(self.stdout, "output"), stderr=mapped(self.stderr, "output"),
-            outputs=type(self.outputs)(tuple(
-                mapped(x, "output") if not results_only or x.collect else x for x in self.outputs)),
-            caches=tuple(mapped(x, "cache") if not results_only or x.local_path is not None else x
-                         for x in self.caches),
+            outputs=type(self.outputs)(tuple(mapped(x, "output") for x in self.outputs)),
+            caches=tuple(mapped(x, "cache") for x in self.caches),
         )
         if not results_only:
             inputs = self.inputs

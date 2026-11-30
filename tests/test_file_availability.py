@@ -865,16 +865,24 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     remote = FileEntry(remote_path="/remote/only")
     skipped = FileEntry(tmp_path / "ignored", collect=False)
     cache = FileEntry(tmp_path / "cache")
+    remote_cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest(stdout=stream, stderr=stream, outputs=(duplicate, remote, skipped),
-                         caches=(cache,))
+                         caches=(cache, remote_cache))
     assert files.stream_entries == (stream, stream)
     assert files.collected_output_entries == (stream, stream, duplicate, remote)
     assert files.result_entry_groups() == (
-        ("output", (stream, stream, duplicate, remote)), ("cache", (cache,)),
+        ("output", (stream, stream, duplicate)), ("cache", (cache,)),
     )
     assert files.result_entry_groups(include_streams=False) == (
-        ("output", (duplicate, remote)), ("cache", (cache,)),
+        ("output", (duplicate,)), ("cache", (cache,)),
     )
+    assert files.result_entry_groups(remote=True) == (
+        ("output", (duplicate,)), ("cache", ()),
+    )
+    skipped_files = files.skip_pending_files()
+    assert skipped_files.outputs[1:] == (remote, skipped)
+    assert skipped_files.caches[1] is remote_cache
+    assert remote in files.entries and remote_cache in files.entries
     assert files.output_files == (stream.local_path,)
     assert files.result_files == (duplicate, cache)
     assert matching_file(files, stream.local_path) is stream

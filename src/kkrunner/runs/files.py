@@ -178,7 +178,7 @@ def retrieve_result_files(record, *, reserve):
     # historical transfer. Expressions and their diagnostics are not paths.
     result_paths = {entry.local_path
                     for _, entries in record.files.result_entry_groups() for entry in entries
-                    if entry.kind == "file" and entry.local_path is not None}
+                    if entry.kind == "file"}
 
     # Each destination has one transfer, one agreed digest and all its
     # requested aliases. Reserve all mapped requests before attempting I/O
