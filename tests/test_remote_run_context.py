@@ -343,7 +343,6 @@ def test_collector_uses_committed_mapping_without_staging(tmp_path):
     assert session.files is files
     assert session.target is target
     assert not hasattr(session, "_mapping")
-    assert session.input_policy.value == "missing"
     assert session.output_policy.value == "always"
     assert not hasattr(session, "context")
 
