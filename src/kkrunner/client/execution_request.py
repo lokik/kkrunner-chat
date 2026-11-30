@@ -45,7 +45,8 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
                 protected[path(entry)] = None
             elif protect_patterns:
                 patterns[path(entry)] = None
-    staged = {source: target for target, source in (staged_paths or {}).items()}
+    staged = ({} if directory.remote is None else
+              {source: target for target, source in (staged_paths or {}).items()})
 
     def arguments(argv):
         if not staged:

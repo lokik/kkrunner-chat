@@ -777,3 +777,33 @@ def test_local_io_is_independent_of_staging_session(tmp_path):
     assert live_stdin is None
     with pytest.raises(ValueError):
         local_call_io(spec, directory, detached=True)
+
+
+def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
+    from kkrunner.client import ExecutionClient
+    from kkrunner.files.availability import prepare_target_outputs
+
+    first = tmp_path / "part-first.dat"
+    first.write_text("input")
+    spec = ExecutionSpec(
+        ("program", first.name), directory=tmp_path,
+        input_files=("part-*.dat",), output_files=("*.dat",),
+    )
+    session = ExecutionClient().file_session(spec)
+    try:
+        request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+        member, = session.files.inputs
+        assert member.local_path == str(first)
+        assert not session.files.is_pattern(member)
+        assert request["protected_files"] == [str(first)]
+        assert request["protected_patterns"] == []
+        assert request["argv"] == list(spec.argv)
+
+        late = tmp_path / "part-later.dat"
+        late.write_text("stale output")
+        prepare_target_outputs(request)
+        assert first.read_text() == "input"
+        assert not late.exists()
+        assert not session.files.output_excluded(late)
+    finally:
+        session.close()

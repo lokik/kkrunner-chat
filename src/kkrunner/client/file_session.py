@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
-from kkrunner.client.execution_request import target_request
+from kkrunner.client.execution_request import require_named_files, target_request
 from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import (
     FileEntry,
@@ -656,17 +656,19 @@ class FileSession:
             if entry is None or manifest.is_pattern(entry):
                 return entry
             if entry.kind == "directory":
-                return replace(entry, availability_state="available" if entry.local_path in selected else "skipped")
+                return replace(entry, discovered=True,
+                               availability_state="available" if entry.local_path in selected else "skipped")
             if entry.local_path is not None and (version := captured_versions.get(os.path.abspath(entry.local_path))) is not None:
                 return replace(entry, version=version)
             return entry
 
+        explicit = tuple(entry for entry in manifest.inputs if not manifest.is_pattern(entry))
         known = {entry.local_path for entry in manifest.input_entries
                  if not manifest.is_pattern(entry)}
         members = tuple(capture(replace(entry, availability_state="available"))
                         for path, entry in selected.items() if path not in known)
         return replace(manifest, input=capture(manifest.input), stdin=capture(manifest.stdin),
-                       inputs=(*map(capture, manifest.inputs), *members),
+                       inputs=(*map(capture, explicit), *members),
                        caches=caches, cache_baselines=baselines)
 
     def _flush_declared_handles(self, spec):
@@ -716,10 +718,7 @@ class FileSession:
         try:
             directory, manifest = await self.submission_footprint_async()
             if self.is_local:
-                request = target_request(
-                    spec, directory, manifest,
-                    allow_live_streams=allow_live_streams,
-                )
+                require_named_files(spec, manifest, allow_live_streams=allow_live_streams)
             elif (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
@@ -735,11 +734,11 @@ class FileSession:
             captured = await self._capture_staged_files(
                 manifest, plan, sync=sync, digest_inputs=digest_inputs,
             )
-            if not self.is_local:
-                request = target_request(
-                    spec, directory, manifest,
-                    staged_paths={target: item.entry.local_path for target, item in plan.items()},
-                )
+            request = target_request(
+                spec, directory, manifest,
+                staged_paths={target: item.entry.local_path for target, item in plan.items()},
+                allow_live_streams=allow_live_streams,
+            )
             self._files = captured
             return request
         except Exception as exc:
