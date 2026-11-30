@@ -65,9 +65,9 @@ def _slurm_exit_code(value):
         return None
 
 
-def _slurm_details(native_ids, cluster=None):
-    """Fetch retained controller records in one request, even without accounting."""
-    ids = set(native_ids)
+def _controller_statuses(identities, cluster=None):
+    """Observe retained controller facts for full identities in one request."""
+    ids = {identity[0] for identity in identities}
     args = ("--oneliner", "show", "job")
     if len(ids) == 1:
         args += (next(iter(ids)),)
@@ -81,8 +81,12 @@ def _slurm_details(native_ids, cluster=None):
         fields = {}
         for match in re.finditer(r"(?:^|\s)(JobId|JobName|Name|JobState|ExitCode)=(\S+)", line):
             fields.setdefault(match.group(1), match.group(2))
-        if fields.get("JobId") in ids:
-            records.setdefault(fields["JobId"], fields)
+        identity = (fields.get("JobId"), fields.get("JobName", fields.get("Name")))
+        if identity in identities:
+            records[identity] = _unambiguous_facts(
+                records.get(identity), _facts(fields.get("JobState"), fields.get("ExitCode")),
+                "Ambiguous Slurm controller states",
+            )
     return records
 
 
@@ -124,6 +128,12 @@ def _facts(state, code=None, message=None):
     return scheduler_status(state, return_code, message)
 
 
+def _unambiguous_facts(previous, facts, message):
+    if previous is None or previous == facts:
+        return facts
+    return ExecutionStatus(RunState.UNKNOWN, message=message)
+
+
 def _queue_statuses(cluster, accepts):
     """Observe matching controller identities without choosing conflicting rows."""
     output = _scheduler_output(scheduler_command(
@@ -134,10 +144,9 @@ def _queue_statuses(cluster, accepts):
     for identity, (state,) in _identity_rows(output, 3):
         if not accepts(identity):
             continue
-        facts = _facts(state)
-        if identity in observed and observed[identity] != facts:
-            facts = ExecutionStatus(RunState.UNKNOWN, message="Ambiguous Slurm queue states")
-        observed[identity] = facts
+        observed[identity] = _unambiguous_facts(
+            observed.get(identity), _facts(state), "Ambiguous Slurm queue states",
+        )
     return observed
 
 
@@ -160,13 +169,9 @@ def statuses(identities, cluster=None):
     if not missing:
         return results
     try:
-        details = _slurm_details({key[0] for key in missing}, cluster)
+        results.update(_controller_statuses(missing, cluster))
     except (OSError, subprocess.SubprocessError):
-        details = {}
-    for key in missing:
-        record = details.get(key[0], {})
-        if record.get("JobName", record.get("Name")) == key[1]:
-            results[key] = _facts(record.get("JobState"), record.get("ExitCode"))
+        pass
     missing = identities - results.keys()
     if not missing:
         return results
@@ -188,9 +193,9 @@ def statuses(identities, cluster=None):
         previous = accounting.get(key)
         if previous is None or submitted > previous[0]:
             accounting[key] = (submitted, facts)
-        elif submitted == previous[0] and facts != previous[1]:
-            accounting[key] = (submitted, ExecutionStatus(
-                RunState.UNKNOWN, message="Ambiguous Slurm accounting attempts",
+        elif submitted == previous[0]:
+            accounting[key] = (submitted, _unambiguous_facts(
+                previous[1], facts, "Ambiguous Slurm accounting attempts",
             ))
     results.update({key: facts for key, (_, facts) in accounting.items()})
     for key in identities - results.keys():

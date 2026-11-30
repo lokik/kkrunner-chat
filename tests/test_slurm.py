@@ -578,3 +578,47 @@ def test_accounting_status_and_recovery_share_native_query_contract(monkeypatch)
         (*common, "-j", "123", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit"),
         (*common, "--starttime=" + submitted, "--format=JobIDRaw,JobName%64"),
     ]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_controller_matches_full_identity_before_selecting_records(monkeypatch, reverse):
+    marker = name()
+    rows = [
+        "JobId=123 JobName=another-job JobState=FAILED ExitCode=7:0",
+        f"JobId=123 JobName={marker} JobState=COMPLETED ExitCode=0:0",
+    ]
+    if reverse:
+        rows.reverse()
+
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        assert argv[0] == "scontrol"
+        return "\n".join(rows)
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status(handle())
+    assert (facts["state"], facts["return_code"]) == ("finished", 0)
+
+
+@pytest.mark.parametrize("states, expected", [
+    (("RUNNING", "RUNNING"), "running"),
+    (("RUNNING", "COMPLETED", "RUNNING"), "unknown"),
+    (("COMPLETED", "RUNNING"), "unknown"),
+])
+def test_controller_does_not_choose_conflicting_duplicate_records(monkeypatch, states, expected):
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        assert argv[0] == "scontrol"
+        return "\n".join(
+            f"JobId=123 JobName={name()} JobState={state} ExitCode=0:0"
+            for state in states
+        )
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status(handle())
+    assert facts["state"] == expected
+    assert facts["return_code"] is None
+    if expected == "unknown":
+        assert facts["error"] == "Ambiguous Slurm controller states"
