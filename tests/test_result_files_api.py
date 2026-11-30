@@ -149,7 +149,8 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
     from kkrunner.files import transport as file_transport
     monkeypatch.setattr(SshTarget, "call_async", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
-    monkeypatch.setattr(file_transport, "get_files", unexpected)
+    monkeypatch.setattr(file_transport, "get_files",
+                        lambda *a, **k: pytest.fail("No transfer expected"))
     for target, mapping in (
         (LocalTarget(), None),
         (SshTarget("cluster"), FileMapping(str(tmp_path), "/work", shared_filesystem=True)),

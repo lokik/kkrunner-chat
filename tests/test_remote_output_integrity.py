@@ -54,12 +54,12 @@ def test_missing_authoritative_stream_is_not_accepted(tmp_path, channel):
 
 
 def test_matching_output_is_not_rewritten(tmp_path, monkeypatch):
-    from kkrunner.client import file_session
+    from kkrunner.files import transport as file_transport
 
     def unexpected(*args, **kwargs):
         pytest.fail("Matching remote output requires no asynchronous transfer")
 
-    monkeypatch.setattr(file_session, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(file_transport, "run_on_client_loop_sync", unexpected)
     monkeypatch.setattr(LoopbackFileTransfer, "call_async", unexpected)
     session, local_out, local_err, _, _ = _session(tmp_path)
     before = (local_out.stat(), local_err.stat())
