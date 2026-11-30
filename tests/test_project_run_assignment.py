@@ -20,7 +20,6 @@ class _Runner:
         self.failure_phase = None
         self.failure_message = None
         self.return_code = 0
-        self.output_error = None
         self.submit_calls = 0
         self.on_submit = None
 
@@ -45,7 +44,7 @@ class _Runner:
         return await self.status(backend_id)
 
     async def observe(self, backend_id, on_output, **options):
-        return await self.status(backend_id)
+        return await self.status(backend_id), None
 
     async def close(self):
         pass

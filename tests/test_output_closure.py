@@ -110,7 +110,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
         calls.append("observe")
         if monitor_fails:
             raise errors[0]
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     def finish_bytes():
         calls.append("finish")
@@ -139,7 +139,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     job = _managed_job()
 
     async def finished(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     def close_decoder():
         raise error
@@ -167,7 +167,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     job = run._job
 
     async def finished(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job.execution, "observe", finished)
     with pytest.raises(OSError, match="cannot close output"):
