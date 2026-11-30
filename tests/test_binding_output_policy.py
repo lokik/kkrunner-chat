@@ -60,3 +60,38 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
         assert error is None
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_supervised_live_observer_does_not_own_cancellation(detached):
+    async def exercise():
+        calls = []
+
+        class Call:
+            async def submission(self):
+                return {"remote_id": "accepted", "state": "running"}
+
+            async def cancel(self):
+                pytest.fail("A Supervised observer does not own the native process")
+
+        class Target:
+            async def open_call(self, operation, request, on_output, **options):
+                assert operation.method == "submit_and_follow"
+                assert options["observe_only"]
+                return Call()
+
+            async def call(self, operation, identity):
+                calls.append((operation.method, identity))
+                return {"state": "cancelled", "return_code": -15}
+
+        binding = bind_execution(configured_backend("kkrunner"), Target())
+        options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
+        identity, _ = await binding.submit(
+            {}, lambda *_: None, detached=detached, follow_options=options,
+        )
+        status = await binding.cancel(identity, detached=detached)
+        assert calls == [("cancel", "accepted")]
+        assert status.state is RunState.CANCELLED
+        assert status.return_code == -15
+
+    asyncio.run(exercise())

@@ -58,13 +58,14 @@ def test_direct_backend_is_portable_without_agent():
 ])
 def test_execution_binding_depends_only_on_backend(kind, direct):
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.client.backend_execution import bind_execution, DirectExecution, ManagedExecution
+    from kkrunner.client.backend_execution import bind_execution, ExecutionBinding
     from kkrunner.targets import LocalTarget
 
     backend = BackendConfig(kind)
     target = LocalTarget()
     binding = bind_execution(backend, target)
-    assert type(binding) is (DirectExecution if direct else ManagedExecution)
+    assert type(binding) is ExecutionBinding
+    assert (backend.implementation.execution_mode == "direct") is direct
     assert binding.backend is backend
     assert binding.target is target
     assert not hasattr(binding, "backend_id")

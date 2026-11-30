@@ -11,7 +11,7 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient, StagingSpec
-from kkrunner.client.backend_execution import ManagedExecution
+from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.targets import LocalTarget
@@ -84,7 +84,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     files = FileManifest(stdout=FileEntry(str(destination), str(remote), availability_state="pending"))
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
-    execution = ManagedExecution(
+    execution = ExecutionBinding(
         client.backend, transport,
     )
     return native_run(execution, session, client=client, backend_id="opaque-handle",
@@ -264,7 +264,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     client = ExecutionClient(SupervisedBackend)
     files = FileManifest(stdout=FileEntry(str(destination), availability_state="pending"))
     session = FileSession(FileContext(client.target, spec.staging), files, WorkingDirectory(spec.directory))
-    execution = ManagedExecution(
+    execution = ExecutionBinding(
         client.backend, client.target,
     )
     manager = record = None

@@ -2,7 +2,7 @@
 
 Run uses this single interface. Session-bound execution retains a live call;
 managed execution receives an opaque reference and may observe its initial
-submission through a live call. Neither implementation owns Run persistence
+submission through a live call. The binding does not own Run persistence
 or file synchronization.
 """
 
@@ -52,18 +52,39 @@ async def follow_native(backend, target, backend_id, on_output, *, subscription=
     return await target.follow(operation, backend_id, on_output, **options)
 
 
-class _Execution:
+class ExecutionBinding:
+    """One client owner of an optional live backend invocation."""
+
     def __init__(self, backend, transport):
         self.backend = backend
         self.target = transport
         self._call = None
 
-    def _submission_request(self, prepared, *, detached):
-        """Add the selected native execution configuration to staged files."""
-        return {
-            "submission_key": None, **prepared,
+    async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
+        """Submit through the selected native operation and confirm acceptance."""
+        request = {
+            "submission_key": None, **request,
             "backend_options": dict(self.backend.options), "detached": detached,
         }
+        direct = self.backend.implementation.execution_mode == "direct"
+        if direct:
+            facts = await self._submit_direct(
+                request, on_output, detached=detached, follow_options=follow_options,
+                output_requested=output_requested, submit_only=submit_only, local_io=local_io,
+            )
+        elif not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
+            facts = await self._open_call(
+                "submit_and_follow", request, on_output, follow_options, observe_only=True,
+                output=output_requested is None or output_requested.enabled,
+            )
+        else:
+            facts = await self.target.call(self._operation("submit"), request)
+        return self._accept_submission(
+            facts, rejection_phase=None if direct else FailurePhase.SUBMISSION,
+            rejected="Backend rejected execution" if direct else "Backend rejected submission",
+            missing=("Execution call ended without acceptance confirmation" if direct
+                     else "Backend accepted no execution identity"),
+        )
 
     def _operation(self, name):
         return Operation.for_backend(self.backend.implementation, name)
@@ -146,21 +167,13 @@ class _Execution:
             return None
         return decode_job_status(await self.target.call(self._operation("status"), backend_id))
 
-    async def cancel(self, backend_id, *, detached):
-        """Cancel an independently addressable job through its native identity."""
-        return await cancel_native(self.backend, self.target, backend_id)
-
     async def close(self):
         call, self._call = self._call, None
         if call is not None:
             await call.close()
 
-
-class DirectExecution(_Execution):
-    """Backend binding for session-owned execution and its native status messages."""
-
-    async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
-        request = self._submission_request(request, detached=detached)
+    async def _submit_direct(self, request, on_output, *, detached, follow_options, output_requested, submit_only, local_io):
+        """Open the process-owning native call; distinguish prelaunch errors."""
         try:
             if any(follow_options[key] not in (None, 0) for key in ("stdout_offset", "stderr_offset")):
                 raise ValueError("Session-bound execution requires empty output streams")
@@ -189,15 +202,13 @@ class DirectExecution(_Execution):
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
             raise
-        return self._accept_submission(
-            facts, rejected="Backend rejected execution",
-            missing="Execution call ended without acceptance confirmation",
-        )
+        return facts
 
     async def cancel(self, backend_id, *, detached):
+        """Use the process-owning Direct call, otherwise the native identity."""
         call = self._call
-        if call is None:
-            return await super().cancel(backend_id, detached=detached)
+        if call is None or self.backend.implementation.execution_mode != "direct":
+            return await cancel_native(self.backend, self.target, backend_id)
         if not detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after
@@ -213,29 +224,9 @@ class DirectExecution(_Execution):
         return decode_job_status(await call.wait())
 
 
-class ManagedExecution(_Execution):
-    """Backend binding for independently observable supervisor/scheduler jobs."""
-
-    async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
-        request = self._submission_request(request, detached=detached)
-        if not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
-            facts = await self._open_call(
-                "submit_and_follow", request, on_output, follow_options, observe_only=True,
-                output=output_requested is None or output_requested.enabled,
-            )
-        else:
-            facts = await self.target.call(self._operation("submit"), request)
-        return self._accept_submission(
-            facts, rejection_phase=FailurePhase.SUBMISSION,
-            rejected="Backend rejected submission", missing="Backend accepted no execution identity",
-        )
-
-
 def bind_execution(backend, transport):
-    """Select the native backend binding, independently of client lifetime."""
+    """Bind a supported native backend independently of client lifetime."""
     mode = backend.implementation.execution_mode
-    if mode == "direct":
-        return DirectExecution(backend, transport)
-    if mode == "managed":
-        return ManagedExecution(backend, transport)
-    raise ValueError(f"Unknown backend execution mode: {mode!r}")
+    if mode not in ("direct", "managed"):
+        raise ValueError(f"Unknown backend execution mode: {mode!r}")
+    return ExecutionBinding(backend, transport)

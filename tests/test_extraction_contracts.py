@@ -11,7 +11,7 @@ from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget, StagingSpec
-from kkrunner.client.backend_execution import DirectExecution
+from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.conflicts import submission_conflicts
 from kkrunner.runs.manager import RunManager
@@ -151,7 +151,7 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     async def rejected(self, request, on_output, *, output_requested=None):
         raise RuntimeError("lost submit response")
 
-    monkeypatch.setattr(DirectExecution, "submit", rejected)
+    monkeypatch.setattr(ExecutionBinding, "submit", rejected)
     with pytest.raises(RuntimeError, match="lost submit response"):
         run.run()
     assert output.closed
@@ -159,18 +159,18 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
 
 def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkeypatch):
     import sys
-    from kkrunner.client.backend_execution import ManagedExecution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
     manager = manager_at(tmp_path)
     client = ExecutionClient(SupervisedBackend)
     submissions = []
-    original = ManagedExecution.submit
+    original = ExecutionBinding.submit
 
     async def submit(self, *args, **kwargs):
         submissions.append(self)
         return await original(self, *args, **kwargs)
 
-    monkeypatch.setattr(ManagedExecution, "submit", submit)
+    monkeypatch.setattr(ExecutionBinding, "submit", submit)
     spec = ExecutionSpec(
         [sys.executable, "-c", "print('written')"], directory=tmp_path,
         output_file=tmp_path / "same-output",
