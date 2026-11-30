@@ -26,7 +26,7 @@ from kkrunner.files.queries import (
 from kkrunner.files.snapshots import open_snapshot, snapshot_destination
 from kkrunner.files.versions import FileVersion
 
-from kkrunner.files.staging import staged_directory, staged_local_file
+from kkrunner.files.staging import staged_local_file
 from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive, transfer_path
 from ...base import Target, _completed_process
 from ...rpc import operation_payload, operation_result
@@ -245,35 +245,6 @@ class SshTarget(Target):
             return FileVersion(destination, version.fingerprint, version.digest)
         return version
 
-    async def put_directory(self, source, destination):
-        source = Path(source)
-        if source.is_symlink() or not source.is_dir():
-            raise ValueError(f"Directory source is invalid: {source}")
-        return await self._transfer_directory(source, destination, upload=True)
-
-    async def get_directory(self, source, destination, *, source_directory=None):
-        return await self._transfer_directory(source, destination, upload=False,
-                                              source_directory=source_directory)
-
-    async def _transfer_directory(self, source, destination, *, upload, source_directory=None):
-        compression = await self._archive_compression()
-        scope = nullcontext(destination) if upload else staged_directory(destination)
-        with scope as directory:
-            if upload:
-                command = self._archive_command(receive_archive, directory, compression, tree=True)
-                local = partial(send_archive, source, compression=compression, tree=True)
-            else:
-                command = self._archive_command(send_archive, source, compression, tree=True,
-                                                source_directory=source_directory)
-                local = partial(receive_archive, directory, compression=compression, tree=True,
-                                publish=False)
-            with _transport_errors("directory transfer"):
-                digest = await self._transfer_tar(command, local, upload=upload)
-            if (not isinstance(digest, str) or len(digest) != 64
-                    or any(ch not in "0123456789abcdef" for ch in digest)):
-                raise OSError("Invalid directory transfer receipt")
-        return digest
-
     async def snapshot_file(self, source, *, destination=None, source_directory=None):
         entrypoint, definitions = portable_bundle(open_snapshot)
         root = None if source_directory is None else os.fsdecode(source_directory)
@@ -366,22 +337,18 @@ class SshTarget(Target):
                 if cancelled:
                     raise asyncio.CancelledError
 
-    def _archive_command(self, function, directory, compression, *, tree=False, source_directory=None):
+    def _archive_command(self, function, directory, compression):
         """Build the remote entry point; local calls use ordinary Python objects."""
         entrypoint, definitions = portable_bundle(function)
         arguments = "stream=sys.stdin.buffer"
         if function is send_archive:
-            arguments = "stream=sys.stdout.buffer"
-            if not tree:
-                arguments += ", files=json.load(sys.stdin.buffer)"
-            if source_directory is not None:
-                arguments += f", source_directory={os.fspath(source_directory)!r}"
+            arguments = "stream=sys.stdout.buffer, files=json.load(sys.stdin.buffer)"
         script = "".join(source for _, source in definitions) + (
-            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1', {arguments})\n"
+            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], {arguments})\n"
             "if result is not None:\n    json.dump(result, sys.stdout)\n"
         )
         return self._command((*self.python_command, "-c", script, os.fspath(directory),
-                              compression, str(int(tree))))
+                              compression))
 
     async def _transfer_files(self, files, source_directory, destination_directory, *, upload,
                               expected_digest=None, overwrite=True, published=None, digest=True):

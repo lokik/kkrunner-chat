@@ -716,22 +716,6 @@ def test_local_staging_does_not_replace_concurrent_destination(tmp_path):
     assert list(tmp_path.iterdir()) == [destination]
 
 
-@pytest.mark.parametrize("factory", [_LoopbackSshTransport])
-def test_directory_upload_replaces_whole_tree(tmp_path, factory):
-    source, target = tmp_path / "source", tmp_path / "target"
-    source.mkdir()
-    target.mkdir()
-    (source / "new").write_text("new")
-    (target / "old").write_text("old")
-
-    async def transfer():
-        await factory().put_directory(source, target)
-
-    asyncio.run(transfer())
-    assert sorted(p.name for p in target.iterdir()) == ["new"]
-    assert (target / "new").read_text() == "new"
-
-
 def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     source, remote = tmp_path / "source", tmp_path / "remote"
     transport = _LoopbackSshTransport()
@@ -883,34 +867,6 @@ def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
         asyncio.run(Target(compression="xz")._archive_compression())
 
 
-@pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd"))
-def test_ssh_directory_roundtrip_uses_native_compression(tmp_path, compression):
-    from kkrunner.files.queries import directory_digest
-    from kkrunner.files.transfer import archive_compressions
-    if compression not in (None, "auto") and compression not in archive_compressions():
-        pytest.skip(f"{compression} unavailable in this Python")
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "empty").mkdir()
-    (source / "nested").mkdir()
-    (source / "nested" / ".file").write_bytes(b"payload")
-    (source / "nested" / "deeper").mkdir()
-    (source / "nested" / "deeper" / "data").write_bytes(b"more")
-    (source / "z-last-root-file").write_bytes(b"root")
-    target, returned = tmp_path / "target", tmp_path / "returned"
-    transport = _LoopbackSshTransport(compression=compression)
-    expected = directory_digest(source)
-
-    async def transfer():
-        assert await transport.put_directory(source, target) == expected
-        assert await transport.get_directory(target, returned) == expected
-
-    asyncio.run(transfer())
-    assert directory_digest(target) == directory_digest(returned) == expected
-    assert (returned / "empty").is_dir()
-    assert (returned / "nested" / ".file").read_bytes() == b"payload"
-
-
 def test_legacy_persisted_compression_is_readable():
     from kkrunner.targets import target_from_dict
 
@@ -997,40 +953,6 @@ def test_gzip_archive_crc_failure_does_not_publish(tmp_path):
     assert list(target.iterdir()) == [target / "file"]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
-def test_ssh_directory_transfer_preserves_permissions(tmp_path):
-    import stat
-
-    source, target, returned = (tmp_path / name for name in ("source", "target", "returned"))
-    nested = source / "read-only"
-    nested.mkdir(parents=True)
-    script = nested / "script"
-    script.write_text("echo hello")
-    script.chmod(0o751)
-    nested.chmod(0o555)
-    source.chmod(0o750)
-    transport = _LoopbackSshTransport()
-
-    async def transfer():
-        await transport.put_directory(source, target)
-        # Replacing a tree with read-only subdirectories must also work.
-        await transport.put_directory(source, target)
-        await transport.get_directory(target, returned)
-        await transport.get_directory(target, returned)
-
-    try:
-        asyncio.run(transfer())
-        for root in (target, returned):
-            assert stat.S_IMODE(root.stat().st_mode) == 0o750
-            assert stat.S_IMODE((root / "read-only").stat().st_mode) == 0o555
-            assert stat.S_IMODE((root / "read-only" / "script").stat().st_mode) == 0o751
-            assert (root / "read-only" / "script").read_text() == "echo hello"
-    finally:
-        for root in (source, target, returned):
-            if (root / "read-only").is_dir():
-                (root / "read-only").chmod(0o755)
-
-
 def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monkeypatch):
     import io
     import tarfile
@@ -1055,29 +977,6 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
     monkeypatch.setattr(tarfile.TarFile, "addfile", rewrite)
     with pytest.raises(RuntimeError, match="File changed while transferring"):
         send_archive(source, stream=io.BytesIO(), files=("data",))
-
-
-def test_archive_sender_propagates_directory_read_error(tmp_path, monkeypatch):
-    import io
-    from kkrunner.files.transfer import send_archive
-
-    source = tmp_path / "source"
-    source.mkdir()
-
-    nested = source / "nested"
-    nested.mkdir()
-    (nested / "data").write_bytes(b"content")
-    scandir = os.scandir
-
-    def failing_scandir(path):
-        if os.fspath(path) == str(nested):
-            raise PermissionError("cannot read nested directory")
-        return scandir(path)
-
-    monkeypatch.setattr(os, "scandir", failing_scandir)
-    # Inject a real traversal error even when the tests run as root.
-    with pytest.raises(PermissionError, match="cannot read nested directory"):
-        send_archive(source, tree=True, stream=io.BytesIO())
 
 
 @pytest.mark.parametrize("failure_phase", ["discovery", "download"])
@@ -1191,76 +1090,6 @@ def test_local_staging_success_removes_only_remaining_temporary_name(tmp_path, m
     assert removed == ([] if overwrite else [temporary])
 
 
-@pytest.mark.parametrize("kind", ("file", "symlink", "dangling"))
-def test_publish_directory_rejects_non_directory_destination(tmp_path, kind):
-    from kkrunner.files.staging import publish_directory
-
-    staged, destination = tmp_path / "staged", tmp_path / "destination"
-    staged.mkdir()
-    (staged / "new").write_text("new")
-    if kind == "file":
-        destination.write_text("original")
-    else:
-        other = tmp_path / "other"
-        if kind == "symlink":
-            other.mkdir()
-            (other / "original").write_text("original")
-        destination.symlink_to(other, target_is_directory=True)
-    with pytest.raises(ValueError, match="destination is not a regular directory"):
-        publish_directory(staged, destination)
-    assert (staged / "new").read_text() == "new"
-    if kind == "file":
-        assert destination.read_text() == "original"
-    else:
-        assert destination.is_symlink()
-        assert destination.readlink() == other
-        if kind == "symlink":
-            assert (other / "original").read_text() == "original"
-        else:
-            assert not other.exists()
-
-
-def test_publish_directory_rejects_symlink_source(tmp_path):
-    from kkrunner.files.staging import publish_directory
-
-    source = tmp_path / "source"
-    source.mkdir()
-    alias = tmp_path / "alias"
-    alias.symlink_to(source, target_is_directory=True)
-    destination = tmp_path / "destination"
-    with pytest.raises(ValueError, match="Invalid staged directory"):
-        publish_directory(alias, destination)
-    assert alias.is_symlink()
-    assert source.is_dir()
-    assert not destination.exists()
-
-
-def test_tree_transfer_rejects_file_replaced_by_symlink_after_discovery(tmp_path, monkeypatch):
-    import io
-    from kkrunner.files import transfer
-
-    root = tmp_path / "source"
-    root.mkdir()
-    member = root / "member"
-    member.write_bytes(b"original")
-    actual = root / "actual"
-    actual.write_bytes(b"other")
-    original = transfer.directory_entries
-
-    def changed(directory):
-        for name, kind, info in original(directory):
-            if name == "member":
-                member.unlink()
-                member.symlink_to(actual)
-            yield name, kind, info
-
-    monkeypatch.setattr(transfer, "directory_entries", changed)
-    output = io.BytesIO()
-    with pytest.raises(ValueError, match="Not a regular transfer file"):
-        transfer.send_archive(root, tree=True, stream=output)
-    assert b"kkrunner.complete" not in output.getvalue()
-
-
 def test_exact_batch_upload_can_follow_in_root_symlink(tmp_path):
     source, remote = tmp_path / "source", tmp_path / "remote"
     source.mkdir()
@@ -1298,24 +1127,6 @@ def test_installed_backend_calls_propagate_native_errors_through_ssh(method, arg
     # serialized as a coroutine.
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         asyncio.run(_LoopbackSshTransport().call(operation, "!", *arguments))
-
-
-@pytest.mark.parametrize("kind", ["file", "symlink"])
-def test_tree_archive_rejects_non_directory_root(tmp_path, kind):
-    import io
-    from kkrunner.files.transfer import send_archive
-
-    source = tmp_path / "source"
-    if kind == "file":
-        source.write_bytes(b"not a tree")
-    else:
-        directory = tmp_path / "directory"
-        directory.mkdir()
-        source.symlink_to(directory, target_is_directory=True)
-    output = io.BytesIO()
-    with pytest.raises(ValueError, match="Invalid source directory"):
-        send_archive(source, tree=True, stream=output)
-    assert b"kkrunner.complete" not in output.getvalue()
 
 
 def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_path):
@@ -1460,28 +1271,6 @@ def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_pa
     assert set(path.name for path in destination.iterdir()) <= {"result"}
 
 
-@pytest.mark.parametrize("inside", [False, True])
-def test_ssh_directory_download_confines_parent_alias(tmp_path, inside):
-    root = tmp_path / "remote"
-    root.mkdir()
-    parent = (root if inside else tmp_path) / "actual"
-    (parent / "tree").mkdir(parents=True)
-    (parent / "tree" / "data").write_bytes(b"payload")
-    (root / "alias").symlink_to(parent, target_is_directory=True)
-    source = root / "alias" / "tree"
-    destination = tmp_path / "result"
-    transport = _LoopbackSshTransport(compression=None)
-    if inside:
-        asyncio.run(transport.get_directory(source, destination, source_directory=root))
-        assert (destination / "data").read_bytes() == b"payload"
-    else:
-        with pytest.raises(OSError):
-            asyncio.run(transport.get_directory(source, destination, source_directory=root))
-        assert not destination.exists()
-        asyncio.run(transport.get_directory(source, destination))
-        assert (destination / "data").read_bytes() == b"payload"
-
-
 @pytest.mark.parametrize("batch", [False, True])
 def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
     source, destination = tmp_path / "source", tmp_path / "destination"
@@ -1520,8 +1309,7 @@ def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
 
 
 @pytest.mark.parametrize("upload", [False, True])
-@pytest.mark.parametrize("tree", [False, True])
-def test_ssh_archive_only_compiles_remote_function(tmp_path, upload, tree):
+def test_ssh_archive_only_compiles_remote_function(tmp_path, upload):
     from kkrunner.files.transfer import send_archive, receive_archive
 
     source, destination = tmp_path / "source", tmp_path / "destination"
@@ -1535,32 +1323,10 @@ def test_ssh_archive_only_compiles_remote_function(tmp_path, upload, tree):
             return super()._archive_command(function, *args, **kwargs)
 
     target = Target(compression=None)
-    if tree:
-        operation = target.put_directory if upload else target.get_directory
-        asyncio.run(operation(source, destination))
-    else:
-        operation = target.put_file if upload else target.get_file
-        asyncio.run(operation(source / "file", destination / "file"))
+    operation = target.put_file if upload else target.get_file
+    asyncio.run(operation(source / "file", destination / "file"))
     assert compiled == [receive_archive if upload else send_archive]
     assert (destination / "file").read_bytes() == b"payload"
-
-
-def test_ssh_directory_download_waits_for_producer_success(tmp_path):
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
-    (source / "new").write_bytes(b"new")
-    (destination / "old").write_bytes(b"old")
-
-    class FailedProducer(_LoopbackSshTransport):
-        def _archive_command(self, function, *args, **kwargs):
-            command = super()._archive_command(function, *args, **kwargs)
-            return (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
-
-    with pytest.raises(OSError, match="exit status 7"):
-        asyncio.run(FailedProducer(compression=None).get_directory(source, destination))
-    assert {path.name for path in destination.iterdir()} == {"old"}
-    assert {path.name for path in tmp_path.iterdir()} == {"source", "destination"}
 
 
 def test_local_archive_receiver_fills_the_owner_receipts(tmp_path):

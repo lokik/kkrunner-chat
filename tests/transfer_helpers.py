@@ -8,10 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from kkrunner.targets import LocalTarget
-from kkrunner.files.queries import directory_digest, file_digest, local_file_signature
+from kkrunner.files.queries import file_digest, local_file_signature
 from kkrunner.files.fingerprints import file_fingerprint
 from kkrunner.files.versions import FileVersion
-from kkrunner.files.staging import staged_directory, staged_local_file
+from kkrunner.files.staging import staged_local_file
 from kkrunner.files.transfer import relative_file_pairs, transfer_path
 
 
@@ -63,35 +63,6 @@ class LoopbackFileTransfer(LocalTarget):
             relative = source.relative_to(root) if source.is_absolute() else source
             source = transfer_path(root.resolve(), relative.as_posix(), source=True)
         return await LoopbackFileTransfer._copy_file(source, destination, **kwargs)
-
-    async def put_directory(self, source, destination):
-        """Copy a whole tree before replacing the destination."""
-        source, destination = Path(source), Path(destination)
-        if source.is_symlink() or not source.is_dir():
-            raise ValueError(f"Directory source is invalid: {source}")
-        if destination.is_symlink():
-            raise ValueError(f"Cannot replace symbolic link with directory: {destination}")
-        source_path, destination_path = source.resolve(), destination.resolve()
-        if source_path == destination_path:
-            return directory_digest(source)
-        if source_path in destination_path.parents or destination_path in source_path.parents:
-            raise ValueError("Directory source and destination overlap")
-        with staged_directory(destination) as received:
-            await asyncio.to_thread(shutil.copytree, source, received, dirs_exist_ok=True)
-        return directory_digest(destination)
-
-    async def get_directory(self, source, destination, *, source_directory=None):
-        if source_directory is not None:
-            boundary = Path(source_directory)
-            if not boundary.is_absolute():
-                raise ValueError("A confined source directory must be absolute")
-            source = Path(source)
-            if not source.is_absolute():
-                source = boundary / source
-            source = Path(os.path.abspath(source))
-            source.relative_to(Path(os.path.abspath(boundary)))
-            source.resolve().relative_to(boundary.resolve())
-        return await self.put_directory(source, destination)
 
     async def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
         source_root = Path(source_directory).expanduser().resolve()

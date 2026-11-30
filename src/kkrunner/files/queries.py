@@ -147,8 +147,8 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
 def directory_entries(root):
     """Walk a complete tree in stable order without following symlinks.
 
-    A read failure is not an empty directory. Both comparison and transfer
-    must reject incomplete traversal.
+    A read failure is not an empty directory. Discovery and cleanup must
+    reject incomplete traversal.
     """
     import os
 
@@ -227,74 +227,6 @@ def ensure_directories(paths, *, root, create=True):
                 (boundary / Path(value).absolute().relative_to(root)).mkdir(parents=True, exist_ok=True)
                 result[value] = True
     return result
-
-
-@portable
-def update_directory_digest(digest, name, kind, size):
-    """Frame one directory member identically for observation and transfer."""
-    import os
-
-    relative = os.fsencode(name)
-    digest.update(b"D" if kind == "directory" else b"F")
-    digest.update(len(relative).to_bytes(8, "big"))
-    digest.update(relative)
-    if kind == "file":
-        digest.update(size.to_bytes(8, "big"))
-
-
-@portable
-@depends_on(directory_entries, stat_identity, update_directory_digest)
-def directory_digest(root):
-    """Content digest of a tree, including dotfiles and empty directories.
-
-    Return None for missing or nonregular trees, including symlinks.
-    Reject detected changes during traversal; this is not an atomic snapshot.
-    Propagate filesystem read failures. Portable to SSH without dependencies.
-    """
-    import errno
-    import hashlib
-    import os
-    import stat
-
-    root = os.fspath(root)
-    try:
-        info = os.lstat(root)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    if not stat.S_ISDIR(info.st_mode):
-        return None
-    observations = [(root, stat_identity(info))]
-    digest = hashlib.sha256()
-    for name, kind, info in directory_entries(root):
-        if kind not in ("file", "directory"):
-            return None
-        path = os.path.join(root, name)
-        identity = stat_identity(info)
-        observations.append((path, identity))
-        update_directory_digest(digest, name, kind, info.st_size)
-        if kind == "file":
-            with open(path, "rb") as stream:
-                if stat_identity(os.fstat(stream.fileno())) != identity:
-                    raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path)
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(block)
-    # Checking only the root misses rewrites and membership changes deeper
-    # in the tree. Recheck metadata, not content, of the observed members.
-    for path, identity in reversed(observations):
-        try:
-            current = os.lstat(path)
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path) from exc
-        if stat_identity(current) != identity:
-            raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path)
-    return digest.hexdigest()
-
-
-@portable
-@depends_on(directory_digest)
-def directory_digests(paths):
-    """Capture each distinct directory content identity once per operation."""
-    return {path: directory_digest(path) for path in dict.fromkeys(paths)}
 
 
 def checked_files(results):
