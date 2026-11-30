@@ -546,7 +546,7 @@ class Run:
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
-            allow_live_streams = hasattr(self.client.backend.implementation, "stream")
+            allow_live_streams = self.client.backend.name == "direct"
             request, files = prepare_submission(
                 self.client.target, files, directory, spec=self._spec,
                 allow_live_streams=allow_live_streams,

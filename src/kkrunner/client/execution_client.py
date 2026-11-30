@@ -108,7 +108,7 @@ class ExecutionClient:
         # Managed jobs and detached Direct do not implicitly subscribe to
         # files. Only a native attached Direct session has console streams.
         effective_detached = self.backend.implementation.default_detached if detached is None else detached
-        if (output_listener is None and hasattr(self.backend.implementation, "stream")
+        if (output_listener is None and self.backend.name == "direct"
                 and not effective_detached and (plan.output_file is None or plan.error_file is None)):
             def output_listener(text, kind):
                 if kind == "out" and plan.output_file is None:

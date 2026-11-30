@@ -116,7 +116,9 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
     ("kkrunner", False, "submit_and_follow"),
     ("kkrunner", True, "submit"),
     ("psij", False, "submit"),
+    ("psij", True, "submit"),
     ("slurm", False, "submit"),
+    ("slurm", True, "submit"),
 ])
 def test_submission_selects_declared_native_operation(backend, submit_only, operation):
     calls = []
@@ -137,6 +139,8 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
             assert get_ident() != caller
             calls.append(op.method)
             assert op.method != "submit"
+            assert options["observe_only"] is (backend != "direct")
+            assert options["output"] is (not submit_only)
             assert options["local_io"] is (resources if backend == "direct" else None)
             return Call()
 
