@@ -477,7 +477,7 @@ class FileSession:
         """Observe and transfer concrete results once per role."""
         required = required and self.output_policy != FileSyncPolicy.NEVER
         manifest = self._files
-        versions = manifest.normalized_output_versions()
+        versions = manifest.outputs.normalized_versions()
         availability = {}
 
         def mark(local, state, message=None, *, version=None):
@@ -493,7 +493,7 @@ class FileSession:
             availability[local] = state, message
 
         try:
-            for kind, entries in manifest.result_entry_groups(remote=True):
+            for kind, entries in manifest.outputs.result_groups(remote=True):
                 regular, directories, observed, local_info = self._observe_results(
                     entries, kind=kind, mark=mark,
                 )

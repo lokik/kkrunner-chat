@@ -320,8 +320,42 @@ class OutputDeclarations:
                 object.__setattr__(self, name, entry)
             if entry is not None and not isinstance(entry, FileEntry):
                 raise TypeError(f"OutputDeclarations.{name} must be a FileEntry or None")
-            if entry is not None and entry.kind != "file":
-                raise ValueError(f"{name} must identify a literal file")
+            if entry is not None:
+                if entry.kind != "file":
+                    raise ValueError(f"{name} must identify a literal file")
+                if not entry.collect:
+                    raise ValueError("collect=False is not supported for output streams")
+
+    @property
+    def stream_entries(self):
+        return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
+
+    def collected(self, *, include_streams=True):
+        """Iterate collected outputs, including remote-only entries and named streams."""
+        return chain(self.stream_entries if include_streams else (),
+                     (entry for entry in self.entries if entry.collect))
+
+    def result_groups(self, *, include_streams=True, remote=False):
+        """Iterate local result destinations by role; remote collection requires both paths."""
+        def selected(entries):
+            return (entry for entry in entries if entry.local_path is not None
+                    and (not remote or entry.remote_path is not None))
+
+        return (("output", selected(self.collected(include_streams=include_streams))),
+                ("cache", selected(entry for entry in self.caches if entry.collect)))
+
+    def normalized_versions(self):
+        """Index output evidence directly by absolute path, without sorting."""
+        versions = {}
+        for entry in self.collected():
+            if (version := entry.version) is not None:
+                path = os.path.abspath(version.path)
+                previous = versions.get(path)
+                # Same precedence as normalizing the sorted output_versions
+                # projection, including the last entry for identical names.
+                if previous is None or version.path >= previous.path:
+                    versions[path] = version
+        return versions
 
     def __iter__(self):
         return iter(self.entries)
@@ -562,29 +596,10 @@ class FileManifest:
         return self.outputs.stderr
 
     @property
-    def stream_entries(self):
-        return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
-
-    @property
-    def collected_output_entries(self):
-        """Named streams and collected outputs, including remote-only entries."""
-        return (*self.stream_entries,
-                *(entry for entry in self.outputs if entry.collect))
-
-    def result_entry_groups(self, *, include_streams=True, remote=False):
-        """Collectable local destinations by role; remote collection requires both paths."""
-        def selected(entries):
-            return tuple(entry for entry in entries if entry.collect and entry.local_path is not None
-                         and (not remote or entry.remote_path is not None))
-
-        outputs = chain(self.stream_entries, self.outputs) if include_streams else self.outputs
-        return (("output", selected(outputs)), ("cache", selected(self.caches)))
-
-    @property
     def result_files(self):
         """Output streams, outputs and caches, deduplicated by concrete or pattern identity."""
         unique = {entry._local_identity(): entry
-                  for _, entries in self.result_entry_groups() for entry in entries}
+                  for _, entries in self.outputs.result_groups() for entry in entries}
         # A failed expression is a diagnostic, not a pathname. In
         # particular it must not replace a literal result of the same spelling.
         return (*unique.values(), *self.failed_declarations)
@@ -592,7 +607,7 @@ class FileManifest:
     @property
     def failed_files(self):
         return tuple(dict.fromkeys(chain(
-            (entry for _, entries in self.result_entry_groups() for entry in entries
+            (entry for _, entries in self.outputs.result_groups() for entry in entries
              if entry.availability_state == "failed"),
             self.failed_declarations,
         )))
@@ -603,7 +618,7 @@ class FileManifest:
         if self.failed_declarations:
             return "failed"
         statuses = {entry.availability_state
-                    for _, entries in self.result_entry_groups() for entry in entries}
+                    for _, entries in self.outputs.result_groups() for entry in entries}
         if not statuses and self.captured_at is not None:
             return "skipped"
         if "failed" in statuses:
@@ -617,7 +632,7 @@ class FileManifest:
     @property
     def availability_message(self):
         return next((entry.availability_message for entry in chain(
-            (entry for _, entries in self.result_entry_groups() for entry in entries
+            (entry for _, entries in self.outputs.result_groups() for entry in entries
              if entry.availability_state == "failed"),
             self.failed_declarations,
         )), None)
@@ -741,7 +756,7 @@ class FileManifest:
 
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
-        return chain(self.input_entries, self.outputs, self.caches, self.stream_entries)
+        return chain(self.input_entries, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
 
     @property
     def input_files(self):
@@ -760,37 +775,22 @@ class FileManifest:
     def output_files(self):
         return tuple(dict.fromkeys(
             entry.local_path
-            for entry in self.collected_output_entries
+            for entry in self.outputs.collected()
             if entry.local_path is not None
         ))
 
     @property
     def output_versions(self):
         """Read-only view of the captured identities owned by collected outputs."""
-        versions = {entry.version.path: entry.version for entry in self.collected_output_entries
+        versions = {entry.version.path: entry.version for entry in self.outputs.collected()
                     if entry.version is not None}
         return tuple(versions[path] for path in sorted(versions))
-
-    def normalized_output_versions(self):
-        """Index output evidence directly by absolute path, without sorting."""
-        import os
-
-        versions = {}
-        for entry in self.collected_output_entries:
-            if (version := entry.version) is not None:
-                path = os.path.abspath(version.path)
-                previous = versions.get(path)
-                # Same precedence as normalizing the sorted output_versions
-                # projection, including the last entry for identical names.
-                if previous is None or version.path >= previous.path:
-                    versions[path] = version
-        return versions
 
     @property
     def state(self):
         if self.captured_at is None:
             return FileState.CURRENT
-        directories = (entry.local_path for entry in self.collected_output_entries
+        directories = (entry.local_path for entry in self.outputs.collected()
                        if entry.kind == "directory" and entry.availability_state == "available"
                        and entry.local_path is not None)
         state = FileState.CURRENT

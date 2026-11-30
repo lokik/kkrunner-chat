@@ -549,7 +549,7 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
         inputs=(source,), stdin=stdin,
         outputs=OutputDeclarations((output, uncollected), caches=(cache,), stdout=stdout, stderr=stderr),
     )
-    assert files.stream_entries == (stdout, stderr)
+    assert files.outputs.stream_entries == (stdout, stderr)
     assert tuple(files.namespace_entries()) == (source, stdin, output, uncollected, cache, stdout, stderr)
     assert uncollected not in files.result_files
     assert cache not in files.result_files
@@ -862,15 +862,15 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     cache = FileEntry(tmp_path / "cache")
     remote_cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest( outputs=OutputDeclarations((duplicate, remote, skipped), caches=(cache, remote_cache), stdout=stream, stderr=stream),)
-    assert files.stream_entries == (stream, stream)
-    assert files.collected_output_entries == (stream, stream, duplicate, remote)
-    assert files.result_entry_groups() == (
+    assert files.outputs.stream_entries == (stream, stream)
+    assert tuple(files.outputs.collected()) == (stream, stream, duplicate, remote)
+    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
         ("output", (stream, stream, duplicate)), ("cache", (cache,)),
     )
-    assert files.result_entry_groups(include_streams=False) == (
+    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(include_streams=False)) == (
         ("output", (duplicate,)), ("cache", (cache,)),
     )
-    assert files.result_entry_groups(remote=True) == (
+    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
         ("output", (duplicate,)), ("cache", ()),
     )
     skipped_files = files.skip_pending_files()
@@ -926,7 +926,7 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     found = discover_local_files(files)
     assert calls == [str(stream), str(member)]
     assert found.availability_state == "available"
-    assert {entry.local_path for entry in found.collected_output_entries
+    assert {entry.local_path for entry in found.outputs.collected()
             if not entry.is_pattern()} == {str(stream), str(member)}
     # A new discovery is independent; it must observe changes again.
     member.unlink()
@@ -1214,3 +1214,9 @@ def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
                                       remote_baseline=("directory",)),)
     assert tuple(failed.namespace_entries()) == failed.caches
     assert failed.retry_failed_files() is failed
+
+
+@pytest.mark.parametrize("role", ("stdout", "stderr"))
+def test_output_collection_rejects_uncollected_named_stream(tmp_path, role):
+    with pytest.raises(ValueError, match="collect=False"):
+        OutputDeclarations(**{role: FileEntry(tmp_path / role, collect=False)})
