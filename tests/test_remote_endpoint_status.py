@@ -170,6 +170,7 @@ def test_read_only_terminal_status_does_not_query_backend(monkeypatch):
 
 def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
     from kkrunner.client import slurm
+    from kkrunner.support.client_loop import run_on_client_loop_sync
     from kkrunner.runs.observation import status_record
 
     monkeypatch.setattr(slurm, "_INITIAL_BATCH_DELAY", 0.1)
@@ -197,5 +198,5 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
         assert [status.state for status in explicit] == [RunState.FINISHED] * 3
         assert explicit[0] is explicit[2]
 
-    asyncio.run(asyncio.wait_for(exercise(), 3))
+    run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
     assert calls == [{first.execution.backend_id, second.execution.backend_id}]

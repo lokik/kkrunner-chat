@@ -18,7 +18,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
-from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
+from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
@@ -60,12 +60,12 @@ def query_native_status(backend, target, identities):
 
 
 async def query_native_status_async(backend, target, identities):
-    """Use the same status request path for explicit and historical observation."""
+    """Query native status on the loop that owns live observation."""
     if backend.name == "slurm":
         from kkrunner.client.slurm import status_slurm
         return await status_slurm(target, identities)
-    return await run_on_client_loop(
-        query_status_replies, partial(target.call_async, Operation.for_backend(backend, "status")), identities,
+    return await query_status_replies(
+        partial(target.call_async, Operation.for_backend(backend, "status")), identities,
     )
 
 

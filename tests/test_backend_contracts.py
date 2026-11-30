@@ -359,7 +359,8 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
             with pytest.raises(ValueError, match=message):
                 await asyncio.to_thread(run.refresh)
 
-    asyncio.run(check())
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+    run_on_client_loop_sync(check)
 
 
 @pytest.mark.parametrize("code", [0, 7, -15])
