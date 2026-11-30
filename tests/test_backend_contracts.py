@@ -74,7 +74,7 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert job.execution.backend is endpoint.backend
         assert job.execution.target is endpoint.target
         assert all(hasattr(job, name) for name in ("execute", "cancel"))
-        assert not any(hasattr(job, name) for name in ("submit", "wait", "run", "status", "refresh_status"))
+        assert not any(hasattr(job, name) for name in ("submit", "wait", "run", "status", "refresh_status", "state", "backend_id"))
 
     assert DirectBackend.execution_mode == "direct"
     assert SupervisedBackend.execution_mode == PsijBackend.execution_mode == "managed"
@@ -132,7 +132,7 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
         attachment=True,
     )
     job = native_job(execution, client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING))
-    assert job.backend_id == "opaque-id"
+    assert job._run.backend_id == "opaque-id"
     assert job._run.record.observed_status().state is RunState.RUNNING
 
 

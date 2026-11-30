@@ -18,5 +18,5 @@ def test_psij_local_client_does_not_construct_target_runtime(tmp_path):
     assert job.execution.target == client.target
     assert job.execution.backend.implementation is PsijBackend
     assert dict(job.execution.backend.options)["executor_name"] == "slurm"
-    assert job.backend_id is None  # No target identity until submission is accepted.
-    assert job.state is RunState.NEW
+    assert job._run.backend_id is None  # No target identity until submission is accepted.
+    assert job._run.state is RunState.NEW

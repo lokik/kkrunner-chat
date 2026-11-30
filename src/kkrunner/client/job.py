@@ -121,10 +121,6 @@ class Job:
         self._output_error = None
 
     @property
-    def backend_id(self):
-        return self._run.backend_id
-
-    @property
     def observing(self):
         return self._loop is not None
 
@@ -132,12 +128,6 @@ class Job:
     def output_error(self):
         """A client delivery error is independent of the backend's outcome."""
         return self._output_error
-
-    @property
-    def state(self):
-        """Last observed state; inspecting a Job never performs I/O."""
-        with self._lock:
-            return self._run.state
 
     @property
     def has_output_listeners(self):
@@ -225,7 +215,7 @@ class Job:
                 detached = self._observation_stopped.is_set() and self.execution.can_stop_observation
                 if not detached:
                     self._observer = asyncio.create_task(self.execution.observe(
-                        self.backend_id, self._observed_output, output_requested=self._output_requested,
+                        self._run.backend_id, self._observed_output, output_requested=self._output_requested,
                         follow_options=follow_options,
                     ))
             if detached:
@@ -256,7 +246,7 @@ class Job:
                 self._observation_lost(str(exc), before=before)
                 raise
             self._output_error = self._output_error or output_error
-            if not status.state.is_terminal and not self.state.is_terminal:
+            if not status.state.is_terminal and not self._run.state.is_terminal:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
             self._run._record_native(status, before=before)
@@ -288,11 +278,11 @@ class Job:
         with self._lock:
             if self._loop is not None:
                 raise RuntimeError("Job already has an active caller")
-            if submit_only or request is not None or self.backend_id is None:
-                if self.state == RunState.CANCELLED:
+            if submit_only or request is not None or self._run.backend_id is None:
+                if self._run.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Job was cancelled before submission")
-                if (self.state != RunState.NEW or request is None
-                        or self.backend_id is not None):
+                if (self._run.state != RunState.NEW or request is None
+                        or self._run.backend_id is not None):
                     raise RuntimeError("Job is not prepared for submission")
                 # Publish SUBMITTING and register its active caller atomically.
                 # A cancelled or uncertain submission cannot be replayed.
@@ -313,7 +303,7 @@ class Job:
             with self._lock:
                 self._loop = None
                 future = self._cancel_future if self._cancel_task is None else None
-                terminal = self.state.is_terminal
+                terminal = self._run.state.is_terminal
             if future is not None and not future.done():
                 if terminal:
                     future.set_result(None)
@@ -326,10 +316,10 @@ class Job:
         with self._lock:
             future = self._cancel_future
             if (future is None or future.done() or self._cancel_task is not None
-                    or self.backend_id is None or (not starting and self._observer is None)):
+                    or self._run.backend_id is None or (not starting and self._observer is None)):
                 return
-            if not self.state.is_terminal:
-                task = asyncio.create_task(self._cancel_and_publish(self.backend_id))
+            if not self._run.state.is_terminal:
+                task = asyncio.create_task(self._cancel_and_publish(self._run.backend_id))
                 self._cancel_task = task
                 task.add_done_callback(lambda task: self._cancel_completed(task, future))
                 return
@@ -359,12 +349,12 @@ class Job:
                 return future
             future = Future()
             future.set_running_or_notify_cancel()
-            if self.state.is_terminal:
+            if self._run.state.is_terminal:
                 future.set_result(None)
                 return future
             self._cancel_future = future
             self._cancel_task = None
-            before_submission = self.state == RunState.NEW
+            before_submission = self._run.state == RunState.NEW
             if before_submission:
                 try:
                     idle = self._run._cancel_before_submission()
@@ -375,11 +365,11 @@ class Job:
                 if self._loop is not None:
                     self._schedule(self._ensure_cancel_task)
                     return future
-                if self.backend_id is None:
+                if self._run.backend_id is None:
                     future.set_exception(RuntimeError("No execution reference available for cancellation"))
                     return future
                 self._cancel_task = future  # dispatched outside the observation loop
-                backend_id = self.backend_id
+                backend_id = self._run.backend_id
 
         if before_submission:
             try:

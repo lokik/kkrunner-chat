@@ -259,7 +259,7 @@ def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         return ExecutionStatus(RunState.RUNNING)
 
-    monkeypatch.setattr(type(job), "backend_id", property(unexpected))
+    monkeypatch.setattr(type(run), "backend_id", property(unexpected))
     monkeypatch.setattr(job.execution, "status", status)
     assert run.refresh() is RunState.FINISHED
     assert run.record.return_code == 0

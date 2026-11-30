@@ -91,7 +91,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     monkeypatch.setattr(job.execution, "observe", disconnected)
     monkeypatch.setattr(job.execution, "status", unavailable)
     drive_native(job)
-    assert job.state is RunState.UNKNOWN
+    assert job._run.state is RunState.UNKNOWN
     assert output.close_calls == 0
     files.close()
     assert output.close_calls == 1
@@ -123,7 +123,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
         # Task cancellation is not guaranteed to preserve exception identity.
         with pytest.raises(asyncio.CancelledError):
             drive_native(job)
-        assert job.state is RunState.UNKNOWN
+        assert job._run.state is RunState.UNKNOWN
     else:
         result = drive_native(job)
         assert result.state is RunState.FINISHED
@@ -148,7 +148,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
     result = drive_native(job)
     assert result is job._run.record
-    assert job.state is RunState.FINISHED
+    assert job._run.state is RunState.FINISHED
     assert job._run.record.observed_status().return_code == 0
     assert job._run.record.observed_status().failure_phase is None
     assert job.output_error is error
@@ -172,7 +172,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     monkeypatch.setattr(job.execution, "observe", finished)
     with pytest.raises(OSError, match="cannot close output"):
         run.wait()
-    assert job.state is RunState.FINISHED
+    assert job._run.state is RunState.FINISHED
     assert job._run.record.observed_status().return_code == 0
     assert job._run.record.observed_status().failure_phase is None
     assert run.state is RunState.FINISHED

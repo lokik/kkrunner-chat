@@ -177,7 +177,7 @@ def test_cancel_during_submit_is_dispatched_after_submission(submit_only):
     thread.start()
     try:
         assert execution.entered.wait(5)
-        assert job.state == RunState.SUBMITTING
+        assert job._run.state == RunState.SUBMITTING
         assert job._run.record.observed_status() == ExecutionStatus(RunState.SUBMITTING)
         future = job.cancel()
     finally:
@@ -189,9 +189,9 @@ def test_cancel_during_submit_is_dispatched_after_submission(submit_only):
     assert execution.cancel_calls == 1
     assert execution.observation_calls == (0 if submit_only else 1)
     if submit_only:
-        assert job.state is RunState.QUEUED
+        assert job._run.state is RunState.QUEUED
     else:
-        assert job.state is RunState.CANCELLED
+        assert job._run.state is RunState.CANCELLED
         assert job.cancel().result(timeout=5) is None
         assert execution.cancel_calls == 1
 
@@ -344,7 +344,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
             future.result(timeout=5)
         thread.join(5)
         assert not thread.is_alive()
-        assert job.state == RunState.UNKNOWN
+        assert job._run.state == RunState.UNKNOWN
         assert execution.cancel_calls == 0
         job.cancel().result(timeout=5)
         assert execution.cancel_calls == 1
@@ -373,7 +373,7 @@ def test_cancel_during_submission_survives_detaching_observation():
         future.result(timeout=5)
         thread.join(5)
         assert not thread.is_alive()
-        assert job.state == RunState.UNKNOWN
+        assert job._run.state == RunState.UNKNOWN
         assert execution.cancel_calls == 1
         assert execution.observation_calls == 0
     finally:
@@ -403,7 +403,7 @@ def test_cancel_during_uncertain_submission_does_not_claim_success():
     assert not thread.is_alive()
     assert len(errors) == 1
     assert isinstance(errors[0], OSError)
-    assert job.state == RunState.SUBMITTING
+    assert job._run.state == RunState.SUBMITTING
     with pytest.raises(RuntimeError, match="before cancellation was dispatched"):
         future.result(timeout=5)
     assert execution.cancel_calls == 0
@@ -445,7 +445,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
             if observation is not None:
                 await asyncio.wait_for(observation, 5)
         assert closed == [True]
-        assert job.state == RunState.CANCELLED
+        assert job._run.state == RunState.CANCELLED
 
     asyncio.run(scenario())
 
@@ -472,7 +472,7 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
         outcome = pool.submit(run.run)
         try:
             assert entered.wait(5)
-            assert run.record.state == job.state == RunState.NEW
+            assert run.record.state == RunState.NEW
             cancelled = run.cancel()
             assert cancelled.done()
         finally:
@@ -507,7 +507,7 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
         outcome = pool.submit(run.run)
         try:
             assert entered.wait(5)
-            assert run.record.state == job.state == RunState.SUBMITTING
+            assert run.record.state == RunState.SUBMITTING
             assert job.observing
             cancelled = run.cancel()
             assert not cancelled.done()

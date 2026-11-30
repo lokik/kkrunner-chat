@@ -44,7 +44,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
     files = FileManifest(stdout=FileEntry(local_path=str(output)))
     part_job, part_files = asyncio.run(open_job_parts(endpoint, execution, files))
     try:
-        assert part_job.backend_id == "legacy-opaque-id"
+        assert part_job._run.backend_id == "legacy-opaque-id"
         assert part_files.spec is None
         assert part_files.files == files
         assert part_files.stream_paths == (str(output), None)
