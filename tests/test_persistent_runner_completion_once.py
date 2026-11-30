@@ -288,7 +288,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
             job.finish(RunState.UNKNOWN, "old observer disconnected")
         future.result(timeout=5)
     assert run.state == job.state == RunState.QUEUED
-    assert run.failure_message == job.status().message == "requeued"
+    assert run.failure_message == job._run.record.observed_status().message == "requeued"
     assert manager.store.get(run.id).state == RunState.QUEUED
 
 
@@ -337,7 +337,7 @@ def test_application_cleanup_does_not_hold_native_lock(tmp_path):
     checked = []
 
     def inspect():
-        assert job.status().state == RunState.FINISHED
+        assert job._run.record.observed_status().state == RunState.FINISHED
         return run.refresh()
 
     # The durable path detaches application resources rather than deleting

@@ -20,5 +20,5 @@ def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
     asyncio.run(job.execute())
     assert isinstance(job.output_error, ValueError)
     assert job.state == RunState.UNKNOWN
-    assert job.status().failure_phase is None
-    assert job.status().message == "result parsing failed"
+    assert job._run.record.observed_status().failure_phase is None
+    assert job._run.record.observed_status().message == "result parsing failed"
