@@ -304,11 +304,16 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
 
 @portable
 def ensure_directories(paths, *, root, create=True):
-    """Observe or create literal directories without following destination aliases."""
-    import os
+    """Validate all literal directories, then create all, none, or selected paths.
+
+    The result records observed presence and explicit creations. Creating a
+    selected child can also create a parent implicitly; callers needing final
+    presence after further filesystem operations observe it separately.
+    """
     import stat
     from pathlib import Path
 
+    selected = None if create is True else set() if create is False else set(create)
     root = Path(root).absolute()
     boundary = root.resolve()
     result = {}
@@ -327,11 +332,10 @@ def ensure_directories(paths, *, root, create=True):
             if not stat.S_ISDIR(mode):
                 raise ValueError(f"Directory destination is not a directory: {value}")
             result[value] = True
-    if create:
-        for value, exists in result.items():
-            if not exists:
-                (boundary / Path(value).absolute().relative_to(root)).mkdir(parents=True, exist_ok=True)
-                result[value] = True
+    for value, exists in result.items():
+        if not exists and (selected is None or value in selected):
+            (boundary / Path(value).absolute().relative_to(root)).mkdir(parents=True, exist_ok=True)
+            result[value] = True
     return result
 
 
