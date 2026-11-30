@@ -6,19 +6,33 @@ import asyncio
 
 
 class OutputSubscription:
-    """The desired output subscription on one Job's asyncio loop."""
+    """Read the current subscription; wake only an actual waiting follower."""
 
     def __init__(self, enabled):
-        self.enabled = enabled
-        self._changed = asyncio.Event()
+        self._enabled = enabled
+        self._waiter = None
 
-    def set(self, enabled):
-        if enabled != self.enabled:
-            self.enabled = enabled
-            self._changed.set()
+    @property
+    def enabled(self):
+        return self._enabled()
+
+    def changed(self):
+        # The follower installs and retires this pair on its own loop.
+        # A late notification of a retired waiter is harmless.
+        waiter = self._waiter
+        if waiter is not None:
+            loop, event = waiter
+            loop.call_soon_threadsafe(event.set)
 
     async def wait_for_change(self, previous):
-        while self.enabled == previous:
-            self._changed.clear()
-            await self._changed.wait()
-        return self.enabled
+        event = asyncio.Event()
+        self._waiter = asyncio.get_running_loop(), event
+        try:
+            while True:
+                enabled = self.enabled
+                if enabled != previous:
+                    return enabled
+                await event.wait()
+                event.clear()
+        finally:
+            self._waiter = None

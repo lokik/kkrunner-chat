@@ -8,6 +8,7 @@ or file synchronization.
 
 from __future__ import annotations
 
+import asyncio
 import warnings
 from subprocess import SubprocessError
 
@@ -102,6 +103,7 @@ class ExecutionBinding:
         self.backend = backend
         self.target = transport
         self._call = None
+        self._observer = None
 
     def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
@@ -186,7 +188,37 @@ class ExecutionBinding:
             on_output(data, kind)
         return receive
 
-    async def observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
+    def observe(self, backend_id, on_output, *, detached, follow_options,
+                output_requested=None, stop_requested=None):
+        """Observe on the shared loop and retain its reply, error and interruption."""
+        if stop_requested is not None and stop_requested():
+            return None, None, None
+        completed, interrupted = wait_on_client_loop(
+            self._observe_live, backend_id, on_output, detached=detached,
+            follow_options=follow_options, output_requested=output_requested,
+            stop_requested=stop_requested,
+        )
+        error = completed.exception()
+        return (completed.result() if error is None else None), error, interrupted
+
+    async def _observe_live(self, backend_id, on_output, *, stop_requested, **options):
+        self._observer = asyncio.current_task()
+        try:
+            # Register before testing the stop flag so a concurrent stop
+            # either prevents observation or interrupts the registered task.
+            if stop_requested is not None and stop_requested():
+                return None
+            return await self._observe(backend_id, on_output, **options)
+        finally:
+            self._observer = None
+
+    def stop_observation(self):
+        """Interrupt an existing follower without starting an event loop."""
+        observer = self._observer
+        if observer is not None:
+            observer.get_loop().call_soon_threadsafe(observer.cancel)
+
+    async def _observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
         """Return native facts and a separate, operation-local delivery error."""
         if self._call is None:
             facts = await follow_native(
