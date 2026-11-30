@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Literal, Tuple
 
 from kkrunner.targets.contracts import Operation
-from ...base import Target, _completed_process
+from ...base import Target
 from ...rpc import operation_payload, operation_result
 from .rpc import operation_command
 
@@ -101,8 +101,23 @@ class SshTarget(Target):
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
-            result = await self._run_async(command, input=payload)
-        return operation_result(result.stdout)
+            process = await self.start(command, stdin=asyncio.subprocess.PIPE)
+            try:
+                stdout, stderr = await process.communicate(payload)
+            except BaseException:
+                # A cancelled RPC must not abandon its SSH subprocess.
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                await process.wait()
+                raise
+            if process.returncode:
+                raise subprocess.CalledProcessError(
+                    process.returncode, self._command(command), stdout, stderr,
+                )
+        return operation_result(stdout)
 
     host: str
     ssh: str = "ssh"
@@ -165,15 +180,6 @@ class SshTarget(Target):
     def run(self, argv, *, cwd=None, input=None, check=True):
         return subprocess.run(tuple(self._command(argv, cwd)), input=input,
                               capture_output=True, check=check)
-
-    async def _run_async(self, argv, *, cwd=None, input=None, check=True):
-        command = self._command(argv, cwd)
-        process = await self.start(
-            argv,
-            cwd=cwd,
-            stdin=asyncio.subprocess.PIPE if input is not None else None,
-        )
-        return await _completed_process(process, command, input=input, check=check)
 
     def _stream_command(self, operation, *, input_stream):
         return self._command(operation_command(operation, python=self.python_command,
