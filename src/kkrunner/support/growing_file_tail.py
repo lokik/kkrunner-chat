@@ -194,11 +194,13 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, active, result=None):
+async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, active, wakeup=None):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
     import inspect
 
+    checked = wakeup is not None and wakeup.done()
+    result = terminal() if checked and active() else None
     if inspect.isawaitable(result):
         result = await result
     limits = sizes() if result is not None and active() else None
@@ -211,10 +213,11 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, acti
             if inspect.isawaitable(pending):
                 await pending
             copied = True
-        if result is None:
+        if result is None and not checked:
             result = terminal()
             if inspect.isawaitable(result):
                 result = await result
+        checked = False
         if result is not None:
             just_completed = limits is None
             if just_completed and active():
@@ -257,7 +260,7 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
 
         return await follow_file_output(
             lambda limits: tail.read_available(max_sizes=limits), tail.snapshot_sizes, tail.offsets,
-            on_chunk, terminal, wait, active=active,
+            on_chunk, terminal, wait, active=active, wakeup=wakeup,
         )
 
 
@@ -278,7 +281,7 @@ async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interv
     return await follow_file_output(
         lambda limits: read_output_chunks(paths, offsets, sources, max_sizes=limits),
         lambda: output_sizes(paths, sources), offsets, on_chunk, terminal, wait,
-        active=active, result=terminal() if wakeup.done() else None,
+        active=active, wakeup=wakeup,
     )
 
 
