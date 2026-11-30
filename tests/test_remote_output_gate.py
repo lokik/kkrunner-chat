@@ -85,7 +85,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
     execution = ManagedExecution(
-        client.backend, transport, attachment=True,
+        client.backend, transport,
     )
     return native_run(execution, session, client=client, backend_id="opaque-handle",
                initial_status=ExecutionStatus(RunState.RUNNING)), transport, destination
@@ -250,7 +250,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     files = FileManifest(stdout=FileEntry(str(destination), availability_state="pending"))
     session = FileSession(FileContext(client.target, spec.staging), spec, files=files)
     execution = ManagedExecution(
-        client.backend, client.target, attachment=True,
+        client.backend, client.target,
     )
     manager = record = None
     if observer != "untracked":

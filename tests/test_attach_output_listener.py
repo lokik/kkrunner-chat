@@ -41,7 +41,7 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
 
 @pytest.fixture
 def replay_observer(monkeypatch):
-    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         on_output(b"replayed output\n", "out")
         await asyncio.sleep(0)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None

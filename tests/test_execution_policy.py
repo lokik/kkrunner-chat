@@ -90,7 +90,6 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
 
 class _UnknownExecution:
 
-    can_stop_observation = True
 
     def configure_observation(self, **options):
         pass

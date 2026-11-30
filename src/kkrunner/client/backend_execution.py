@@ -53,18 +53,16 @@ async def follow_native(backend, target, backend_id, on_output, *, subscription=
 
 
 class _Execution:
-    def __init__(self, backend, transport, *, attachment=False):
+    def __init__(self, backend, transport):
         self.backend = backend
         self.target = transport
-        # An observer of an existing job does not own its lifetime.
-        self._detached = attachment or backend.implementation.default_detached
         self._call = None
 
-    def _submission_request(self, prepared):
+    def _submission_request(self, prepared, *, detached):
         """Add the selected native execution configuration to staged files."""
         return {
             "submission_key": None, **prepared,
-            "backend_options": dict(self.backend.options), "detached": self._detached,
+            "backend_options": dict(self.backend.options), "detached": detached,
         }
 
     def _operation(self, name):
@@ -86,17 +84,6 @@ class _Execution:
         ):
             raise SubmissionNotStarted(status.message or rejected, status=status)
         raise ObservationUnavailable(missing)
-
-    def configure_detached(self, detached):
-        if (detached != self.backend.implementation.default_detached
-                and BackendCapability.FLEXIBLE_DETACHMENT not in self.backend.supports):
-            raise ValueError("Detached policy is fixed by the selected backend")
-        self._detached = detached
-
-    @property
-    def can_stop_observation(self):
-        # Attached calls must continue draining their output.
-        return self._detached
 
     def configure_observation(self, *, stream_offsets, stream_paths):
         """Return a fresh mutable replay cursor for one caller, without retaining it."""
@@ -121,7 +108,7 @@ class _Execution:
         )
         return await self._call.submission()
 
-    async def observe(self, backend_id, on_output, *, follow_options, output_requested=None):
+    async def observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
         """Return native facts and a separate, operation-local delivery error."""
         if self._call is None:
             facts = await follow_native(
@@ -161,7 +148,7 @@ class _Execution:
             return None
         return decode_job_status(await self.target.call(self._operation("status"), backend_id))
 
-    async def cancel(self, backend_id):
+    async def cancel(self, backend_id, *, detached):
         """Cancel an independently addressable job through its native identity."""
         return await cancel_native(self.backend, self.target, backend_id)
 
@@ -179,8 +166,8 @@ class DirectExecution(_Execution):
             raise ValueError("Session-bound execution requires empty output streams")
         return super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
-    async def submit(self, request, on_output, *, follow_options, output_requested=None, submit_only=False, local_io=None):
-        request = self._submission_request(request)
+    async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
+        request = self._submission_request(request, detached=detached)
         try:
             use_stdin = True
             if request.get("mpi_argv") is not None:
@@ -192,14 +179,14 @@ class DirectExecution(_Execution):
             # Attached Direct streams retain their native session semantics.
             # Detached processes write files; tail only on explicit request.
             output = (
-                not self._detached or (
+                not detached or (
                     not submit_only and (output_requested is None or output_requested.enabled)
                 )
             )
             facts = await self._open_call(
                 "stream", request, on_output, follow_options, output=output,
                 local_io=None if local_io is None else partial(
-                    local_io, self._detached, use_stdin=use_stdin,
+                    local_io, detached, use_stdin=use_stdin,
                 ),
             )
         except BaseException as exc:
@@ -212,18 +199,18 @@ class DirectExecution(_Execution):
             missing="Execution call ended without acceptance confirmation",
         )
 
-    async def observe(self, backend_id, on_output, *, follow_options, output_requested=None):
+    async def observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
         # Attached Direct uses native session streams, not subscriptions.
         return await super().observe(
-            backend_id, on_output, follow_options=follow_options,
-            output_requested=output_requested if self._detached else None,
+            backend_id, on_output, detached=detached, follow_options=follow_options,
+            output_requested=output_requested if detached else None,
         )
 
-    async def cancel(self, backend_id):
+    async def cancel(self, backend_id, *, detached):
         call = self._call
         if call is None:
-            return await super().cancel(backend_id)
-        if not self._detached:
+            return await super().cancel(backend_id, detached=detached)
+        if not detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after
         # cancellation returns. Keep it alive until the process-owning
@@ -241,8 +228,8 @@ class DirectExecution(_Execution):
 class ManagedExecution(_Execution):
     """Backend binding for independently observable supervisor/scheduler jobs."""
 
-    async def submit(self, request, on_output, *, follow_options, output_requested=None, submit_only=False, local_io=None):
-        request = self._submission_request(request)
+    async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
+        request = self._submission_request(request, detached=detached)
         if not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
             facts = await self._open_call(
                 "submit_and_follow", request, on_output, follow_options, observe_only=True,
@@ -265,4 +252,4 @@ def bind_execution(backend, transport, *, attachment=False):
         # A direct attachment observes saved files; it never submits a job.
     elif mode != "managed":
         raise ValueError(f"Unknown backend execution mode: {mode!r}")
-    return ManagedExecution(backend, transport, attachment=attachment)
+    return ManagedExecution(backend, transport)

@@ -13,7 +13,6 @@ from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
 class _Runner:
-    can_stop_observation = True
 
     def __init__(self):
         self.state = RunState.NEW
@@ -27,9 +26,6 @@ class _Runner:
     @property
     def return_code(self):
         return self.result.return_code
-
-    def configure_detached(self, detached):
-        pass
 
     def configure_observation(self, **observation):
         pass
@@ -45,7 +41,7 @@ class _Runner:
         assert self._done.is_set(), "The test must complete the native job before waiting"
         return await self.status(backend_id), None
 
-    async def cancel(self, backend_id):
+    async def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()
         return await self.status(backend_id)

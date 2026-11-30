@@ -18,7 +18,6 @@ from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
 class _RawRunner:
-    can_stop_observation = True
 
     def __init__(self, on_submit=None):
         self.on_submit = on_submit
@@ -33,9 +32,6 @@ class _RawRunner:
     @property
     def return_code(self):
         return self.result.return_code
-
-    def configure_detached(self, detached):
-        pass
 
     async def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code,
@@ -69,7 +65,7 @@ class _RawRunner:
             self.failure_message = f"process exited with {return_code}"
         self._done.set()
 
-    async def cancel(self, backend_id):
+    async def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()
         return await self.status(backend_id)

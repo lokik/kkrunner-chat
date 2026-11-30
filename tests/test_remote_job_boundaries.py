@@ -30,16 +30,12 @@ class _BackendExecution:
         self.submit_calls = 0
         self.status_calls = 0
         self.native_status = ExecutionStatus(RunState.NEW)
-        self.can_stop_observation = True
-
-    def configure_detached(self, detached):
-        pass
 
     def configure_observation(self, *, stream_offsets, stream_paths):
         if not isinstance(stream_offsets, dict):
             raise TypeError("stream offsets must be a mapping")
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         self.submit_calls += 1
         if self.submit_error is not None:
             # A lost reply is not a proof of non-submission.
@@ -48,7 +44,7 @@ class _BackendExecution:
         self.native_status = ExecutionStatus(RunState.QUEUED)
         return "opaque-job", self.native_status
 
-    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
         return self.native_status, None
 
@@ -56,7 +52,7 @@ class _BackendExecution:
         self.status_calls += 1
         return self.native_status
 
-    async def cancel(self, backend_id):
+    async def cancel(self, backend_id, *, detached):
         return None
 
     async def close(self):
@@ -178,7 +174,6 @@ def test_pre_submit_configuration_failure_does_not_publish_submission(tmp_path):
 
 
 class _FinishedExecution:
-    can_stop_observation = True
 
     def __init__(self, events):
         self.events = events
@@ -411,7 +406,8 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
 
 
 @pytest.mark.parametrize("when", ["before_start", "observing"])
-def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
+@pytest.mark.parametrize("detached", [False, True])
+def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, detached):
     from threading import Event
 
     from kkrunner.backends import SupervisedBackend
@@ -432,11 +428,21 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
         async def call(self, operation, *args, **kwargs):
             pytest.fail("Stopping observation must not invoke a native operation")
 
-    execution = ManagedExecution(
-        BackendConfig("kkrunner"), FollowTransport(),
-        attachment=True,
-    )
-    job = native_job(execution, backend_id="opaque", initial_status=ExecutionStatus(RunState.RUNNING))
+    from kkrunner.client import ExecutionClient
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files import FileManifest
+    from kkrunner.runs.model import WorkingDirectory
+
+    target = FollowTransport()
+    # The original producer may have been attached; this historical observer
+    # never owns that process lifetime.
+    execution = ManagedExecution(BackendConfig("kkrunner"), target)
+    files = FileSession(FileContext(target, None), None, files=FileManifest(),
+                        directory=WorkingDirectory(str(tmp_path)))
+    job = native_job(execution, client=ExecutionClient(SupervisedBackend, target=target),
+                     files=files, backend_id="opaque", detached=detached,
+                     initial_status=ExecutionStatus(RunState.RUNNING))
     if when == "before_start":
         job.stop_observation()
     from concurrent.futures import ThreadPoolExecutor
@@ -449,6 +455,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when):
         assert future.result(timeout=5).return_code is None
     assert job._run.state == RunState.UNKNOWN
     assert job._run.backend_id == "opaque"
+    assert job._run.record.detached is detached
     assert started.is_set() == stopped.is_set() == (when == "observing")
 
 
@@ -467,7 +474,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
         assert await asyncio.to_thread(release_query.wait, 5)
         return ExecutionStatus(RunState.RUNNING)
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         assert await asyncio.to_thread(finish.wait, 5)
         return ExecutionStatus(RunState.FAILED, return_code=7), None
 
@@ -519,14 +526,14 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
             )
 
     async def exercise():
-        binding = ManagedExecution(BackendConfig("psij"), Target(), attachment=True)
+        binding = ManagedExecution(BackendConfig("psij"), Target())
         for _ in range(2):
             options = binding.configure_observation(stream_offsets={"out": 0, "err": None},
                                                     stream_paths=(str(path), None))
             seen = []
             status, error = await binding.observe(
                 "test", lambda data, kind: seen.append((kind, data)),
-                output_requested=OutputSubscription(False), follow_options=options,
+                output_requested=OutputSubscription(False), follow_options=options, detached=True,
             )
             assert error is None
             assert status.return_code == 0
@@ -614,7 +621,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
 
         backend = BackendConfig("kkrunner")
         execution = bind_execution(backend, Transport(), attachment=True)
-        cancellation = asyncio.create_task(execution.cancel("existing"))
+        cancellation = asyncio.create_task(execution.cancel("existing", detached=True))
         await entered.wait()
         job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
         assert await job.execute(follow_options=native_observation(job)) is None
@@ -647,10 +654,9 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
                 pytest.fail("A live Direct call owns its native process")
 
         execution = DirectExecution(BackendConfig("direct"), Transport())
-        execution.configure_detached(detached)
         # macOS/opaque identities must work while their owning call lives.
         execution._call = Call()
-        result = await execution.cancel("opaque-job")
+        result = await execution.cancel("opaque-job", detached=detached)
         if detached:
             assert calls == ["control", "outcome"]
             assert result.state == RunState.CANCELLED
@@ -682,11 +688,10 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
                 return {"state": "cancelled"}
 
         execution = DirectExecution(BackendConfig("direct"), Transport())
-        execution.configure_detached(True)
         execution._call = Call()
         await execution.close()
         await execution.close()
-        assert (await execution.cancel("native-job")).state == RunState.CANCELLED
+        assert (await execution.cancel("native-job", detached=True)).state == RunState.CANCELLED
         assert calls == ["close", "native-job"]
 
     asyncio.run(scenario())
@@ -707,14 +712,14 @@ def test_attached_cancellation_uses_native_identity(backend_name):
                 return {"state": "cancelled", "return_code": -15}
 
         execution = bind_execution(configured_backend(backend_name), Transport(), attachment=True)
-        status = await execution.cancel("native")
+        status = await execution.cancel("native", detached=True)
         assert status.state == RunState.CANCELLED
         assert status.return_code == -15
         assert calls == [("cancel", "native")]
 
         execution = bind_execution(configured_backend(backend_name), Transport())
         with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            await execution.cancel(None)
+            await execution.cancel(None, detached=True)
         assert calls == [("cancel", "native")]
 
     asyncio.run(scenario())
@@ -727,7 +732,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
     execution.native_status = ExecutionStatus(RunState.RUNNING)
     entered, release = Event(), Event()
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return ExecutionStatus(RunState.UNKNOWN), None
@@ -794,7 +799,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
     execution = _BackendExecution()
     execution.native_status = ExecutionStatus(RunState.RUNNING)
 
-    async def cancel(backend_id):
+    async def cancel(backend_id, *, detached):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     execution.cancel = cancel
@@ -854,7 +859,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
         async def call(self, *args, **kwargs):
             pytest.fail("No independent status query is supported")
 
-    execution = ManagedExecution(BackendConfig("direct"), Target(), attachment=True)
+    execution = ManagedExecution(BackendConfig("direct"), Target())
     job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
     job.stop_observation()
     drive_native(job)
@@ -883,7 +888,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
 
         execution = bind_execution(configured_backend(backend_name), Transport(), attachment=True)
         options = execution.configure_observation(stream_offsets={}, stream_paths=(None, None))
-        status, error = await execution.observe("accepted", lambda *_: None, follow_options=options)
+        status, error = await execution.observe("accepted", lambda *_: None, follow_options=options, detached=True)
         assert error is None
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
