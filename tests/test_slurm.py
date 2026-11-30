@@ -527,3 +527,31 @@ def test_failed_slurm_waiter_worker_start_leaves_no_registration(monkeypatch):
     assert facts["state"] == "finished"
     with waits._condition:
         assert target not in waits._groups
+
+
+@pytest.mark.parametrize("states, expected", [
+    (("RUNNING", "RUNNING"), "running"),
+    (("RUNNING", "PENDING"), "unknown"),
+    (("PENDING", "RUNNING", "RUNNING"), "unknown"),
+    (("COMPLETED", "RUNNING"), "unknown"),
+    (("RUNNING", "COMPLETED"), "unknown"),
+])
+def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, expected):
+    marker = name()
+    calls = []
+
+    def output(argv):
+        calls.append(argv[0])
+        assert argv[0] == "squeue"
+        return "".join(f"123|{marker}|{state}\n" for state in states)
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    status = SlurmBackend.status(handle())
+    assert status["state"] == expected
+    assert status["return_code"] is None
+    if expected == "unknown":
+        assert status["error"] == "Ambiguous Slurm queue states"
+    native_id, recovered = slurm.recover("run-123")
+    assert native_id == "123"
+    assert (recovered.state.value if recovered is not None else "unknown") == expected
+    assert calls == ["squeue", "squeue"]
