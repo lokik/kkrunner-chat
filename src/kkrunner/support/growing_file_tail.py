@@ -105,23 +105,38 @@ class GrowingFileTail:
 
     async def wait_for_change(self, *, wakeup=None, stop=None):
         """Wake on file changes, completion, unsubscribe, or a filesystem timeout."""
-        pending = [future for future in (wakeup, stop) if future is not None]
-        file_change = None
-        if self._fd is not None:
-            file_change = asyncio.create_task(self._changed.wait())
-            pending.append(file_change)
-        if not pending:
-            await asyncio.sleep(self.poll_interval)
-            return
-        try:
-            await asyncio.wait(pending, timeout=self.poll_interval,
-                               return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            if file_change is not None:
-                file_change.cancel()
-                await asyncio.gather(file_change, return_exceptions=True)
+        await wait_for_output_change(
+            self.poll_interval, wakeup=wakeup, stop=stop,
+            changed=self._changed if self._fd is not None else None,
+        )
+
+
+@portable
+async def wait_for_output_change(poll_interval, *, wakeup=None, stop=None, changed=None):
+    """Wait for a new notification without cancelling borrowed futures."""
+    import asyncio
+
+    pending = [future for future in (wakeup, stop) if future is not None]
+    # Completion is a one-shot notification. If confirmation still lags,
+    # wait for another file change or the timeout rather than spin.
+    if wakeup is not None and wakeup.done():
+        pending.remove(wakeup)
+    file_change = None
+    if changed is not None:
+        file_change = asyncio.create_task(changed.wait())
+        pending.append(file_change)
+    if not pending:
+        await asyncio.sleep(poll_interval)
+        return
+    try:
+        await asyncio.wait(pending, timeout=poll_interval,
+                           return_when=asyncio.FIRST_COMPLETED)
+    finally:
         if file_change is not None:
-            self._changed.clear()
+            file_change.cancel()
+            await asyncio.gather(file_change, return_exceptions=True)
+    if changed is not None:
+        changed.clear()
 
 
 @portable
@@ -250,10 +265,7 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
     async with GrowingFileTail(paths, offsets=offsets, poll_interval=poll_interval,
                                sources=sources) as tail:
         async def wait():
-            await tail.wait_for_change(
-                wakeup=wakeup if wakeup is None or not wakeup.done() else None,
-                stop=stop,
-            )
+            await tail.wait_for_change(wakeup=wakeup, stop=stop)
 
         def active():
             return stop is None or not stop.done()
@@ -265,15 +277,12 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
 
 
 @portable
-@depends_on(read_output_chunks, output_sizes, follow_file_output)
+@depends_on(read_output_chunks, output_sizes, follow_file_output, wait_for_output_change)
 async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interval, wakeup, stop, sources):
     """Portable reader using timed filesystem checks instead of inotify."""
-    import asyncio
 
     async def wait():
-        pending = [future for future in (wakeup, stop) if not future.done()]
-        if pending:
-            await asyncio.wait(pending, timeout=poll_interval, return_when=asyncio.FIRST_COMPLETED)
+        await wait_for_output_change(poll_interval, wakeup=wakeup, stop=stop)
 
     def active():
         return not stop.done()

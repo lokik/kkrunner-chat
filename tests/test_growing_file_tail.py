@@ -404,9 +404,11 @@ def test_continuous_output_yields_to_scheduler_completion(tmp_path):
     asyncio.run(check())
 
 
-def test_completed_wakeup_does_not_spin_while_confirmation_lags(tmp_path):
+@pytest.mark.parametrize("installed_reader", [False, True])
+def test_completed_wakeup_does_not_spin_while_confirmation_lags(tmp_path, installed_reader):
     """A one-shot notification must not trigger a busy loop."""
     import time
+    from kkrunner.support.growing_file_tail import follow_polled_files
 
     async def check():
         wakeup = asyncio.get_running_loop().create_future()
@@ -417,13 +419,16 @@ def test_completed_wakeup_does_not_spin_while_confirmation_lags(tmp_path):
             queries.append(time.monotonic())
             return "finished" if len(queries) == 2 else None
 
+        reader = follow_growing_files if installed_reader else follow_polled_files
         result, drained = await asyncio.wait_for(
-            follow_growing_files(
+            reader(
                 {"out": tmp_path / "missing"},
                 lambda *_: None,
                 terminal,
                 poll_interval=0.03,
                 wakeup=wakeup,
+                stop=asyncio.get_running_loop().create_future(),
+                offsets={"out": 0}, sources={},
             ),
             2,
         )
@@ -1003,5 +1008,19 @@ def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path
         assert reply == facts
         assert sink.getvalue() == original
         assert path.stat().st_size > len(original)
+
+    asyncio.run(check())
+
+
+def test_completed_wakeup_does_not_hide_unsubscribe():
+    from kkrunner.support.growing_file_tail import wait_for_output_change
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        wakeup, stop = loop.create_future(), loop.create_future()
+        wakeup.set_result(None)
+        stop.set_result(None)
+        await asyncio.wait_for(wait_for_output_change(30, wakeup=wakeup, stop=stop), 1)
+        assert not wakeup.cancelled() and not stop.cancelled()
 
     asyncio.run(check())
