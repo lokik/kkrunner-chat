@@ -65,10 +65,11 @@ class FileContext:
                 mapped_paths[path] = self._map_path(path, remote_root)
             return mapped_paths[path]
 
-        def mapped(entry):
+        def mapped(entry, role):
             if entry.local_path is None:
                 return entry
-            return replace(entry, remote_path=mapped_path(entry.local_path))
+            path = mapped_path(entry.local_path)
+            return entry if path == entry.remote_path else replace(entry, remote_path=path)
 
         mapping = FileMapping(
             local_root=os.fspath(self.local_root), remote_root=remote_root,
