@@ -47,8 +47,8 @@ class _Runner:
     async def observe(self, backend_id, on_output, **options):
         return self.status(backend_id), None
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
 class _Executor(ExecutionClient):
     def __init__(self):

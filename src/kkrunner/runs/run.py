@@ -35,7 +35,7 @@ from kkrunner.runs.processing import (
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
 from kkrunner.support.client_loop import (
-    require_sync_caller, wait_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
+    require_sync_caller, wait_on_client_loop, schedule_on_client_loop,
 )
 
 
@@ -904,13 +904,9 @@ class Run:
                     except KeyboardInterrupt as exc:
                         interrupted = exc
         finally:
-            completed, close_interrupt = wait_on_client_loop(
-                self._binding.close, cancel_on_interrupt=False,
-            )
-            try:
-                completed.result()
-            except BaseException as exc:
-                _logger.warning("Backend observation cleanup failed: %s", exc)
+            error, close_interrupt = self._binding.close()
+            if error is not None:
+                _logger.warning("Backend observation cleanup failed: %s", error)
         if interrupted is not None or close_interrupt is not None:
             raise interrupted or close_interrupt
 

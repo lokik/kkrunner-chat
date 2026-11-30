@@ -50,8 +50,8 @@ class _Runner:
         self._done.set()
         return self.status(backend_id)
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
     def finish(self):
         self.result.return_code = 0

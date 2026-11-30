@@ -50,8 +50,8 @@ class _RawRunner:
         assert self._done.is_set(), "The test must complete the native job before waiting"
         return self.status(backend_id), None
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
     def finish(self, return_code=0):
         self.result.return_code = return_code

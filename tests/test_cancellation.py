@@ -88,8 +88,8 @@ class _ControlledExecution:
     async def stop_observation(self):
         pass
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
 
 def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, detached=True, **options):
@@ -313,9 +313,10 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.UNKNOWN), None
 
-    async def close():
+    def close():
         closing.set()
-        assert await asyncio.to_thread(release_close.wait, 5)
+        assert release_close.wait(5)
+        return None, None
 
     execution.observe = observe
     execution.close = close
@@ -393,8 +394,9 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         observed.set()
         return ExecutionStatus(RunState.CANCELLED), None
 
-    async def close():
+    def close():
         closed.append(pending.done())
+        return None, None
 
     execution.cancel = cancel
     execution.observe = observe
@@ -489,8 +491,9 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
         assert run._output_requested is not None
         raise RuntimeError("native operation failed before backend call")
 
-    async def close():
+    def close():
         closed.append((run._observer, run._output_requested, run._native_scope))
+        return None, None
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
     monkeypatch.setattr(execution, "close", close)
@@ -556,8 +559,9 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_c
         assert await asyncio.to_thread(entered.wait, 5)
         return ExecutionStatus(RunState.RUNNING), None
 
-    async def close():
+    def close():
         closed.append(pending.done())
+        return None, None
 
     def interrupt_wait(futures):
         if not draining.is_set():
@@ -660,8 +664,9 @@ def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkey
 
     closed = []
 
-    async def close():
+    def close():
         closed.append(execution.cancel_calls)
+        return None, None
 
     monkeypatch.setattr(job, "_record_native", publish)
     monkeypatch.setattr(execution, "close", close)
@@ -736,8 +741,9 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
         observed.set()
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    async def close():
+    def close():
         closed.append(pending.done())
+        return None, None
 
     execution.cancel = cancel
     execution.observe = observe
@@ -868,9 +874,10 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
         events.append("observe")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    async def close():
-        assert get_ident() != caller
+    def close():
+        assert get_ident() == caller
         events.append("close")
+        return None, None
 
     def finish_bytes():
         assert get_ident() == caller
@@ -905,8 +912,9 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only,
         assert job.state == RunState.CANCELLED
         events.append("notified")
 
-    async def close():
+    def close():
         events.append("closed")
+        return None, None
 
     monkeypatch.setattr(execution, "cancel", cancel)
     monkeypatch.setattr(execution, "close", close)

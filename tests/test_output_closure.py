@@ -185,8 +185,8 @@ def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monk
     async def finished(*args, **kwargs):
         return status, OSError("delivery interrupted")
 
-    async def close_binding():
-        raise OSError("close interrupted")
+    def close_binding():
+        return OSError("close interrupted"), None
 
     monkeypatch.setattr(job._binding, "observe", finished)
     monkeypatch.setattr(job._binding, "close", close_binding)

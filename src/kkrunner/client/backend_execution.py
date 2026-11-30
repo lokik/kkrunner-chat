@@ -229,10 +229,16 @@ class ExecutionBinding:
         )
         return decode_job_status(reply)
 
-    async def close(self):
-        call, self._call = self._call, None
-        if call is not None:
-            await call.close()
+    def close(self):
+        """Close an owned invocation, preserving native error and caller interruption."""
+        call = self._call
+        if call is None:
+            return None, None
+        completed, interrupted = wait_on_client_loop(
+            call.close, cancel_on_interrupt=False,
+        )
+        self._call = None
+        return completed.exception(), interrupted
 
     def cancel(self, backend_id, *, detached):
         """Return native status, native error and any deferred caller interruption.

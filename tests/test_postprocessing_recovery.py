@@ -55,8 +55,8 @@ class _RawRunner:
         self.state = RunState.CANCELLED
         return self.status(backend_id)
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
 class _Executor(ExecutionClient):
     def __init__(self):
