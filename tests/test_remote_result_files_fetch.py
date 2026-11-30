@@ -2492,3 +2492,58 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     assert files.stdout.version.is_current()
     assert files.caches == (declaration,)
     assert (local / path).read_text() == "literal output"
+
+
+@pytest.mark.parametrize("transport_fails", [False, True])
+def test_collection_rejects_changed_receipt_without_losing_other_publications(tmp_path, monkeypatch, transport_fails):
+    from dataclasses import replace
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files.versions import FileVersionCaptureError
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    first, second = local / "first", local / "second"
+    first.write_text("original result")
+    original = FileVersion.capture(first, require_digest=True)
+    first.unlink()
+    (remote / first.name).write_text("different result")
+    (remote / second.name).write_text("independent result")
+    target = SshTarget("loopback")
+    record = RunRecord.new(
+        directory=local, remote_directory=remote, target=target,
+        files=FileManifest(
+            stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"),
+            stderr=FileEntry(second, remote / second.name, availability_state="pending"),
+            mapping=FileMapping(local, remote, output_sync="always"),
+        ),
+    )
+    record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
+                     file_state=RunFileState.COLLECTING)
+    failure = OSError("transport failed after publication")
+
+    async def download(target, pairs, source_directory, destination_directory, *, results, digest=True):
+        assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
+        for source, destination in pairs:
+            results[str(destination)] = await LoopbackFileTransfer.get_file(
+                target, source, destination, digest=True,
+            )
+        if transport_fails:
+            raise failure
+        return results
+
+    monkeypatch.setattr(file_transport, "get_files", download)
+    fields, error = asyncio.run(collect_result_files(record))
+    if transport_fails:
+        assert error is failure
+    else:
+        assert isinstance(error, FileVersionCaptureError)
+    files = fields["files"]
+    assert fields["file_state"] is RunFileState.FAILED
+    assert files.captured_at is None
+    assert files.stdout.availability_state == "failed"
+    assert "Published output changed before capture" in files.stdout.availability_message
+    assert files.stdout.version is original
+    assert files.stderr.availability_state == "available"
+    assert files.stderr.version.is_current()
+    assert second.read_text() == "independent result"

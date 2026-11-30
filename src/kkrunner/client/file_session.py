@@ -424,6 +424,7 @@ class FileSession:
         # publishing only within the established local mapping root.
         destinations = {local: directory_entry_path(local) for _, local in downloads}
         received = {}
+        receipt_error = None
         try:
             await file_transport.get_files(
                 transport, [(remote, destinations[local]) for remote, local in downloads],
@@ -432,11 +433,18 @@ class FileSession:
             )
         finally:
             # Even a failed batch may have published verified files.
-            # Never infer success from a destination's mere existence.
+            # Reject inconsistent evidence independently of later receipts.
             for _, local in downloads:
                 version = received.get(destinations[local])
                 if version is not None:
-                    mark(local, "available", version=version if kind == "output" else None)
+                    try:
+                        mark(local, "available", version=version if kind == "output" else None)
+                    except FileVersionCaptureError as exc:
+                        mark(local, "failed", str(exc))
+                        if receipt_error is None:
+                            receipt_error = exc
+        if receipt_error is not None:
+            raise receipt_error
         if received.keys() != set(destinations.values()):
             raise OSError("Incomplete result publication receipt")
 
