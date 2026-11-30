@@ -61,13 +61,13 @@ class RunManager:
         return store_for(record, self.store)
 
     def _reservation_stores(self, *additional, record=None):
-        # Deduplicate disk stores opened through separate objects. The primary
-        # store wins, and all managers take locks in the same order.
+        # Deduplicate namespaces in a common lock order. When updating a
+        # record, lock its actual store instance, not another object's RLock.
         stores = {} if self.store is None else {self.store.lock_key: self.store}
-        if isinstance(record, RunRecord) and record.store is not None:
-            additional = (record.store, *additional)
         for store in (*self.conflict_stores, *additional):
             stores.setdefault(store.lock_key, store)
+        if isinstance(record, RunRecord) and record.store is not None:
+            stores[record.store.lock_key] = record.store
         return tuple(stores[key] for key in sorted(stores))
 
     def file_reference_records(self):
@@ -188,10 +188,10 @@ class RunManager:
     @contextmanager
     def _scoped_reservation(self, reservation, *, conflict_stores=()):
         """Register a process-local filesystem operation until its scope exits."""
-        def activate():
+        stores = self._reservation_stores(*conflict_stores)
+        with self._reservation_locks(stores):
+            self._check_conflicts(reservation, stores)
             _TEMPORARY_RESERVATIONS[reservation.key] = reservation
-
-        self._reserve(reservation, activate, conflict_stores=conflict_stores)
         try:
             yield reservation
         finally:
@@ -208,9 +208,9 @@ class RunManager:
             yield
 
     def _conflict_candidates(self, record, stores):
-        if isinstance(record, RunRecord) and self.store is not None:
-            record = self._history_reference(record)
         key = record.key
+        if isinstance(record, RunRecord) and record.store is None and self.store is not None:
+            key = (self.store.lock_key, record.id)
         for store in stores:
             for other in store.runs(active=True):
                 if other.key != key:
@@ -253,7 +253,11 @@ class RunManager:
 
         if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
             raise ValueError("Only a new run can be reserved; use attach()")
-        def activate():
+        # New records are written through this manager's store even when
+        # the caller's snapshot is bound to an equivalent store instance.
+        stores = self._reservation_stores()
+        with self._reservation_locks(stores):
+            self._check_conflicts(record, stores)
             # Project deletion and reassignment use the same submission lock.
             # Only a new tracked run introduces a project reference.
             project_id = record.project_id
@@ -266,7 +270,6 @@ class RunManager:
                         project_id=project_id, store=self.store),
             )
 
-        return self._reserve(record, activate)
 
     async def reserve_async(self, record, *, preprocessing=False, recover_conflicts=False):
         def attempt():
@@ -275,13 +278,6 @@ class RunManager:
         if recover_conflicts:
             return await self._reserve_recovering(attempt)
         return await run_blocking(attempt)
-
-    def _reserve(self, record, activate, *, conflict_stores=()):
-        """Check the footprint and activate a record under the same store locks."""
-        stores = self._reservation_stores(*conflict_stores, record=record)
-        with self._reservation_locks(stores):
-            self._check_conflicts(record, stores)
-            return activate()
 
     @contextmanager
     def file_mutation(self, entries, *, remote_of=None):
