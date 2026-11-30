@@ -235,3 +235,37 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     assert missing == [absent]
     assert digests == {retained: query_files([retained], digest=True)[0]["digest"],
                        **dict.fromkeys(destinations, "new-digest")}
+
+
+@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
+@pytest.mark.parametrize("explicit_required", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.files.manifest import FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    for root in (local, remote):
+        (root / "tree").mkdir(parents=True)
+        (root / "tree" / "common").write_text("same")
+    (remote / "tree" / "remote-only").write_text("retained")
+    tree = FileEntry(local / "tree", remote / "tree", kind="tree")
+    explicit = FileEntry(local / "tree" / "remote-only", remote / "tree" / "remote-only",
+                         optional=not explicit_required, write=True)
+    declarations = (explicit, tree) if reverse else (tree, explicit)
+    mapping = FileMapping(local, remote, input_sync=policy)
+    files = FileManifest(inputs=declarations, mapping=mapping)
+    session = FileSession(FileContext(_OperationLoopbackTransport(), mapping), files,
+                          WorkingDirectory(str(local), str(remote)))
+    plan, inputs = asyncio.run(session._resolve_inputs(files))
+
+    assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
+                                   str(remote / "tree" / "remote-only")}
+    assert not plan[str(remote / "tree")].optional
+    assert not plan[str(remote / "tree" / "common")].optional
+    retained = plan[explicit.remote_path]
+    assert retained.optional == (policy == FileSyncPolicy.ALWAYS and not explicit_required)
+    assert retained.write
+    assert retained.kind == "file"

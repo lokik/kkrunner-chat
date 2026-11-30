@@ -169,55 +169,47 @@ class FileSession:
 
         plan = {}
         input_targets = set()
+
+        def select(member, role, required):
+            path = pathname(member)
+            if role == "input":
+                input_targets.add(path)
+            previous = plan.get(path)
+            if previous is not None:
+                if previous.local_path != member.local_path or previous.kind != member.kind:
+                    raise ValueError(f"Input target collision: {path}")
+                required = required or not previous.optional
+                member = replace(previous, write=previous.write or member.write)
+            plan[path] = replace(member, optional=not required)
+
         for role, entry, syntax in declarations:
             required = role == "input" and (
                 entry is manifest.input or entry is manifest.stdin or not entry.optional
             )
             if syntax in ("file", "directory"):
-                members = {pathname(entry): entry}
-                local_paths, remote_paths = (), ()
-            else:
-                request = patterns[pathname(entry)] if syntax == "pattern" else (entry.local_path, syntax)
-                local_members = local.get(request, ())
-                remote_members = remote.get((entry.remote_path, syntax), ())
-                if required and not self.is_local and (not separate or policy != FileSyncPolicy.NEVER):
-                    if syntax == "tree" and (
-                            not (local_members or remote_members)
-                            or policy == FileSyncPolicy.ALWAYS and not local_members):
-                        raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
-                    if syntax == "pattern" and not local_members:
-                        raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+                select(entry, role, required)
+                continue
+            request = patterns[pathname(entry)] if syntax == "pattern" else (entry.local_path, syntax)
+            local_members = local.get(request, ())
+            remote_members = remote.get((entry.remote_path, syntax), ())
+            if required and not self.is_local and (not separate or policy != FileSyncPolicy.NEVER):
+                if syntax == "tree" and (
+                        not (local_members or remote_members)
+                        or policy == FileSyncPolicy.ALWAYS and not local_members):
+                    raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
+                if syntax == "pattern" and not local_members:
+                    raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
 
-                members = {}
-                local_paths, remote_paths = set(), set()
-                for observed, on_target, paths in (
-                    (local_members, False, local_paths), (remote_members, True, remote_paths),
-                ):
-                    for observed_path, kind in observed:
-                        member = entry.discovered_member(
-                            observed_path, kind, remote=on_target,
-                            map_other=map_source if on_target else map_other,
-                        )
-                        path = pathname(member)
-                        first = members.setdefault(path, member)
-                        if first.local_path != member.local_path or first.kind != member.kind:
-                            raise ValueError(f"Conflicting input member kinds or paths: {path}")
-                        paths.add(path)
-            for path, member in members.items():
-                # Destination-only directory members survive ALWAYS as well.
-                member_required = required and not (
-                    separate and policy == FileSyncPolicy.ALWAYS
-                    and path in remote_paths and path not in local_paths
-                )
-                if role == "input":
-                    input_targets.add(path)
-                previous = plan.get(path)
-                if previous is not None:
-                    if previous.local_path != member.local_path or previous.kind != member.kind:
-                        raise ValueError(f"Input target collision: {path}")
-                    member_required = member_required or not previous.optional
-                    member = replace(previous, write=previous.write or member.write)
-                plan[path] = replace(member, optional=not member_required)
+            # Destination-only directory members survive ALWAYS as optional
+            # inputs. Local and overlapping required declarations promote them
+            # through the same selection rule.
+            for observed, on_target in ((local_members, False), (remote_members, True)):
+                member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
+                for observed_path, kind in observed:
+                    select(entry.discovered_member(
+                        observed_path, kind, remote=on_target,
+                        map_other=map_source if on_target else map_other,
+                    ), role, member_required)
         if not separate:
             # Discovery already observed local wildcard members. Select
             # named paths here as well; no later staging decision is needed
