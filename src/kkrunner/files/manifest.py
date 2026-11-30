@@ -72,12 +72,11 @@ class FileEntry:
                 raise ValueError("A remote baseline requires a remote path")
             object.__setattr__(self, "remote_baseline", tuple(self.remote_baseline))
         if self.version is not None:
-            if isinstance(self.version, dict):
-                object.__setattr__(self, "version", FileVersion(**self.version))
             if not isinstance(self.version, FileVersion):
                 raise TypeError("FileEntry.version must be a FileVersion or None")
             if (self.kind != "file" or self.local_path is None
-                    or os.path.abspath(self.local_path) != os.path.abspath(self.version.path)):
+                    or (self.local_path != os.fspath(self.version.path)
+                        and os.path.abspath(self.local_path) != os.path.abspath(self.version.path))):
                 raise ValueError("A file version must identify its concrete local file")
 
 
@@ -266,13 +265,6 @@ class FileMapping:
         return local
 
 
-def _file_entries(entries):
-    if type(entries) is tuple and all(isinstance(entry, FileEntry) for entry in entries):
-        return entries
-    return tuple(entry if isinstance(entry, FileEntry) else FileEntry(**entry)
-                 for entry in entries)
-
-
 @dataclass(frozen=True)
 class InputFiles:
     """The concrete input set selected once during preprocessing."""
@@ -280,7 +272,8 @@ class InputFiles:
     entries: tuple[FileEntry, ...] = ()
 
     def __post_init__(self):
-        object.__setattr__(self, "entries", _file_entries(self.entries))
+        if type(self.entries) is not tuple:
+            raise TypeError("InputFiles.entries must be a tuple")
         if any(entry.kind not in ("file", "directory") for entry in self.entries):
             raise ValueError("Materialized inputs require literal file or directory entries")
 
@@ -311,13 +304,10 @@ class OutputDeclarations:
     stderr: Optional[FileEntry] = None
 
     def __post_init__(self):
-        object.__setattr__(self, "entries", _file_entries(self.entries))
-        object.__setattr__(self, "caches", _file_entries(self.caches))
+        if type(self.entries) is not tuple or type(self.caches) is not tuple:
+            raise TypeError("Output collections must be tuples")
         for name in ("stdout", "stderr"):
             entry = getattr(self, name)
-            if isinstance(entry, dict):
-                entry = FileEntry(**entry)
-                object.__setattr__(self, name, entry)
             if entry is not None and not isinstance(entry, FileEntry):
                 raise TypeError(f"OutputDeclarations.{name} must be a FileEntry or None")
             if entry is not None:
@@ -519,18 +509,48 @@ class FileManifest:
             input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
 
+    @classmethod
+    def from_dict(cls, data):
+        """Decode current persisted file data into the typed runtime model."""
+        def entry(value):
+            fields = dict(value)
+            if fields.get("version") is not None:
+                fields["version"] = FileVersion(**fields["version"])
+            return FileEntry(**fields)
+
+        def entries(values):
+            return tuple(map(entry, values))
+
+        fields = dict(data)
+        if "inputs" in fields:
+            inputs = fields["inputs"]
+            if isinstance(inputs, dict):
+                fields["inputs"] = InputFiles(**dict(inputs, entries=entries(inputs["entries"])))
+            else:
+                fields["inputs"] = entries(inputs)
+        if "outputs" in fields:
+            outputs = dict(fields["outputs"])
+            output_type = OutputFiles if "captured_at" in outputs else OutputDeclarations
+            for name in ("entries", "caches"):
+                if name in outputs:
+                    outputs[name] = entries(outputs[name])
+            for name in ("stdout", "stderr"):
+                if outputs.get(name) is not None:
+                    outputs[name] = entry(outputs[name])
+            fields["outputs"] = output_type(**outputs)
+        if "failed_declarations" in fields:
+            fields["failed_declarations"] = entries(fields["failed_declarations"])
+        if fields.get("mapping") is not None:
+            fields["mapping"] = FileMapping(**fields["mapping"])
+        return cls(**fields)
+
     def __post_init__(self):
-        inputs = self.inputs
-        normalized = (InputFiles(**inputs) if isinstance(inputs, dict) else
-                      inputs if isinstance(inputs, InputFiles) else _file_entries(inputs))
-        if normalized is not inputs:
-            object.__setattr__(self, "inputs", normalized)
-        if isinstance(self.outputs, dict):
-            cls = OutputFiles if "captured_at" in self.outputs else OutputDeclarations
-            object.__setattr__(self, "outputs", cls(**self.outputs))
-        elif not isinstance(self.outputs, OutputDeclarations):
+        if type(self.inputs) is not tuple and not isinstance(self.inputs, InputFiles):
+            raise TypeError("FileManifest.inputs must be a tuple or InputFiles")
+        if not isinstance(self.outputs, OutputDeclarations):
             raise TypeError("FileManifest.outputs must be OutputDeclarations or OutputFiles")
-        object.__setattr__(self, "failed_declarations", _file_entries(self.failed_declarations))
+        if type(self.failed_declarations) is not tuple:
+            raise TypeError("FileManifest.failed_declarations must be a tuple")
         if any(entry.kind not in ("pattern", "tree")
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
@@ -541,9 +561,7 @@ class FileManifest:
                 object.__setattr__(self, name, os.fspath(path))
                 if not isinstance(self.inputs, InputFiles) and self._named_input(getattr(self, name)) is None:
                     raise ValueError(f"{name} must select a literal input declaration")
-        if isinstance(self.mapping, dict):
-            object.__setattr__(self, "mapping", FileMapping(**self.mapping))
-        elif self.mapping is not None and not isinstance(self.mapping, FileMapping):
+        if self.mapping is not None and not isinstance(self.mapping, FileMapping):
             raise TypeError("FileManifest.mapping must be a FileMapping or None")
         _normalize_sync_policy(self, shared_filesystem=self.shared_filesystem)
 

@@ -332,7 +332,7 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert files.inputs[1].is_pattern()
     assert files.output_excluded(primary)
     assert not files.output_excluded(str(tmp_path / "input1"))
-    restored = FileManifest(**asdict(files))
+    restored = FileManifest.from_dict(asdict(files))
     assert restored == files
     assert restored.input_file == primary
 
@@ -489,13 +489,13 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     from dataclasses import replace
     from kkrunner.files import FileEntry, FileManifest, FileVersion
 
-    # JSON-style declarations and mutable collections still normalize.
-    manifest = FileManifest(
-        inputs={"entries": [{"local_path": str(tmp_path / "input"),
-                             "version": {"path": str(tmp_path / "input"), "fingerprint": None}}]},
-        outputs=OutputDeclarations(({"local_path": str(tmp_path / "output"),
-                  "version": {"path": str(tmp_path / "output"), "fingerprint": None}},), caches=[{"local_path": str(tmp_path / "cache")}]),
-    )
+    manifest = FileManifest.from_dict({
+        "inputs": {"entries": [{"local_path": str(tmp_path / "input"),
+                               "version": {"path": str(tmp_path / "input"), "fingerprint": None}}]},
+        "outputs": {"entries": [{"local_path": str(tmp_path / "output"),
+                                  "version": {"path": str(tmp_path / "output"), "fingerprint": None}}],
+                    "caches": [{"local_path": str(tmp_path / "cache")}]},
+    })
     updated = replace(manifest, output_sync="never")
     assert isinstance(manifest.inputs, InputFiles)
     assert type(manifest.inputs.entries) is tuple
@@ -511,10 +511,16 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     assert isinstance(manifest.outputs[0].version, FileVersion)
     assert updated.outputs[0].version is manifest.outputs[0].version
     changed = replace(updated, outputs=replace(
-        updated.outputs, entries=(*updated.outputs, {"local_path": str(tmp_path / "other")}),
+        updated.outputs, entries=(*updated.outputs, FileEntry(tmp_path / "other")),
     ))
     assert changed.outputs[-1] == FileEntry(tmp_path / "other")
     assert changed.inputs is updated.inputs
+    with pytest.raises(TypeError, match="FileManifest.inputs"):
+        FileManifest(inputs={"entries": []})
+    with pytest.raises(TypeError, match="Output collections"):
+        OutputDeclarations(entries=[])
+    with pytest.raises(TypeError, match="FileEntry.version"):
+        FileEntry(tmp_path / "input", version={"path": str(tmp_path / "input"), "fingerprint": None})
 
 
 def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_path):
@@ -1048,7 +1054,7 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     assert staged_files.inputs == InputFiles()
     assert tuple(staged_files.inputs) == ()
     from kkrunner.files import FileManifest
-    restored = FileManifest(**json.loads(json.dumps(asdict(staged_files))))
+    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(staged_files))))
     assert restored.inputs == InputFiles()
     assert tuple(restored.inputs) == ()
     assert declared.inputs
@@ -1108,4 +1114,4 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
         assert files.input is files.stdin is None
     encoded = asdict(files)
     assert "input" not in encoded and "stdin" not in encoded
-    assert FileManifest(**json.loads(json.dumps(encoded))) == files
+    assert FileManifest.from_dict(json.loads(json.dumps(encoded))) == files

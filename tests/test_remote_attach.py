@@ -265,7 +265,7 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
         endpoint.target, WorkingDirectory(str(tmp_path), "/remote/calculation"),
         "opaque-handle", backend=endpoint.backend,
     )
-    files = FileManifest(**{role: FileEntry(remote_path=path)})
+    files = FileManifest(outputs=OutputDeclarations(**{role: FileEntry(remote_path=path)}))
     from kkrunner.client.backend_execution import ExecutionBinding
     from dataclasses import replace
 

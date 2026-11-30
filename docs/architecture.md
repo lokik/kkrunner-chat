@@ -243,6 +243,8 @@ The manifest and execution identity are separate models. A pre-launch manifest
 holds named and auxiliary input declarations; preprocessing replaces that collection
 with an immutable InputFiles containing only the selected literal members.
 An empty InputFiles is a materialized empty set, not an unresolved declaration.
+The persisted manifest is decoded at the history boundary; runtime collections
+contain typed immutable entries and are not re-decoded during publication.
 Output discovery likewise replaces the active output declarations with OutputFiles.
 Collected members are literal paths; uncollected expressions remain only as
 footprint entries. Availability and captured versions can change without

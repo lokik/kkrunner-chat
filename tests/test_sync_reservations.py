@@ -22,14 +22,14 @@ def test_remote_output_reservation_follows_local_transfer_policy(tmp_path, kind,
         declarations = {
             "stdout": {"stdout": entry},
             "stderr": {"stderr": entry},
-            "output": {"outputs": (entry,)},
+            "output": {"entries": (entry,)},
             "cache": {"caches": (entry,)},
         }[kind]
         return manager.new_record(
             directory=tmp_path, remote_directory="/work", target=SshTarget(host),
             files=FileManifest(
                 mapping=FileMapping(str(tmp_path), "/work"), output_sync=policy,
-                **declarations,
+                outputs=OutputDeclarations(**declarations),
             ),
         )
 
@@ -141,7 +141,7 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
         entry = FileEntry(source / path)
         return manager.new_record(
             directory=source,
-            files=FileManifest(**({"outputs": (entry,)} if write else {"inputs": (entry,)})),
+            files=FileManifest(outputs=OutputDeclarations((entry,))) if write else FileManifest(inputs=(entry,)),
         )
 
     assert submission_conflicts(collecting, local("out", write=False)) == (policy != "never")

@@ -91,8 +91,8 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         "stdout", "stderr", "result.dat", "result",
     }
     assert any(cache.availability_state == "available" for cache in files.caches)
-    assert all(version.is_current() for version in files.all_versions)
-    assert FileManifest(**asdict(files)).mapping == files.mapping
+    assert all(version.is_current() for version in (*files.input_versions, *files.output_versions))
+    assert FileManifest.from_dict(asdict(files)).mapping == files.mapping
 
 
 @pytest.mark.parametrize("shared", [False, True])
