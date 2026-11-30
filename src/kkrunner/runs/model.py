@@ -42,14 +42,8 @@ class ExecutionMetadata:
     backend: BackendConfig = field(default_factory=BackendConfig)
 
     def __post_init__(self):
-        if isinstance(self.target, dict):
-            object.__setattr__(self, "target", target_from_dict(self.target))
-        if isinstance(self.directory, dict):
-            object.__setattr__(self, "directory", WorkingDirectory(**self.directory))
         if not isinstance(self.target, Target):
             raise TypeError("ExecutionMetadata.target must be a Target")
-        if isinstance(self.backend, dict):
-            object.__setattr__(self, "backend", BackendConfig(**self.backend))
         if not isinstance(self.backend, BackendConfig):
             raise TypeError("ExecutionMetadata.backend must be a BackendConfig")
         if not isinstance(self.directory, WorkingDirectory):
@@ -62,6 +56,17 @@ class ExecutionMetadata:
             if not identifier:
                 raise ValueError("backend_id cannot be empty")
             object.__setattr__(self, "backend_id", identifier)
+
+    @classmethod
+    def from_dict(cls, data):
+        """Decode the execution metadata in the current history schema."""
+        data = dict(data)
+        return cls(
+            target=target_from_dict(data.pop("transport")),
+            directory=WorkingDirectory(**data.pop("directory")),
+            backend=BackendConfig(**data.pop("backend", {})),
+            **data,
+        )
 
     def submitted(self, backend_id: str):
         """Return metadata bound to its immutable backend identity."""
