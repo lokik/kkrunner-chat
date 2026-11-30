@@ -88,9 +88,13 @@ class _Follower:
 
 
 class SupervisorStreams:
-    """One event loop writes the spools and fans out output to followers."""
+    """One event loop writes the spools and fans out output to followers.
 
-    def __init__(self, stdout_path=None, stderr_path=None, *, detached=True, socket_dir=None):
+    A supplied socket_path transfers ownership of its dedicated temporary
+    parent directory to this instance; never pass a shared directory.
+    """
+
+    def __init__(self, stdout_path=None, stderr_path=None, *, detached=True, socket_path=None):
         self.paths = stream_paths(stdout_path, stderr_path)
         self.detached = detached
         # Explicit cancellation or loss of the attached owner stops execution.
@@ -102,8 +106,7 @@ class SupervisorStreams:
         self._connections = {}
         self._server = None
         self._terminal = None
-        self._socket_dir = socket_dir
-        self.socket_path = None
+        self.socket_path = socket_path
 
     async def start(self):
         try:
@@ -111,9 +114,8 @@ class SupervisorStreams:
                 if path is not None:
                     Path(path).parent.mkdir(parents=True, exist_ok=True)
                     self._spools[kind] = open_new_output(path, "w+b", buffering=0)
-            if self._socket_dir is None:
-                self._socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
-            self.socket_path = os.path.join(self._socket_dir, "socket")
+            if self.socket_path is None:
+                self.socket_path = os.path.join(tempfile.mkdtemp(prefix="kkrunner-follow-"), "socket")
             self._server = await asyncio.start_unix_server(self._start_connection, self.socket_path)
             os.chmod(self.socket_path, 0o600)
             return self.socket_path
@@ -373,8 +375,8 @@ class SupervisorStreams:
             await self._server.wait_closed()
         for spool in self._spools.values():
             spool.close()
-        if self._socket_dir is not None:
-            shutil.rmtree(self._socket_dir, ignore_errors=True)
+        if self.socket_path is not None:
+            shutil.rmtree(os.path.dirname(self.socket_path), ignore_errors=True)
 
 
 def output_callback(stdout, stderr, offsets, *, live_only=()):

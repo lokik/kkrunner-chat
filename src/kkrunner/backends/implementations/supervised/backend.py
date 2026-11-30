@@ -268,7 +268,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     socket_dir = None
     process = None
     committed = False
-    start_fd = release_fd = socket_read_fd = socket_write_fd = None
+    start_fd = release_fd = ready_read_fd = ready_write_fd = None
     try:
         # IPC creation belongs inside the launch cleanup boundary.
         socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
@@ -280,7 +280,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             "output_file": output_path,
             "error_file": error_path,
             "receipt_id": receipt_id,
-            "socket_dir": socket_dir,
+            "socket_path": socket_path,
             "detached": request["detached"],
         }
         if initial_follower is not None:
@@ -290,8 +290,8 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         env["KKRunner_RUN_ID"] = run_id
 
         start_fd, release_fd = os.pipe()
-        socket_read_fd, socket_write_fd = os.pipe()
-        worker_spec["socket_fd"] = socket_write_fd
+        ready_read_fd, ready_write_fd = os.pipe()
+        worker_spec["ready_fd"] = ready_write_fd
         env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
         env[_START_FD_ENV] = str(start_fd)
         try:
@@ -304,7 +304,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 env=env,
                 start_new_session=True,
                 close_fds=True,
-                pass_fds=(start_fd, socket_write_fd) + (() if initial_follower is None else (initial_follower.fileno(),)),
+                pass_fds=(start_fd, ready_write_fd) + (() if initial_follower is None else (initial_follower.fileno(),)),
             )
         finally:
             # Close the inherited descriptors in the launching process.
@@ -314,8 +314,8 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             if start_fd is not None:
                 fd, start_fd = start_fd, None
                 os.close(fd)
-            if socket_write_fd is not None:
-                fd, socket_write_fd = socket_write_fd, None
+            if ready_write_fd is not None:
+                fd, ready_write_fd = ready_write_fd, None
                 os.close(fd)
 
         identity = ProcessIdentity.read(process.pid)
@@ -343,10 +343,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
 
         os.write(release_fd, b"1")
         committed = True
-        with os.fdopen(socket_read_fd, "rb", closefd=True) as ready:
-            socket_read_fd = None
-            observed_path = ready.readline().decode("utf8").rstrip("\n")
-        if observed_path != socket_path:
+        if os.read(ready_read_fd, 1) != b"1":
             raise RuntimeError("Remote supervisor did not create its follow socket")
     except BaseException as exc:
         if not committed and process is not None:
@@ -360,7 +357,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             raise SubmissionNotStarted(str(exc)) from exc
         raise
     finally:
-        for cleanup_fd in (start_fd, release_fd, socket_read_fd, socket_write_fd):
+        for cleanup_fd in (start_fd, release_fd, ready_read_fd, ready_write_fd):
             if cleanup_fd is not None:
                 os.close(cleanup_fd)
 

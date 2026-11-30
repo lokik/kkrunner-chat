@@ -22,6 +22,15 @@ from kkrunner.backends.contracts import SubmissionNotStarted
 import asyncio
 
 
+@pytest.fixture
+def worker_socket_path():
+    import os
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="kkrunner-test-") as directory:
+        yield os.path.join(directory, "socket")
+
+
 def _process_handle(tmp_path):
     outcome = tmp_path / "remote-outcomes" / ("a" * 32 + ".json")
     handle = {
@@ -364,7 +373,7 @@ def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypa
     assert process_operations.SupervisedBackend.acknowledge_submission(run_id) is False
 
 
-def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch):
+def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker_socket_path):
     """The target command and the supervisor must agree on frames and offsets."""
     import asyncio
     import os
@@ -383,12 +392,14 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch):
             "output_file": str(tmp_path / "stdout"),
             "error_file": str(tmp_path / "stderr"),
             "receipt_id": "a" * 32,
-            "socket_fd": wr,
+            "ready_fd": wr,
+            "socket_path": worker_socket_path,
             "detached": True,
         }
         worker = asyncio.create_task(remote_process_worker._run(spec))
         with os.fdopen(rd, "rb") as source:
-            socket_path = (await asyncio.to_thread(source.readline)).decode().strip()
+            assert await asyncio.to_thread(source.read, 1) == b"1"
+            socket_path = worker_socket_path
         remote_id = encode_handle(
             {
                 "kind": "kkrunner",
@@ -565,7 +576,7 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
 
 
 @pytest.mark.parametrize("failure", ("stream_start", "handshake", "startup_cleanup"))
-def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tmp_path, monkeypatch, failure):
+def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tmp_path, monkeypatch, failure, worker_socket_path):
     import asyncio
     import os
 
@@ -580,7 +591,8 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         "output_file": None,
         "error_file": None,
         "receipt_id": receipt,
-        "socket_fd": write_fd,
+        "ready_fd": write_fd,
+        "socket_path": worker_socket_path,
         "detached": True,
     }
     if failure == "stream_start":
@@ -626,7 +638,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
 
 
 @pytest.mark.parametrize("launch_failure", [False, True])
-def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, monkeypatch, launch_failure):
+def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, monkeypatch, launch_failure, worker_socket_path):
     """A failing close() cannot suppress a previous launch error or receipt."""
     import asyncio
     import os
@@ -675,14 +687,15 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         "output_file": None,
         "error_file": None,
         "receipt_id": receipt_id,
-        "socket_fd": writer,
+        "ready_fd": writer,
+        "socket_path": worker_socket_path,
         "detached": True,
     }
     try:
         return_code = asyncio.run(remote_process_worker._run(spec))
     finally:
         with os.fdopen(reader, "rb") as pipe:
-            assert pipe.readline().endswith(b"/socket\n")
+            assert pipe.read(1) == b"1"
     receipt = remote_mailbox.read_outcome(receipt_id)
     assert opened and opened[0].stream.closed
     assert "stdin close failed" in receipt["file_error"]
