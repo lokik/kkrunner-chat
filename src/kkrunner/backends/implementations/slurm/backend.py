@@ -50,6 +50,16 @@ def _submission(request, options, name):
     return args, script
 
 
+def _statuses(handles):
+    """Observe validated handles, retaining native facts until the reply boundary."""
+    keys = [(handle.get("cluster"), (handle["native_id"], handle["name"])) for handle in handles]
+    groups = {}
+    for cluster, identity in keys:
+        groups.setdefault(cluster, set()).add(identity)
+    observed = {cluster: scheduler.statuses(ids, cluster) for cluster, ids in groups.items()}
+    return [observed[cluster][identity] for cluster, identity in keys]
+
+
 class SlurmBackend(Backend):
     """Native batch jobs on one Slurm cluster per execution target."""
 
@@ -103,11 +113,7 @@ class SlurmBackend(Backend):
     @staticmethod
     def status_many(remote_ids):
         handles = [decode_handle(ref, expected_kind="slurm") for ref in remote_ids]
-        groups = {}
-        for handle in handles:
-            groups.setdefault(handle.get("cluster"), set()).add((handle["native_id"], handle["name"]))
-        observed = {cluster: scheduler.statuses(ids, cluster) for cluster, ids in groups.items()}
-        return [native_status_reply(observed[h.get("cluster")][(h["native_id"], h["name"])]) for h in handles]
+        return [native_status_reply(facts) for facts in _statuses(handles)]
 
     @staticmethod
     def cancel(remote_id):
@@ -117,12 +123,12 @@ class SlurmBackend(Backend):
                 "scancel", handle.get("cluster"), "--ctld", "--job-name=" + handle["name"], handle["native_id"],
             ))
         except subprocess.CalledProcessError:
-            facts = SlurmBackend.status(remote_id)
-            if not RunState(facts["state"]).is_terminal:
+            facts = _statuses([handle])[0]
+            if not facts.state.is_terminal:
                 raise
-            return facts
+            return native_status_reply(facts)
         # scancel acceptance is not proof of termination.
-        return SlurmBackend.status(remote_id)
+        return native_status_reply(_statuses([handle])[0])
 
     @staticmethod
     def recover(run_id, request, *, submitted_at=None):
