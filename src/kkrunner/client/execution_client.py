@@ -220,12 +220,10 @@ class ExecutionClient:
         self._validate_execution(execution)
         if execution.submission_key is None:
             raise UnsupportedCapability("No saved submission key")
-        # Submission already persisted the resolved target working directory.
-        directory = execution.directory.target
         try:
             state = await self._invoke(
                 "recover", execution.submission_key,
-                {"backend_options": dict(self.backend.options), "directory": directory},
+                {"backend_options": dict(self.backend.options)},
                 submitted_at=submitted_at,
             )
         except NotImplementedError as exc:
@@ -235,13 +233,7 @@ class ExecutionClient:
         remote_id = state.get("remote_id")
         if not isinstance(remote_id, str) or not remote_id:
             raise RuntimeError("Recovered submission has no valid remote_id")
-        return {
-            "remote_id": remote_id,
-            "directory": state.get("directory") or directory,
-            "output_file": state.get("output_file"),
-            "error_file": state.get("error_file"),
-            "status": state.get("status"),
-        }
+        return state
 
     def file_session(self, spec):
         from kkrunner.client.execution_request import require_named_files

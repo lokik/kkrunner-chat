@@ -149,22 +149,10 @@ class RunManager:
             if recovery is None:
                 return record
 
-            execution = record.execution.submitted(recovery["remote_id"])
-            directory = recovery["directory"]
-            if directory != execution.directory.target:
-                execution = replace(
-                    execution,
-                    directory=WorkingDirectory(execution.directory.local, directory),
-                )
-            files = record.files
-            if not execution.target.is_local:
-                files = files.with_remote_stream_paths(
-                    stdout=recovery["output_file"], stderr=recovery["error_file"],
-                )
-            # Persist identity and stream paths before asking the backend for
-            # status. A failed observation must not lose the recovered identity.
+            # The saved declaration already owns the target directory and stream
+            # paths. Persist only the recovered identity before querying status.
             attached = record.update(lambda latest: _changed_record(
-                latest, execution=execution, files=latest.files.merge_result(files),
+                latest, execution=latest.execution.submitted(recovery["remote_id"]),
             ))
             await self._acknowledge_receipts_async(attached, submission=True, client=client)
             if (observation := recovery.get("status")) is None:

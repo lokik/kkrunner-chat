@@ -134,12 +134,7 @@ class SlurmBackend(Backend):
         if recovered is None:
             return None
         (native_id, name), status = recovered
-        receipt = {
-            "remote_id": _handle(native_id, cluster, name),
-            "directory": request["directory"],
-            "output_file": None,
-            "error_file": None,
-        }
+        receipt = {"remote_id": _handle(native_id, cluster, name)}
         if status is not None:
             receipt["status"] = native_status_reply(status)
         return receipt
