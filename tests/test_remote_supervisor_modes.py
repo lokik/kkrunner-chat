@@ -268,6 +268,16 @@ def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monk
 
 @pytest.mark.parametrize("merged", [False, True])
 def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
+
+    chunks = []
+    publish = SupervisorStreams.publish
+
+    async def record_chunk(self, kind, data):
+        chunks.append((kind, len(data)))
+        await publish(self, kind, data)
+
+    monkeypatch.setattr(SupervisorStreams, "publish", record_chunk)
     reported = []
     monkeypatch.setattr(
         remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
@@ -300,6 +310,8 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
         assert not (tmp_path / "stderr").exists()
     else:
         assert (tmp_path / "stderr").read_bytes() == err
+    assert {kind for kind, _ in chunks} == ({"out"} if merged else {"out", "err"})
+    assert all(0 < size <= _CHUNK for _, size in chunks)
     assert reported[0]["state"] == "finished"
 
 
