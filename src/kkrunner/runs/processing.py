@@ -6,6 +6,7 @@ Processing is coordinated by Run and durably claimed by RunManager.
 
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 from kkrunner.files.transport import requires_file_transfer
+from kkrunner.support.async_utils import run_blocking
 
 
 def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING):
@@ -97,7 +98,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
             # The state and the complete selected file set form one durable
             # checkpoint. No collection I/O precedes that commit.
             if publish_progress is not None:
-                publish_progress(files=session.files, file_state=RunFileState.COLLECTING)
+                await run_blocking(publish_progress, files=session.files, file_state=RunFileState.COLLECTING)
             elif record.store is not None:
                 raise RuntimeError("Tracked discovery requires a file progress owner")
             phase = RunFileState.COLLECTING
@@ -109,7 +110,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
     except BaseException:
         # Preserve concrete progress before propagating interruption.
         if phase == RunFileState.COLLECTING and publish_progress is not None:
-            publish_progress(files=session.files, file_state=phase)
+            await run_blocking(publish_progress, files=session.files, file_state=phase)
         raise
 
     fields = collection_fields(record, files=session.files, file_state=phase, collection_error=error)

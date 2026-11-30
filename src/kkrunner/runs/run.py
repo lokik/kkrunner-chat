@@ -298,7 +298,7 @@ class Run:
                     follow_options = self._configure_observation()
             except BaseException as exc:
                 self._exception = exc
-                self._release_file_ownership()
+                await run_blocking(self._release_file_ownership)
                 raise
         else:
             record = self._record
@@ -350,7 +350,9 @@ class Run:
                 closing, handles = handles, ()
                 close_error = None
                 try:
-                    _close_distinct(closing)
+                    _, interrupted = await finish_blocking(_close_distinct, closing)
+                    if interrupted is not None and self._exception is None:
+                        self._exception = interrupted
                 except Exception as exc:
                     close_error = exc
                 fields, error = await collect_result_files(
@@ -368,15 +370,23 @@ class Run:
                     if interrupted is not None and self._exception is None:
                         self._exception = interrupted
                     return
-                self._set_file_state(RunFileState.READY, files=fields["files"])
+                _, interrupted = await finish_blocking(
+                    self._set_file_state, RunFileState.READY, files=fields["files"],
+                )
                 completion = None
+                if interrupted is not None:
+                    if self._exception is None:
+                        self._exception = interrupted
+                    return
             if self._process_result is None:
                 pending = ProcessingPending("Postprocessing requires a client callback")
                 self.result = None
                 return
             try:
-                with self._lock:
-                    self._record = begin_processing(self._record)
+                _, interrupted = await finish_blocking(self._begin_processing)
+                if interrupted is not None:
+                    if self._exception is None:
+                        self._exception = interrupted
             except ProcessingPending as exc:
                 pending = exc
                 self.result = None
@@ -398,7 +408,7 @@ class Run:
                 self._exception = interrupted
         except BaseException as exc:
             if not accepted:
-                if self._finish_failed_submission(exc, handles=handles):
+                if await run_blocking(self._finish_failed_submission, exc, handles=handles):
                     raise self._exception from exc
                 raise
             self._exception = exc
@@ -414,8 +424,12 @@ class Run:
             if accepted:
                 await self._settle_async(completion, handles=handles, pending=pending)
 
-    async def _settle_async(self, completion, *, handles=(), pending=None):
-        """Close owned streams, publish completion, then release file ownership."""
+    def _begin_processing(self):
+        with self._lock:
+            self._record = begin_processing(self._record)
+
+    def _settle_files(self, completion, handles):
+        """Close streams and commit file completion before releasing ownership."""
         receipt = None
         try:
             with self._end_file_ownership(handles) as close_error:
@@ -453,6 +467,12 @@ class Run:
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
+        return receipt
+
+    async def _settle_async(self, completion, *, handles=(), pending=None):
+        receipt, interrupted = await finish_blocking(self._settle_files, completion, handles)
+        if interrupted is not None and self._exception is None:
+            self._exception = interrupted
         try:
             # Receipt cleanup is independent of file ownership. A slow or
             # unavailable backend must not prevent another client claiming
@@ -516,7 +536,7 @@ class Run:
                     )
                     proposed = self._record
                 # Keep staging ownership from the instant the reservation becomes visible.
-                self._claim_observation()
+                await run_blocking(self._claim_observation)
                 # The worker must adopt its committed reservation before async
                 # cancellation can unwind the caller and release ownership.
                 await manager._reserve_recovering(partial(self._reserve_submission, proposed))
@@ -545,7 +565,7 @@ class Run:
                     self._record = replace(self._record, execution=replace(
                         self._record.execution, directory=session.working_directory,
                     ))
-            self._set_file_state(RunFileState.PREPROCESSING, files=session.files)
+            await run_blocking(self._set_file_state, RunFileState.PREPROCESSING, files=session.files)
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -555,7 +575,7 @@ class Run:
                 if not self.client.target.is_local:
                     # Remote producers never borrow client output handles.
                     closing, handles = handles, ()
-                    _close_distinct(closing)
+                    await run_blocking(_close_distinct, closing)
                 elif hasattr(self.client.backend.implementation, "stream"):
                     from kkrunner.client.execution_request import local_call_io
 
@@ -587,11 +607,11 @@ class Run:
                     follow_options=follow_options,
                 )
                 closing, handles = handles, ()
-                _close_distinct(closing)
-                self._release_observation()
+                await run_blocking(_close_distinct, closing)
+                await run_blocking(self._release_observation)
         except BaseException as exc:
             files = self.files if session is None else session.files
-            if self._finish_failed_submission(exc, files=files, handles=handles):
+            if await run_blocking(self._finish_failed_submission, exc, files=files, handles=handles):
                 raise self._exception from exc
             raise
         if observe:
@@ -687,7 +707,11 @@ class Run:
             raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
         # this handle's resources. Only the owner may proceed.
-        self._claim_observation()
+        try:
+            await run_blocking(self._claim_observation)
+        except asyncio.CancelledError:
+            await run_blocking(self._release_file_ownership)
+            raise
         await self._finish_async()
         return self._result_or_raise()
 

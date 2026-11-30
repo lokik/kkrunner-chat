@@ -213,3 +213,52 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
         owner.release()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_slow_terminal_commit_does_not_block_another_run(tmp_path, monkeypatch, memory):
+    from kkrunner import RunStore
+
+    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
+    client = ExecutionClient(DirectBackend)
+    first = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('first')"),
+                      directory=tmp_path, output_file="first.out"),
+        tracked=manager,
+    )
+    second = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('second')"),
+                      directory=tmp_path, output_file="second.out"),
+    )
+    entered, release = Event(), Event()
+    original = first._set_file_state
+
+    def publish(file_state, **fields):
+        if file_state == RunFileState.DONE:
+            entered.set()
+            assert release.wait(10)
+        return original(file_state, **fields)
+
+    monkeypatch.setattr(first, "_set_file_state", publish)
+
+    async def scenario():
+        task = asyncio.create_task(first.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            owner = manager.store.observation_lock(first.record)
+            assert not owner.acquire(blocking=False)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert not owner.acquire(blocking=False)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert manager.store.get(first.id).file_state == RunFileState.DONE
+        assert first.result.return_code == 0
+        assert owner.acquire(blocking=False)
+        owner.release()
+
+    asyncio.run(scenario())
