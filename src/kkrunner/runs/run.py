@@ -927,13 +927,16 @@ class Run:
                 try:
                     if cancellation is not None and not cancellation.done():
                         # Wait for committed cancellation before closing the binding.
-                        barrier = asyncio.gather(asyncio.wrap_future(cancellation), return_exceptions=True)
+                        completion = asyncio.wrap_future(cancellation)
                         interrupted = None
-                        while not barrier.done():
+                        while not completion.done():
                             try:
-                                await asyncio.shield(barrier)
+                                await asyncio.wait((completion,))
                             except asyncio.CancelledError as exc:
                                 interrupted = exc
+                        # Cancellation failures belong to the cancellation
+                        # requester, not to the observer closing the binding.
+                        completion.exception()
                         if interrupted is not None:
                             raise interrupted
                 finally:
@@ -974,17 +977,11 @@ class Run:
                     or (self._native_active and not starting and self._observer is None)):
                 return
             if not record.state.is_terminal:
-                task = asyncio.create_task(self._cancel_outcome())
+                task = asyncio.create_task(self._cancel_and_publish())
                 self._cancel_task = task
                 task.add_done_callback(lambda task: self._cancel_completed(task, future))
                 return
         future.set_result(None)
-
-    async def _cancel_outcome(self):
-        try:
-            return await self._cancel_and_publish(), None
-        except BaseException as exc:
-            return None, exc
 
     def _cancel_completed(self, task, future):
         try:
@@ -1001,13 +998,18 @@ class Run:
             future.set_exception(error)
 
     async def _cancel_and_publish(self):
-        before = self.record
-        if before.state.is_terminal:
-            return None
-        status = await self._binding.cancel(before.execution.backend_id, detached=before.detached)
-        if status is not None:
-            await run_blocking(self._publish_cancellation, status, before)
-        return status
+        try:
+            before = self.record
+            if before.state.is_terminal:
+                return None, None
+            status = await self._binding.cancel(before.execution.backend_id, detached=before.detached)
+            if status is not None:
+                await run_blocking(self._publish_cancellation, status, before)
+            return status, None
+        except BaseException as exc:
+            # Even SystemExit and KeyboardInterrupt belong to this request,
+            # never to the process-wide loop.
+            return None, exc
 
     def _publish_cancellation(self, status, before):
         with self._lock:
@@ -1027,11 +1029,7 @@ class Run:
                 future.set_result(None)
                 return future
             self._cancel_future = future
-            self._cancel_task = None
-            if self._native_active:
-                schedule_on_client_loop(self._ensure_cancel_task)
-                return future
-            if self.state == RunState.NEW:
+            if not self._native_active and self.state == RunState.NEW:
                 # A prelaunch cancellation only latches the native decision.
                 # Submission (or the caller's close()) owns resource cleanup.
                 try:
@@ -1042,7 +1040,7 @@ class Run:
                 else:
                     future.set_result(None)
                 return future
-            if self.record.execution.backend_id is None:
+            if not self._native_active and self.record.execution.backend_id is None:
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
             schedule_on_client_loop(self._ensure_cancel_task)
