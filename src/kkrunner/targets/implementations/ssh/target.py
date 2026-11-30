@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
+import io
 import tempfile
 import os
 import posixpath
 import shlex
 import subprocess
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Literal, Tuple
@@ -25,7 +26,7 @@ from kkrunner.files.queries import (
 from kkrunner.files.snapshots import snapshot_destination
 from kkrunner.files.versions import FileVersion
 
-from kkrunner.files.staging import staged_local_file
+from kkrunner.files.staging import staged_directory, staged_local_file
 from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive, transfer_path
 from ...base import Target, _completed_process
 from ...rpc import operation_payload, operation_result
@@ -44,6 +45,23 @@ def _transport_errors(operation):
         if detail:
             message += f": {detail}"
         raise OSError(message) from exc
+
+
+class _ArchivePipeReader(io.FileIO):
+    """Distinguish a real end of the SSH stream from early parser failure."""
+
+    eof = False
+
+    def readinto(self, buffer):
+        count = super().readinto(buffer)
+        if count == 0 and len(buffer):
+            self.eof = True
+        return count
+
+    def readall(self):
+        data = super().readall()
+        self.eof = True  # A blocking pipe's readall finishes only at EOF.
+        return data
 
 
 @dataclass(frozen=True)
@@ -238,18 +256,21 @@ class SshTarget(Target):
 
     async def _transfer_directory(self, source, destination, *, upload, source_directory=None):
         compression = await self._archive_compression()
-        producer = self._archive_command(send_archive, source, compression, remote=not upload, tree=True,
-                                         source_directory=source_directory)
-        consumer = self._archive_command(receive_archive, destination, compression, remote=upload, tree=True)
-        with _transport_errors("directory transfer"):
-            receipt = await self._transfer_tar(producer, consumer)
-        try:
-            digest = json.loads(receipt)
-        except (ValueError, TypeError) as exc:
-            raise OSError("Invalid directory transfer receipt") from exc
-        if (not isinstance(digest, str) or len(digest) != 64
-                or any(ch not in "0123456789abcdef" for ch in digest)):
-            raise OSError("Invalid directory transfer receipt")
+        scope = nullcontext(destination) if upload else staged_directory(destination)
+        with scope as directory:
+            if upload:
+                command = self._archive_command(receive_archive, directory, compression, tree=True)
+                local = partial(send_archive, source, compression=compression, tree=True)
+            else:
+                command = self._archive_command(send_archive, source, compression, tree=True,
+                                                source_directory=source_directory)
+                local = partial(receive_archive, directory, compression=compression, tree=True,
+                                publish=False)
+            with _transport_errors("directory transfer"):
+                digest = await self._transfer_tar(command, local, upload=upload)
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(ch not in "0123456789abcdef" for ch in digest)):
+                raise OSError("Invalid directory transfer receipt")
         return digest
 
     async def snapshot_file(self, source, *, destination=None):
@@ -274,98 +295,87 @@ class SshTarget(Target):
         )
         return checked_files(results)
 
-    async def _transfer_tar(self, producer_command, consumer_command, *, producer_input=None):
-        """Stream an archive and reap both subprocesses, even on pipe failure."""
-        consumer = await asyncio.create_subprocess_exec(
-            *consumer_command,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        producer = None
-        tasks = ()
-
-        def kill(process):
-            if process.returncode is None:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-
-        try:
-            producer = await asyncio.create_subprocess_exec(
-                *producer_command,
-                stdin=asyncio.subprocess.DEVNULL if producer_input is None else producer_input,
-                stdout=asyncio.subprocess.PIPE,
+    async def _transfer_tar(self, command, local, *, upload, producer_input=None):
+        """Connect the local blocking archive function directly to one SSH process."""
+        read_fd, write_fd = os.pipe()
+        raw_reader = _ArchivePipeReader(read_fd, "rb")
+        with io.BufferedReader(raw_reader) as reader, os.fdopen(write_fd, "wb") as writer:
+            stream, child = (writer, reader) if upload else (reader, writer)
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdin=child if upload else (
+                    asyncio.subprocess.DEVNULL if producer_input is None else producer_input
+                ),
+                stdout=asyncio.subprocess.PIPE if upload else child,
                 stderr=asyncio.subprocess.PIPE,
             )
+            child.close()
 
-            async def pipe():
-                try:
-                    try:
-                        while chunk := await producer.stdout.read(1024 * 1024):
-                            consumer.stdin.write(chunk)
-                            await consumer.stdin.drain()
-                    finally:
-                        consumer.stdin.close()
-                    return False
-                except (BrokenPipeError, ConnectionResetError):
-                    # An extractor that fails early can leave the producer
-                    # blocked on stdout. Kill it and drain the pipe: wait()
-                    # alone need not complete while unread bytes remain.
-                    kill(producer)
-                    while await producer.stdout.read(1024 * 1024):
-                        pass
-                    return True
+            def work():
+                with stream:
+                    return local(stream=stream)
 
-            tasks = tuple(asyncio.create_task(operation) for operation in (
-                pipe(), producer.stderr.read(), consumer.stderr.read(), consumer.stdout.read(),
-            ))
-            broken_pipe, producer_error, consumer_error, receipt = await asyncio.gather(*tasks)
-            await asyncio.gather(producer.wait(), consumer.wait())
-        except BaseException:
-            # Stop the active readers before communicate() takes over their
-            # pipes. On EOF the receiver can discard its staged files itself.
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if producer is not None:
-                kill(producer)
-                await producer.communicate()
-            consumer.stdin.close()
+            worker = asyncio.create_task(asyncio.to_thread(work))
+            remote = asyncio.create_task(process.communicate())
             try:
-                await asyncio.wait_for(consumer.communicate(), timeout=5)
-            except asyncio.TimeoutError:
-                kill(consumer)
-                await consumer.communicate()
-            raise
+                try:
+                    result = await asyncio.shield(worker)
+                except Exception as exc:
+                    # If the channel ended, its native exit status explains
+                    # a truncated archive or refused input. Otherwise stop
+                    # SSH in the finally block and preserve the local error.
+                    if raw_reader.eof or (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError))):
+                        _, stderr = await asyncio.shield(remote)
+                        if process.returncode:
+                            raise subprocess.CalledProcessError(
+                                process.returncode, command, stderr=stderr,
+                            ) from exc
+                    if isinstance(exc, OSError):
+                        raise
+                    raise OSError(f"Local archive transfer failed: {exc}") from exc
+                stdout, stderr = await asyncio.shield(remote)
+                if process.returncode:
+                    raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
+                if not upload:
+                    return result
+                try:
+                    return json.loads(stdout)
+                except (ValueError, TypeError) as exc:
+                    raise OSError("Invalid archive transfer receipt") from exc
+            finally:
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                # Killing SSH releases pipe I/O. The local worker must finish
+                # before its caller can discard or publish any staging paths.
+                cleanup = asyncio.gather(worker, remote, return_exceptions=True)
+                cancelled = False
+                while not cleanup.done():
+                    try:
+                        await asyncio.shield(cleanup)
+                    except asyncio.CancelledError:
+                        cancelled = True
+                if cancelled:
+                    raise asyncio.CancelledError
 
-        failures = (
-            (producer, producer_command, producer_error),
-            (consumer, consumer_command, consumer_error),
-        )
-        # Prefer the receiver's actual failure to the consequence of killing
-        # its producer. Otherwise preserve the producer's original failure.
-        if broken_pipe:
-            failures = failures[::-1]
-        for process, command, stderr in failures:
-            if process.returncode:
-                raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
-        return receipt
-
-    def _archive_command(self, function, directory, compression, *, remote, tree=False,
-                         staged_manifest=None, source_directory=None):
+    def _archive_command(self, function, directory, compression, *, tree=False, source_directory=None):
+        """Build the remote entry point; local calls use ordinary Python objects."""
         entrypoint, definitions = portable_bundle(function)
-        staged = "" if staged_manifest is None else f", staged_manifest={os.fspath(staged_manifest)!r}"
-        if source_directory is not None:
-            staged += f", source_directory={os.fspath(source_directory)!r}"
+        arguments = "stream=sys.stdin.buffer"
+        if function is send_archive:
+            arguments = "stream=sys.stdout.buffer"
+            if not tree:
+                arguments += ", files=json.load(sys.stdin.buffer)"
+            if source_directory is not None:
+                arguments += f", source_directory={os.fspath(source_directory)!r}"
         script = "".join(source for _, source in definitions) + (
-            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1'{staged})\n"
+            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1', {arguments})\n"
             "if result is not None:\n    json.dump(result, sys.stdout)\n"
         )
-        python = self.python_command if remote else (sys.executable,)
-        argv = (*python, "-c", script, os.fspath(directory), compression, str(int(tree)))
-        return self._command(argv) if remote else argv
+        return self._command((*self.python_command, "-c", script, os.fspath(directory),
+                              compression, str(int(tree))))
 
     async def _transfer_files(self, files, source_directory, destination_directory, *, upload,
                               expected_digest=None, overwrite=True):
@@ -382,10 +392,8 @@ class SshTarget(Target):
         if not pairs:
             return {}
         compression = await self._archive_compression()
-        producer = self._archive_command(send_archive, source_root, compression, remote=not upload)
-
         # The local destination is accessible to this caller. Keep ownership
-        # of every download stage until both subprocesses and the receipt agree.
+        # of every download stage until the archive worker and SSH process succeed.
         # Uploads must stage and publish on the remote destination machine.
         downloads = {}
         result = {}
@@ -403,34 +411,34 @@ class SshTarget(Target):
                     staged_pairs.append((source, name))
                 pairs = staged_pairs
 
-            # The same exact-pair manifest feeds the producer and, for local
-            # downloads, constrains the receiver. No large command arguments.
-            with tempfile.TemporaryDirectory(prefix="kkrunner-transfer-") as control:
-                manifest_path = Path(control) / "manifest.json"
-                with manifest_path.open("w+", encoding="utf-8") as manifest:
-                    json.dump([source if source == target else (source, target)
-                               for source, target in pairs], manifest)
-                    manifest.seek(0)
-                    consumer = self._archive_command(
-                        receive_archive, destination_root, compression, remote=upload,
-                        staged_manifest=None if upload else manifest_path,
-                    )
-                    with _transport_errors("file transfer"):
-                        receipt = await self._transfer_tar(producer, consumer, producer_input=manifest)
-            try:
-                identities = json.loads(receipt)
-            except (ValueError, TypeError) as exc:
-                raise OSError("Invalid file transfer receipt") from exc
+            with _transport_errors("file transfer"):
+                if upload:
+                    command = self._archive_command(receive_archive, destination_root, compression)
+                    local = partial(send_archive, source_root, compression=compression, files=pairs)
+                    identities = await self._transfer_tar(command, local, upload=True)
+                else:
+                    command = self._archive_command(send_archive, source_root, compression)
+                    local = partial(receive_archive, destination_root, compression=compression,
+                                    publish=False, staged_members=set(downloads))
+                    # Only the remote producer needs a serialized manifest.
+                    # A descriptor avoids the command-line size limit.
+                    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
+                        json.dump([source if source == target else (source, target)
+                                   for source, target in pairs], manifest)
+                        manifest.seek(0)
+                        identities = await self._transfer_tar(
+                            command, local, upload=False, producer_input=manifest,
+                        )
             if not isinstance(identities, dict) or identities.keys() != {target for _, target in pairs}:
                 raise OSError("Incomplete file transfer receipt")
             for _, target in pairs:
                 identity = identities[target]
-                if not isinstance(identity, list) or len(identity) != 2:
+                if not isinstance(identity, (list, tuple)) or len(identity) != 2:
                     raise OSError("Invalid file transfer identity")
                 digest, fingerprint = identity
                 if (not isinstance(digest, str) or len(digest) != 64
                         or any(ch not in "0123456789abcdef" for ch in digest)
-                        or not isinstance(fingerprint, list) or len(fingerprint) != 6
+                        or not isinstance(fingerprint, (list, tuple)) or len(fingerprint) != 6
                         or any(type(value) is not int for value in fingerprint)):
                     raise OSError("Invalid file transfer identity")
                 if upload:

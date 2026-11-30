@@ -105,12 +105,10 @@ def transfer_path(root, name, *, source):
 
 @portable
 @depends_on(transfer_path, directory_entries, stat_identity)
-def send_archive(directory, compression="", tree=False, *, source_directory=None):
+def send_archive(directory, compression="", tree=False, *, stream, files=None, source_directory=None):
     """Stream exact pairs or one complete tree with tarfile's native codec."""
-    import json
     import os
     import stat
-    import sys
     import tarfile
     from pathlib import Path
 
@@ -134,8 +132,8 @@ def send_archive(directory, compression="", tree=False, *, source_directory=None
     root = root.resolve()
     if source_directory is not None:
         root.relative_to(boundary.resolve())
-    files = tree_entries(root) if tree else json.load(sys.stdin.buffer)
-    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|" + compression,
+    files = tree_entries(root) if tree else files
+    with tarfile.open(fileobj=stream, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT, dereference=True) as archive:
         if tree:
             info = archive.gettarinfo(root, arcname=".")
@@ -160,13 +158,13 @@ def send_archive(directory, compression="", tree=False, *, source_directory=None
                 regular = path.is_file()
             if not regular:
                 raise ValueError(f"Not a regular transfer file: {path}")
-            with path.open("rb") as stream:
-                before = os.fstat(stream.fileno())
-                info = archive.gettarinfo(fileobj=stream, arcname=destination)
+            with path.open("rb") as source_stream:
+                before = os.fstat(source_stream.fileno())
+                info = archive.gettarinfo(fileobj=source_stream, arcname=destination)
                 if not info.isreg():
                     raise ValueError(f"Not a regular transfer file: {path}")
                 info.pax_headers["kkrunner.mtime_ns"] = str(before.st_mtime_ns)
-                archive.addfile(info, stream)
+                archive.addfile(info, source_stream)
                 after = path.stat()
                 if stat_identity(before) != stat_identity(after):
                     raise RuntimeError(f"File changed while transferring: {path}")
@@ -180,30 +178,21 @@ def send_archive(directory, compression="", tree=False, *, source_directory=None
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
             stat_identity, update_directory_digest)
-def receive_archive(directory, compression="", tree=False, *, staged_manifest=None):
-    """Stage files and return content identities after successful publication.
+def receive_archive(directory, compression="", tree=False, *, stream, publish=True, staged_members=None):
+    """Receive a complete tree or exact files and return their identities.
 
-    Whole-tree transfers return the digest of the complete received tree;
-    exact-file transfers return individual file identities. For client-owned
-    stages, receive only the members listed in the shared transfer manifest
-    and leave publication to the caller.
+    The destination owner supplies private stages when publish is false.
+    Archive extraction itself is identical on either machine.
     """
     import hashlib
-    import json
     import os
-    import sys
     import tarfile
     from contextlib import ExitStack, contextmanager
     from pathlib import Path
     from types import SimpleNamespace
 
-    staged_members = None
-    if staged_manifest is not None:
-        if tree:
-            raise ValueError("A client-owned file stage cannot receive a directory tree")
-        with open(staged_manifest, encoding="utf-8") as manifest:
-            staged_members = {pair if isinstance(pair, str) else pair[1]
-                              for pair in json.load(manifest)}
+    if (staged_members is not None) != (not publish and not tree):
+        raise ValueError("An exact member set is required for client-owned regular files")
 
     seen = set()
     directories = []
@@ -213,9 +202,9 @@ def receive_archive(directory, compression="", tree=False, *, staged_manifest=No
 
     with ExitStack() as staged:
         root = (staged.enter_context(contextmanager(_staged_directory)(directory))
-                if tree else Path(directory).resolve())
-        with archive_reader(sys.stdin.buffer, compression) as stream:
-            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                if tree and publish else Path(directory).resolve())
+        with archive_reader(stream, compression) as decoded:
+            with tarfile.open(fileobj=decoded, mode="r|") as archive:
                 for member in archive:
                     if member.pax_headers.get("kkrunner.complete") == "1":
                         if not member.isreg() or member.size or member.name != ".kkrunner-complete":
@@ -268,12 +257,12 @@ def receive_archive(directory, compression="", tree=False, *, staged_manifest=No
                         temporary = destination
                     else:
                         receipt = receipts[member.name] = SimpleNamespace(fingerprint=None, digest=None)
-                        temporary = (destination if staged_members is not None else
+                        temporary = (destination if not publish else
                                      staged.enter_context(contextmanager(_staged_local_file)(
                                          destination, receipt=receipt,
                                      )))
                     digest = tree_digest if tree else hashlib.sha256()
-                    mode = "xb" if staged_members is not None else "wb"
+                    mode = "wb" if publish else "xb"
                     with archive.extractfile(member) as incoming, temporary.open(mode) as output:
                         while chunk := incoming.read(1024 * 1024):
                             output.write(chunk)
