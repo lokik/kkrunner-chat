@@ -346,36 +346,6 @@ class FileSession:
             yield kind, tuple(entry for entry in entries if entry.collect
                               and entry.local_path is not None and entry.remote_path is not None)
 
-    async def _resolve_result_patterns(self, required):
-        """Freeze concrete remote results before any download."""
-        manifest = self._files
-        patterns = [(kind, entry, syntax) for kind, entries in self._remote_result_entries()
-                    for entry in entries
-                    if (syntax := entry.kind) in ("pattern", "tree")]
-        if not patterns:
-            return
-        from kkrunner.files.availability import record_result_patterns
-
-        try:
-            root = manifest.mapping.remote_root
-            requests = list(dict.fromkeys(
-                (entry.remote_path, syntax) for _, entry, syntax in patterns
-            ))
-            discovered = dict(zip(requests, await self.context.target.call(
-                Operation.standalone(discover_members), requests, root=root,
-            )))
-            manifest = record_result_patterns(
-                manifest, ((kind, entry, discovered[entry.remote_path, syntax])
-                           for kind, entry, syntax in patterns),
-                remote_to_local=lambda path: self.context._unmap_path(path, root),
-                require_outputs=required,
-            )
-        except Exception as exc:
-            # Do not publish a partial expansion or perform any transfers.
-            self._files = self._files.fail_pending_files(str(exc))
-            raise
-        self._files = manifest
-
     @staticmethod
     def _published_locally(entry):
         """A previous collection already published this concrete file."""
@@ -743,9 +713,25 @@ class FileSession:
                 from kkrunner.files.availability import local_manifest
                 self._files = local_manifest(self._files, status)
             else:
-                await self._resolve_result_patterns(
-                    required and self.context.output_files != FileSyncPolicy.NEVER,
-                )
+                manifest = self._files
+                patterns = [(kind, entry, entry.kind) for kind, entries in self._remote_result_entries()
+                            for entry in entries if entry.kind in ("pattern", "tree")]
+                if patterns:
+                    from kkrunner.files.availability import record_result_patterns
+
+                    root = manifest.mapping.remote_root
+                    requests = list(dict.fromkeys(
+                        (entry.remote_path, syntax) for _, entry, syntax in patterns
+                    ))
+                    discovered = dict(zip(requests, await self.context.target.call(
+                        Operation.standalone(discover_members), requests, root=root,
+                    )))
+                    self._files = record_result_patterns(
+                        manifest, ((kind, entry, discovered[entry.remote_path, syntax])
+                                   for kind, entry, syntax in patterns),
+                        remote_to_local=lambda path: self.context._unmap_path(path, root),
+                        require_outputs=required and self.context.output_files != FileSyncPolicy.NEVER,
+                    )
             if failures := self._files.failed_files:
                 raise FileNotFoundError(failures[0].availability_message or "File discovery failed")
         except Exception as exc:
