@@ -221,7 +221,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     run.run()
     assert len(observed) == 1
     assert observed[0].state == RunState.FINISHED
-    assert observed[0].file_state == RunFileState.WAITING
+    assert observed[0].file_state == RunFileState.COLLECTING
     assert observed[0].execution.backend_id == "native-1"
     assert manager.store.get(run.id).state == RunState.FINISHED
 

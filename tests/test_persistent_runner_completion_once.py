@@ -238,7 +238,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
                 assert run.record.state == expected
                 assert run.state == job.state == expected
                 assert run.record.is_active
-                assert run.record.file_state == RunFileState.WAITING
+                assert run.record.file_state == (RunFileState.COLLECTING if state.is_terminal else RunFileState.WAITING)
         finally:
             job.finish(RunState.FINISHED)
         future.result(timeout=5)
@@ -299,7 +299,7 @@ def test_live_native_exit_is_immediately_visible_in_record(tmp_path):
     assert run.state == run.record.state == job.state == RunState.FINISHED
     assert run.return_code == run.record.return_code == 0
     assert manager.store.get(run.id).return_code == 0
-    assert run.file_state == RunFileState.WAITING
+    assert run.file_state == RunFileState.COLLECTING
     assert run.wait().return_code == 0
 
 

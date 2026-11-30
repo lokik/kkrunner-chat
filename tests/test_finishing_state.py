@@ -305,7 +305,8 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
                 assert time.monotonic() < deadline, "Native process exit was not observable"
                 time.sleep(.01)
             assert run.state.is_terminal
-            assert run.file_state == RunFileState.WAITING
+            assert run.file_state in (RunFileState.WAITING, RunFileState.COLLECTING)
+            assert run.record.is_active
             if tracked:
                 assert run.record.state.is_terminal
         finally:

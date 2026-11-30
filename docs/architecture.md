@@ -374,6 +374,10 @@ stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
 The owning `Run` constructs the Job; backends never manufacture client Jobs.
 Only `Run` caches client completion and exceptions. `Job` returns the outcome
 of the active native operation or propagates its exception to `Run`.
+The native observation atomically records the outcome and final producer decision.
+WAITING means the final decision is not yet known; COLLECTING means the decision
+is known (including a possible OUTPUT failure), but the file reservation is still
+active. Only the file owner can finalize that phase and release the reservation.
 
 `BackendCapability.REATTACH` explicitly describes native reattachment. Manager
 checks this capability rather than inferring support from the presence of a

@@ -18,7 +18,7 @@ from threading import Event, Lock
 from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotStarted
 from kkrunner.client.backend_execution import DirectExecution, ManagedExecution
 from kkrunner.client.contracts import OutputSubscription
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -97,7 +97,6 @@ class Job:
     def __init__(self, run, execution: DirectExecution | ManagedExecution, *, output_listener=None):
         self.execution = execution
         self._run = run
-        self._publication = (None, None)
         self._lock = run._lock
         self._loop = None
         self._request = None
@@ -130,17 +129,11 @@ class Job:
 
     def status(self):
         with self._lock:
-            record = self._run.record
-            pending, error = self._publication
-            return ExecutionStatus.from_record(
-                record,
-                output_pending=record.state.is_terminal and (
-                    record.file_state in (RunFileState.NEW, RunFileState.WAITING)
-                    and (pending if pending is not None else
-                         record.file_state == RunFileState.WAITING and error is None)
-                ),
-                file_error=error,
-            )
+            return self._run.record.observed_status()
+
+    @property
+    def has_output_listeners(self):
+        return self._output_observers.has_listeners and not self._observation_stopped.is_set()
 
     def refresh_status(self):
         with self._lock:
@@ -155,17 +148,7 @@ class Job:
             return self.status()
 
     def _apply_status(self, status, *, before=None, backend_id=None):
-        with self._lock:
-            current = self.status()
-            # Only RunRecord merges native facts. Publication belongs to this observer.
-            committed = self._run._record_native(
-                status, before=before, backend_id=backend_id,
-            )
-            if not current.state.is_terminal or current.output_pending:
-                if status.state.is_terminal or status.file_error is not None:
-                    self._publication = (status.output_pending, status.file_error)
-                elif ExecutionStatus.from_record(committed) == status:
-                    self._publication = (None, None)
+        self._run._record_native(status, before=before, backend_id=backend_id)
 
     def _observation_lost(self, message, *, before=None, backend_id=None):
         with self._lock:
