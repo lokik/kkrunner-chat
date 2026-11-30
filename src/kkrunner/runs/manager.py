@@ -592,10 +592,7 @@ class RunManager:
             except (OSError, SubprocessError, RuntimeError):
                 pass
         if result:
-            try:
-                return await client.acknowledge_async(execution)
-            except (OSError, SubprocessError, RuntimeError, ValueError):
-                pass
+            return await run_files.acknowledge_result_best_effort(client, execution)
         return False
 
     def reconcile_acknowledgements(self, run):

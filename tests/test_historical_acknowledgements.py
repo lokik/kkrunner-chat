@@ -371,8 +371,9 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
     ]
 
 
-@pytest.mark.parametrize("ack_error", [False, True])
-def test_one_shot_completion_uses_common_receipt_operation(tmp_path, monkeypatch, ack_error):
+@pytest.mark.parametrize("ack_error", [None, OSError, ValueError])
+@pytest.mark.parametrize("tracked", [False, True])
+def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked):
     import sys
 
     client = ExecutionClient(SupervisedBackend)
@@ -386,13 +387,19 @@ def test_one_shot_completion_uses_common_receipt_operation(tmp_path, monkeypatch
         acknowledged.append(execution.backend_id)
         result = await original(execution)
         if ack_error:
-            raise OSError("receipt acknowledgement failed")
+            raise ack_error("receipt acknowledgement failed")
         return result
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
-    result = client.run((sys.executable, "-c", "pass"), directory=tmp_path)
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
+    result = client.run((sys.executable, "-c", "pass"), directory=tmp_path,
+                        tracked=manager if tracked else False)
     assert result.return_code == 0
     assert len(acknowledged) == 1
+    if tracked:
+        record, = manager.store.runs()
+        assert record.return_code == 0
+        assert record.file_state == RunFileState.DONE
 
 
 @pytest.mark.parametrize("operation, method, field", [
