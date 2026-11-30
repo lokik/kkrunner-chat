@@ -161,6 +161,10 @@ async def status_slurm(target, identities):
     """Request fresh facts, joining an outstanding poll where possible."""
     if not identities:
         return []
+    # Reject corrupt historical identities before they can invalidate a
+    # shared batch containing unrelated live executions.
+    for identity in identities:
+        decode_handle(identity, expected_kind="slurm")
     return await run_on_client_loop(_observe_slurm, target, identities, None)
 
 

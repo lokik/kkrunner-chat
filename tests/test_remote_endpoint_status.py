@@ -180,8 +180,10 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
 
     monkeypatch.setattr(slurm, "_INITIAL_BATCH_DELAY", 0.1)
     executor = ExecutionClient("slurm", target=SshTarget("cluster"))
-    first = _run("job-1", backend="slurm")
-    second = _run("job-2", backend="slurm")
+    from tests.test_slurm import handle
+
+    first = _run(handle("1"), backend="slurm")
+    second = _run(handle("2"), backend="slurm")
     calls = []
 
     async def request(self, operation, identities):
@@ -201,4 +203,4 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
         assert [status.state for status in explicit] == [RunState.FINISHED] * 3
 
     asyncio.run(asyncio.wait_for(exercise(), 3))
-    assert calls == [{"job-1", "job-2"}]
+    assert calls == [{first.execution.backend_id, second.execution.backend_id}]
