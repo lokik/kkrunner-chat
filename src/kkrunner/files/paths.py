@@ -32,6 +32,38 @@ def file_path(value, directory=None, *, required=False):
     return os.path.abspath(path)
 
 
+@portable
+def open_regular_file(path, source_directory=None):
+    """Open a regular binary file and return its initial descriptor stat."""
+    import os
+    import stat
+    from pathlib import Path
+
+    path = Path(path).expanduser()
+    if source_directory is not None:
+        root = Path(os.path.abspath(Path(source_directory).expanduser()))
+        path = Path(os.path.abspath(root / path))
+        try:
+            path.relative_to(root)
+            path = path.resolve()
+            path.relative_to(root.resolve())
+        except ValueError as exc:
+            raise ValueError(f"Source {path} is outside mapped root {root}") from exc
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"Source is not a regular file: {path}")
+    # Nonblocking open also avoids waiting on a FIFO substituted after stat.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                 | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Source is not a regular file: {path}")
+        return os.fdopen(fd, "rb"), info
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def relative_local_path(path, resolved_root):
     """Resolve a local path against an already canonical mapping root."""
     path = Path(path).expanduser().resolve()

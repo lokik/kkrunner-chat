@@ -5,6 +5,7 @@ import os
 
 from kkrunner.files.staging import _temporary_path, _discard_temporary, _publish_staged_file
 from kkrunner.files.fingerprints import stat_identity
+from kkrunner.files.paths import open_regular_file
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -103,7 +104,7 @@ def transfer_path(root, name, *, source):
 
 
 @portable
-@depends_on(transfer_path, stat_identity)
+@depends_on(transfer_path, open_regular_file, stat_identity)
 def send_archive(directory, compression="", *, stream, files, allow_member_errors=False):
     """Stream exact file pairs with tarfile's native codec.
 
@@ -111,8 +112,6 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
     outside an in-progress TAR member are reported at the completion marker.
     """
     import json
-    import os
-    import stat
     import tarfile
     from pathlib import Path
 
@@ -125,13 +124,9 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
             writing = False
             try:
                 path = transfer_path(root, source, source=True)
-                if not stat.S_ISREG(path.stat().st_mode):
-                    raise ValueError(f"Not a regular transfer file: {path}")
-                with path.open("rb") as source_stream:
-                    before = os.fstat(source_stream.fileno())
+                source_stream, before = open_regular_file(path)
+                with source_stream:
                     info = archive.gettarinfo(fileobj=source_stream, arcname=destination)
-                    if not info.isreg():
-                        raise ValueError(f"Not a regular transfer file: {path}")
                     info.pax_headers["kkrunner.mtime_ns"] = str(before.st_mtime_ns)
                     writing = True
                     archive.addfile(info, source_stream)

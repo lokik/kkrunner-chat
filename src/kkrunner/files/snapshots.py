@@ -8,7 +8,10 @@ from kkrunner.support.decorators import depends_on, portable
 from kkrunner.files.staging import staged_local_file
 
 from kkrunner.files.manifest import FileEntry
-from kkrunner.files.paths import declaration_matches, file_path, has_file_magic, local_path_identities, path_matches
+from kkrunner.files.paths import (
+    declaration_matches, file_path, has_file_magic, local_path_identities,
+    open_regular_file, path_matches,
+)
 
 
 def matching_file(manifest, path):
@@ -69,43 +72,13 @@ def check_destination(manifest, source, destination):
 
 
 @portable
-def open_snapshot(path, source_directory=None):
-    """Open a regular file for an observational read, without requiring stability."""
-    import os
-    import stat
-    from pathlib import Path
-
-    path = Path(path).expanduser()
-    if source_directory is not None:
-        root = Path(os.path.abspath(Path(source_directory).expanduser()))
-        path = Path(os.path.abspath(root / path))
-        try:
-            path.relative_to(root)
-            path = path.resolve()
-            path.relative_to(root.resolve())
-        except ValueError as exc:
-            raise ValueError(f"Snapshot source {path} is outside mapped root {root}") from exc
-    if not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError(f"Snapshot source is not a regular file: {path}")
-    # Nonblocking open also avoids waiting on a FIFO substituted after stat.
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-                 | getattr(os, "O_BINARY", 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"Snapshot source is not a regular file: {path}")
-        return os.fdopen(fd, "rb")
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-@portable
-@depends_on(open_snapshot)
+@depends_on(open_regular_file)
 def stream_snapshot(path, source_directory=None, *, stream):
     """Write an observational snapshot to an arbitrary binary stream."""
     import shutil
 
-    with open_snapshot(path, source_directory) as source:
+    source, _ = open_regular_file(path, source_directory)
+    with source:
         shutil.copyfileobj(source, stream)
 
 
@@ -113,7 +86,8 @@ def local_snapshot(path, *, destination=None, source_directory=None):
     """Read existing file bytes or stream an atomic observational copy."""
     import shutil
 
-    with open_snapshot(path, source_directory) as source:
+    source, _ = open_regular_file(path, source_directory)
+    with source:
         if destination is None:
             return source.read()
         with snapshot_destination(destination) as output:

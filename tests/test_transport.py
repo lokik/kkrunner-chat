@@ -1898,3 +1898,29 @@ def test_archive_read_error_is_not_a_member_staging_failure(tmp_path):
         receive_archive(destination, stream=BrokenStream(archive.getvalue()),
                         names=["file"], best_effort=True)
     assert not list(destination.iterdir())
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+@pytest.mark.parametrize("operation", ["archive", "snapshot"])
+def test_file_read_rejects_fifo_substituted_after_stat(tmp_path, monkeypatch, operation):
+    from io import BytesIO
+    from kkrunner.files.snapshots import stream_snapshot
+    from kkrunner.files.transfer import send_archive
+
+    path = tmp_path / "source"
+    path.write_bytes(b"regular")
+    original_open = os.open
+
+    def replace_before_open(name, flags, *args, **kwargs):
+        if os.fsdecode(name) == str(path):
+            assert flags & os.O_NONBLOCK
+            path.unlink()
+            os.mkfifo(path)
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replace_before_open)
+    with pytest.raises(ValueError, match="not a regular file"):
+        if operation == "archive":
+            send_archive(tmp_path, stream=BytesIO(), files=["source"])
+        else:
+            stream_snapshot(path, stream=BytesIO())

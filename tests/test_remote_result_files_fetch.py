@@ -302,13 +302,13 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     async def unexpected_query(*args, **kwargs):
         pytest.fail("Historical restoration must not query remote files")
 
-    from pathlib import Path
+    import os
     from kkrunner.files.transfer import send_archive
     original_stream = SshTarget.call_stream
-    original_open = Path.open
+    original_open = os.open
 
     def open_source(path, *args, **kwargs):
-        if transfer_error and path == remote / auxiliary.name:
+        if transfer_error and os.fsdecode(path) == str(remote / auxiliary.name):
             raise PermissionError("cannot retrieve auxiliary")
         return original_open(path, *args, **kwargs)
 
@@ -318,7 +318,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
             assert len(kwargs["files"]) == 2
         return await original_stream(self, operation, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", open_source)
+    monkeypatch.setattr(os, "open", open_source)
     monkeypatch.setattr(SshTarget, "call_stream", download)
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     update = store.update
