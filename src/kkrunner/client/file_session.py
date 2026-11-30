@@ -474,11 +474,12 @@ class FileSession:
         if observed["status"] != "ok" or observed["type"] != "directory":
             raise ValueError(f"Declared directory {kind} is not a directory: {remote}")
         digest = None
-        if cache:
+        baseline = before.get(remote) if cache else None
+        if baseline is not None:
             digest = await transport.call(Operation.standalone(directory_digest), remote)
             if digest is None:
                 raise ValueError(f"Cannot identify cache directory contents: {remote}")
-            if ("directory", digest) == before.get(remote):
+            if ("directory", digest) == baseline:
                 return False
 
         if _local_directory_exists(local, role="output"):
@@ -487,6 +488,8 @@ class FileSession:
                     digest = await transport.call(
                         Operation.standalone(directory_digest), remote,
                     )
+                if cache and digest is None:
+                    raise ValueError(f"Cannot identify cache directory contents: {remote}")
                 local_digest = directory_digest(local)
                 if digest is not None and digest == local_digest:
                     return True

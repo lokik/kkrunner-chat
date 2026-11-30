@@ -1619,3 +1619,67 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
         assert not destination.exists()
         assert session.files.outputs[0].availability_state == "failed"
     assert source.read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize("policy", ("always", "missing", "changed"))
+@pytest.mark.parametrize("baseline_exists", (False, True))
+def test_new_cache_directory_does_not_need_pretransfer_digest(tmp_path, policy, baseline_exists):
+    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.files.queries import directory_digest
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    remote.mkdir()
+    (remote / "data").write_bytes(b"cache")
+    calls = []
+
+    class Target(LoopbackFileTransfer):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digest:
+                calls.append(args[0])
+            return await super().call(operation, *args, **kwargs)
+
+    context = FileContext(Target(), StagingSpec(
+        local_root=tmp_path, remote_root=tmp_path, output_sync=policy,
+    ))
+    session = FileSession(context, None, files=FileManifest(),
+                          directory=WorkingDirectory(tmp_path))
+    before = {str(remote): ("directory", directory_digest(remote))} if baseline_exists else {}
+    published = asyncio.run(session._collect_directory(
+        FileEntry(local, remote, kind="directory"), kind="cache", required=False, before=before,
+    ))
+    assert published is not baseline_exists
+    assert calls == ([str(remote)] if baseline_exists else [])
+    if baseline_exists:
+        assert not local.exists()
+    else:
+        assert (local / "data").read_bytes() == b"cache"
+
+
+def test_new_cache_directory_still_compares_existing_local_tree(tmp_path):
+    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.files.queries import directory_digest
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    for tree in (local, remote):
+        tree.mkdir()
+        (tree / "data").write_bytes(b"same")
+    calls = []
+
+    class Target(LoopbackFileTransfer):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digest:
+                calls.append(args[0])
+            return await super().call(operation, *args, **kwargs)
+
+        async def get_directory(self, source, destination):
+            pytest.fail("Identical cache directory must not be transferred")
+
+    context = FileContext(Target(), StagingSpec(
+        local_root=tmp_path, remote_root=tmp_path, output_sync="changed",
+    ))
+    session = FileSession(context, None, files=FileManifest(),
+                          directory=WorkingDirectory(tmp_path))
+    assert asyncio.run(session._collect_directory(
+        FileEntry(local, remote, kind="directory"), kind="cache", required=False, before={},
+    ))
+    assert calls == [str(remote)]
