@@ -153,25 +153,29 @@ class SupervisorStreams:
             writer = follower.writer
             if follower.offsets is None or not follower.enabled or writer.is_closing():
                 continue
-            # A lagging named channel catches up from its original file.
-            if named and follower.offsets[kind] < offset:
-                follower.wake.set()
-                continue
             blocking = follower.owner and not named
             try:
-                if blocking or writer.transport.get_write_buffer_size() < _HIGH:
-                    if wire is None:
-                        wire = frame(kind, offset, data)
-                    writer.write(wire)
-                    follower.offsets[kind] += len(data)
-                if writer.transport.get_write_buffer_size() >= _HIGH:
-                    if blocking:
-                        # Only the attached live-only owner applies backpressure.
-                        drain_writer = writer
-                    elif not named:
-                        writer.transport.abort()
-                    elif follower.offsets[kind] < channel.size:
+                if not blocking and (
+                    (named and follower.offsets[kind] < offset)
+                    or writer.transport.get_write_buffer_size() >= _HIGH
+                ):
+                    if named:
+                        # Catch up from the original file.
                         follower.wake.set()
+                    else:
+                        writer.transport.abort()
+                    continue
+                if wire is None:
+                    wire = frame(kind, offset, data)
+                writer.write(wire)
+                follower.offsets[kind] += len(data)
+                # Named output is now current; only live-only output needs
+                # a post-write buffer check.
+                if not named and writer.transport.get_write_buffer_size() >= _HIGH:
+                    if blocking:
+                        drain_writer = writer
+                    else:
+                        writer.transport.abort()
             except (ConnectionError, OSError):
                 # Failure of an observer is not failure of the output file.
                 if follower.owner:
