@@ -98,7 +98,7 @@ async def _run(spec, remote_id):
     file_error = None
     process = None
     initial_socket = None
-    active = None
+    active = Path(spec["socket_path"]).with_name("active")
     exited = asyncio.get_running_loop().create_future()
     response = os.fdopen(spec["handshake_fd"], "w", encoding="utf-8")
     try:
@@ -107,7 +107,6 @@ async def _run(spec, remote_id):
         elif not detached:
             raise ValueError("Attached supervisor requires an initial observer")
         await streams.start(spec["socket_path"])
-        active = Path(streams.socket_path).with_name("active")
         _set_active_state(active, status_reply(RunState.RUNNING))
         if initial_socket is not None:
             await streams.attach_initial(
@@ -209,12 +208,11 @@ async def _run(spec, remote_id):
     finally:
         if initial_socket is not None:
             initial_socket.close()
-        if active is not None:
-            try:
-                streams.sync()
-            except OSError as exc:
-                if file_error is None:
-                    file_error = f"Failed to sync process output: {exc}"
+        try:
+            streams.sync()
+        except OSError as exc:
+            if file_error is None:
+                file_error = f"Failed to sync process output: {exc}"
         return_code = None if outcome is None else outcome["return_code"]
         try:
             # An interrupted worker has no confirmed terminal outcome to publish.
@@ -238,9 +236,9 @@ async def _run(spec, remote_id):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             finally:
-                # start() already attempted cleanup if startup failed.
-                if active is not None:
+                try:
                     active.unlink(missing_ok=True)
+                finally:
                     await streams.finish(outcome)
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
 
