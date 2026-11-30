@@ -696,7 +696,7 @@ class FileSession:
                 plan = self._resolve_inputs(manifest)
                 versions = snapshot_file_entries(
                     (entry for entry, _, is_input, _ in plan.values() if is_input),
-                    sync=sync, is_pattern=lambda entry: False,
+                    sync=sync,
                 )
                 return request, replace(manifest, input_versions=versions)
             except OSError as exc:
