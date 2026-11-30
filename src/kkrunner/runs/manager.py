@@ -21,6 +21,7 @@ from kkrunner.runs.processing import (
 from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import finish_blocking, run_blocking, run_coro_sync
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
@@ -238,9 +239,9 @@ class RunManager:
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""
         if recover_conflicts:
-            return run_coro_sync(self.reserve_async(
-                record, preprocessing=preprocessing, recover_conflicts=True,
-            ))
+            return run_on_client_loop_sync(
+                self.reserve_async, record, preprocessing=preprocessing, recover_conflicts=True,
+            )
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
         if self.store is None:
@@ -479,7 +480,7 @@ class RunManager:
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
-        return run_coro_sync(self.complete_async(record, status))
+        return run_on_client_loop_sync(self.complete_async, record, status)
 
     async def complete_async(self, record, status: ExecutionStatus):
         """Collect confirmed output; postprocessing remains a separate operation."""
@@ -530,7 +531,7 @@ class RunManager:
         Only the filesystem target is required for collection. Native execution
         is never restarted or observed; postprocessing is a separate operation.
         """
-        return run_coro_sync(self.collect_files_async(run))
+        return run_on_client_loop_sync(self.collect_files_async, run)
 
     async def collect_files_async(self, run):
         async with self._try_file_ownership_async(run, required=True) as (current, _):
@@ -580,7 +581,7 @@ class RunManager:
 
     def reconcile_acknowledgements(self, run):
         """Retry receipt ACKs for one selected run; return whether its outcome was removed."""
-        return run_coro_sync(self.reconcile_acknowledgements_async(run))
+        return run_on_client_loop_sync(self.reconcile_acknowledgements_async, run)
 
     async def reconcile_acknowledgements_async(self, run):
         record = await run_blocking(resolve_record, run, self.store)
@@ -589,9 +590,9 @@ class RunManager:
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
-        return run_coro_sync(self.refresh_async(
-            records, on_error=on_error, retrieve_ended=retrieve_ended,
-        ))
+        return run_on_client_loop_sync(
+            self.refresh_async, records, on_error=on_error, retrieve_ended=retrieve_ended,
+        )
 
     def _refresh_records(self, records, on_error):
         if records is None:
@@ -704,7 +705,7 @@ class RunManager:
             return store.forget(run, force=force)
 
     def cancel(self, run):
-        return run_coro_sync(self.cancel_async(run))
+        return run_on_client_loop_sync(self.cancel_async, run)
 
     async def cancel_async(self, run):
         """Request native cancellation and record its facts, without collecting files.
