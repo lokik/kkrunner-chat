@@ -48,26 +48,19 @@ def collection_fields(files, *, status, processing_required, transfers_files,
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-async def collect_result_files(record, *, session=None, publish_progress=None,
+async def collect_result_files(record, *, close_error=None, publish_progress=None,
                                retrieve_ended=True):
     """Plan and collect confirmed output under the caller's file ownership.
 
-    Live and historical callers use the committed producer decision. Only
-    the live caller can supply a session that already owns application streams.
-    Collection takes that ownership on entry, including exceptional exits.
+    Live and historical callers use only committed producer and file facts.
+    The live caller releases its staging streams before collection and can
+    supply a closure error. No staging session participates in collection.
     Do not open a filesystem session if the recorded decision is sufficient.
     The caller publishes the returned fields after its own resource cleanup.
     """
     from subprocess import SubprocessError
 
     from kkrunner.client.file_session import FileSession
-
-    close_error = None
-    if session is not None:
-        try:
-            session.close()
-        except Exception as exc:
-            close_error = exc
 
     status = record.observed_status()
     if not status.state.is_terminal or status.output_pending:
@@ -91,38 +84,34 @@ async def collect_result_files(record, *, session=None, publish_progress=None,
     if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
         return fields, None
 
-    error = None
-    if session is None:
-        try:
-            session = FileSession.from_attachment(record.execution.target, record.execution, files)
-        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-            error = exc
-            files = files.fail_pending_files(str(exc))
-    if session is not None:
-        try:
-            if phase == RunFileState.DISCOVERING:
-                await session.discover_async(status)
-                # The state and the complete selected file set form one durable
-                # checkpoint. No collection I/O precedes that commit.
-                if publish_progress is not None:
-                    publish_progress(files=session.files, file_state=RunFileState.COLLECTING)
-                elif record.store is not None:
-                    raise RuntimeError("Tracked discovery requires a file progress owner")
-                phase = RunFileState.COLLECTING
-            await session.finalize_async(
-                status, sync=record.durable, digest_regular_files=record.requires_file_digests,
-            )
-        except Exception as exc:
-            error = exc
-        except BaseException:
-            # A cancelled collection may already have published concrete
-            # results. Preserve that progress even for a lazy session.
-            if phase == RunFileState.COLLECTING and publish_progress is not None:
-                publish_progress(files=session.files, file_state=phase)
-            raise
-        files = session.files
+    try:
+        session = FileSession.from_attachment(record.execution.target, record.execution, files)
+    except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+        return classify(files.fail_pending_files(str(exc)), exc), exc
 
-    fields = classify(files, error)
+    error = None
+    try:
+        if phase == RunFileState.DISCOVERING:
+            await session.discover_async(status)
+            # The state and the complete selected file set form one durable
+            # checkpoint. No collection I/O precedes that commit.
+            if publish_progress is not None:
+                publish_progress(files=session.files, file_state=RunFileState.COLLECTING)
+            elif record.store is not None:
+                raise RuntimeError("Tracked discovery requires a file progress owner")
+            phase = RunFileState.COLLECTING
+        await session.finalize_async(
+            status, sync=record.durable, digest_regular_files=record.requires_file_digests,
+        )
+    except Exception as exc:
+        error = exc
+    except BaseException:
+        # Preserve concrete progress before propagating interruption.
+        if phase == RunFileState.COLLECTING and publish_progress is not None:
+            publish_progress(files=session.files, file_state=phase)
+        raise
+
+    fields = classify(session.files, error)
     if fields["file_state"].is_finalizing:
         raise RuntimeError("Successful file collection did not capture its artifacts")
     return fields, error

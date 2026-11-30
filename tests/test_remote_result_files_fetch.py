@@ -1280,7 +1280,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
             asyncio.run(session.finalize_async(status))
         assert session.files == files
     monkeypatch.setattr(FileSession, "finalize_async", unexpected_io)
-    fields, error = asyncio.run(collect_result_files(record, session=session))
+    fields, error = asyncio.run(collect_result_files(record))
     finalized = fields["files"]
     assert fields["file_state"] is RunFileState.FAILED
     assert error is None
