@@ -11,6 +11,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
+from kkrunner.files import transport
 from kkrunner.support.async_utils import run_coro_sync as _run_sync
 
 
@@ -33,8 +34,8 @@ class FileAccess:
         normalized = posixpath.normpath(remote)
         if not posixpath.isabs(normalized):
             raise ValueError(f"Remote snapshot path must be absolute: {remote}")
-        return await self.target.snapshot_file(
-            normalized, destination=destination, source_directory=root,
+        return await transport.snapshot_file(
+            self.target, normalized, destination=destination, source_directory=root,
         )
 
     def snapshot_file(self, run, file, *, destination=None):

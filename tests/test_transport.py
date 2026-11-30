@@ -15,6 +15,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.files.versions import FileVersion, file_digest
+from kkrunner.files import transport as file_transport
 from kkrunner.targets import LocalTarget, SshTarget
 
 
@@ -33,7 +34,7 @@ def test_local_transport_run_start_and_files(tmp_path):
         assert stderr == b"err\n"
         source = tmp_path / "source"
         source.write_bytes(b"content")
-        assert await transport.snapshot_file(source) == b"content"
+        assert await file_transport.snapshot_file(transport, source) == b"content"
         assert not transport.supports_file_transfer
 
     asyncio.run(run_test())
@@ -163,8 +164,8 @@ def test_ssh_snapshot_returns_bytes_or_publishes_to_destination(tmp_path):
     transport = _LoopbackSshTransport(compression=None)
 
     async def check():
-        assert await transport.snapshot_file(source) == payload
-        assert await transport.snapshot_file(source, destination=destination) == destination
+        assert await file_transport.snapshot_file(transport, source) == payload
+        assert await file_transport.snapshot_file(transport, source, destination=destination) == destination
 
     asyncio.run(check())
     assert destination.read_bytes() == payload
@@ -403,7 +404,7 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
             return super()._command(argv, cwd)
 
     async def check():
-        task = asyncio.create_task(getattr(SlowDownloadTransport(compression=None), method)(source, destination=destination))
+        task = asyncio.create_task(getattr(file_transport, method)(SlowDownloadTransport(compression=None), source, destination=destination))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -439,7 +440,7 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
             return super()._command(argv, cwd)
 
     with pytest.raises(OSError, match="exit status 17.*download failed") as failure:
-        asyncio.run(getattr(FailingDownloadTransport(compression=None), method)(source, destination=destination))
+        asyncio.run(getattr(file_transport, method)(FailingDownloadTransport(compression=None), source, destination=destination))
     assert isinstance(failure.value.__cause__, subprocess.CalledProcessError)
     assert not destination.exists()
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
