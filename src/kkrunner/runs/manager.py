@@ -383,9 +383,9 @@ class RunManager:
             raise busy_error
         raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
 
-    def _read_file_ownership(self, record, *, read_busy=True, required=False):
+    def _read_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None):
         """Acquire ownership and read history in one blocking operation."""
-        store, owner = self._claim_client_files(record, required=required)
+        store, owner = self._claim_client_files(record, required=required, busy_error=busy_error)
         try:
             latest = resolve_record(record, store) if owner is not None or read_busy else None
             return latest, owner
@@ -395,9 +395,11 @@ class RunManager:
             raise
 
     @contextmanager
-    def _try_file_ownership(self, record, *, read_busy=True):
-        """Attempt ownership and read current history, optionally skipping a busy record."""
-        latest, owner = self._read_file_ownership(record, read_busy=read_busy)
+    def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None):
+        """Acquire ownership and read current history under the requested contention policy."""
+        latest, owner = self._read_file_ownership(
+            record, read_busy=read_busy, required=required, busy_error=busy_error,
+        )
         try:
             yield latest, owner is not None
         finally:
@@ -555,7 +557,9 @@ class RunManager:
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
-        with self._history_edit(run, busy_error=ProcessingPending("Another client owns postprocessing")) as record:
+        with self._try_file_ownership(
+            run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
+        ) as (record, _):
             if record.is_active:
                 claimed = begin_processing(record, retry=True)
             else:
@@ -670,24 +674,9 @@ class RunManager:
                 )
         return tuple(current[key] for key in keys if key in current)
 
-    @contextmanager
-    def _history_lock(self, run, *, busy_error=None):
-        """Hold file ownership without reading the record."""
-        store, owner = self._claim_client_files(run, busy_error=busy_error)
-        try:
-            yield store
-        finally:
-            owner.release()
-
-    @contextmanager
-    def _history_edit(self, run, *, busy_error=None):
-        """Resolve the current record only after acquiring file ownership."""
-        with self._history_lock(run, busy_error=busy_error) as store:
-            yield resolve_record(run, store)
-
     def mark_failed(self, run, *, message=None):
         """Explicitly override an unowned record, without asserting process termination."""
-        with self._history_edit(run) as record:
+        with self._try_file_ownership(run, required=True) as (record, _):
             if not record.is_active:
                 return record
             return record.update_files(file_state=RunFileState.FAILED,
@@ -696,8 +685,11 @@ class RunManager:
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
-        with self._history_lock(run) as store:
+        store, owner = self._claim_client_files(run)
+        try:
             return store.forget(run, force=force)
+        finally:
+            owner.release()
 
     def cancel(self, run):
         return run_on_client_loop_sync(self.cancel_async, run)
