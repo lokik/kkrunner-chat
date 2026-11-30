@@ -28,8 +28,6 @@ class SshCall(_Call):
             writer.close()
         try:
             await asyncio.wait_for(asyncio.shield(self._task), timeout=3)
-        except asyncio.TimeoutError:
-            self._task.cancel()
         except Exception:
-            pass  # The caller observes the invocation error through wait().
-        await asyncio.gather(self._task, return_exceptions=True)
+            pass  # Timeout or invocation error; the caller observes outcomes through wait().
+        await super().close()

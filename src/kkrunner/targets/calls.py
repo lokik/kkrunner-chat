@@ -47,6 +47,11 @@ class _Call:
     async def wait(self):
         return await asyncio.shield(self._task)
 
+    async def close(self):
+        """Retire the owned invocation task, without interpreting its outcome."""
+        if not self._task.done():
+            self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
 
     async def cancel(self):
         if self._observe_only:

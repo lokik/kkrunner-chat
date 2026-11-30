@@ -226,3 +226,83 @@ def test_cancelled_output_wait_does_not_cancel_invocation():
         assert await call.wait() == {"state": "finished"}
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("outcome", ["pending", "finished", "failed"])
+def test_local_close_retires_owned_task_without_control_write(outcome):
+    from kkrunner.targets.implementations.local.call import LocalCall
+
+    async def exercise():
+        entered, released = asyncio.Event(), asyncio.Event()
+
+        async def invoke(request, **options):
+            entered.set()
+            try:
+                if outcome == "pending":
+                    await asyncio.Future()
+                if outcome == "failed":
+                    raise RuntimeError("native failure")
+                return {"state": "finished"}
+            finally:
+                released.set()
+
+        call = LocalCall(invoke, {}, lambda *_: None)
+        await entered.wait()
+        await call.close()
+        assert released.is_set()
+        assert call._task.done()
+        if outcome == "pending":
+            assert call._task.cancelled()
+        elif outcome == "failed":
+            with pytest.raises(RuntimeError, match="native failure"):
+                await call.wait()
+        else:
+            assert await call.wait() == {"state": "finished"}
+        await call.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("graceful", [False, True])
+def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful):
+    from types import SimpleNamespace
+    from kkrunner.targets.implementations.ssh.call import SshCall
+
+    async def exercise():
+        eof, entered, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def invoke():
+            entered.set()
+            try:
+                await eof.wait()
+                if not graceful:
+                    await asyncio.Future()
+                return {"state": "finished"}
+            finally:
+                released.set()
+
+        call = SshCall.__new__(SshCall)
+        _Call.__init__(call)
+        call._process = SimpleNamespace(stdin=SimpleNamespace(
+            is_closing=eof.is_set, close=eof.set,
+        ))
+        call._start(invoke())
+        await entered.wait()
+        if not graceful:
+            original = asyncio.wait_for
+
+            async def short_grace(awaitable, timeout):
+                assert eof.is_set()
+                return await original(awaitable, timeout=0)
+
+            monkeypatch.setattr(asyncio, "wait_for", short_grace)
+        await call.close()
+        assert eof.is_set()
+        assert released.is_set()
+        assert call._task.done()
+        if graceful:
+            assert await call.wait() == {"state": "finished"}
+        else:
+            assert call._task.cancelled()
+
+    asyncio.run(exercise())
