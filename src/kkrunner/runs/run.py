@@ -435,14 +435,12 @@ class Run:
                 if record.is_active and completion is not None:
                     try:
                         # Commit before releasing the file reservation.
-                        cleanup_error = self._persist_completion(record, **completion)
+                        self._persist_completion(record, **completion)
                     except BaseException:
                         if record.store is not None:
                             with self._lock:
                                 self._record = resolve_record(record, record.store)
                         raise
-                    if cleanup_error is not None and self._exception is None:
-                        self._exception = cleanup_error
                     receipt = self._record
                 else:
                     if record.store is not None:
@@ -629,9 +627,7 @@ class Run:
                         record.execution.target, shared_filesystem=files.shared_filesystem,
                     )
                     fields = skipped_collection_fields(files, transfers_files=transfers)
-                cleanup_error = self._persist_completion(self._record, **fields)
-                if cleanup_error is not None:
-                    raise cleanup_error
+                self._persist_completion(self._record, **fields)
             # Otherwise retain the files needed by a possibly live producer.
         return cancelled
 
@@ -684,7 +680,7 @@ class Run:
 
     def _persist_completion(self, record, *, file_state, files=None,
                             file_failure_phase=None, file_message=None):
-        """Release resources and publish file completion within _end_file_ownership."""
+        """Release resources and publish file completion, retaining the first error."""
         preserve = record.store is not None and (
             record.durable or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING)
         )
@@ -703,9 +699,9 @@ class Run:
                 files=files, file_state=file_state,
                 file_failure_phase=file_failure_phase, file_message=file_message,
             )
-        if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
-            cleanup_error = OSError(self._record.file_message or "Run file processing failed")
-        return cleanup_error
+        if self._exception is None and self._record.file_state == RunFileState.FAILED:
+            self._exception = (cleanup_error if cleanup_error is not None else
+                               OSError(self._record.file_message or "Run file processing failed"))
 
     def _result_or_raise(self):
         if self._exception is not None:

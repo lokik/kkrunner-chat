@@ -634,12 +634,12 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
     monkeypatch.setattr(FileManifest, "merge_result", counted)
     if tracked:
         with manager.store.observation_lock(record):
-            error = run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+            run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
         assert manager.store.get(record.id) == run.record
         assert run.record.project_id == "new-project"
     else:
-        error = run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
-    assert error is None
+        run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+    assert run.exception is None
     assert len(calls) == 1
     assert run.files.stdout.local_path == str(path)
     assert run.return_code == 0
@@ -675,12 +675,12 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
         assert fields["files"].outputs[2].availability_state == "skipped"
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     with manager.store.observation_lock(record):
-        error = run._persist_completion(record, **fields)
+        run._persist_completion(record, **fields)
     saved = manager.store.get(record.id)
     assert saved.file_state is RunFileState.FAILED
     assert saved.file_failure_phase is FailurePhase.FILES
     assert saved.file_message == (message or "File collection failed")
-    assert str(error) == saved.file_message
+    assert str(run.exception) == saved.file_message
 
 
 def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
@@ -701,7 +701,8 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     with manager.store.observation_lock(record):
-        assert run._persist_completion(record, **fields) is None
+        run._persist_completion(record, **fields)
+    assert run.exception is None
     assert manager.store.get(record.id).file_state is RunFileState.DONE
 
 
@@ -1048,3 +1049,39 @@ def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_pat
     assert run.file_failure_phase == FailurePhase.DISCOVERY
     assert run.record.file_message == "stream close failed"
     assert run._file_session is None
+
+
+@pytest.mark.parametrize("operation", ["run", "submit"])
+def test_failed_submission_retains_native_error_after_resource_cleanup_failure(tmp_path, monkeypatch, operation):
+    from kkrunner import ExecutionSpec, MemoryRunStore
+    from kkrunner.runs.base import ExecutionResources, SubmissionNotStarted
+    from kkrunner.execution import FailurePhase
+
+    original = SubmissionNotStarted("submission rejected")
+    calls = []
+
+    class Resource:
+        def close(self):
+            calls.append(True)
+            raise OSError("resource cleanup failed")
+
+    manager = RunManager(MemoryRunStore())
+    run = ExecutionClient(SupervisedBackend).create_run(
+        ExecutionSpec(("instant",), directory=tmp_path), tracked=manager,
+        owned_resources=ExecutionResources(Resource()),
+    )
+
+    async def reject(*args, **kwargs):
+        raise original
+
+    monkeypatch.setattr(run._binding, "submit", reject)
+    with pytest.raises(SubmissionNotStarted) as caught:
+        getattr(run, operation)()
+    assert caught.value is run.exception is original
+    assert calls == [True]
+    saved = manager.store.get(run.id)
+    assert saved.state == RunState.FAILED
+    assert saved.failure_phase == FailurePhase.SUBMISSION
+    assert saved.file_state == RunFileState.FAILED
+    assert saved.file_failure_phase == FailurePhase.FILES
+    assert saved.file_message == "resource cleanup failed"
