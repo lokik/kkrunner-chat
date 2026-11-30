@@ -938,12 +938,10 @@ class Run:
         # cancellation decision. Wait only for that existing transaction,
         # not for requests queued during native submission.
         if prelaunch is not None:
-            try:
-                prelaunch.result()
-            except BaseException:
-                # The cancellation requester receives the publication error.
-                # Submission may proceed if the record is still NEW.
-                pass
+            # Publication errors belong to the cancellation requester, not
+            # submission. Wait for completion without raising its stored
+            # exception, but let interruptions of this wait propagate.
+            prelaunch.exception()
         with self._lock:
             if self.state == RunState.CANCELLED:
                 raise SubmissionNotStarted("Run was cancelled before submission")

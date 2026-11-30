@@ -741,6 +741,42 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
     run_on_client_loop_sync(scenario)
 
 
+@pytest.mark.parametrize("publication_error", [OSError, KeyboardInterrupt])
+def test_prelaunch_wait_does_not_raise_cancellation_publication_error(publication_error):
+    from concurrent.futures import Future
+
+    run, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+    error = publication_error("cancellation publication failed")
+    future.set_exception(error)
+
+    run._begin_native_submission(future)
+    assert run.state == RunState.SUBMITTING
+    assert future.exception() is error
+    assert not execution.entered.is_set()
+
+
+def test_prelaunch_wait_propagates_its_own_interrupt(monkeypatch):
+    from concurrent.futures import Future
+
+    run, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+    error = KeyboardInterrupt("submission caller interrupted")
+
+    def interrupt(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(future, "result", interrupt)
+    monkeypatch.setattr(future, "exception", interrupt)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        run._begin_native_submission(future)
+    assert caught.value is error
+    assert run.state == RunState.NEW
+    assert not execution.entered.is_set()
+
+
 def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
