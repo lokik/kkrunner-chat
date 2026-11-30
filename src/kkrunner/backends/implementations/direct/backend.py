@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply
-from kkrunner.backends.support.process import collect_piped_process, prepare_mpi, start_piped_process, stop_process_group
+from kkrunner.backends.support.process import collect_piped_process, finish_owned_task, prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -142,7 +142,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -189,7 +189,6 @@ class DirectBackend(Backend):
         async def execute():
             nonlocal identity, cancelled, observation_error, output_drained
             child = stopping = exited = None
-            completed = False
             owns_pipes = False
             tasks = []
             with ExitStack() as resources:
@@ -242,15 +241,9 @@ class DirectBackend(Backend):
                             stop_requested.set_result(None)
 
                 async def wait_native():
-                    nonlocal completed
-                    if detached:
-                        code = await wait_detached_process(child)
-                    else:
-                        await asyncio.shield(exited)
-                        code = child.returncode
+                    code = await wait_detached_process(child)
                     if stopping is not None:
                         await asyncio.shield(stopping)
-                    completed = True
                     return code
 
                 async def emit(kind, data):
@@ -289,17 +282,10 @@ class DirectBackend(Backend):
                         )
                     else:
                         exited = asyncio.get_running_loop().create_future()
-                        launch = asyncio.create_task(start_piped_process(
+                        child = await start_piped_process(
                             request["argv"], cwd=request["directory"], stdin=input_stream,
                             exited=exited,
-                        ))
-                        try:
-                            child = await asyncio.shield(launch)
-                        except asyncio.CancelledError:
-                            # Reclaim a child created concurrently with cancellation.
-                            child = await launch
-                            stop()
-                            raise
+                        )
                     identity = session_id
                     # A verified Linux process-group leader can be cancelled
                     # after the original SSH/client session has disappeared.
@@ -360,11 +346,10 @@ class DirectBackend(Backend):
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
-                    if child is not None and child.returncode is None and not detached and not owns_pipes:
-                        stop()
-                    if stopping is not None and child is not None and not completed:
-                        await stopping
-                        await wait_native()
+                    if stopping is not None:
+                        await finish_owned_task(stopping)
+                        if detached and child.returncode is None:
+                            await wait_detached_process(child)
 
         try:
             # Resolve the selected command on its execution host before touching outputs.

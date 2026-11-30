@@ -239,3 +239,47 @@ def test_repeated_interruption_waits_for_owned_process_group(tmp_path):
             await process.wait()
 
     asyncio.run(exercise())
+
+
+def test_cancelled_piped_spawn_reaps_child_before_return(tmp_path, monkeypatch):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        exited = loop.create_future()
+        spawned, release = asyncio.Event(), asyncio.Event()
+        original_spawn = loop.subprocess_exec
+        processes = []
+
+        async def hold_spawn(*args, **kwargs):
+            result = await original_spawn(*args, **kwargs)
+            processes.append(result[0])
+            spawned.set()
+            await release.wait()
+            return result
+
+        monkeypatch.setattr(loop, "subprocess_exec", hold_spawn)
+        task = asyncio.create_task(start_piped_process(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+        ))
+        try:
+            await asyncio.wait_for(spawned.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+            transport, = processes
+            assert exited.done()
+            assert transport.get_returncode() is not None
+            with pytest.raises(ProcessLookupError):
+                os.kill(transport.get_pid(), 0)
+        finally:
+            release.set()
+            for transport in processes:
+                transport.close()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
