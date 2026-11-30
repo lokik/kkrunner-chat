@@ -1996,7 +1996,8 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     source_directory, resolved = FileAccess(target).resolve_result_files(record, paths)
     assert source_directory == str(remote)
     # Even absent remote files are resolved; transfer owns existence checks.
-    assert tuple(path for path, _ in (items := list(resolved))) == tuple(paths)
+    items = list(resolved)
+    assert tuple(path for path, _ in items) == tuple(paths)
     for path, entry in items:
         assert entry.local_path == str(path)
         assert entry.remote_path == str(remote / path.name)
@@ -2754,3 +2755,34 @@ def test_local_historical_restore_does_not_enter_client_loop(tmp_path, monkeypat
     assert manager.retrieve_result_files(record) == current
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, monkeypatch):
+    from kkrunner.runs.files import retrieve_result_files
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    first, second = local / "first", local / "second"
+    target = SshTarget("loopback")
+    record = RunRecord.new(
+        directory=local, remote_directory=remote, target=target,
+        files=FileManifest(
+            outputs=OutputDeclarations((
+                FileEntry(first, remote / first.name),
+                FileEntry(second, tmp_path / "outside" / second.name),
+            )),
+            mapping=FileMapping(local, remote),
+        ),
+    )
+    from dataclasses import replace
+    record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                     execution=record.execution.submitted("historical"))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("All paths must be validated before reservation or transfer")
+
+    monkeypatch.setattr(file_transport, "get_files", unexpected)
+    with pytest.raises(ValueError, match="outside source root"):
+        retrieve_result_files(record, reserve=unexpected)
+    assert not first.exists() and not second.exists()
