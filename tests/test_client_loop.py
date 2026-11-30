@@ -39,12 +39,12 @@ def test_client_loop_does_not_return_interrupted_caller_before_cleanup(monkeypat
     class InterruptedFuture(Future):
         interrupted = False
 
-        def result(self, timeout=None):
+        def exception(self, timeout=None):
             if not self.interrupted:
                 self.interrupted = True
                 assert entered.wait(5)
                 raise KeyboardInterrupt
-            return super().result(timeout)
+            return super().exception(timeout)
 
     async def work():
         entered.set()
@@ -234,8 +234,8 @@ def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
     class InterruptedFuture(Future):
         interrupted = False
 
-        def result(self, timeout=None):
-            value = super().result(timeout)
+        def exception(self, timeout=None):
+            value = super().exception(timeout)
             if not self.interrupted:
                 self.interrupted = True
                 raise KeyboardInterrupt
@@ -245,8 +245,8 @@ def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
         return "confirmed"
 
     monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    reply, interruption = client_loop.finish_on_client_loop(work)
-    assert reply == "confirmed"
+    reply, interruption = client_loop.wait_on_client_loop(work)
+    assert reply.result() == "confirmed"
     assert isinstance(interruption, KeyboardInterrupt)
 
 
@@ -259,13 +259,13 @@ def test_native_cleanup_is_drained_without_forwarding_interrupt(monkeypatch):
     class InterruptedFuture(Future):
         interrupted = False
 
-        def result(self, timeout=None):
+        def exception(self, timeout=None):
             if not self.interrupted:
                 self.interrupted = True
                 assert entered.wait(5)
                 release.set()
                 raise KeyboardInterrupt
-            return super().result(timeout)
+            return super().exception(timeout)
 
     async def work():
         entered.set()
@@ -281,7 +281,30 @@ def test_native_cleanup_is_drained_without_forwarding_interrupt(monkeypatch):
         return future, lambda: pytest.fail("Cleanup must not be cancelled by its waiter")
 
     monkeypatch.setattr(client_loop, "_submit", submit)
-    reply, interruption = client_loop.finish_on_client_loop(work, cancel_on_interrupt=False)
-    assert reply == "closed"
+    reply, interruption = client_loop.wait_on_client_loop(work, cancel_on_interrupt=False)
+    assert reply.result() == "closed"
     assert isinstance(interruption, KeyboardInterrupt)
     assert cleaned.is_set()
+
+
+
+def test_interrupted_wait_retains_native_rejection(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.support import client_loop
+
+    class InterruptedFuture(Future):
+        def exception(self, timeout=None):
+            super().exception(timeout)
+            raise KeyboardInterrupt
+
+    error = OSError("native rejection")
+
+    async def work():
+        raise error
+
+    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
+    completed, interrupted = client_loop.wait_on_client_loop(work)
+    assert isinstance(interrupted, KeyboardInterrupt)
+    with pytest.raises(OSError) as caught:
+        completed.result()
+    assert caught.value is error

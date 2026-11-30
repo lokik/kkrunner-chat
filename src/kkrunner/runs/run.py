@@ -34,9 +34,9 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
-from kkrunner.support.async_utils import finish_blocking, run_blocking
+from kkrunner.support.async_utils import run_blocking
 from kkrunner.support.client_loop import (
-    finish_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
+    wait_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
 )
 
 
@@ -754,7 +754,7 @@ class Run:
         self._output_observers.remove(callback)
 
     def _output_listeners_changed(self):
-        if self._native_scope == "open":
+        if self._output_requested is not None:
             schedule_on_client_loop(self._update_output_subscription, immediate=True)
 
     def _update_output_subscription(self):
@@ -765,33 +765,24 @@ class Run:
         if not self._observation_stopped.is_set():
             self._output_observers.emit_bytes(data, kind)
 
-    async def _submit_native(self, request, before, *, follow_options, submit_only, local_io):
-        # The accepted identity must survive interruption of the caller's wait.
-        # Keep this commit in the cancellation-draining native submission operation.
-        self._update_output_subscription()
+    def _record_received(self, status, **facts):
+        # Reapply an already confirmed native reply if its synchronous
+        # publication was interrupted; never retry the backend operation.
         try:
-            identity, status = await self._binding.submit(
-                dict(request, submission_key=before.execution.submission_key),
-                self._observed_output, detached=before.detached,
-                output_requested=self._output_requested,
-                submit_only=submit_only, local_io=local_io, follow_options=follow_options,
-            )
-        except SubmissionNotStarted as exc:
-            await finish_blocking(self._record_native, exc.status or ExecutionStatus(
-                RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
-            ))
-            raise
-        except ObservationUnavailable as exc:
-            await finish_blocking(self._observation_lost, str(exc), before=before, backend_id=exc.backend_id)
-            raise
-        except BaseException as exc:
-            await finish_blocking(self._observation_lost, str(exc), before=before)
-            raise
-        _, interrupted = await finish_blocking(
-            self._record_native, status, before=before, backend_id=identity,
+            self._record_native(status, **facts)
+        except KeyboardInterrupt as interrupted:
+            self._record_native(status, **facts)
+            return interrupted
+        return None
+
+    async def _submit_native(self, request, before, *, follow_options, submit_only, local_io):
+        self._update_output_subscription()
+        return await self._binding.submit(
+            dict(request, submission_key=before.execution.submission_key),
+            self._observed_output, detached=before.detached,
+            output_requested=self._output_requested,
+            submit_only=submit_only, local_io=local_io, follow_options=follow_options,
         )
-        self._ensure_cancel_task()
-        return interrupted
 
     async def _observe_native(self, before, *, follow_options):
         with self._control_lock:
@@ -809,33 +800,53 @@ class Run:
     def _monitor_native(self, request, on_submitted=None, *, follow_options, submit_only=False, local_io=None):
         before = self.record
         if request is not None:
-            native_interruption, caller_interruption = finish_on_client_loop(
-                self._submit_native, request, before, follow_options=follow_options,
-                submit_only=submit_only, local_io=local_io,
-            )
-            # Acceptance is committed before returning to the synchronous owner.
-            # Notify even if interruption was deferred during the commit.
+            interrupted = None
+            try:
+                completed, interrupted = wait_on_client_loop(
+                    self._submit_native, request, before, follow_options=follow_options,
+                    submit_only=submit_only, local_io=local_io,
+                )
+                identity, status = completed.result()
+            except SubmissionNotStarted as exc:
+                self._record_native(exc.status or ExecutionStatus(
+                    RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
+                ))
+                raise
+            except ObservationUnavailable as exc:
+                self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
+                raise
+            except BaseException as exc:
+                self._observation_lost(str(exc), before=before)
+                if interrupted is not None:
+                    raise interrupted from exc
+                raise
+            publication_interrupt = self._record_received(status, before=before, backend_id=identity)
+            # Requests queued before the accepted identity was known must be
+            # dispatched before a submission callback can wait for them.
+            if self._cancel_future is not None:
+                schedule_on_client_loop(self._ensure_cancel_task)
             if on_submitted is not None:
                 on_submitted()
-            if caller_interruption is not None:
-                raise caller_interruption
-            if native_interruption is not None:
-                raise native_interruption
+            if interrupted is not None or publication_interrupt is not None:
+                raise interrupted or publication_interrupt
         if submit_only:
             return
 
         before = self.record
+        interrupted = None
         try:
-            reply, interrupted = finish_on_client_loop(
+            completed, interrupted = wait_on_client_loop(
                 self._observe_native, before, follow_options=follow_options,
             )
+            reply = completed.result()
         except asyncio.CancelledError as exc:
-            if not self._observation_stopped.is_set():
-                if not self.state.is_terminal:
-                    self._observation_lost(str(exc), before=before)
-                raise
+            stopped = self._observation_stopped.is_set()
             if not self.state.is_terminal:
-                self._observation_lost("Observation detached", before=before)
+                self._observation_lost("Observation detached" if stopped else str(exc), before=before)
+            if interrupted is not None:
+                raise interrupted from exc
+            if not stopped:
+                raise
             return
         except Exception as exc:
             queried = self.record
@@ -847,11 +858,15 @@ class Run:
                 except Exception:
                     status = None
                 if status is not None and (status.state.is_terminal or status.file_error is not None):
-                    self._record_native(status, before=queried)
+                    publication_interrupt = self._record_received(status, before=queried)
+                    if publication_interrupt is not None:
+                        raise publication_interrupt
             if not self.state.is_terminal:
                 self._observation_lost(str(exc), before=before)
             else:
                 _logger.warning("Output observation interrupted: %s", exc)
+            if interrupted is not None:
+                raise interrupted from exc
             return
         except BaseException as exc:
             if not self.state.is_terminal:
@@ -868,7 +883,9 @@ class Run:
             if not status.state.is_terminal and not self.state.is_terminal:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
-            self._record_native(status, before=before)
+            publication_interrupt = self._record_received(status, before=before)
+            if publication_interrupt is not None:
+                raise publication_interrupt
         if interrupted is not None:
             raise interrupted
 
@@ -938,9 +955,7 @@ class Run:
                     self._monitor_native(request, on_submitted, submit_only=submit_only,
                                          local_io=local_io, follow_options=follow_options)
                 finally:
-                    _, interrupted = finish_on_client_loop(self._close_native, cancel_on_interrupt=False)
-                    if interrupted is not None:
-                        raise interrupted
+                    run_on_client_loop_sync(self._close_native, cancel_on_interrupt=False)
                 completed = True
             finally:
                 if not submit_only or not completed:

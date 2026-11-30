@@ -630,57 +630,57 @@ def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
 
 
 def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import get_ident
+
     job, execution, request = _controlled_job()
     execution.release.set()
     entered, release = Event(), Event()
     original = job._record_native
     notifications = []
+    caller = []
 
     def publish(status, **kwargs):
         if kwargs.get("backend_id") is not None:
-            entered.set()
-            assert release.wait(5)
+            assert get_ident() == caller[0]
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(5)
+                raise KeyboardInterrupt("interrupted acceptance publication")
         return original(status, **kwargs)
 
     def accepted():
+        assert get_ident() == caller[0]
         notifications.append(job.backend_id)
 
-    original_submit = job._submit_native
-    submission_task = None
-
-    async def submit(*args, **kwargs):
-        nonlocal submission_task
-        submission_task = asyncio.current_task()
-        return await original_submit(*args, **kwargs)
-
-    monkeypatch.setattr(job, "_submit_native", submit)
+    closed = []
 
     async def close():
-        assert execution.cancel_calls == 1
+        closed.append(execution.cancel_calls)
 
     monkeypatch.setattr(job, "_record_native", publish)
     monkeypatch.setattr(execution, "close", close)
 
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(job._execute_native, 
-            request=request, on_submitted=accepted, follow_options=native_observation(job),
-        ))
+    def execute():
+        caller.append(get_ident())
+        job._execute_native(request=request, on_submitted=accepted,
+                            follow_options=native_observation(job))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(execute)
         try:
-            assert await asyncio.to_thread(entered.wait, 5)
+            assert entered.wait(5)
             cancellation = job.cancel()
-            submission_task.cancel()
-            await asyncio.sleep(0)
-            assert not task.done()
+            assert not cancellation.done()
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
-        assert notifications == ["job-1"]
-        assert job.backend_id == "job-1"
-        assert execution.observation_calls == 0
-
-    run_on_client_loop_sync(scenario)
+        with pytest.raises(KeyboardInterrupt, match="interrupted acceptance publication"):
+            task.result(timeout=5)
+        cancellation.result(timeout=5)
+    assert notifications == ["job-1"]
+    assert job.backend_id == "job-1"
+    assert execution.observation_calls == 0
+    assert closed == [1]
 
 
 def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monkeypatch):
@@ -859,9 +859,11 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
     publish = job._record_native
 
     def commit(status, **kwargs):
+        assert get_ident() == caller
         if status.state.is_terminal:
-            assert get_ident() == caller
             events.append("terminal")
+        elif kwargs.get("backend_id") is not None:
+            events.append("identity")
         return publish(status, **kwargs)
 
     def accepted():
@@ -888,7 +890,7 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
     job._execute_native(request=request, on_submitted=accepted,
                         follow_options=native_observation(job))
-    assert events == ["accepted", "observe", "terminal", "close", "finish"]
+    assert events == ["identity", "accepted", "observe", "terminal", "close", "finish"]
     assert job.state == RunState.FINISHED
 
 

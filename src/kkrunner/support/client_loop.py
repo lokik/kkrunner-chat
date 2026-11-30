@@ -111,8 +111,8 @@ def _submit(loop, function, args, kwargs):
     return completion, lambda: loop.call_soon_threadsafe(cancel)
 
 
-def finish_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs):
-    """Drain an internal operation, retaining a reply obtained during interruption."""
+def wait_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs):
+    """Wait for actual native completion, retaining its result or error and any caller interrupt."""
     loop = _client_loop()
     try:
         current = asyncio.get_running_loop()
@@ -121,29 +121,29 @@ def finish_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs
     if current is loop:
         raise RuntimeError("Use the async API inside the KKRunner client loop")
     future, cancel = _submit(loop, function, args, kwargs)
+    interrupted = None
     try:
-        return future.result(), None
-    except KeyboardInterrupt as interrupted:
+        future.exception()
+    except KeyboardInterrupt as exc:
+        interrupted = exc
         if not future.done() and cancel_on_interrupt:
             cancel()
-        # A caller interrupt must not release ownership before internal
-        # cancellation or cleanup actually finishes.
+        # The operation owns its resources until it has actually stopped.
+        # Its exception is a native result, not an interruption of the caller.
         while not future.done():
             try:
-                future.result()
-            except BaseException:
+                future.exception()
+            except KeyboardInterrupt:
                 pass
-        if future.exception() is not None:
-            raise interrupted
-        return future.result(), interrupted
+    return future, interrupted
 
 
 def run_on_client_loop_sync(function, /, *args, **kwargs):
     """Wait for an operation on the client loop without constructing a caller loop."""
-    result, interrupted = finish_on_client_loop(function, *args, **kwargs)
+    future, interrupted = wait_on_client_loop(function, *args, **kwargs)
     if interrupted is not None:
         raise interrupted
-    return result
+    return future.result()
 
 
 def schedule_on_client_loop(callback, *, immediate=False):
