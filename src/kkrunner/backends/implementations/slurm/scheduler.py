@@ -161,18 +161,20 @@ def statuses(identities, cluster=None):
     if not identities:
         return {}
     try:
-        queue = _queue_statuses(cluster, identities.__contains__)
+        results = _queue_statuses(cluster, identities.__contains__)
     except (OSError, subprocess.SubprocessError) as exc:
         return {key: ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for key in identities}
-    results = {key: facts for key, facts in queue.items() if not facts.state.is_terminal}
-    missing = identities - results.keys()
+    # Retain terminal queue facts as fallback, but seek their exit codes.
+    missing = identities - {key for key, facts in results.items() if not facts.state.is_terminal}
     if not missing:
         return results
     try:
-        results.update(_controller_statuses(missing, cluster))
+        controller = _controller_statuses(missing, cluster)
     except (OSError, subprocess.SubprocessError):
         pass
-    missing = identities - results.keys()
+    else:
+        results.update(controller)
+        missing.difference_update(controller)
     if not missing:
         return results
     try:
@@ -199,9 +201,9 @@ def statuses(identities, cluster=None):
             ))
     results.update({key: facts for key, (_, facts) in accounting.items()})
     for key in identities - results.keys():
-        results[key] = queue.get(key, ExecutionStatus(
+        results[key] = ExecutionStatus(
             RunState.UNKNOWN, message=f"No matching retained Slurm state for job {key[0]}",
-        ))
+        )
     return results
 
 
