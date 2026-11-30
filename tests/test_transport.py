@@ -1924,3 +1924,42 @@ def test_file_read_rejects_fifo_substituted_after_stat(tmp_path, monkeypatch, op
             send_archive(tmp_path, stream=BytesIO(), files=["source"])
         else:
             stream_snapshot(path, stream=BytesIO())
+
+
+@pytest.mark.parametrize("selection", ["relative", "absolute", "scalar", "mapping"])
+def test_digest_selection_normalizes_exact_destination_names(tmp_path, selection):
+    from .transfer_helpers import LoopbackFileTransfer
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+    selected = destination / "nested" / "renamed"
+    digest = {
+        "relative": ["nested/renamed"],
+        "absolute": [selected],
+        "scalar": selected,
+        "mapping": {selected: None},
+    }[selection]
+    results = asyncio.run(file_transport.get_files(
+        LoopbackFileTransfer(), [("file", "other"), ("file", selected)],
+        source, destination, digest=digest,
+        conditions={selected: (False, hashlib.sha256(b"payload").hexdigest())},
+    ))
+    assert results[str(selected)].digest == hashlib.sha256(b"payload").hexdigest()
+    assert results[str(destination / "other")].digest is None
+
+
+@pytest.mark.parametrize("option", ["digest", "conditions"])
+@pytest.mark.parametrize("path", ["../outside", "unknown"])
+def test_transfer_selection_rejects_unknown_destinations_before_rpc(tmp_path, option, path):
+    from .transfer_helpers import LoopbackFileTransfer
+
+    class Target(LoopbackFileTransfer):
+        async def call_stream(self, *args, **kwargs):
+            pytest.fail("Invalid destination selection must not start a transfer")
+
+    options = {option: [path] if option == "digest" else {path: (False, None)}}
+    with pytest.raises(ValueError):
+        asyncio.run(file_transport.get_files(
+            Target(), ["file"], tmp_path / "source", tmp_path / "destination", **options,
+        ))

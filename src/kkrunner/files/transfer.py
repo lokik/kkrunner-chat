@@ -9,6 +9,16 @@ from kkrunner.files.paths import open_regular_file
 from kkrunner.support.decorators import depends_on, portable
 
 
+def relative_transfer_name(value, directory, path_type=PurePath):
+    """Normalize one exact name lexically against its transfer root."""
+    path = path_type(os.fsdecode(value))
+    if path.is_absolute():
+        path = path.relative_to(directory)
+    if not path.parts or path.anchor or ".." in path.parts:
+        raise ValueError(f"File is outside transfer directory: {value}")
+    return path.as_posix()
+
+
 def relative_file_pairs(files, source_directory, destination_directory, *,
                         source_path=PurePath, destination_path=PurePath):
     """Normalize exact paths without globbing or resolving their identities.
@@ -19,25 +29,17 @@ def relative_file_pairs(files, source_directory, destination_directory, *,
     source_directory = source_path(source_directory)
     destination_directory = destination_path(destination_directory)
 
-    def relative(value, directory, path_type):
-        path = path_type(os.fsdecode(value))
-        if path.is_absolute():
-            path = path.relative_to(directory)
-        if not path.parts or path.anchor or ".." in path.parts:
-            raise ValueError(f"File is outside transfer directory: {value}")
-        return path.as_posix()
-
     if isinstance(files, (str, bytes, os.PathLike)):
         files = (files,)
     pairs = {}
     for value in files:
         if isinstance(value, (str, bytes, os.PathLike)):
-            source = relative(value, source_directory, source_path)
+            source = relative_transfer_name(value, source_directory, source_path)
             destination = source
         else:
             source, destination = value
-            source = relative(source, source_directory, source_path)
-            destination = relative(destination, destination_directory, destination_path)
+            source = relative_transfer_name(source, source_directory, source_path)
+            destination = relative_transfer_name(destination, destination_directory, destination_path)
         previous = pairs.setdefault(destination, source)
         if previous != source:
             raise ValueError(f"Different sources map to {destination}")
