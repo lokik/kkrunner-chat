@@ -68,7 +68,6 @@ class RunRecord:
     return_code: Optional[int] = None
     message: Optional[str] = None
     failure_phase: Optional[FailurePhase] = None
-    schema_version: int = _RUN_RECORD_SCHEMA_VERSION
     project_id: Optional[str] = None
     metadata: dict = field(default_factory=dict)
     processing_required: bool = False
@@ -115,8 +114,6 @@ class RunRecord:
             phase = getattr(self, name)
             if phase is not None:
                 object.__setattr__(self, name, FailurePhase(phase))
-        if type(self.schema_version) is not int or self.schema_version != _RUN_RECORD_SCHEMA_VERSION:
-            raise ValueError(f"unsupported schema version {self.schema_version}; expected {_RUN_RECORD_SCHEMA_VERSION}")
 
 
     @classmethod
@@ -134,6 +131,7 @@ class RunRecord:
         if not isinstance(data["files"], dict):
             raise TypeError("Run files must be a JSON object")
         data = dict(data)
+        del data["schema_version"]
         data["execution"] = ExecutionMetadata.from_dict(data["execution"])
         data["files"] = FileManifest.from_dict(data["files"])
         return cls(**data, store=store)
@@ -299,6 +297,7 @@ class RunRecord:
         require_persistable_target(self.execution.target)
         data = {item.name: getattr(self, item.name) for item in fields(self)
                 if item.name != "store"}
+        data["schema_version"] = _RUN_RECORD_SCHEMA_VERSION
         execution = self.execution
         data["execution"] = {
             "transport": execution.target.to_dict(),
