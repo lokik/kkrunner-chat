@@ -40,30 +40,27 @@ def _emit_output(data, kind):
 
 def _direct(args):
     from kkrunner.backends import backend_for_handle
-    from kkrunner.support.async_utils import run_coro_sync
+    from kkrunner.support.client_loop import run_on_client_loop_sync
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.targets.contracts import Operation
 
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
     if args.action == "status":
-        from functools import partial
         from kkrunner.backends.contracts import decode_job_status
-        from kkrunner.client.backend_execution import query_status_replies
-        reply, = run_coro_sync(query_status_replies(
-            partial(target.call, Operation.for_backend(backend, "status")), [args.remote_id],
-        ))
+        from kkrunner.client.backend_execution import query_native_status
+        reply, = run_on_client_loop_sync(query_native_status, backend, target, [args.remote_id])
         decode_job_status(reply)
         return reply
     if args.action == "cancel":
-        return run_coro_sync(target.call(Operation.for_backend(backend, "cancel"), args.remote_id))
+        return run_on_client_loop_sync(target.call, Operation.for_backend(backend, "cancel"), args.remote_id)
     offset = 0 if args.from_start else None
     from kkrunner.client.backend_execution import follow_native
-    return run_coro_sync(follow_native(
-        backend, target, args.remote_id, _emit_output,
+    return run_on_client_loop_sync(
+        follow_native, backend, target, args.remote_id, _emit_output,
         stdout_offset=offset, stderr_offset=offset,
         stdout_path=args.stdout_path, stderr_path=args.stderr_path,
-    ))
+    )
 
 
 def _persisted(args):
@@ -72,13 +69,13 @@ def _persisted(args):
     if args.action == "follow" and (args.stdout_path or args.stderr_path):
         raise ValueError("Explicit stream paths require --remote-id")
     from kkrunner.runs.observation import follow_record, record_facts, status_record
-    from kkrunner.support.async_utils import run_coro_sync
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
     record = _record(args)
     if args.action == "follow":
-        return run_coro_sync(follow_record(record, _emit_output, from_start=args.from_start))
+        return run_on_client_loop_sync(follow_record, record, _emit_output, from_start=args.from_start)
     if args.action == "status":
-        return run_coro_sync(status_record(record))
+        return run_on_client_loop_sync(status_record, record)
     from kkrunner.runs.manager import RunManager
 
     return record_facts(RunManager(record.store).cancel(record))
