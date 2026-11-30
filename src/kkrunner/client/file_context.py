@@ -34,9 +34,10 @@ class FileContext:
             root = "~/" + root
         return await self.target.resolve_path(root)
 
-    def _map_path(self, path, remote_root):
+    def _map_path(self, path, remote_root, *, recorded=None):
+        """Validate local containment and preserve an explicitly recorded target name."""
         relative = relative_local_path(path, self.local_root)
-        return posixpath.join(remote_root, *relative.parts)
+        return recorded if recorded is not None else posixpath.join(remote_root, *relative.parts)
 
     async def map_manifest(self, manifest):
         """Project declared file identities; do not stage files or capture versions."""

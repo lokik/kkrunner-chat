@@ -475,3 +475,19 @@ def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
         assert asyncio.run(_LoopbackSshTransport().call(
             Operation.standalone(directory_entry_path), path,
         )) == str(real / name)
+
+
+def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path):
+    manager, run, local, remote = running_run(tmp_path, remote=True)
+    (remote / "result.dat").write_bytes(b"derived")
+    recorded = remote / "renamed.dat"
+    recorded.write_bytes(b"recorded")
+    entry = replace(run.files.outputs[0], remote_path=str(recorded))
+    run = manager.store.update(run, lambda latest: replace(
+        latest, files=replace(latest.files, outputs=(entry,)),
+    ))
+    access = FileAccess(run.execution.target)
+    assert access.snapshot_file(run, "result.dat") == b"recorded"
+    path = str(local / "result.dat")
+    groups = asyncio.run(access.resolve_result_groups_async(run, (path,)))
+    assert groups[path] == (FileEntry(path, str(recorded)),)

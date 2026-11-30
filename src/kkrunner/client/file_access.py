@@ -29,11 +29,8 @@ class FileAccess:
         """Observe the resolved target-side file without affecting result downloads."""
         context = FileContext(self.target, files.mapping)
         remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
-        if remote is not None:
-            relative_local_path(file, context.local_root)
         root = await context._resolved_remote_root()
-        if remote is None:
-            remote = context._map_path(file, root)
+        remote = context._map_path(file, root, recorded=remote)
         normalized = posixpath.normpath(remote)
         if not posixpath.isabs(normalized):
             raise ValueError(f"Remote snapshot path must be absolute: {remote}")
@@ -86,10 +83,7 @@ class FileAccess:
                 local = os.path.abspath(os.fspath(value))
                 entry = declared.get(local)
                 remote = entry.remote_path if entry is not None else None
-                if remote is None:
-                    remote = context._map_path(local, remote_root)
-                else:
-                    relative_local_path(local, context.local_root)
+                remote = context._map_path(local, remote_root, recorded=remote)
                 concrete = local in captured_paths or (entry is not None and not run.files.is_pattern(entry))
                 wildcard = not concrete and glob.has_magic(remote)
                 source = rooted_literal_pattern(remote, remote_root) if concrete else remote
