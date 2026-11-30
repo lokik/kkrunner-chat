@@ -179,9 +179,6 @@ class ExecutionClient:
 
     async def status_async(self, *executions):
         """Query each native job; a failed connection leaves only that observation unknown."""
-        if BackendCapability.STATUS not in self.backend.supports:
-            from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("This backend has no independent status query")
         for execution in executions:
             self._validate_execution(execution)
             if not execution.backend_id:
@@ -261,14 +258,9 @@ class ExecutionClient:
 
     async def open_execution_async(self, execution):
         """Open an existing native execution without opening its filesystem."""
-        if BackendCapability.REATTACH not in self.backend.supports:
-            from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("The selected backend does not support reattachment")
         self._validate_execution(execution)
         if execution.backend_id is None:
             raise ValueError("Run lacks a backend identity")
         binding = bind_execution(self.backend, self.target)
         status = await binding.status(execution.backend_id)
-        if status is None:
-            raise ValueError("Reattachment requires independently observable execution status")
         return binding, status
