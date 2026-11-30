@@ -541,8 +541,8 @@ class Run:
                 local_io = None
                 if not self._file_session.is_local:
                     # The committed manifest is sufficient for remote collection.
-                    self._file_session.close()
-                    self._file_session = None
+                    session, self._file_session = self._file_session, None
+                    session.close()
                 elif self.client.backend.implementation.execution_mode == "direct":
                     from kkrunner.client.execution_request import local_call_io
 
@@ -576,9 +576,9 @@ class Run:
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
-                if self._file_session is not None:
-                    self._file_session.close()
-                    self._file_session = None
+                session, self._file_session = self._file_session, None
+                if session is not None:
+                    session.close()
                 self._release_observation()
         except BaseException as exc:
             # Completion owns accepted observations; do not settle them twice.
