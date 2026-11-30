@@ -134,3 +134,20 @@ def test_portable_is_declarative_only():
 
     assert portable(example) is example
     assert example.__kkrunner_portable__ is True
+
+
+@pytest.mark.parametrize("name", ["normal", "a name with spaces", "name) with (parentheses)"])
+def test_proc_stat_parser_preserves_field_positions(tmp_path, name):
+    from kkrunner.backends.implementations.direct.process import read_proc_stat
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+
+    path = tmp_path / "stat"
+    fields = ["S", "1", "42", "42"] + ["0"] * 15 + ["12345"]
+    path.write_text(f"42 ({name}) " + " ".join(fields) + "\n", encoding="ascii")
+    assert read_proc_stat(path) == fields
+    entry, definitions = portable_bundle(read_proc_stat)
+    namespace = {}
+    exec("".join(source for _, source in definitions), namespace)
+    assert namespace[entry](path) == fields
+    with pytest.raises(FileNotFoundError):
+        namespace[entry](tmp_path / "missing")
