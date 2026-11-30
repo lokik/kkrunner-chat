@@ -102,7 +102,6 @@ async def _run(spec):
                            failure_phase=FailurePhase.LAUNCH)
     file_error = None
     process = None
-    streams_started = False
     initial_socket = None
     active = None
     exited = asyncio.get_running_loop().create_future()
@@ -113,7 +112,7 @@ async def _run(spec):
             elif not streams.detached:
                 raise ValueError("Attached supervisor requires an initial observer")
             await streams.start()
-            streams_started = True
+            # From here, the worker owns terminal publication and cleanup.
             active = Path(streams.socket_path).with_name("active")
             _set_active_state(active, status_reply(RunState.RUNNING))
             if initial_socket is not None:
@@ -206,7 +205,7 @@ async def _run(spec):
     finally:
         if initial_socket is not None:
             initial_socket.close()
-        if streams_started:
+        if active is not None:
             try:
                 streams.sync()
             except OSError as exc:
@@ -224,9 +223,8 @@ async def _run(spec):
         finally:
             # start() already attempted cleanup if startup failed. There is
             # no server to notify in that case; avoid a second failing cleanup.
-            if streams_started:
-                if active is not None:
-                    active.unlink(missing_ok=True)
+            if active is not None:
+                active.unlink(missing_ok=True)
                 streams.terminal(outcome)
                 await streams.finish()
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
