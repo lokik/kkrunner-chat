@@ -48,7 +48,7 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
     """
     if not candidates:
         return {}, {}
-    local_info = ({remote: local_observe(local) for remote, local in candidates.items()}
+    local_info = ({remote: local_observe(entry.local_path) for remote, entry in candidates.items()}
                   if local_observe is not None else {})
     digest = {remote: info.st_size if stat.S_ISREG(info.st_mode) else None
               for remote, info in local_info.items() if info is not None}
@@ -62,7 +62,7 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
     if local_observe is not None:
         while True:
             comparable = {
-                remote: local_observe(local) for remote, local in candidates.items()
+                remote: local_observe(entry.local_path) for remote, entry in candidates.items()
             }
             local_info = comparable
             needed = [
@@ -264,24 +264,24 @@ class FileSession:
         """Compare and transfer one group of already resolved regular files."""
         policy = self.context.input_files
         transport = self.context.target
-        local_values, candidates = {}, {}
-        for target, entry in group.items():
-            if policy == FileSyncPolicy.ALWAYS:
-                value = local_file_signature(entry.local_path)
-                local_values[target] = value
-                if value is not None:
-                    continue
-                if not entry.optional:
+        uploads, missing, digests = [], [], {}
+        candidates = group
+        if policy == FileSyncPolicy.ALWAYS:
+            candidates = {}
+            for target, entry in group.items():
+                if local_file_signature(entry.local_path) is not None:
+                    uploads.append((entry.local_path, target))
+                elif not entry.optional:
                     raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-            candidates[target] = entry.local_path
+                else:
+                    candidates[target] = entry
 
         observed, local_info = await _observe_file_pairs(
             transport, candidates,
             local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
             digest_paths=digest_targets,
         )
-        uploads, missing, digests = [], [], {}
-        for target, entry in group.items():
+        for target, entry in candidates.items():
             source = entry.local_path
             remote = observed.get(target)
             if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
@@ -290,8 +290,8 @@ class FileSession:
                 local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
             else:
                 remote_value = None if remote is None else remote["size"]
-                signature = (local_values[target] if policy == FileSyncPolicy.ALWAYS else
-                             local_file_signature(source) if remote is None else None)
+                signature = (local_file_signature(source)
+                             if policy == FileSyncPolicy.MISSING and remote is None else None)
                 local_value = None if signature is None else signature[0]
             if local_value is None and remote_value is None:
                 if not entry.optional:
@@ -299,15 +299,15 @@ class FileSession:
                 missing.append(target)
                 continue
             if policy.should_transfer(local_value, remote_value):
-                # Exact declarations may use a local alias. The mapped
-                # root and the archive transfer still confine its source.
-                uploads.append((os.path.realpath(source), target))
+                uploads.append((source, target))
             elif remote is not None and "digest" in remote:
                 digests[target] = remote["digest"]
 
         if uploads:
+            # Resolve source aliases only at the transfer boundary.
             received = await file_transport.put_files(
-                transport, uploads, source_directory=self.context.local_root,
+                transport, [(os.path.realpath(source), target) for source, target in uploads],
+                source_directory=self.context.local_root,
                 destination_directory=remote_root,
                 digest=[target for _, target in uploads if target in digest_targets],
             )
@@ -389,7 +389,7 @@ class FileSession:
                     and local_file_signature(local) is not None):
                 mark(local, "skipped")
                 continue
-            candidates[entry.remote_path] = local
+            candidates[entry.remote_path] = entry
         compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
         return await _observe_file_pairs(
             transport, candidates, local_observe=_local_stat if compare else None,

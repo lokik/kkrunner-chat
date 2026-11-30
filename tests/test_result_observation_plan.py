@@ -196,3 +196,42 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     assert len(reads) == 2
     assert remote.read_text() == "different"
     assert digests == {str(remote): original(remote)}
+
+
+def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monkeypatch):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    (local / "one").write_text("new")
+    (local / "two").write_text("new")
+    (remote / "retained").write_text("old")
+    names = ("one", "retained", "two", "missing")
+    group = {str(remote / name): FileEntry(local / name, remote / name,
+                                         optional=name in ("retained", "missing"))
+             for name in names}
+    calls = []
+
+    async def observe(target, paths, *, digest=False):
+        calls.append(("query", list(paths), digest))
+        return query_files(paths, digest=digest)
+
+    async def upload(target, pairs, *, source_directory, destination_directory, digest):
+        calls.append(("upload", pairs, digest))
+        return {destination: "new-digest" for _, destination in pairs}
+
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    monkeypatch.setattr(transport, "put_files", upload)
+    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.ALWAYS,
+                                          local_root=local), FileManifest(), None)
+    missing, digests = asyncio.run(session._stage_regular_inputs(group, remote, set(group)))
+    retained = str(remote / "retained")
+    absent = str(remote / "missing")
+    destinations = [str(remote / name) for name in ("one", "two")]
+    assert calls == [
+        ("query", [retained, absent], True),
+        ("upload", [(str(local / name), str(remote / name)) for name in ("one", "two")],
+         destinations),
+    ]
+    assert missing == [absent]
+    assert digests == {retained: query_files([retained], digest=True)[0]["digest"],
+                       **dict.fromkeys(destinations, "new-digest")}
