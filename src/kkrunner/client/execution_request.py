@@ -14,18 +14,22 @@ import os
 from kkrunner.files.paths import file_path
 
 
-def local_request(spec, directory, files, *, allow_live_streams=False):
-    """Build the local request using the already resolved file manifest."""
+def require_named_files(spec, files, *, allow_live_streams=False,
+                        message="A named file or path is required"):
+    """Validate the named-file boundary, optionally permitting live local streams."""
     for value, entry, live in (
         (spec.input_file, files.input, False),
         (spec.stdin, files.stdin, allow_live_streams),
         (spec.output_file, files.stdout, allow_live_streams),
         (spec.error_file, files.stderr, allow_live_streams),
     ):
-        if value is not None and (entry is None or entry.local_path is None):
-            if not live:
-                raise ValueError("A named file or path is required")
+        if value is not None and not live and (entry is None or entry.local_path is None):
+            raise ValueError(message)
 
+
+def local_request(spec, directory, files, *, allow_live_streams=False):
+    """Build the local request using the already resolved file manifest."""
+    require_named_files(spec, files, allow_live_streams=allow_live_streams)
     return target_request(spec, directory, files, path=lambda entry: os.fsdecode(entry.local_path))
 
 
