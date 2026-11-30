@@ -156,3 +156,19 @@ def test_read_only_status_keeps_native_and_file_failures_separate():
     assert record_facts(record, status=observed) == {
         **facts, "return_code": 8, "failure_phase": "output", "error": "native observation",
     }
+
+
+def test_read_only_terminal_status_does_not_query_backend(monkeypatch):
+    from dataclasses import replace
+    from kkrunner.runs.observation import status_record
+
+    record = replace(_run("native"), state=RunState.FINISHED, return_code=0)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A recorded terminal result must not query the backend")
+
+    monkeypatch.setattr(type(record.execution.target), "call", unexpected)
+    facts = asyncio.run(status_record(record))
+    assert facts["state"] == "finished"
+    assert facts["return_code"] == 0
+    assert facts["file_state"] == record.file_state.value
