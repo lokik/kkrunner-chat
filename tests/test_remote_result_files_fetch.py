@@ -1875,7 +1875,7 @@ def test_historical_exact_file_discovery_batches_without_losing_literal_names(tm
     assert resolved[paths[2]] is None
 
 
-@pytest.mark.parametrize("outcome", ("available", "missing", "error"))
+@pytest.mark.parametrize("outcome", ("available", "missing", "directory", "error"))
 @pytest.mark.parametrize("failed_batch", (False, True))
 def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outcome, failed_batch):
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -1884,6 +1884,8 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
     source = remote / "result.dat"
     if outcome == "available":
         source.write_text("result")
+    elif outcome == "directory":
+        source.mkdir()
     paths = (local / "first.dat", local / "second.dat")
     extra = local / "extra.dat"
     extra_source = remote / "extra.dat"
@@ -1923,7 +1925,7 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
     for path in paths:
         if outcome == "error":
             assert resolved[path] is error
-        elif outcome == "missing":
+        elif outcome in ("missing", "directory"):
             assert resolved[path] is None
         else:
             entry = resolved[path]
