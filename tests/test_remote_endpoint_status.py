@@ -45,7 +45,7 @@ def test_remote_endpoint_status_queries_opaque_handles_in_one_batch():
 
     executor._invoke = request
     statuses = executor.status(*(_run(ref).execution for ref in ("job-1", "job-2")))
-    assert calls == [("status_many", (["job-1", "job-2"],), {})]
+    assert calls == [("status", (["job-1", "job-2"],), {})]
     assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
     assert statuses[1].failure_phase == FailurePhase.LAUNCH
     assert "missing executable" in statuses[1].message
@@ -62,7 +62,7 @@ def test_remote_terminal_status_does_not_claim_client_completion():
     executor._invoke = request
     (status,) = executor.status(_run("opaque-process", backend="kkrunner").execution)
     assert status.state == RunState.FINISHED
-    assert calls == [("status_many", (["opaque-process"],), {})]
+    assert calls == [("status", (["opaque-process"],), {})]
 
 
 def test_remote_endpoint_status_rejects_reference_for_other_backend():
@@ -120,7 +120,7 @@ def test_status_reports_backend_facts_without_claiming_client_transfer(facts, ex
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
 
     async def request(action, *args, **kwargs):
-        assert action == "status_many"
+        assert action == "status"
         assert args == (["opaque-job"],)
         return [dict(facts)]
 

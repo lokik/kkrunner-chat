@@ -311,12 +311,12 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
             assert facts["state"] == "unknown"
             assert facts["return_code"] is None
             assert [frame async for frame in frames] == []
-            assert SupervisedBackend.status(remote_id)["state"] == "running"
+            assert SupervisedBackend.status([remote_id])[0]["state"] == "running"
             gate.touch()
 
             async def finished():
                 while True:
-                    facts = SupervisedBackend.status(remote_id)
+                    facts = SupervisedBackend.status([remote_id])[0]
                     if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
                         return facts
                     await asyncio.sleep(.01)

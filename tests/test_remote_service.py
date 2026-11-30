@@ -102,8 +102,8 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
         monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
         if state == RunState.RUNNING:
             (tmp_path / "active").write_text(json.dumps(expected))
-    assert process_operations.SupervisedBackend.status(process_id) == expected
-    assert scheduler_operations.PsijBackend.status(psij_id) == expected
+    assert process_operations.SupervisedBackend.status([process_id])[0] == expected
+    assert scheduler_operations.PsijBackend.status([psij_id])[0] == expected
 
 
 @pytest.mark.parametrize(
@@ -132,9 +132,10 @@ def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
         (scheduler_operations.PsijBackend, supervisor_id) if kind == "psij"
         else (process_operations.SupervisedBackend, psij_id)
     )
-    for operation in (backend.status, backend.cancel):
-        with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
-            operation(wrong_id)
+    with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
+        backend.status([wrong_id])
+    with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
+        backend.cancel(wrong_id)
     with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
         asyncio.run(backend.follow(wrong_id, None, None))
     if kind == "kkrunner":
@@ -167,10 +168,10 @@ def test_mailbox_receipt_survives_until_client_ack(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     _, remote_id, outcome = _process_handle(tmp_path)
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: False)
-    assert process_operations.SupervisedBackend.status(remote_id)["state"] == RunState.UNKNOWN.value
+    assert process_operations.SupervisedBackend.status([remote_id])[0]["state"] == RunState.UNKNOWN.value
     _write_outcome(outcome, RunState.FINISHED, 0)
-    assert process_operations.SupervisedBackend.status(remote_id)["state"] == RunState.FINISHED.value
-    assert process_operations.SupervisedBackend.status(remote_id)["state"] == RunState.FINISHED.value
+    assert process_operations.SupervisedBackend.status([remote_id])[0]["state"] == RunState.FINISHED.value
+    assert process_operations.SupervisedBackend.status([remote_id])[0]["state"] == RunState.FINISHED.value
     assert process_operations.SupervisedBackend.acknowledge(remote_id) is True
     assert process_operations.SupervisedBackend.acknowledge(remote_id) is False
     assert not outcome.exists()
@@ -181,12 +182,12 @@ def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: False)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     _write_outcome(outcome, RunState.FAILED, 127, FailurePhase.LAUNCH)
-    launch = process_operations.SupervisedBackend.status(remote_id)
+    launch = process_operations.SupervisedBackend.status([remote_id])[0]
     assert launch["state"] == RunState.FAILED.value
     assert launch["failure_phase"] == FailurePhase.LAUNCH.value
     process_operations.SupervisedBackend.acknowledge(remote_id)
     _write_outcome(outcome, RunState.FAILED, 3, FailurePhase.EXECUTION)
-    execution = process_operations.SupervisedBackend.status(remote_id)
+    execution = process_operations.SupervisedBackend.status([remote_id])[0]
     assert execution["state"] == RunState.FAILED.value
     assert execution["return_code"] == 3
     assert execution["failure_phase"] == FailurePhase.EXECUTION.value
@@ -198,7 +199,7 @@ def test_slurm_status_is_native_and_does_not_use_psij_job_cache(tmp_path, monkey
         scheduler_operations, "_create_executor", lambda opts: pytest.fail("local Slurm status must not initialize PSI/J")
     )
     monkeypatch.setattr(psij_slurm, "_slurm_details", lambda native_id: {"JobState": "RUNNING", "ExitCode": "0:0"})
-    status = scheduler_operations.PsijBackend.status(remote_id)
+    status = scheduler_operations.PsijBackend.status([remote_id])[0]
     assert status["state"] == RunState.RUNNING.value
     assert status["return_code"] is None
     assert status["failure_phase"] is None
@@ -218,7 +219,7 @@ def test_slurm_accounting_status_maps_state_and_exit_code(
     _, remote_id = _psij_handle(tmp_path)
     monkeypatch.setattr(psij_slurm, "_slurm_details", lambda _native_id: {})
     monkeypatch.setattr(psij_slurm, "_scheduler_output", lambda argv: f"42|{accounting_state}|{code}:0|\n")
-    status = scheduler_operations.PsijBackend.status(remote_id)
+    status = scheduler_operations.PsijBackend.status([remote_id])[0]
     assert status["state"] == expected_state.value
     assert status["return_code"] == code
     assert status["failure_phase"] == (None if expected_phase is None else expected_phase.value)

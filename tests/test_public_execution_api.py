@@ -454,9 +454,9 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
             if name == "recover" and args[0] == "old-submission":
                 operations.append(name)
                 return {"remote_id": "old-native", "directory": str(tmp_path)}
-            if name == "status" and args[0] == "old-native":
+            if name == "status" and args[0] == ["old-native"]:
                 operations.append(name)
-                return {"state": "finished", "return_code": None}
+                return [{"state": "finished", "return_code": None}]
             if name in ("acknowledge_submission", "acknowledge") and args[0] in (
                 "old-submission", "old-native",
             ):
@@ -530,10 +530,10 @@ def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monk
     def submit(request):
         return {"remote_id": "native-job", "state": "finished", "return_code": None}
 
-    def status(remote_id):
-        assert remote_id == "native-job"
-        calls.append(remote_id)
-        return {"state": "failed", "return_code": 7, "failure_phase": "execution"}
+    def status(remote_ids):
+        assert remote_ids == ["native-job"]
+        calls.extend(remote_ids)
+        return [{"state": "failed", "return_code": 7, "failure_phase": "execution"}]
 
     monkeypatch.setattr(PsijBackend, "submit", staticmethod(submit))
     monkeypatch.setattr(PsijBackend, "status", staticmethod(status))

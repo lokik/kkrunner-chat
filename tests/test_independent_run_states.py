@@ -189,7 +189,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
     monkeypatch.setattr(backend, "ProcessIdentity", SimpleNamespace(
         from_dict=lambda _: SimpleNamespace(is_running=lambda: False),
     ))
-    facts = backend.SupervisedBackend.status("test")
+    facts = backend.SupervisedBackend.status(["test"])[0]
     assert facts["state"] == ("finished" if marker else "unknown")
     assert not facts.get("output_pending")
     assert facts["file_error"]

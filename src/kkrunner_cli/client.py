@@ -46,9 +46,17 @@ def _direct(args):
 
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
-    if args.action != "follow":
-        operation = Operation.for_backend(backend, args.action)
-        return run_coro_sync(target.call(operation, args.remote_id))
+    if args.action == "status":
+        from functools import partial
+        from kkrunner.backends.contracts import decode_job_status
+        from kkrunner.client.backend_execution import query_status_replies
+        reply, = run_coro_sync(query_status_replies(
+            partial(target.call, Operation.for_backend(backend, "status")), [args.remote_id],
+        ))
+        decode_job_status(reply)
+        return reply
+    if args.action == "cancel":
+        return run_coro_sync(target.call(Operation.for_backend(backend, "cancel"), args.remote_id))
     offset = 0 if args.from_start else None
     from kkrunner.client.backend_execution import follow_native
     return run_coro_sync(follow_native(

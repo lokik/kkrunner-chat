@@ -78,6 +78,10 @@ def _job_handle(options, native_id):
     })
 
 
+def _status_for_identity(remote_id):
+    return psij_status(_attach_job(remote_id).status, attached=True)
+
+
 class PsijBackend(Backend):
     """Native target operations, independent of endpoints and transport."""
 
@@ -141,12 +145,8 @@ class PsijBackend(Backend):
         }
 
     @staticmethod
-    def status(remote_id: str) -> StatusReply:
-        return psij_status(_attach_job(remote_id).status, attached=True)
-
-    @staticmethod
-    def status_many(remote_ids):
-        return collect_statuses(PsijBackend.status, remote_ids)
+    def status(remote_ids):
+        return collect_statuses(_status_for_identity, remote_ids)
 
     @staticmethod
     def cancel(remote_id: str) -> StatusReply:

@@ -62,12 +62,12 @@ def process():
 def test_direct_status_is_independent_of_live_session(process):
     ref = _linux_ref(process.pid)
     assert BackendCapability.STATUS in BackendConfig("direct").supports
-    running = DirectBackend.status(ref)
+    running = DirectBackend.status([ref])[0]
     assert running["state"] == "running"
     assert running["return_code"] is None
     process.terminate()
     process.wait(timeout=5)
-    finished = DirectBackend.status(ref)
+    finished = DirectBackend.status([ref])[0]
     assert finished["state"] == "finished"
     assert finished["return_code"] is None
     assert "exit code unavailable" in finished["error"]
@@ -78,8 +78,8 @@ def test_recycled_pid_does_not_make_old_direct_job_run_again(process):
     ref = _linux_ref(process.pid)
     kind, pid, tick, boot = ref.split(":")
     recycled = f"{kind}:{pid}:{int(tick) + 1}:{boot}"
-    assert DirectBackend.status(recycled)["state"] == "finished"
-    assert DirectBackend.status("old-session-uuid")["state"] == "unknown"
+    assert DirectBackend.status([recycled])[0]["state"] == "finished"
+    assert DirectBackend.status(["old-session-uuid"])[0]["state"] == "unknown"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
@@ -227,7 +227,7 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
         execution=record.execution.submitted("direct:123:4:fake-boot"),
     )
     async def unreachable(self, operation, *args):
-        assert operation == "status_many"
+        assert operation == "status"
         raise OSError("Host unreachable")
     monkeypatch.setattr(ExecutionClient, "_invoke", unreachable)
     refreshed = manager.refresh((record,))[0]
@@ -303,7 +303,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     ("unknown:42:1:boot", "A verifiable direct process identity is unavailable"),
 ])
 def test_direct_status_preserves_unverifiable_identity_diagnostics(reference, message):
-    assert DirectBackend.status(reference) == {
+    assert DirectBackend.status([reference])[0] == {
         "state": "unknown", "return_code": None,
         "failure_phase": None, "error": message,
     }

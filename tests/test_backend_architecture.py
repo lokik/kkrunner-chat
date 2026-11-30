@@ -181,7 +181,7 @@ def test_native_psij_status_contains_only_execution_facts(monkeypatch):
     from kkrunner.backends.implementations.psij import backend as psij_backend
     monkeypatch.setattr(psij_backend, "_attach_job", lambda identity: SimpleNamespace(status=native_status))
     remote_id = encode_handle({"kind": "psij", "executor_name": "pbs", "url": None, "native_id": "42"})
-    facts = PsijBackend.status(remote_id)
+    facts = PsijBackend.status([remote_id])[0]
     assert facts["state"] == "failed"
     assert facts["return_code"] == 7
     assert facts["error"] == "native"
@@ -220,7 +220,7 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     first, = client.status(matching)
     assert first.state.value == "running"
     assert first.backend_id == "job-1"
-    assert calls == [("status_many", ["job-1"])]
+    assert calls == [("status", ["job-1"])]
 
 
 def test_local_history_metadata_does_not_load_ssh_implementation():

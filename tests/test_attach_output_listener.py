@@ -29,8 +29,8 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
 
     async def status(name, *args, **kwargs):
         if name == "status":
-            assert args == (backend_id,)
-            return {"state": "running", "return_code": None}
+            assert args == ([backend_id],)
+            return [{"state": "running", "return_code": None}]
         if name in ("acknowledge", "acknowledge_submission"):
             return {"acknowledged": True}
         raise AssertionError(f"Unexpected backend operation: {name}")

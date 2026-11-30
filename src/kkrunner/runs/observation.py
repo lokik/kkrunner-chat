@@ -1,6 +1,7 @@
 """Read-only observation of a recorded execution, without lifecycle ownership."""
 
 import os
+from functools import partial
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
@@ -31,13 +32,14 @@ async def status_record(record):
     if (execution.backend_id is None or not execution.available
             or BackendCapability.STATUS not in execution.backend.supports):
         return record_facts(record)
-    from kkrunner.client.backend_execution import status_or_unknown
+    from kkrunner.backends.contracts import decode_job_status
+    from kkrunner.client.backend_execution import query_status_replies
 
-    status = await status_or_unknown(execution.target.call(
-        Operation.for_backend(execution.backend.implementation, "status"),
-        execution.backend_id,
-    ))
-    return record_facts(record, status=status)
+    reply, = await query_status_replies(
+        partial(execution.target.call, Operation.for_backend(execution.backend.implementation, "status")),
+        [execution.backend_id],
+    )
+    return record_facts(record, status=decode_job_status(reply))
 
 
 async def follow_record(record, on_output, *, from_start=False):

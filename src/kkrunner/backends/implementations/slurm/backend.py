@@ -8,7 +8,7 @@ import subprocess
 from uuid import uuid4
 
 from kkrunner.backends.contracts import Backend, BackendCapability, SubmissionNotStarted
-from kkrunner.backends.support.messages import normalize_request, status_reply
+from kkrunner.backends.support.messages import normalize_request, status_reply, validate_status_ids
 from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
 from kkrunner.execution import RunState
@@ -103,11 +103,8 @@ class SlurmBackend(Backend):
                 **status_reply(RunState.QUEUED)}
 
     @staticmethod
-    def status(remote_id):
-        return SlurmBackend.status_many([remote_id])[0]
-
-    @staticmethod
-    def status_many(remote_ids):
+    def status(remote_ids):
+        validate_status_ids(remote_ids)
         handles = [decode_handle(ref, expected_kind="slurm") for ref in remote_ids]
         return _statuses(handles)
 

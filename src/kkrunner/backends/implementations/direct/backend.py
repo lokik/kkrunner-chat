@@ -29,12 +29,10 @@ class DirectBackend(Backend):
 
     supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
-    status = staticmethod(direct_status)
-
     @staticmethod
     @portable
     @depends_on(direct_status, collect_statuses)
-    def status_many(remote_ids):
+    def status(remote_ids):
         return collect_statuses(direct_status, remote_ids)
 
     @staticmethod

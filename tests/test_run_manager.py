@@ -223,7 +223,8 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
         return {"state": "running" if identity == "first" else "finished",
                 "return_code": None if identity == "first" else 0}
 
-    monkeypatch.setattr(client.backend.implementation, "status", staticmethod(observe))
+    from kkrunner.backends.implementations.psij import backend as operations
+    monkeypatch.setattr(operations, "_status_for_identity", observe)
     refreshed = manager.refresh(records)
     assert [record.state for record in refreshed] == [
         RunState.RUNNING, RunState.UNKNOWN, RunState.FINISHED,
@@ -242,7 +243,7 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
                                 execution=record.execution.submitted("native"))
 
     async def invoke(operation, identities):
-        assert operation == "status_many"
+        assert operation == "status"
         assert identities == ["native"]
         manager.update(record, ExecutionStatus(RunState.RUNNING))
         raise OSError("connection lost")

@@ -158,7 +158,7 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
         return native
 
     monkeypatch.setattr(operations, "_attach_job", attach)
-    facts = PsijBackend.status(handle("123", executor_name))
+    facts = PsijBackend.status([handle("123", executor_name)])[0]
     assert calls == [{
         "kind": "psij", "native_id": "123",
         "executor_name": executor_name, "url": None,
@@ -173,13 +173,13 @@ def test_attached_native_new_status_remains_unknown(monkeypatch):
     native = NativeJob()
     native.update("NEW", None, None)
     monkeypatch.setattr(operations, "_attach_job", lambda _: native)
-    assert PsijBackend.status(handle("pbs-123", "pbs"))["state"] == "unknown"
+    assert PsijBackend.status([handle("pbs-123", "pbs")])[0]["state"] == "unknown"
 
 
 @pytest.mark.parametrize("kind", ("status", "cancel"))
 def test_native_operations_reject_other_backend_handles(kind):
     with pytest.raises(ValueError):
-        getattr(PsijBackend, kind)("not-a-valid-handle")
+        getattr(PsijBackend, kind)(["not-a-valid-handle"] if kind == "status" else "not-a-valid-handle")
 
 
 def test_submit_returns_native_identity_without_creating_client_monitor(monkeypatch, tmp_path):
@@ -637,7 +637,9 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     def invoke(identity):
         if operation == "follow":
             return asyncio.run(PsijBackend.follow(identity, io.BytesIO(), io.BytesIO(), output=False))
-        return getattr(PsijBackend, operation)(identity)
+        if operation == "status":
+            return PsijBackend.status([identity])[0]
+        return PsijBackend.cancel(identity)
 
     with pytest.raises(ValueError):
         invoke("not-a-valid-handle")

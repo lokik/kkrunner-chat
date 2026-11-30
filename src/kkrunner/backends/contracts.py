@@ -94,7 +94,7 @@ class Backend:
     standalone output observation instead of a native follow operation.
     Only backends with ACKNOWLEDGE expose receipt
     acknowledgement operations.
-    All supported backends implement status_many(refs) with replies in input order.
+    All supported backends implement status(refs) with replies in input order.
     Short operations are synchronous and exchange JSON-compatible values.
     ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its
     sinks; cancelling it releases observation without cancelling execution.
