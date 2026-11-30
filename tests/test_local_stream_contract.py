@@ -113,7 +113,7 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     )
     client = ExecutionClient(DirectBackend)
     part_job, part_files = create_native_run_parts(client, spec)
-    request = asyncio.run(part_files.prepare_submission_async(spec=spec))
+    request = part_files.prepare_submission(spec=spec)
     prepare_native_submission(part_job, request)
     assert drive_native(part_job, request=request).return_code == 0
     assert part_job.state is RunState.FINISHED

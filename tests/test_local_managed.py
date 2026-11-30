@@ -72,7 +72,7 @@ def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, ba
     """Prepare one client session without introducing an alternate Run implementation."""
     client = ExecutionClient(backend, backend_options=backend_options)
     part_job, part_files = create_native_run_parts(client, spec, submission_key=submission_key)
-    request = asyncio.run(part_files.prepare_submission_async(spec=spec))
+    request = part_files.prepare_submission(spec=spec)
     prepare_native_submission(part_job, request)
     return part_job, part_files, request
 

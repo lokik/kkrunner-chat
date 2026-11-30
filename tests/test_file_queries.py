@@ -451,7 +451,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
-    asyncio.run(files.prepare_submission_async(spec=spec))
+    files.prepare_submission(spec=spec)
     caches = {entry.remote_path: entry.remote_baseline for entry in files.files.caches
               if entry.remote_baseline is not None}
     assert calls == [
@@ -505,7 +505,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     ),
     )
     session = client.file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec))
+    session.prepare_submission(spec=spec)
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert set(names) <= {Path(cache.remote_path).name
@@ -561,7 +561,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     ),
     )
     session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec))
+    session.prepare_submission(spec=spec)
     if replace_remote_tree:
         # A wrong-type remote directory declaration is now rejected during discovery.
         (remote / "tree" / "data").unlink()
@@ -700,9 +700,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
     digest_targets = session._input_digest_targets(plan, set(plan), True)
-    captured = asyncio.run(session._capture_staged_files(
+    captured = session._capture_staged_files(
         session.files, plan, set(plan), digest_targets, {}, sync=False,
-    ))
+    )
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
     assert {entry.local_path for entry in captured.inputs.entries} == {local for local, _ in paths.values()}
