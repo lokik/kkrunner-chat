@@ -485,21 +485,23 @@ class RunManager:
         return await run_blocking(self._publish_collection, record, fields)
 
     def complete(self, record, status: ExecutionStatus):
-        """Finalize supplied terminal execution facts without querying the backend."""
-        return run_on_client_loop_sync(self.complete_async, record, status)
-
-    async def complete_async(self, record, status: ExecutionStatus):
-        """Collect confirmed output; postprocessing remains a separate operation."""
+        """Finalize supplied terminal facts without querying the backend or processing results."""
         if not status.state.is_terminal:
             raise ValueError("Completion requires a confirmed terminal execution state")
-        async with self._try_file_ownership_async(record, required=True) as (current, _):
+        with self._try_file_ownership(record, required=True) as (current, _):
             if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
-            current = await run_blocking(current.update_native, status)
+            current = current.update_native(status)
             if not self._collection_pending(current):
                 return current
-            current = await self._collect_observed_files_owned(current, retrieve_ended=True)
-        await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
+            current = run_on_client_loop_sync(
+                self._collect_observed_files_owned, current, retrieve_ended=True,
+            )
+        _, result = run_files.receipt_acknowledgements(current, result=True)
+        if result:
+            run_files.acknowledge_selected_receipts(
+                current, submission=False, result=result, client_for=self.client_for,
+            )
         return current
 
     def _reactivate_file_reservation(self, record, file_state, *, files=None):

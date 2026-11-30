@@ -175,16 +175,14 @@ def test_sync_history_adapters_share_client_loop(monkeypatch):
         loops.append(asyncio.get_running_loop())
         return args, kwargs
 
-    for name in ("complete", "collect_files"):
-        monkeypatch.setattr(manager, name + "_async", inspect)
+    monkeypatch.setattr(manager, "collect_files_async", inspect)
 
     async def get_loop():
         return asyncio.get_running_loop()
 
     shared = run_on_client_loop_sync(get_loop)
-    assert manager.complete("record", "status") == (("record", "status"), {})
     assert manager.collect_files("record") == (("record",), {})
-    assert loops == [shared] * 2
+    assert loops == [shared]
 
 
 def test_async_native_client_operations_share_run_loop_and_forward_cancellation(monkeypatch):
