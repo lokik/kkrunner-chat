@@ -257,10 +257,10 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         output_path = request["output_file"]
         error_path = request["error_file"]
         channels = stream_paths(output_path, error_path)
-        for path in channels.values():
-            if path is not None:
-                Path(path).parent.mkdir(parents=True, exist_ok=True)
         prepare_target_outputs(request)
+        # Clearing a declared directory output may also remove stream parents.
+        for parent in dict.fromkeys(Path(path).parent for path in channels.values() if path is not None):
+            parent.mkdir(parents=True, exist_ok=True)
     except Exception as exc:
         # Pre-launch validation and filesystem failures are known non-submissions.
         raise SubmissionNotStarted(str(exc)) from exc

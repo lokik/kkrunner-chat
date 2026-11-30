@@ -789,6 +789,21 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
             os.fstat(fd)
 
 
+def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monkeypatch):
+    from kkrunner.backends.contracts import SubmissionNotStarted
+
+    (tmp_path / "blocked").write_text("not a directory")
+    monkeypatch.setattr(
+        process_operations.subprocess, "Popen",
+        lambda *args, **kwargs: pytest.fail("supervisor must not start"),
+    )
+    with pytest.raises(SubmissionNotStarted):
+        process_operations.SupervisedBackend.submit({
+            "directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"],
+            "output_file": "blocked/stdout", "detached": True,
+        })
+
+
 def test_remote_submit_json_setup_failure_cleans_pipes_and_directory(tmp_path, monkeypatch):
     """Even a non-I/O failure before Popen cannot strand raw pipe ends."""
     import os
