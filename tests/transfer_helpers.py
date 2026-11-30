@@ -4,6 +4,7 @@ import asyncio
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 from kkrunner.targets import LocalTarget
 from kkrunner.files.queries import file_digest, local_file_signature
@@ -36,15 +37,8 @@ class LoopbackFileTransfer(LocalTarget):
                 return FileVersion(destination, file_fingerprint(source), digest)
         except FileNotFoundError:
             pass  # A new destination will be published by atomic replacement.
-        fingerprint = None
-
-        def published(identity):
-            nonlocal fingerprint
-            fingerprint = identity
-
-        with staged_local_file(destination, overwrite=overwrite,
-                               expected_identity=lambda: expected,
-                               published=published) as temporary:
+        receipt = SimpleNamespace(fingerprint=None)
+        with staged_local_file(destination, overwrite=overwrite, receipt=receipt) as temporary:
             await asyncio.to_thread(shutil.copyfile, source, temporary)
             digest = file_digest(temporary)
             if expected_digest is not None and expected_digest != digest:
@@ -53,8 +47,8 @@ class LoopbackFileTransfer(LocalTarget):
                 raise RuntimeError(f"Local file changed while copying: {source}")
             stat = temporary.stat()
             os.utime(temporary, ns=(stat.st_atime_ns, signature[1]))
-            expected = file_fingerprint(temporary)
-        return FileVersion(destination, fingerprint, digest)
+            receipt.fingerprint = file_fingerprint(temporary)
+        return FileVersion(destination, receipt.fingerprint, digest)
 
     async def put_file(self, source, destination, **kwargs):
         return (await LoopbackFileTransfer._copy_file(source, destination, **kwargs)).digest

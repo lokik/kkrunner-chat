@@ -618,15 +618,15 @@ def test_local_staging_verifies_before_atomic_publication(tmp_path, existing):
     destination = tmp_path / "artifact"
     if existing:
         destination.write_bytes(b"old")
-    published = []
+    from types import SimpleNamespace
+    receipt = SimpleNamespace(fingerprint=None)
 
     with pytest.raises(OSError, match="Staged file identity changed before publication"):
-        with staged_local_file(destination, expected_identity=lambda: expected,
-                               published=published.append) as temporary:
+        with staged_local_file(destination, receipt=receipt) as temporary:
             temporary.write_bytes(b"new")
-            expected = file_fingerprint(temporary)
+            expected = receipt.fingerprint = file_fingerprint(temporary)
             temporary.write_bytes(b"modified")
-    assert not published
+    assert receipt.fingerprint == expected
     assert destination.exists() == existing
     if existing:
         assert destination.read_bytes() == b"old"
@@ -638,8 +638,9 @@ def test_staged_identity_is_observed_once_before_and_after_publication(tmp_path,
     from kkrunner.files.staging import staged_local_file
 
     destination = tmp_path / "artifact"
+    from types import SimpleNamespace
     observed = []
-    published = []
+    receipt = SimpleNamespace(fingerprint=None)
     stat = Path.stat
 
     def observe(path, *args, **kwargs):
@@ -647,15 +648,14 @@ def test_staged_identity_is_observed_once_before_and_after_publication(tmp_path,
             observed.append(path)
         return stat(path, *args, **kwargs)
 
-    with staged_local_file(destination, expected_identity=lambda: expected,
-                           published=published.append) as temporary:
+    with staged_local_file(destination, receipt=receipt) as temporary:
         temporary.write_bytes(b"new")
-        expected = file_fingerprint(temporary)
+        receipt.fingerprint = file_fingerprint(temporary)
         monkeypatch.setattr(Path, "stat", observe)
 
     assert observed == [temporary, destination]
     monkeypatch.undo()
-    assert published == [file_fingerprint(destination)]
+    assert receipt.fingerprint == file_fingerprint(destination)
 
 
 def test_local_staging_does_not_replace_concurrent_destination(tmp_path):
