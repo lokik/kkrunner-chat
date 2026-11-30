@@ -137,9 +137,9 @@ class SlurmBackend(Backend):
         recovered = scheduler.recover(run_id, submitted_at=submitted_at, cluster=cluster)
         if recovered is None:
             return None
-        native_id, status = recovered
+        (native_id, name), status = recovered
         receipt = {
-            "remote_id": _handle(native_id, cluster, scheduler.submission_marker(run_id)),
+            "remote_id": _handle(native_id, cluster, name),
             "directory": request["directory"],
             "output_file": None,
             "error_file": None,

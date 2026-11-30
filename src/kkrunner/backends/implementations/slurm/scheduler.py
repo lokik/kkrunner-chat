@@ -206,17 +206,17 @@ def statuses(identities, cluster=None):
 
 
 def recover(run_id, *, submitted_at=None, cluster=None):
-    """Recover the native ID and any unambiguous active controller state."""
+    """Recover the full native identity and any unambiguous active controller state."""
     marker = submission_marker(run_id)
     matches = {
-        native_id: facts if facts.state in (RunState.QUEUED, RunState.RUNNING) else None
-        for (native_id, _), facts in _queue_statuses(cluster, lambda identity: identity[1] == marker).items()
+        identity: facts if facts.state in (RunState.QUEUED, RunState.RUNNING) else None
+        for identity, facts in _queue_statuses(cluster, lambda identity: identity[1] == marker).items()
     }
     if not matches and submitted_at is not None:
         matches = dict.fromkeys(
-            native_id for (native_id, name), _ in
+            identity for identity, _ in
             _accounting_rows(cluster, f"--starttime={_slurm_time(submitted_at)}")
-            if name == marker
+            if identity[1] == marker
         )
     if len(matches) > 1:
         raise RuntimeError(f"Multiple Slurm jobs carry KKRunner run id {run_id!r}")

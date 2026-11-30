@@ -367,8 +367,8 @@ def test_slurm_live_recovery_needs_only_queue(monkeypatch):
         assert argv[0] == "squeue"
         return f"123|{slurm.submission_marker('run-1')}|RUNNING\n"
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    native_id, facts = slurm.recover("run-1")
-    assert native_id == "123"
+    identity, facts = slurm.recover("run-1")
+    assert identity == ("123", slurm.submission_marker("run-1"))
     assert facts.state is RunState.RUNNING
 
 
@@ -382,7 +382,9 @@ def test_slurm_accounting_recovers_id_without_file_fields(monkeypatch):
         marker = slurm.submission_marker("run-2")
         return f"456|{marker}\n456|{marker}\n456|another-job\n"
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    assert slurm.recover("run-2", submitted_at="2026-10-13T08:00:00+02:00") == ("456", None)
+    assert slurm.recover("run-2", submitted_at="2026-10-13T08:00:00+02:00") == (
+        ("456", slurm.submission_marker("run-2")), None,
+    )
 
 
 def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch):
@@ -426,8 +428,8 @@ def test_slurm_recovery_parses_only_matching_numeric_ids(monkeypatch, accounting
                 f"999|wrong-marker\n123|{marker}|extra\n")
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    native_id, facts = slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00")
-    assert native_id == "456"
+    identity, facts = slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00")
+    assert identity == ("456", marker)
     assert facts is None if accounting else facts.state is RunState.QUEUED
     assert calls == (["squeue", "sacct"] if accounting else ["squeue"])
 
@@ -469,7 +471,7 @@ def test_conflicting_live_recovery_rows_require_fresh_status(monkeypatch):
     marker = slurm.submission_marker("run")
     monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
                         f"123|{marker}|RUNNING\n123|{marker}|PENDING\n")
-    assert slurm.recover("run") == ("123", None)
+    assert slurm.recover("run") == (("123", marker), None)
 
 
 @pytest.mark.parametrize("accounting", [False, True])
@@ -552,8 +554,8 @@ def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, ex
     assert status["return_code"] is None
     if expected == "unknown":
         assert status["error"] == "Ambiguous Slurm queue states"
-    native_id, recovered = slurm.recover("run-123")
-    assert native_id == "123"
+    identity, recovered = slurm.recover("run-123")
+    assert identity == ("123", marker)
     assert (recovered.state.value if recovered is not None else "unknown") == expected
     assert calls == ["squeue", "squeue"]
 
@@ -573,7 +575,7 @@ def test_accounting_status_and_recovery_share_native_query_contract(monkeypatch)
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     assert SlurmBackend.status(handle(cluster="test"))["return_code"] == 0
-    assert slurm.recover("run-123", submitted_at=submitted, cluster="test") == ("123", None)
+    assert slurm.recover("run-123", submitted_at=submitted, cluster="test") == (("123", marker), None)
     common = ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P")
     assert queries == [
         (*common, "-j", "123", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit"),
@@ -729,3 +731,34 @@ def test_slurm_worker_is_published_only_after_start(monkeypatch):
     assert started == ["kkrunner-slurm-wait"]
     with waits._condition:
         assert target not in waits._groups
+
+
+@pytest.mark.parametrize("accounting", [False, True])
+def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, tmp_path, accounting):
+    marker = name()
+    markers = []
+
+    def submission_marker(run_id):
+        markers.append(run_id)
+        return marker
+
+    def output(argv):
+        if argv[0] == "squeue":
+            return "" if accounting else f"123|{marker}|RUNNING\n"
+        assert accounting and argv[0] == "sacct"
+        return f"123|{marker}\n"
+
+    monkeypatch.setattr(slurm, "submission_marker", submission_marker)
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    receipt = SlurmBackend.recover(
+        "run-123", {"directory": str(tmp_path), "backend_options": {"cluster": "test"}},
+        submitted_at="2026-10-13T08:00:00",
+    )
+    assert decode_handle(receipt["remote_id"]) == {
+        "kind": "slurm", "native_id": "123", "name": marker, "cluster": "test",
+    }
+    assert markers == ["run-123"]
+    if accounting:
+        assert "status" not in receipt
+    else:
+        assert receipt["status"]["state"] == "running"
