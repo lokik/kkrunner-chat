@@ -280,9 +280,9 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         validate_offsets(paths, offsets)
         if output:
             start()
-        if control is not None:
-            controls = asyncio.create_task(control.readline())
         while not waiting.done() or tail is not None:
+            if control is not None and controls is None:
+                controls = asyncio.create_task(control.readline())
             tasks = [task for task in (waiting, controls, tail)
                      if task is not None and (task is not waiting or not task.done())]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -303,7 +303,6 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                         raise ConnectionError("File observation disconnected")
                     continue
                 command = line.strip()
-                controls = asyncio.create_task(control.readline())
                 if command == b"cancel" and cancel is not None:
                     if not waiting.done():
                         cancel()
