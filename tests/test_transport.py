@@ -343,7 +343,13 @@ def test_transport_run_cancellation_reaps_subprocess(tmp_path, factory):
             "-c",
             f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)",
         )
-        task = asyncio.create_task(factory().run_async(command))
+        from kkrunner.targets.base import _completed_process
+
+        async def execute():
+            process = await factory().start(command)
+            return await _completed_process(process, command)
+
+        task = asyncio.create_task(execute())
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -1398,6 +1404,36 @@ def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == {
         name: b"new" for name in names
     }
+
+
+def test_download_publication_runs_on_caller_thread(tmp_path, monkeypatch):
+    from threading import get_ident
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+    caller = get_ident()
+    seen = []
+    publish = file_transport.publish_archive
+
+    def observe(receipts, **kwargs):
+        assert get_ident() == caller
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        seen.append(True)
+        # Another operation on the client loop is still possible while
+        # publishing to the local filesystem.
+        async def ping():
+            return get_ident()
+        assert run_on_client_loop_sync(ping) != caller
+        return publish(receipts, **kwargs)
+
+    monkeypatch.setattr(file_transport, "publish_archive", observe)
+    versions = file_transport.get_files(_LoopbackSshTransport(compression=None),
+                                        ["file"], source, destination)
+    assert seen == [True]
+    assert versions[str(destination / "file")].is_current()
 
 
 @pytest.mark.parametrize("upload", [False, True])
