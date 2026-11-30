@@ -178,11 +178,12 @@ def send_archive(directory, compression="", tree=False, *, stream, files=None, s
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
             stat_identity, update_directory_digest)
-def receive_archive(directory, compression="", tree=False, *, stream, publish=True, staged_members=None):
+def receive_archive(directory, compression="", tree=False, *, stream, publish=True, staged_receipts=None):
     """Receive a complete tree or exact files and return their identities.
 
-    The destination owner supplies private stages when publish is false.
-    Archive extraction itself is identical on either machine.
+    The destination owner supplies private stages and their receipts when
+    publish is false. Remote regular-file uploads return only published
+    digests; local downloads fill their caller-owned receipts in place.
     """
     import hashlib
     import os
@@ -191,12 +192,12 @@ def receive_archive(directory, compression="", tree=False, *, stream, publish=Tr
     from pathlib import Path
     from types import SimpleNamespace
 
-    if (staged_members is not None) != (not publish and not tree):
-        raise ValueError("An exact member set is required for client-owned regular files")
+    if (staged_receipts is not None) != (not publish and not tree):
+        raise ValueError("Staging receipts are required for client-owned regular files")
 
     seen = set()
     directories = []
-    receipts = {}
+    receipts = {} if staged_receipts is None else staged_receipts
     tree_digest = hashlib.sha256() if tree else None
     previous_member = None
 
@@ -222,10 +223,10 @@ def receive_archive(directory, compression="", tree=False, *, stream, publish=Tr
                             raise ValueError("Unexpected data after transfer completion")
                         if tree and root not in seen:
                             raise ValueError("Missing tree root in transfer")
-                        if staged_members is not None and staged_members != receipts.keys():
+                        if staged_receipts is not None and len(seen) != len(receipts):
                             raise ValueError("Missing expected staged files")
                         break
-                    if staged_members is not None and member.name not in staged_members:
+                    if staged_receipts is not None and member.name not in receipts:
                         raise ValueError("Unexpected member in staged file transfer")
                     if tree and member.isdir() and member.name == ".":
                         destination = root
@@ -255,12 +256,14 @@ def receive_archive(directory, compression="", tree=False, *, stream, publish=Tr
                     if tree:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         temporary = destination
-                    else:
+                    elif publish:
                         receipt = receipts[member.name] = SimpleNamespace(fingerprint=None, digest=None)
-                        temporary = (destination if not publish else
-                                     staged.enter_context(contextmanager(_staged_local_file)(
-                                         destination, receipt=receipt,
-                                     )))
+                        temporary = staged.enter_context(contextmanager(_staged_local_file)(
+                            destination, receipt=receipt,
+                        ))
+                    else:
+                        receipt = receipts[member.name]
+                        temporary = destination
                     digest = tree_digest if tree else hashlib.sha256()
                     mode = "wb" if publish else "xb"
                     with archive.extractfile(member) as incoming, temporary.open(mode) as output:
@@ -279,6 +282,7 @@ def receive_archive(directory, compression="", tree=False, *, stream, publish=Tr
         # extraction or traversal while restoring descendant permissions.
         for destination, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
             os.chmod(destination, mode)
-    return tree_digest.hexdigest() if tree else {
-        name: (receipt.digest, receipt.fingerprint) for name, receipt in receipts.items()
-    }
+    if tree:
+        return tree_digest.hexdigest()
+    if publish:
+        return {name: receipt.digest for name, receipt in receipts.items()}
