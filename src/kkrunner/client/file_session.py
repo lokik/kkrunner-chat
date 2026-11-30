@@ -562,22 +562,33 @@ class FileSession:
     async def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
                                     sync, digest_inputs=True):
         """Publish concrete input members separately from their declarations."""
-        inputs = {target: entry for target, entry in plan.items() if target in input_targets}
+        def selected_inputs():
+            return ((target, entry) for target, entry in plan.items() if target in input_targets)
+
+        def publish(entry, version):
+            return replace(entry, availability_state="available",
+                           availability_message=None, version=version)
+
         initial_caches = ()
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
             versions = await run_blocking(
-                snapshot_paths, {os.path.abspath(entry.local_path) for entry in inputs.values() if entry.kind == "file"},
+                snapshot_paths, {os.path.abspath(entry.local_path) for _, entry in selected_inputs()
+                                 if entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
             )
+            captured = {os.path.abspath(version.path): version for version in versions}
+            members = tuple(publish(entry, captured.get(os.path.abspath(entry.local_path)))
+                            for _, entry in selected_inputs())
         else:
             capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
-            digest_paths = [target for target in inputs if target in digest_targets and target not in digests]
+            digest_paths = [target for target, _ in selected_inputs()
+                            if target in digest_targets and target not in digests]
             # NEVER suppresses transfer, not observation of the materialized
             # set. A named input may be absent without blocking execution.
             verify = self.context.input_files == FileSyncPolicy.NEVER
-            observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
+            observation_paths = ([target for target, entry in selected_inputs() if entry.kind == "file"]
                                  if verify else digest_paths)
             if capture_caches:
                 signatures, present = await self._cache_observations(
@@ -602,22 +613,16 @@ class FileSession:
             if verify:
                 for target in observation_paths:
                     if target not in present:
-                        del inputs[target]
                         del plan[target]
-            versions = tuple(
-                FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
-                for target, entry in inputs.items() if entry.kind == "file" and target in digests
+            members = tuple(
+                publish(entry, FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
+                        if entry.kind == "file" and target in digests else None)
+                for target, entry in selected_inputs()
             )
 
         # Every member is literal, including names with glob metacharacters
         # and directory roots. The original declarations are no longer needed
         # after staging; native request preparation still uses its local manifest.
-        captured = {os.path.abspath(version.path): version for version in versions}
-        members = tuple(replace(entry, availability_state="available",
-                                availability_message=None,
-                                version=captured.get(os.path.abspath(entry.local_path))
-                                if entry.local_path is not None else None)
-                        for entry in inputs.values())
         return replace(manifest, inputs=(), input_members=members, initial_caches=initial_caches)
 
     def _flush_declared_handles(self, spec):

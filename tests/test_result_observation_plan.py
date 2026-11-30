@@ -269,3 +269,54 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     assert retained.optional == (policy == FileSyncPolicy.ALWAYS and not explicit_required)
     assert retained.write
     assert retained.kind == "file"
+
+
+def test_remote_input_capture_uses_each_target_receipt(tmp_path):
+    from kkrunner.files.manifest import FileMapping
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    source = local / "source"
+    first, second, cache = (str(remote / name) for name in ("first", "second", "cache"))
+    plan = {first: FileEntry(source, first),
+            second: FileEntry(source, second),
+            cache: FileEntry(local / "cache", cache)}
+    files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote))
+    session = FileSession(SimpleNamespace(transfers_files=True, input_files=FileSyncPolicy.CHANGED),
+                          files, None)
+    digests = {first: "a" * 64, second: "b" * 64, cache: "c" * 64}
+    captured = asyncio.run(session._capture_staged_files(
+        files, plan, {first, second}, {first, second}, digests, sync=False,
+    ))
+    assert not captured.inputs
+    assert [entry.remote_path for entry in captured.input_members] == [first, second]
+    assert [entry.version.digest for entry in captured.input_members] == [digests[first], digests[second]]
+    assert all(entry.availability_state == "available" for entry in captured.input_members)
+    assert list(plan) == [first, second, cache]
+
+
+def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, monkeypatch):
+    from kkrunner.files.manifest import FileMapping
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    remote.mkdir()
+    (remote / "present").write_text("data")
+    plan = {str(remote / name): FileEntry(local / name, remote / name)
+            for name in ("present", "missing", "cache")}
+    present, missing, cache = plan
+    files = FileManifest(inputs=(plan[present], plan[missing]), mapping=FileMapping(local, remote))
+    session = FileSession(SimpleNamespace(target=object(), transfers_files=True,
+                                          input_files=FileSyncPolicy.NEVER), files, None)
+
+    async def observe(target, paths, *, digest=False):
+        assert paths == [present, missing]
+        assert digest is False
+        return query_files(paths, digest=digest)
+
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    captured = asyncio.run(session._capture_staged_files(
+        files, plan, {present, missing}, set(), {}, sync=False,
+    ))
+    assert list(plan) == [present, cache]
+    member, = captured.input_members
+    assert member.remote_path == present
+    assert member.version is None
