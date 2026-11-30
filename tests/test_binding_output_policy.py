@@ -26,11 +26,10 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
             async def submission(self):
                 return {"remote_id": "accepted", "state": "running"}
 
-            async def wait(self):
-                calls.append("wait")
-                return {"state": "finished", "return_code": 0}
-
-            async def wait_with_output(self, requested):
+            async def wait(self, requested=None):
+                if requested is None:
+                    calls.append("wait")
+                    return {"state": "finished", "return_code": 0}
                 assert requested is subscription
                 calls.append("subscribed")
                 return {"state": "finished", "return_code": 0, "output_drained": True}
