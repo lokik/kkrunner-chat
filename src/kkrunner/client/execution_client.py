@@ -6,7 +6,7 @@ from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import (
-    cancel_native, cancel_native_sync, query_native_status, query_native_status_sync,
+    cancel_native_async, cancel_native, query_native_status_async, query_native_status,
 )
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_session import FileSession
@@ -175,19 +175,19 @@ class ExecutionClient:
     def status(self, *executions):
         """Query each distinct native job once, returning facts in caller order."""
         identities, unique = self._status_identities(executions)
-        replies = query_native_status_sync(self.backend.implementation, self.target, unique)
+        replies = query_native_status(self.backend.implementation, self.target, unique)
         return self._ordered_statuses(identities, unique, replies)
 
     async def status_async(self, *executions):
         """Query native status from an asynchronous observation."""
         identities, unique = self._status_identities(executions)
-        replies = await query_native_status(self.backend.implementation, self.target, unique)
+        replies = await query_native_status_async(self.backend.implementation, self.target, unique)
         return self._ordered_statuses(identities, unique, replies)
 
     def cancel(self, execution):
         """Cancel an accepted execution and return the native facts."""
         self._validate_execution(execution)
-        return cancel_native_sync(self.backend, self.target, execution.backend_id)
+        return cancel_native(self.backend, self.target, execution.backend_id)
 
     async def cancel_async(self, execution):
         """Cancel an accepted job using its persisted native reference.
@@ -195,7 +195,7 @@ class ExecutionClient:
         Return backend facts, not a synthetic terminal cancellation status.
         """
         self._validate_execution(execution)
-        return await run_on_client_loop(cancel_native, self.backend, self.target, execution.backend_id)
+        return await run_on_client_loop(cancel_native_async, self.backend, self.target, execution.backend_id)
 
     async def recover_submission_async(self, execution, *, submitted_at=None):
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""

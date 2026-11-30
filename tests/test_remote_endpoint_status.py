@@ -39,11 +39,11 @@ def test_remote_endpoint_status_queries_opaque_handles_in_one_batch(monkeypatch)
         },
     }
 
-    async def request(self, operation, *args, **kwargs):
+    def request(self, operation, *args, **kwargs):
         calls.append((operation.method, args, kwargs))
         return [replies[identity] for identity in args[0]]
 
-    monkeypatch.setattr(SshTarget, "call", request)
+    monkeypatch.setattr(SshTarget, "call_sync", request)
     statuses = executor.status(*(_run(ref).execution for ref in ("job-1", "job-2")))
     assert calls == [("status", (["job-1", "job-2"],), {})]
     assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
@@ -55,11 +55,11 @@ def test_remote_terminal_status_does_not_claim_client_completion(monkeypatch):
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     calls = []
 
-    async def request(self, operation, *args, **kwargs):
+    def request(self, operation, *args, **kwargs):
         calls.append((operation.method, args, kwargs))
         return [{"state": "finished", "return_code": 0}]
 
-    monkeypatch.setattr(SshTarget, "call", request)
+    monkeypatch.setattr(SshTarget, "call_sync", request)
     (status,) = executor.status(_run("opaque-process", backend="kkrunner").execution)
     assert status.state == RunState.FINISHED
     assert calls == [("status", (["opaque-process"],), {})]
@@ -119,12 +119,12 @@ def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch)
 def test_status_reports_backend_facts_without_claiming_client_transfer(facts, expected_state, monkeypatch):
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
 
-    async def request(self, operation, *args, **kwargs):
+    def request(self, operation, *args, **kwargs):
         assert operation.method == "status"
         assert args == (["opaque-job"],)
         return [dict(facts)]
 
-    monkeypatch.setattr(SshTarget, "call", request)
+    monkeypatch.setattr(SshTarget, "call_sync", request)
     (status,) = executor.status(_run("opaque-job", backend="kkrunner").execution)
     assert status.state == expected_state
     assert status.return_code == facts.get("return_code")
@@ -164,11 +164,11 @@ def test_read_only_terminal_status_does_not_query_backend(monkeypatch):
 
     record = replace(_run("native"), state=RunState.FINISHED, return_code=0)
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("A recorded terminal result must not query the backend")
 
-    monkeypatch.setattr(type(record.execution.target), "call", unexpected)
-    facts = asyncio.run(status_record(record))
+    monkeypatch.setattr(type(record.execution.target), "call_sync", unexpected)
+    facts = status_record(record)
     assert facts["state"] == "finished"
     assert facts["return_code"] == 0
     assert facts["file_state"] == record.file_state.value
@@ -197,7 +197,7 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
         polled, explicit, historical = await asyncio.gather(
             slurm.wait_slurm(executor.target, first.execution.backend_id),
             executor.status_async(second.execution, first.execution, second.execution),
-            status_record(first),
+            asyncio.to_thread(status_record, first),
         )
         assert polled["state"] == historical["state"] == "finished"
         assert [status.state for status in explicit] == [RunState.FINISHED] * 3

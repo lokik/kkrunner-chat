@@ -93,7 +93,7 @@ def test_native_cancellation_publication_finishes_before_async_waiter_returns(tm
         return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
 
     monkeypatch.setattr(store, "update", update)
-    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    monkeypatch.setattr(backend_execution, "cancel_native_async", cancel)
 
     async def scenario():
         task = asyncio.create_task(manager.cancel_async(record))
@@ -276,7 +276,7 @@ def test_history_cancel_publishes_file_failure_only_without_live_owner(tmp_path,
     async def cancel(*args, **kwargs):
         return ExecutionStatus(RunState.CANCELLED, return_code=-15, file_error="publication failed")
 
-    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    monkeypatch.setattr(backend_execution, "cancel_native_async", cancel)
     owner = store.observation_lock(record)
     if owned:
         assert owner.acquire(blocking=False)
@@ -349,7 +349,7 @@ def test_sync_cancel_resolves_once_before_native_client_loop(tmp_path, monkeypat
         return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
 
     monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    monkeypatch.setattr(backend_execution, "cancel_native_async", cancel)
     result = manager.cancel(record.id)
     assert result.state == RunState.CANCELLED
     assert result.file_state == RunFileState.WAITING

@@ -724,9 +724,9 @@ class RunManager:
         execution = record.execution
         if not execution.available:
             raise ValueError("Unsupported backend or transport; only local history is available")
-        from kkrunner.client.backend_execution import cancel_native
+        from kkrunner.client.backend_execution import cancel_native_async
 
-        status = await cancel_native(execution.backend, execution.target, execution.backend_id)
+        status = await cancel_native_async(execution.backend, execution.target, execution.backend_id)
         return await run_blocking(lambda: self._apply_file_observation(record.update_native(status)))
 
     def attach(

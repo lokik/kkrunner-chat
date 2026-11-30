@@ -121,7 +121,7 @@ def test_nested_synchronous_client_loop_call_is_rejected():
     run_on_client_loop_sync(work)
 
 
-def test_sync_client_and_file_adapters_share_run_loop(monkeypatch):
+def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(monkeypatch):
     from kkrunner.client import ExecutionClient
     from kkrunner.client.file_access import FileAccess
     from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -138,14 +138,15 @@ def test_sync_client_and_file_adapters_share_run_loop(monkeypatch):
         loops.append(asyncio.get_running_loop())
         return args, kwargs
 
-    async def call(target, operation, argument):
-        loops.append(asyncio.get_running_loop())
+    def call(target, operation, argument):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
         if operation.method == "status":
             return [{"state": "running"} for _ in argument]
         assert operation.method == "cancel"
         return {"state": "cancelled"}
 
-    monkeypatch.setattr(type(client.target), "call", call)
+    monkeypatch.setattr(type(client.target), "call_sync", call)
     monkeypatch.setattr(access, "_remote_cleanup", inspect)
 
     async def get_loop():
@@ -159,7 +160,7 @@ def test_sync_client_and_file_adapters_share_run_loop(monkeypatch):
     assert access.delete_remote_files("run", expected) == (
         ("run", ("path",)), {"expected": expected},
     )
-    assert loops == [shared] * 4
+    assert loops == [shared] * 2
 
 
 def test_sync_history_adapters_share_client_loop(monkeypatch):

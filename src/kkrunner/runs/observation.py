@@ -30,9 +30,9 @@ def status_record(record):
     if execution.backend_id is None or not execution.available:
         return record_facts(record)
     from kkrunner.backends.contracts import decode_job_status
-    from kkrunner.client.backend_execution import query_native_status_sync
+    from kkrunner.client.backend_execution import query_native_status
 
-    reply, = query_native_status_sync(
+    reply, = query_native_status(
         execution.backend.implementation, execution.target, [execution.backend_id],
     )
     return record_facts(record, status=decode_job_status(reply))
