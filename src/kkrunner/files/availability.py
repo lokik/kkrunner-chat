@@ -16,6 +16,7 @@ from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.manifest import CacheEntry, FileEntry
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path, expand_local_candidates
+from kkrunner.files.queries import directory_members
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -133,7 +134,7 @@ def _local_availability(kind, entry, state, required):
 
 
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
-    """Turn observed regular-file paths into concrete entries and membership.
+    """Turn observed wildcard or directory members into concrete entries and membership.
 
     Discovery on either filesystem supplies observations in declaration order.
     A concrete file has one entry, but may belong to multiple declarations.
@@ -147,10 +148,12 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         (kind, entry.local_path): entry.remote_path if remote else entry.local_path
         for kind, entries in files.result_entry_groups()
         for entry in entries
-        if entry.collect and entry.kind == "file"
+        if entry.collect
         and entry.local_path is not None and (not remote or entry.remote_path is not None)
         and not files.is_pattern(entry)
     }
+    member_kinds = {entry.local_path: entry.kind for entry in files.result_files
+                    if entry.local_path is not None and not files.is_pattern(entry)}
     mapped = {}
     excluded = {}
     exclude = None
@@ -162,9 +165,12 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         members = {}
         matched = collected = False
         local_available = False
-        for path in matches:
+        is_directory = declaration.kind == "directory"
+        for match in matches:
+            path, member_kind = match if is_directory else (match, "file")
             matched = True
-            if kind == "output":
+            if kind == "output" and (not is_directory or path != (
+                    declaration.remote_path if remote else declaration.local_path)):
                 if path not in excluded:
                     if exclude is None:
                         exclude = files._output_exclusion(remote=remote)
@@ -172,13 +178,25 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 if excluded[path]:
                     continue
             collected = True
-            if path not in mapped:
-                mapped[path] = os.fspath(remote_to_local(path)) if remote else path
-            local = mapped[path]
+            if is_directory and remote:
+                # A recorded directory may have an explicit remote name.
+                # Preserve its local root, not the global inverse mapping.
+                import posixpath
+                relative = posixpath.relpath(path, declaration.remote_path)
+                if relative == ".." or relative.startswith("../"):
+                    raise ValueError(f"Directory member outside declaration: {path}")
+                local = os.path.normpath(os.path.join(pattern, relative))
+            else:
+                if path not in mapped:
+                    mapped[path] = os.fspath(remote_to_local(path)) if remote else path
+                local = mapped[path]
+            previous_kind = member_kinds.setdefault(local, member_kind)
+            if previous_kind != member_kind:
+                raise ValueError(f"Conflicting result member kinds: {local}")
             if local not in known:
                 state = "pending" if remote else "available"
                 member = FileEntry(local_path=local, remote_path=path if remote else None,
-                                   availability_state=state, source_pattern=pattern)
+                                   availability_state=state, source_pattern=pattern, kind=member_kind)
                 known[local] = state
                 concrete[kind, local] = path
                 if kind == "output":
@@ -187,7 +205,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                     new_caches.append(CacheEntry(member))
             if concrete.get((kind, local)) == path:
                 members[local] = None
-            if not remote and known[local] == "available":
+            if not remote and (known[local] == "available" or is_directory and local == pattern):
                 local_available = True
 
         membership[kind, pattern] = tuple(members)
@@ -210,11 +228,16 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
 def discover_local_files(files, *, include_streams=True, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
     exact, patterns = [], []
+    frozen = {(role, path) for role, path, _ in files.result_pattern_members}
     for kind, entries in files.result_entry_groups(include_streams=include_streams):
         for entry in entries:
-            if (entry.collect and entry.local_path is not None
-                    and entry.source_pattern is None and entry.availability_state in (None, "pending")):
-                (patterns if files.is_pattern(entry) else exact).append((kind, entry))
+            if not entry.collect or entry.local_path is None or entry.source_pattern is not None:
+                continue
+            tree = kind == "output" and entry.kind == "directory"
+            if tree and (kind, entry.local_path) not in frozen and entry.availability_state == "available":
+                patterns.append((kind, entry))
+            elif entry.availability_state in (None, "pending"):
+                (patterns if files.is_pattern(entry) or tree else exact).append((kind, entry))
 
     @cache
     def exists(path, kind):
@@ -234,7 +257,13 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     def members(pattern):
         return tuple(path for path in expand_local_candidates(pattern) if exists(path, "file"))
 
-    observations = ((kind, entry, members(entry.local_path)) for kind, entry in patterns)
+    trees = directory_members(entry.local_path for kind, entry in patterns
+                              if entry.kind == "directory")
+    for kind, entry in patterns:
+        if entry.kind == "directory" and entry.availability_state == "available" and not trees[entry.local_path]:
+            raise FileNotFoundError(f"Published output directory is missing: {entry.local_path}")
+    observations = ((kind, entry, trees[entry.local_path] if entry.kind == "directory"
+                     else members(entry.local_path)) for kind, entry in patterns)
     return record_result_patterns(files, observations, require_outputs=require_outputs)
 
 
@@ -324,8 +353,12 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         for entry in result_files.collected_output_entries
         if entry.local_path is not None
         and entry.collect and entry.availability_state == "available"
-        and not result_files.is_pattern(entry)
+        and entry.kind == "file" and not result_files.is_pattern(entry)
     }
+    for entry in result_files.collected_output_entries:
+        if entry.kind == "directory" and entry.local_path is not None and entry.availability_state == "available":
+            if not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
+                raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
     previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
     return replace(
         result_files,

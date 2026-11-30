@@ -10,7 +10,7 @@ import os
 import stat
 from dataclasses import dataclass, replace
 from functools import cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from kkrunner.client.execution_request import require_named_files, target_request
 from kkrunner.files.manifest import (
@@ -20,7 +20,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.paths import expand_local_candidates, file_path, rooted_literal_pattern
-from kkrunner.files.queries import directory_digest, directory_digests, local_file_signature
+from kkrunner.files.queries import directory_digest, directory_digests, directory_members, local_file_signature
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -375,7 +375,8 @@ class FileSession:
         if state is True:
             return  # The collection plan validates all recorded members before I/O.
         patterns = [(kind, entry) for kind, entries in self._remote_result_entries()
-                    for entry in entries if self._files.is_pattern(entry)]
+                    for entry in entries if self._files.is_pattern(entry)
+                    or kind == "output" and entry.kind == "directory" and entry.source_pattern is None]
         if not patterns:
             return
         from kkrunner.files.availability import record_result_patterns
@@ -385,17 +386,26 @@ class FileSession:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
             observations = []
-            grouped = await self.context.target.query_file_groups(
-                (entry.remote_path for _, entry in patterns), root=root,
-            )
+            globs = [entry.remote_path for _, entry in patterns if entry.kind != "directory"]
+            grouped = await self.context.target.query_file_groups(globs, root=root) if globs else {}
             by_pattern = {pattern: tuple(item["path"] for item in observed
                                          if item["status"] == "ok" and item["type"] == "file")
                           for pattern, observed in grouped.items()}
+            # Reject missing required globs before walking unrelated trees.
+            for kind, entry in patterns:
+                if (entry.kind != "directory" and kind == "output" and required
+                        and not entry.optional and not by_pattern[entry.remote_path]):
+                    raise FileNotFoundError(f"Declared remote output pattern did not match any files: {entry.remote_path}")
+            trees = [entry.remote_path for _, entry in patterns if entry.kind == "directory"]
+            if trees:
+                by_pattern.update(await self.context.target.call(
+                    Operation.standalone(directory_members), trees, root=root,
+                ))
             for kind, declaration in patterns:
                 pattern = declaration.remote_path
                 matches = by_pattern[pattern]
                 if not matches and kind == "output" and required and not declaration.optional:
-                    raise FileNotFoundError(f"Declared remote output pattern did not match any files: {pattern}")
+                    raise FileNotFoundError(f"Declared remote output did not exist: {pattern}")
                 observations.append((kind, declaration, matches))
             manifest = record_result_patterns(
                 manifest, observations, remote_to_local=lambda path: self.context._unmap_path(path, root),
@@ -567,14 +577,17 @@ class FileSession:
                     patterns.append(entry)
                 else:
                     concrete[entry.local_path] = entry
+                    if kind == "output" and entry.kind == "directory" and entry.source_pattern is None:
+                        patterns.append(entry)
             groups = [(entry, None) for entry in concrete.values()
-                      if entry.source_pattern is None]
+                      if entry.source_pattern is None and entry not in patterns]
             for pattern in patterns:
                 paths = membership.pop((kind, pattern.local_path), None)
                 if paths is None:
                     raise ValueError("Frozen result plan lacks recorded pattern membership")
                 members = tuple(concrete.get(path) for path in paths)
-                if any(member is None or member.kind != "file" for member in members):
+                if any(member is None or (pattern.kind != "directory" and member.kind != "file")
+                       for member in members):
                     raise ValueError(f"Invalid concrete member of frozen result pattern: {pattern.local_path}")
                 groups.append((pattern, members))
             plan.append((kind, groups))
@@ -618,7 +631,29 @@ class FileSession:
                     if declaration is None and not candidates:
                         continue
                     try:
-                        if candidates and candidates[0].kind == "directory":
+                        if declaration is not None and declaration.kind == "directory":
+                            # Directory members carry existence only. Create the
+                            # frozen empty directories and collect all regular
+                            # members with the existing wildcard transfer path.
+                            for member in candidates:
+                                if member.kind != "directory":
+                                    continue
+                                path = Path(member.local_path)
+                                path.absolute().relative_to(self.context.local_root)
+                                if path.parent.resolve() != path.parent:
+                                    raise ValueError(f"Local directory output crosses a symbolic link: {path}")
+                                present = _local_directory_exists(path, role="output")
+                                if not present and self.context.output_files != FileSyncPolicy.NEVER:
+                                    path.mkdir(parents=True, exist_ok=True)
+                                    present = True
+                                progress[member.local_path] = ("available" if present else "skipped", None)
+                            regular = [member for member in candidates if member.kind == "file"]
+                            await self._collect_regular_files(
+                                regular, kind=kind, before=before, changes=progress,
+                                required=False, declaration=declaration,
+                                member_count=len(regular), versions=versions,
+                            )
+                        elif candidates and candidates[0].kind == "directory":
                             member = candidates[0]
                             published = await self._collect_directory(
                                 member, kind=kind, required=mandatory, before=before,
@@ -631,10 +666,14 @@ class FileSession:
                                 member_count=len(members), versions=versions,
                             )
                         if declaration is not None:
-                            progress[entry.local_path] = (
-                                "available" if any(available(member.local_path) for member in members)
-                                else "skipped", None,
-                            )
+                            if declaration.kind == "directory":
+                                if not members:
+                                    progress[entry.local_path] = ("skipped", None)
+                            else:
+                                progress[entry.local_path] = (
+                                    "available" if any(available(member.local_path) for member in members)
+                                    else "skipped", None,
+                                )
                     except Exception as exc:
                         progress[entry.local_path] = ("failed", str(exc))
                         raise

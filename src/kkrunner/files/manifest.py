@@ -548,7 +548,21 @@ class FileManifest:
     def state(self):
         if self.captured_at is None:
             return FileState.CURRENT
+        import os
+        import stat
+
         state = FileState.CURRENT
+        for entry in self.collected_output_entries:
+            if entry.kind != "directory" or entry.availability_state != "available" or entry.local_path is None:
+                continue
+            try:
+                if not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
+                    return FileState.OVERWRITTEN
+            except FileNotFoundError:
+                if state is FileState.CURRENT:
+                    state = FileState.MISSING
+            except OSError:
+                state = FileState.UNAVAILABLE
         for version in self.output_versions:
             observed = version.state()
             if observed is FileState.OVERWRITTEN:

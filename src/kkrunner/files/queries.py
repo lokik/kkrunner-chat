@@ -164,6 +164,39 @@ def directory_entries(root):
 
 
 @portable
+@depends_on(directory_entries)
+def directory_members(paths, *, root=None):
+    """Discover literal trees once, including empty directories and hidden files."""
+    import os
+    import stat
+    from pathlib import Path
+
+    boundary = None if root is None else Path(root).absolute()
+    resolved_boundary = None if boundary is None else boundary.resolve()
+    result = {}
+    for value in dict.fromkeys(paths):
+        path = Path(value).absolute()
+        if boundary is not None:
+            if '..' in path.relative_to(boundary).parts:
+                raise ValueError(f"Directory outside source root: {path}")
+            path.resolve().relative_to(resolved_boundary)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            result[value] = []
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"Declared output directory is not a directory: {path}")
+        members = [(os.fspath(path), "directory")]
+        for relative, kind, _ in directory_entries(path):
+            if kind not in ("file", "directory"):
+                raise ValueError(f"Invalid directory member: {path / relative}")
+            members.append((os.fspath(path / relative), kind))
+        result[value] = members
+    return result
+
+
+@portable
 def update_directory_digest(digest, name, kind, size):
     """Frame one directory member identically for observation and transfer."""
     import os
