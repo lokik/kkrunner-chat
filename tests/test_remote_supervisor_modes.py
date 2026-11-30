@@ -193,6 +193,7 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
             "publish", "Failed to write process output: disk full during output", id="spool-write"
         ),
         pytest.param("sync", "Failed to sync process output: cannot fsync output", id="final-sync"),
+        pytest.param("cancel", "Failed to write process output: pump cancelled", id="pump-cancelled"),
     ],
 )
 def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
@@ -209,9 +210,11 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
     def raise_failure(*args, **kwargs):
         if failure == "publish":
             raise OSError("disk full during output")
+        if failure == "cancel":
+            raise asyncio.CancelledError("pump cancelled")
         raise OSError("cannot fsync output")
 
-    monkeypatch.setattr(SupervisorStreams, failure, raise_failure)
+    monkeypatch.setattr(SupervisorStreams, "publish" if failure == "cancel" else failure, raise_failure)
 
     async def check():
         rd, wr = os.pipe()

@@ -153,11 +153,14 @@ async def _run(spec):
             try:
                 while data := await source.read(_CHUNK):
                     await streams.publish(kind, data)
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 if not output_error.done():
                     output_error.set_result(exc)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 # Discard this failed channel while the independent native
-                # exit observer stops the process group.
+                # exit observer stops the process group. A subsequent read
+                # failure cannot replace the original diagnostic.
                 while await source.read(_CHUNK):
                     pass
 
@@ -172,8 +175,8 @@ async def _run(spec):
             facts = status_reply(native, code,
                                  failure_phase=FailurePhase.EXECUTION if native == RunState.FAILED else None)
             _set_active_state(active, dict(facts, output_pending=True))
-            results = await asyncio.gather(*pumps, return_exceptions=True)
-            return facts, results
+            await asyncio.gather(*pumps, return_exceptions=True)
+            return facts
 
         completion = asyncio.create_task(finish_output())
         stop = asyncio.create_task(streams.stop_requested.wait())
@@ -188,13 +191,9 @@ async def _run(spec):
                 if not exited.done() and not output_error.done():
                     cancelled = True
                 await _stop_process_group(process.pid, exited)
-            outcome, pump_results = await completion
-            pump_error = (
-                output_error.result() if output_error.done() else
-                next((value for value in pump_results if isinstance(value, BaseException)), None)
-            )
-            if pump_error is not None:
-                file_error = f"Failed to write process output: {pump_error}"
+            outcome = await completion
+            if output_error.done():
+                file_error = f"Failed to write process output: {output_error.result()}"
         finally:
             tasks = [completion, *interrupts, *pumps]
             for task in tasks:
