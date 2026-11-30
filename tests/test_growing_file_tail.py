@@ -821,7 +821,7 @@ def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path):
 
 @pytest.mark.parametrize("already_completed", [False, True])
 @pytest.mark.parametrize("size, offset", [(0, None), (5, None), (5, 0), (5, 5)])
-def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset):
+def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset, monkeypatch):
     from kkrunner.support.growing_file_tail import follow_file_output
 
     reads = []
@@ -835,9 +835,10 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset)
         snapshots.append(True)
         return {"out": size}
 
-    async def wait():
+    async def wait(*args, **kwargs):
         pytest.fail("A known terminal range must not wait for further output")
 
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
     drained = size == 0 or offset == size
     async def check():
         wakeup = asyncio.get_running_loop().create_future()
@@ -845,7 +846,7 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset)
             wakeup.set_result(None)
         return await follow_file_output(
             read, sizes, {"out": offset}, lambda *_: pytest.fail("No data available"),
-            lambda: "finished", wait, wakeup=wakeup,
+            lambda: "finished", poll_interval=.02, wakeup=wakeup,
         )
 
     result = asyncio.run(check())
@@ -855,8 +856,13 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset)
     assert reads == ([frozen] if already_completed else [None] if drained else [None, frozen])
 
 
-def test_terminal_drain_respects_stop_during_size_snapshot():
+def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
     from kkrunner.support.growing_file_tail import follow_file_output
+
+    async def wait(*args, **kwargs):
+        pytest.fail("Unexpected wait")
+
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
 
     async def check():
         stop = asyncio.get_running_loop().create_future()
@@ -867,7 +873,7 @@ def test_terminal_drain_respects_stop_during_size_snapshot():
 
         return await follow_file_output(
             lambda _: (), sizes, {"out": 0}, lambda *_: None,
-            lambda: "finished", lambda: pytest.fail("Unexpected wait"), stop=stop,
+            lambda: "finished", poll_interval=.02, stop=stop,
         )
 
     assert asyncio.run(check()) == ("finished", False)
@@ -1047,5 +1053,32 @@ def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, installe
         )
         assert result == (None, False)
         assert not sources
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("with_notification", [False, True])
+def test_shared_reader_owns_wait_arguments(with_notification, monkeypatch):
+    from kkrunner.support.growing_file_tail import follow_file_output
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        stop, wakeup = loop.create_future(), loop.create_future()
+        changed = asyncio.Event() if with_notification else None
+        calls = []
+
+        async def wait(interval, **kwargs):
+            calls.append((interval, kwargs))
+            wakeup.set_result("finished")
+
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
+        result = await follow_file_output(
+            lambda _: (), lambda: {"out": 0}, {"out": 0},
+            lambda *_: pytest.fail("Unexpected output"),
+            lambda: wakeup.result() if wakeup.done() else None,
+            poll_interval=.25, stop=stop, wakeup=wakeup, changed=changed,
+        )
+        assert result == ("finished", True)
+        assert calls == [(.25, {"wakeup": wakeup, "stop": stop, "changed": changed})]
 
     asyncio.run(check())
