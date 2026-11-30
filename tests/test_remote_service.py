@@ -367,9 +367,10 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
                 assert remote_mailbox.recover_submission(key) == {"remote_id": remote_id}
             else:
                 assert not list((tmp_path / "state").rglob("*.json"))
-            os.write(wr, b"1" + remote_id.encode("ascii") + b"\n")
+            remote_process_worker._send_submission(
+                os.fdopen(wr, "w", encoding="utf-8"), messages.status_reply(RunState.RUNNING), remote_id,
+            )
         finally:
-            os.close(wr)
             directory.rmdir()
         return 42
 
@@ -377,7 +378,7 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
     with os.fdopen(rd, "rb") as response:
         assert remote_process_worker.main() == 42
-        assert response.read() == b"1" + captured[0].encode("ascii") + b"\n"
+        assert json.load(response) == dict(messages.status_reply(RunState.RUNNING), remote_id=captured[0])
 
 
 def test_detached_supervisor_survives_launcher_loss_after_spawn(tmp_path, monkeypatch):
@@ -428,7 +429,11 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
     with os.fdopen(rd, "rb") as response:
         with pytest.raises(error, match=message):
             remote_process_worker.main()
-        assert response.read().startswith(b"0" + message.encode())
+        reply = json.load(response)
+        assert reply["state"] == "failed"
+        assert reply["failure_phase"] == "submission"
+        assert reply["remote_id"] is None
+        assert message in reply["error"]
     with pytest.raises(OSError):
         os.fstat(wr)
     assert remote_mailbox.recover_submission("never-started") is None
@@ -479,7 +484,7 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
         }
         worker = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         with os.fdopen(rd, "rb") as source:
-            assert await asyncio.to_thread(source.readline) == b"1test-identity\n"
+            assert await asyncio.to_thread(json.load, source) == dict(messages.status_reply(RunState.RUNNING), remote_id="test-identity")
             socket_path = worker_socket_path
         remote_id = encode_handle(
             {
@@ -703,23 +708,24 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
     else:
         # A lost acknowledgement is now allowed for detached runs; exercise
         # an actual descriptor failure instead of disconnection.
-        original_write = os.write
+        def fail_handshake(response, facts, remote_id):
+            assert facts["state"] == "running"
+            response.close()
+            raise OSError("socket write failed")
 
-        def fail_handshake(fd, data):
-            if fd == write_fd:
-                raise OSError("socket write failed")
-            return original_write(fd, data)
-
-        monkeypatch.setattr(remote_process_worker.os, "write", fail_handshake)
+        monkeypatch.setattr(remote_process_worker, "_send_submission", fail_handshake)
     try:
         assert asyncio.run(remote_process_worker._run(spec, "test-identity")) == 127
-        if read_fd is not None:
-            with os.fdopen(read_fd, "rb") as reader:
-                assert reader.read() == b""
-            read_fd = None
+        with os.fdopen(read_fd, "rb") as reader:
+            raw = reader.read()
+        read_fd = None
         with pytest.raises(OSError):
             os.fstat(write_fd)
         outcome = remote_mailbox.read_outcome(receipt)
+        if failure == "handshake":
+            assert raw == b""
+        else:
+            assert json.loads(raw) == dict(outcome, remote_id="test-identity")
         assert outcome["state"] == RunState.FAILED.value
         assert outcome["failure_phase"] == FailurePhase.LAUNCH.value
         assert outcome["return_code"] == 127
@@ -793,7 +799,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         return_code = asyncio.run(remote_process_worker._run(spec, "test-identity"))
     finally:
         with os.fdopen(reader, "rb") as pipe:
-            assert pipe.readline() == b"1test-identity\n"
+            assert json.load(pipe) == dict(messages.status_reply(RunState.RUNNING), remote_id="test-identity")
     receipt = remote_mailbox.read_outcome(receipt_id)
     assert opened and opened[0].stream.closed
     assert "stdin close failed" in receipt["file_error"]
@@ -900,7 +906,11 @@ def test_legacy_tick_identity_is_not_reinterpreted_as_seconds():
 
 
 @pytest.mark.parametrize("attached", [False, True])
-@pytest.mark.parametrize("reply", [b"0Unable to verify", b"", b"1partial"])
+@pytest.mark.parametrize("reply", [
+    json.dumps(dict(messages.status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+                                         error="Unable to verify"), remote_id=None)).encode(),
+    b"", b'{"state":"running","remote_id":"partial',
+])
 def test_launcher_distinguishes_rejection_from_lost_reply(tmp_path, monkeypatch, attached, reply):
     import os
 
@@ -920,21 +930,47 @@ def test_launcher_distinguishes_rejection_from_lost_reply(tmp_path, monkeypatch,
         ))
     else:
         operation = lambda: process_operations.SupervisedBackend.submit(request)
-    if attached and reply.startswith(b"0"):
+    rejected = b"Unable to verify" in reply
+    if attached and rejected:
         result = operation()
         assert result["failure_phase"] == "submission"
         assert result["error"] == "Unable to verify"
         assert result["remote_id"] is None
-    elif reply.startswith(b"0"):
+    elif rejected:
         with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
             operation()
     else:
-        with pytest.raises(RuntimeError, match="did not create") as error:
+        with pytest.raises(RuntimeError, match="incomplete supervisor submission reply") as error:
             operation()
         assert not isinstance(error.value, SubmissionNotStarted)
     for fd in inherited:
         with pytest.raises(OSError):
             os.fstat(fd)
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_launcher_preserves_accepted_startup_failure(tmp_path, monkeypatch, attached):
+    import os
+
+    reply = dict(messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH,
+                                      error="socket initialization failed"), remote_id="accepted")
+
+    def popen(*args, **kwargs):
+        os.write(kwargs["pass_fds"][0], json.dumps(reply).encode())
+
+    monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
+    monkeypatch.setattr(process_operations, "follow_socket",
+                        lambda *args, **kwargs: pytest.fail("No observer was started"))
+    request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"], "detached": not attached}
+    if attached:
+        started = []
+        result = asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
+            request, stdout=io.BytesIO(), stderr=io.BytesIO(), started=started.append,
+        ))
+        assert started == [reply]
+    else:
+        result = process_operations.SupervisedBackend.submit(request)
+    assert result == reply
 
 
 @pytest.mark.parametrize(
