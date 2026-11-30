@@ -26,7 +26,7 @@ class LocalTarget(Target):
     async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
         from .call import LocalCall
-        files, stdin = (None, None) if local_io is None else local_io()
+        files, stdin = (None, None) if local_io is None else local_io
         return LocalCall(
             operation.resolve(), request, on_output,
             files=files, stdin=stdin,
