@@ -199,6 +199,40 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
 
 
 
+@pytest.mark.parametrize("in_loop", [False, True])
+def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
+    job, execution = _controlled_job(already_running=True)
+    run = job._run
+    original = run._record_native
+    attempts = []
+
+    async def cancel(backend_id):
+        assert backend_id == "job-1"
+        return ExecutionStatus(RunState.CANCELLED, return_code=1)
+
+    def publish(status, **kwargs):
+        attempts.append(status)
+        if len(attempts) == 1:
+            raise OSError("record publication failed")
+        return original(status, **kwargs)
+
+    monkeypatch.setattr(execution, "cancel", cancel)
+    monkeypatch.setattr(run, "_record_native", publish)
+
+    async def request():
+        return await asyncio.wrap_future(job.cancel())
+
+    def invoke():
+        return asyncio.run(request()) if in_loop else job.cancel().result(timeout=5)
+
+    with pytest.raises(OSError, match="record publication failed"):
+        invoke()
+    assert run.state is RunState.RUNNING
+    assert invoke().state is RunState.CANCELLED
+    assert run.state is RunState.CANCELLED
+    assert len(attempts) == 2
+
+
 def test_cancel_while_observation_closes_reports_undispatched_request():
     job, execution = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()
