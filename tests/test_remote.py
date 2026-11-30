@@ -39,9 +39,9 @@ class _SpyTransport(_OperationLoopbackTransport):
         self.uploads.append((Path(source), Path(destination)))
         return await super().put_file(source, destination)
 
-    async def get_file(self, source, destination):
+    async def get_file(self, source, destination, **kwargs):
         self.downloads.append((Path(source), Path(destination)))
-        return await super().get_file(source, destination)
+        return await super().get_file(source, destination, **kwargs)
 
 
 def _processed_run(executor, spec):
@@ -1586,3 +1586,36 @@ def test_input_receipt_is_invalidated_only_by_overlapping_directory_publication(
         assert session.files.input_version(local / "tree").digest == directory_digest(remote / "tree")
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import FileEntry, FileManifest, FileMapping
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    source = (remote if inside else tmp_path) / "actual.dat"
+    source.write_bytes(b"payload")
+    alias = remote / "result.dat"
+    alias.symlink_to(source)
+    destination = local / alias.name
+    target = _OperationLoopbackTransport()
+    files = FileManifest(
+        outputs=(FileEntry(destination, alias),),
+        mapping=FileMapping(local, remote, output_sync="always"),
+    )
+    session = FileSession(FileContext(target, files.mapping), None, files=files,
+                          directory=WorkingDirectory(str(local), str(remote)))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if inside:
+        result = asyncio.run(session.finalize_async(status, sync=False))
+        assert destination.read_bytes() == b"payload"
+        assert result.outputs[0].availability_state == "available"
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(session.finalize_async(status, sync=False))
+        assert not destination.exists()
+        assert session.files.outputs[0].availability_state == "failed"
+    assert source.read_bytes() == b"payload"

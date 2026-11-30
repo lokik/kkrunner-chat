@@ -313,10 +313,10 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     original_get_file = SshTarget.get_file
     fail_download = True
 
-    async def get_file(self, source, destination):
+    async def get_file(self, source, destination, **kwargs):
         if fail_download and str(source).endswith("answer.txt"):
             raise OSError("interrupted download")
-        return await original_get_file(self, source, destination)
+        return await original_get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(SshTarget, "get_file", get_file)
     executor = ExecutionClient(SupervisedBackend, target=transport)
