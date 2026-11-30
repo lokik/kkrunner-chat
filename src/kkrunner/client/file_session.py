@@ -451,8 +451,8 @@ class FileSession:
         """Observe and transfer concrete results once per role."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
-        progress = {os.path.abspath(version.path): {"version": version}
-                    for version in manifest.output_versions}
+        progress = {path: {"version": version}
+                    for path, version in manifest.normalized_output_versions().items()}
 
         def mark(local, state, message=None, *, version=None):
             if version is not None:
