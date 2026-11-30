@@ -27,7 +27,7 @@ def require_named_files(spec, files, *, allow_live_streams=False,
             raise ValueError(message)
 
 
-def target_request(spec, directory, files, *, staged_paths=None, allow_live_streams=False):
+def target_request(spec, directory, files, *, selected_entries=None, allow_live_streams=False):
     """Project manifest roles using the prepared working directory and file paths."""
     if directory.remote is None:
         require_named_files(spec, files, allow_live_streams=allow_live_streams)
@@ -35,18 +35,21 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
     def path(entry):
         return os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
 
-    protected = dict.fromkeys(staged_paths or ())
-    patterns = {}
-    # Staged input patterns already contribute exact members. Cache patterns
-    # also protect pre-existing target-side files that were not uploaded.
-    for entries, protect_patterns in ((files.inputs, staged_paths is None), (files.caches, True)):
+    protected, staged, patterns = {}, {}, {}
+    # Use the concrete materialization directly for both cleanup and argument
+    # mapping. Cache declarations still protect target-side files not staged.
+    if selected_entries is not None:
+        for entry in selected_entries:
+            target = path(entry)
+            protected[target] = None
+            if directory.remote is not None:
+                staged[entry.local_path] = target
+    for entries, protect_patterns in ((files.inputs, selected_entries is None), (files.caches, True)):
         for entry in entries:
             if not files.is_pattern(entry):
                 protected[path(entry)] = None
             elif protect_patterns:
                 patterns[path(entry)] = None
-    staged = ({} if directory.remote is None else
-              {source: target for target, source in (staged_paths or {}).items()})
 
     def arguments(argv):
         if not staged:

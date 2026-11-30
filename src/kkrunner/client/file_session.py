@@ -685,7 +685,7 @@ class FileSession:
             )
             request = target_request(
                 spec, directory, manifest,
-                staged_paths={target: entry.local_path for target, entry in plan.items()},
+                selected_entries=plan.values(),
                 allow_live_streams=allow_live_streams,
             )
             self._files = captured
