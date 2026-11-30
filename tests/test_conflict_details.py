@@ -653,3 +653,32 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
 
     monkeypatch.setattr(run_files, "retrieve_result_files", restore)
     assert manager.retrieve_result_files(record) == record
+
+
+def test_scoped_read_write_resolves_each_local_path_once(tmp_path, monkeypatch):
+    from kkrunner.runs import conflicts
+
+    alias = tmp_path / "alias"
+    actual = tmp_path / "actual"
+    alias.symlink_to(actual)
+    ref = FileReference(str(alias))
+    scope = conflicts.FileReservation(
+        local_reads=frozenset((ref,)), local_writes=frozenset((ref,)),
+    )
+    other = RunManager().new_record(directory=tmp_path, files=FileManifest(
+        outputs=OutputDeclarations((FileEntry(local_path=str(actual)),)),
+    ))
+    original = conflicts.local_path_identities
+    calls = []
+
+    def identities(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(conflicts, "local_path_identities", identities)
+    details = conflicting_files(scope, other)
+    assert {(item.first_access, item.second_access) for item in details} == {
+        ("read", "write"), ("write", "write"),
+    }
+    assert calls.count(str(alias)) == 1
+    assert calls.count(str(actual)) == 1
