@@ -1431,7 +1431,8 @@ def test_archive_receive_and_publish_are_separate_operations(tmp_path):
     receipts = receive_archive(destination, stream=archive, names=["result"])
     assert publish_archive(receipts, conditions={"result": (True, digest)}) is receipts
     assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
-    assert not receipts
+    discard_archive(receipts)
+    assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
     assert result.read_bytes() == b"payload"
     assert list(destination.iterdir()) == [result]
 
