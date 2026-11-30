@@ -26,9 +26,12 @@ def skipped_collection_fields(files, *, transfers_files):
     )
 
 
-def collection_fields(files, *, status, processing_required, transfers_files,
-                      file_state, collection_error=None):
-    """Classify confirmed publication and collection without I/O or persistence."""
+def collection_fields(record, *, files=None, file_state=None, collection_error=None):
+    """Classify one committed producer outcome and optional new file progress."""
+    files = record.files if files is None else files
+    file_state = record.file_state if file_state is None else file_state
+    status = record.observed_status()
+    transfers_files = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
     phase = message = None
     state = RunFileState.FAILED
     if status.file_error is not None:
@@ -44,7 +47,7 @@ def collection_fields(files, *, status, processing_required, transfers_files,
     elif files.captured_at is None:
         state = file_state
     else:
-        state = RunFileState.READY if processing_required else RunFileState.DONE
+        state = RunFileState.READY if record.processing_required else RunFileState.DONE
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
@@ -69,25 +72,23 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
     phase = record.file_state
     transfers = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
 
-    def classify(files, error=None):
-        return collection_fields(
-            files, status=status, processing_required=record.processing_required,
-            collection_error=error, transfers_files=transfers, file_state=phase,
-        )
-
-    fields = classify(files)
+    fields = collection_fields(record)
     if close_error is not None:
         if status.file_error is not None:
             # A stream-close error cannot replace the producer error.
             return fields, OSError(status.file_error)
-        return classify(files.fail_pending_files(str(close_error)), close_error), close_error
+        return collection_fields(
+            record, files=files.fail_pending_files(str(close_error)), collection_error=close_error,
+        ), close_error
     if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
         return fields, None
 
     try:
         session = FileSession.from_attachment(record.execution.target, record.execution, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-        return classify(files.fail_pending_files(str(exc)), exc), exc
+        return collection_fields(
+            record, files=files.fail_pending_files(str(exc)), collection_error=exc,
+        ), exc
 
     error = None
     try:
@@ -111,7 +112,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
             publish_progress(files=session.files, file_state=phase)
         raise
 
-    fields = classify(session.files, error)
+    fields = collection_fields(record, files=session.files, file_state=phase, collection_error=error)
     if fields["file_state"].is_finalizing:
         raise RuntimeError("Successful file collection did not capture its artifacts")
     return fields, error
