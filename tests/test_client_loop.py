@@ -87,13 +87,13 @@ def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, mo
     loops = []
 
     for run in runs:
-        original = run._binding.submit
+        original = run._binding._open_submission
 
         async def submit(*args, original=original, **kwargs):
             loops.append(asyncio.get_running_loop())
             return await original(*args, **kwargs)
 
-        monkeypatch.setattr(run._binding, "submit", submit)
+        monkeypatch.setattr(run._binding, "_open_submission", submit)
 
     async def scenario():
         caller = asyncio.get_running_loop()

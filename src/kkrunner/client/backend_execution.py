@@ -17,7 +17,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
-from kkrunner.support.client_loop import run_on_client_loop_sync
+from kkrunner.support.client_loop import run_on_client_loop_sync, wait_on_client_loop
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
@@ -113,8 +113,8 @@ class ExecutionBinding:
         self.target = transport
         self._call = None
 
-    async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
-        """Submit through the selected native operation and confirm acceptance."""
+    def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
+        """Submit on the caller; return accepted identity, status and any deferred interruption."""
         request = {
             "submission_key": None, **request,
             "backend_options": dict(self.backend.options), "detached": detached,
@@ -129,22 +129,23 @@ class ExecutionBinding:
             except Exception as exc:
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
+        interrupted = None
         if direct or (not submit_only and hasattr(self.backend.implementation, "submit_and_follow")):
-            # Attached Direct delivers native pipes even without listeners.
-            output = (direct and not detached) or (
-                not submit_only and (output_requested is None or output_requested.enabled)
+            completed, interrupted = wait_on_client_loop(
+                self._open_submission, request, on_output, direct=direct,
+                detached=detached, follow_options=follow_options, output_requested=output_requested,
+                submit_only=submit_only, local_io=local_io,
             )
-            # Neither opening a transport nor losing its acceptance reply
-            # establishes that the native producer was not launched.
-            self._call = await self.target.open_call(
-                self._operation("stream" if direct else "submit_and_follow"),
-                request, self._output_receiver(on_output, follow_options),
-                observe_only=not direct, output=output,
-                local_io=local_io if direct else None,
-            )
-            facts = await self._call.submission()
+            try:
+                facts = completed.result()
+            except (SubmissionNotStarted, ObservationUnavailable):
+                raise
+            except BaseException as exc:
+                if interrupted is not None:
+                    raise interrupted from exc
+                raise
         else:
-            facts = await self.target.call_async(self._operation("submit"), request)
+            facts = self.target.call(self._operation("submit"), request)
         # An identity confirms acceptance even if execution has already failed.
         # Without it, only an explicit pre-execution failure proves rejection.
         token = facts.get("remote_id")
@@ -160,12 +161,27 @@ class ExecutionBinding:
                     warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
                 except Exception as exc:
                     raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
-            return str(token), status
+            return str(token), status, interrupted
         if status.state == RunState.FAILED and status.failure_phase in (
             FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
         ):
             raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
         raise ObservationUnavailable("Backend returned no execution identity")
+
+    async def _open_submission(self, request, on_output, *, direct, detached, follow_options,
+                               output_requested, submit_only, local_io):
+        # Attached Direct delivers native pipes even without listeners.
+        output = (direct and not detached) or (
+            not submit_only and (output_requested is None or output_requested.enabled)
+        )
+        # Losing the live invocation or its acceptance reply does not prove rejection.
+        self._call = await self.target.open_call(
+            self._operation("stream" if direct else "submit_and_follow"),
+            request, self._output_receiver(on_output, follow_options),
+            observe_only=not direct, output=output,
+            local_io=local_io if direct else None,
+        )
+        return await self._call.submission()
 
     def _operation(self, name):
         return Operation.for_backend(self.backend.implementation, name)

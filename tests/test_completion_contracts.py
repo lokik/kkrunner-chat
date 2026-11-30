@@ -84,8 +84,8 @@ def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, m
         tracked=False, detached=True,
     )
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -258,8 +258,8 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
     output = SimpleNamespace(name=str(path), flush=lambda: None, close=fail_close)
     run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         assert not hasattr(run, "_file_session")
@@ -285,8 +285,8 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
 def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monkeypatch):
     run, _ = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -308,8 +308,8 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
     run.callback = notified.append
     failure = OSError("collection failed")
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -331,8 +331,8 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
 def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
     run.submit()
@@ -364,8 +364,8 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
 
     run.callback = callback
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None
@@ -611,8 +611,8 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     job = run
     observed = []
 
-    async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
-        return "native-1", ExecutionStatus(RunState.FINISHED, return_code=0)
+    def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
+        return "native-1", ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         observed.append(manager.store.get(run.id))
@@ -637,8 +637,8 @@ def test_observation_interrupted_after_acceptance_is_not_submission_failure(tmp_
     callbacks = []
     run.callback = callbacks.append
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         assert manager.store.get(run.id).execution.backend_id == "native-1"
@@ -665,7 +665,7 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
+    def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         raise ObservationUnavailable("Backend accepted no execution identity")
 
     async def observe(*args, **kwargs):
@@ -684,7 +684,7 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
 def test_known_backend_identity_survives_failed_client_submission(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def accepted_but_reply_lost(*args, **kwargs):
+    def accepted_but_reply_lost(*args, **kwargs):
         from kkrunner.backends.contracts import ObservationUnavailable
         raise ObservationUnavailable("client could not start observer", backend_id="native-1")
 
@@ -724,7 +724,7 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
     output = SimpleNamespace(name=str(tmp_path / "out"), flush=lambda: None, close=failed_cleanup)
     run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
 
-    async def failed_submit(*args, **kwargs):
+    def failed_submit(*args, **kwargs):
         assert not hasattr(run, "_file_session")
         raise original
 
@@ -783,7 +783,7 @@ def test_uncertain_submission_preserves_application_files(tmp_path, monkeypatch)
     path = tmp_path / "application-input"
     path.write_text("input")
 
-    async def accepted_but_reply_lost(*args, **kwargs):
+    def accepted_but_reply_lost(*args, **kwargs):
         from kkrunner.backends.contracts import ObservationUnavailable
         raise ObservationUnavailable("lost reply", backend_id="native-1")
 
@@ -1137,7 +1137,7 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
 def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def failed_reply(*args, **kwargs):
+    def failed_reply(*args, **kwargs):
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id="native-1")
         raise ConnectionError("reply lost after confirmed exit")
 
@@ -1153,7 +1153,7 @@ def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(t
 def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def lost_reply(*args, **kwargs):
+    def lost_reply(*args, **kwargs):
         raise ConnectionError("reply lost")
 
     monkeypatch.setattr(run._binding, "submit", lost_reply)
@@ -1188,8 +1188,8 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
     run, manager = _tracked_test_run(tmp_path, monkeypatch,
                                      process_result=lambda _: pytest.fail("Cancelled run must not be processed"))
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def cancel(identity, *, detached):
         assert identity == "native-1"
@@ -1226,8 +1226,8 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
     run.submit()

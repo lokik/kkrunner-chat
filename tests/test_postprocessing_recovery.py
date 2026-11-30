@@ -44,9 +44,9 @@ class _RawRunner:
     def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    async def submit(self, request, on_output, **options):
+    def submit(self, request, on_output, **options):
         self.state = RunState.FINISHED
-        return "job-1", self.status("job-1")
+        return "job-1", self.status("job-1"), None
 
     async def observe(self, backend_id, on_output, **options):
         return self.status(backend_id), None

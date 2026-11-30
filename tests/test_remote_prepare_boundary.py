@@ -47,7 +47,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     monkeypatch.setattr(SshTarget, "run", mkdir)
     snapshots = []
 
-    async def stop_at_submission(*args, **kwargs):
+    def stop_at_submission(*args, **kwargs):
         snapshots.append(manager.store.get(run.id))
         raise SubmissionNotStarted("test stopped before launching backend")
 
@@ -166,7 +166,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         assert session.files == run.files
         raise failure
 
-    async def unexpected_submit(*args, **kwargs):
+    def unexpected_submit(*args, **kwargs):
         pytest.fail("Preflight failed before the native launch")
 
     monkeypatch.setattr(FileSession, "prepare_submission", rejected)
@@ -272,7 +272,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     run._preprocess = preprocess
 
-    async def stop(*args, **kwargs):
+    def stop(*args, **kwargs):
         record = manager.store.get(run.id)
         assert record.execution.directory == reserved_directories[0] == run.execution.directory
         assert record.execution.directory.remote == str(target)
@@ -400,7 +400,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
         session._files = files.fail_pending_files("existing file failure")
         return {"directory": directory.target}
 
-    async def reject(*args, **kwargs):
+    def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")
         assert run._submission_mapping is None
         assert run.files.shared_filesystem is shared
@@ -438,7 +438,7 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("A changed mapping must not reach remote execution or staging")
 
-    async def unexpected_submit(*args, **kwargs):
+    def unexpected_submit(*args, **kwargs):
         unexpected(*args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", unexpected)

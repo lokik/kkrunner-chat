@@ -8,6 +8,8 @@ from kkrunner.backends import configured_backend
 from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.client.contracts import OutputSubscription
 from kkrunner.execution import RunState
+from kkrunner.support.client_loop import run_on_client_loop_sync
+from threading import get_ident
 
 
 @pytest.mark.parametrize("backend, detached", [
@@ -17,7 +19,7 @@ from kkrunner.execution import RunState
     ("kkrunner", True),
 ])
 def test_live_call_uses_subscription_only_for_named_output(backend, detached):
-    async def exercise():
+    def exercise():
         subscription = OutputSubscription(False)
         calls = []
         attached_pipe = backend == "direct" and not detached
@@ -48,26 +50,27 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
 
         binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
-        identity, _ = await binding.submit(
+        identity, _, interrupted = binding.submit(
             {}, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
         )
         subscription.set(True)
-        status, error = await binding.observe(
-            identity, lambda *_: None, detached=detached, follow_options=options,
+        status, error = run_on_client_loop_sync(
+            binding.observe, identity, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
         )
+        assert interrupted is None
         assert calls == (["wait"] if attached_pipe else ["subscribed"])
         assert status.state is RunState.FINISHED
         assert status.return_code == 0
         assert error is None
 
-    asyncio.run(exercise())
+    exercise()
 
 
 @pytest.mark.parametrize("detached", [False, True])
 def test_supervised_live_observer_does_not_own_cancellation(detached):
-    async def exercise():
+    def exercise():
         calls = []
 
         class Call:
@@ -91,15 +94,16 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
 
         binding = ExecutionBinding(configured_backend("kkrunner"), Target())
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
-        identity, _ = await binding.submit(
+        identity, _, interrupted = binding.submit(
             {}, lambda *_: None, detached=detached, follow_options=options,
         )
-        status = await binding.cancel(identity, detached=detached)
+        status = run_on_client_loop_sync(binding.cancel, identity, detached=detached)
+        assert interrupted is None
         assert calls == [("cancel", "accepted")]
         assert status.state is RunState.CANCELLED
         assert status.return_code == -15
 
-    asyncio.run(exercise())
+    exercise()
 
 
 @pytest.mark.parametrize("backend, submit_only, operation", [
@@ -112,6 +116,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
 ])
 def test_submission_selects_declared_native_operation(backend, submit_only, operation):
     calls = []
+    caller = get_ident()
     facts = {"remote_id": "accepted", "state": "running"}
 
     class Call:
@@ -120,27 +125,33 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
 
     class Target:
         async def open_call(self, op, request, on_output, **options):
+            assert get_ident() != caller
             calls.append(op.method)
             assert op.method != "submit"
             return Call()
 
-        async def call_async(self, op, request):
+        def call(self, op, request):
+            assert get_ident() == caller
             calls.append(op.method)
             assert op.method == "submit"
             return facts
 
-    async def exercise():
+        async def call_async(self, *args, **kwargs):
+            pytest.fail("A standalone submission must not enter the async transport")
+
+    def exercise():
         binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
-        identity, status = await binding.submit(
+        identity, status, interrupted = binding.submit(
             {}, lambda *_: None, detached=True, follow_options=options,
             submit_only=submit_only,
         )
         assert identity == "accepted"
         assert status.state is RunState.RUNNING
+        assert interrupted is None
         assert calls == [operation]
 
-    asyncio.run(exercise())
+    exercise()
 
 
 @pytest.mark.parametrize("transport", ["local", "ssh"])

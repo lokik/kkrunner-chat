@@ -38,14 +38,14 @@ class _BackendExecution:
         self.status_calls = 0
         self.native_status = ExecutionStatus(RunState.NEW)
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
+    def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         self.submit_calls += 1
         if self.submit_error is not None:
             # A lost reply is not a proof of non-submission.
             self.native_status = ExecutionStatus(RunState.UNKNOWN, message=str(self.submit_error))
             raise self.submit_error
         self.native_status = ExecutionStatus(RunState.QUEUED)
-        return "opaque-job", self.native_status
+        return "opaque-job", self.native_status, None
 
     async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -82,19 +82,21 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
 
 
 def test_inflight_submission_reports_one_client_status(tmp_path):
+    from threading import Event
+
     async def exercise():
-        entered, release = asyncio.Event(), asyncio.Event()
+        entered, release = Event(), Event()
 
         class SlowSubmission(_BackendExecution):
-            async def submit(self, *args, **kwargs):
+            def submit(self, *args, **kwargs):
                 entered.set()
-                await release.wait()
-                return await super().submit(*args, **kwargs)
+                assert release.wait(5)
+                return super().submit(*args, **kwargs)
 
         job = native_run(SlowSubmission(), detached=True)
         request = _configure(job, tmp_path)
         task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True, follow_options=native_observation(job)))
-        await entered.wait()
+        assert await asyncio.to_thread(entered.wait, 5)
         try:
             assert job.state == job.record.observed_status().state == RunState.SUBMITTING
             assert job.record.observed_status().return_code is None
@@ -187,11 +189,11 @@ class _FinishedExecution:
         self.failure_message = None
         self.submitted = False
 
-    async def submit(self, request, on_output, **options):
+    def submit(self, request, on_output, **options):
         self.events.append("submit")
         self.state = RunState.FINISHED
         self.submitted = True
-        return "opaque-job", self.status("opaque-job")
+        return "opaque-job", self.status("opaque-job"), None
 
     async def observe(self, backend_id, on_output, **options):
         self.events.append("observe" if self.submitted else "wait")
@@ -1038,7 +1040,7 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
     from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.backends.contracts import SubmissionNotStarted
 
-    async def scenario():
+    def scenario():
         class Transport:
             async def open_call(self, *args, **kwargs):
                 pytest.fail("A new Direct producer must start at the beginning of its streams")
@@ -1047,9 +1049,9 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
         with pytest.raises(SubmissionNotStarted, match="requires empty output streams"):
-            await binding.submit({}, lambda *_: None, detached=False, follow_options=options)
+            binding.submit({}, lambda *_: None, detached=False, follow_options=options)
 
-    asyncio.run(scenario())
+    scenario()
 
 
 @pytest.mark.parametrize("process", [False, True])

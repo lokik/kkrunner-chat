@@ -34,9 +34,9 @@ class _Runner:
     def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    async def submit(self, request, on_output, **options):
+    def submit(self, request, on_output, **options):
         self.state = RunState.QUEUED
-        return "job", self.status("job")
+        return "job", self.status("job"), None
 
     async def observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
@@ -138,12 +138,12 @@ def test_submitting_record_contains_submission_key_before_backend_submit(tmp_pat
     seen = []
     original_submit = backend.submit
 
-    async def submit(request, *args, **kwargs):
+    def submit(request, *args, **kwargs):
         record = store.get(run.id)
         assert request["submission_key"] == record.execution.submission_key
         assert request["submission_key"]
         seen.append(record)
-        return await original_submit(request, *args, **kwargs)
+        return original_submit(request, *args, **kwargs)
 
     backend.submit = submit
     run.submit()

@@ -772,15 +772,6 @@ class Run:
             return interrupted
         return None
 
-    async def _submit_native(self, request, before, *, follow_options, submit_only, local_io):
-        self._update_output_subscription()
-        return await self._binding.submit(
-            dict(request, submission_key=before.execution.submission_key),
-            self._observed_output, detached=before.detached,
-            output_requested=self._output_requested,
-            submit_only=submit_only, local_io=local_io, follow_options=follow_options,
-        )
-
     async def _observe_native(self, before, *, follow_options):
         with self._control_lock:
             if self._observation_stopped.is_set() and self._can_stop_observation():
@@ -798,11 +789,17 @@ class Run:
         if request is not None:
             interrupted = None
             try:
-                completed, interrupted = wait_on_client_loop(
-                    self._submit_native, request, before, follow_options=follow_options,
-                    submit_only=submit_only, local_io=local_io,
+                # Refresh a subscription registered during scope initialization
+                # on its owning loop before a live invocation reads it.
+                if (self._output_requested is not None
+                        and self._output_requested.enabled != self._has_output_listeners):
+                    self._output_listeners_changed()
+                identity, status, interrupted = self._binding.submit(
+                    dict(request, submission_key=before.execution.submission_key),
+                    self._observed_output, detached=before.detached,
+                    output_requested=self._output_requested,
+                    submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                 )
-                identity, status = completed.result()
             except SubmissionNotStarted as exc:
                 self._record_native(exc.status or ExecutionStatus(
                     RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
@@ -812,9 +809,8 @@ class Run:
                 self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
                 raise
             except BaseException as exc:
-                self._observation_lost(str(exc), before=before)
-                if interrupted is not None:
-                    raise interrupted from exc
+                cause = exc.__cause__ if isinstance(exc, KeyboardInterrupt) else None
+                self._observation_lost(str(cause or exc), before=before)
                 raise
             publication_interrupt = self._record_received(status, before=before, backend_id=identity)
             # Requests queued before the accepted identity was known must be

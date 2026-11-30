@@ -24,12 +24,12 @@ class _Runner:
         self.submit_calls = 0
         self.on_submit = None
 
-    async def submit(self, request, on_output, **options):
+    def submit(self, request, on_output, **options):
         self.submit_calls += 1
         if self.on_submit:
             self.on_submit()
         self.state = RunState.FINISHED
-        return "native-1", self.status("native-1")
+        return "native-1", self.status("native-1"), None
 
     def configure_detached(self, detached):
         pass
