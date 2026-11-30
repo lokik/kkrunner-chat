@@ -36,7 +36,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager, metadata={"example": {"task": "DOS"}})
-    directory, expected = asyncio.run(client.file_session(spec.file_plan).submission_footprint_async())
+    directory, expected = client.file_session(spec.file_plan).submission_footprint()
     target = str(remote / "local")
     assert directory.target == target
 
@@ -84,7 +84,7 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     )
     local = FileManifest.from_plan(spec.file_plan)
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    working, manifest = asyncio.run(client.file_session(spec.file_plan).submission_footprint_async())
+    working, manifest = client.file_session(spec.file_plan).submission_footprint()
     assert working.target == str(remote / "local")
 
     assert manifest.input.local_path == str(directory / "main.inp")
@@ -135,7 +135,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    request = session.prepare_submission(spec=spec)
     assert request["output_declarations"] == [
         [str(remote / "work" / "one.dat"), "file"],
         [str(remote / "work" / "cut-*.dat"), "pattern"],
@@ -160,14 +160,14 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
 
     from kkrunner.client.file_session import FileSession
 
-    async def rejected(session, **kwargs):
+    def rejected(session, **kwargs):
         assert session.files == run.files
         raise failure
 
     async def unexpected_submit(*args, **kwargs):
         pytest.fail("Preflight failed before the native launch")
 
-    monkeypatch.setattr(FileSession, "prepare_submission_async", rejected)
+    monkeypatch.setattr(FileSession, "prepare_submission", rejected)
     monkeypatch.setattr(run._binding, "submit", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
         getattr(run, method)()
@@ -297,7 +297,7 @@ def test_observation_session_cannot_stage_a_new_submission(tmp_path):
     session = FileSession.from_attachment(LocalTarget(), FileManifest())
     spec = ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path))
     with pytest.raises(RuntimeError, match="Result collection cannot prepare a submission"):
-        asyncio.run(session.prepare_submission_async(spec=spec))
+        session.prepare_submission(spec=spec)
 
 
 
@@ -393,8 +393,8 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
 
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
-    async def prepare(session, **kwargs):
-        directory, files = await session.submission_footprint_async()
+    def prepare(session, **kwargs):
+        directory, files = session.submission_footprint()
         session._files = files.fail_pending_files("existing file failure")
         return {"directory": directory.target}
 
@@ -404,7 +404,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
         assert run.files.shared_filesystem is shared
         raise SubmissionNotStarted("native rejection")
 
-    monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+    monkeypatch.setattr(FileSession, "prepare_submission", prepare)
     monkeypatch.setattr(run._binding, "submit", reject)
     with pytest.raises(SubmissionNotStarted, match="native rejection"):
         run.submit()

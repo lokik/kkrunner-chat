@@ -25,7 +25,6 @@ from kkrunner.files.queries import (
 )
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
-from kkrunner.support.async_utils import run_blocking
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.targets.contracts import Operation
 
@@ -143,7 +142,7 @@ class FileSession:
             self.target, shared_filesystem=self.files.shared_filesystem,
         )
 
-    async def _resolve_inputs(self, manifest):
+    def _resolve_inputs(self, manifest):
         """Freeze input and cache members once, after preprocessing.
 
         The ordered mapping is keyed by execution pathname. Requiredness
@@ -178,12 +177,12 @@ class FileSession:
                     local_requests[entry.local_path, syntax] = None
                 if separate:
                     remote_requests[entry.remote_path, syntax] = None
-        local = dict(zip(local_requests, await run_blocking(
-            discover_members, local_requests, root=None if self.is_local else self.local_root,
+        local = dict(zip(local_requests, discover_members(
+            local_requests, root=None if self.is_local else self.local_root,
             reject_file_aliases=not self.is_local,
         ))) if local_requests else {}
-        remote = dict(zip(remote_requests, await run_blocking(
-            self.target.call, Operation.standalone(discover_members), list(remote_requests), root=remote_root,
+        remote = dict(zip(remote_requests, self.target.call(
+            Operation.standalone(discover_members), list(remote_requests), root=remote_root,
         ))) if remote_requests else {}
 
         @cache
@@ -254,7 +253,7 @@ class FileSession:
                         raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
                     del plan[target]
 
-            await run_blocking(select_existing)
+            select_existing()
         return plan, input_targets.intersection(plan)
 
     def _input_digest_targets(self, plan, input_targets, digest_inputs):
@@ -267,23 +266,23 @@ class FileSession:
                         primary.kind in ("tree", "directory") and Path(entry.local_path).is_relative_to(primary.local_path))
                 ))}
 
-    async def _stage_inputs(self, plan, remote_root, digest_targets):
+    def _stage_inputs(self, plan, remote_root, digest_targets):
         """Materialize concrete paths in place and return observed digests."""
         if self.input_policy == FileSyncPolicy.NEVER:
             return {}
 
         directories = [target for target, entry in plan.items() if entry.kind == "directory"]
         if directories:
-            await run_blocking(self.target.call, Operation.standalone(ensure_directories), directories, root=remote_root)
+            self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
         regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
         if not regular:
             return {}
-        missing, digests = await self._stage_regular_inputs(regular, remote_root, digest_targets)
+        missing, digests = self._stage_regular_inputs(regular, remote_root, digest_targets)
         for target in missing:
             del plan[target]
         return digests
 
-    async def _stage_regular_inputs(self, group, remote_root, digest_targets):
+    def _stage_regular_inputs(self, group, remote_root, digest_targets):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.input_policy
         transport = self.target
@@ -301,10 +300,10 @@ class FileSession:
                         candidates[target] = entry
             return candidates
 
-        candidates = await run_blocking(select_candidates) if policy == FileSyncPolicy.ALWAYS else group
+        candidates = select_candidates() if policy == FileSyncPolicy.ALWAYS else group
 
-        observed, local_info = await run_blocking(
-            _observe_file_pairs, transport, candidates,
+        observed, local_info = _observe_file_pairs(
+            transport, candidates,
             local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
             digest_paths=digest_targets,
         )
@@ -331,14 +330,13 @@ class FileSession:
                 elif remote is not None and "digest" in remote:
                     digests[target] = remote["digest"]
 
-        await run_blocking(compare_inputs)
+        compare_inputs()
 
         if uploads:
             # Resolve source aliases only at the transfer boundary.
-            received = await file_transport.put_files(
-                transport, await run_blocking(
-                    lambda: [(os.path.realpath(source), target) for source, target in uploads],
-                ),
+            received = run_on_client_loop_sync(
+                file_transport.put_files, transport,
+                [(os.path.realpath(source), target) for source, target in uploads],
                 source_directory=self.local_root,
                 destination_directory=remote_root,
                 digest=[target for _, target in uploads if target in digest_targets],
@@ -347,7 +345,7 @@ class FileSession:
                            if target in group and digest is not None)
         return missing, digests
 
-    async def _cache_observations(self, manifest, plan, observation_paths, digest_paths, digests):
+    def _cache_observations(self, manifest, plan, observation_paths, digest_paths, digests):
         """Capture cache metadata and remaining input digests in one observation."""
         exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
@@ -365,8 +363,8 @@ class FileSession:
                                       for path in (*exact, *tree_members))))
         sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
                                                  for path in observation_paths)))
-        observations = await run_blocking(
-            self.target.call, Operation.standalone(query_files), list(sources), root=remote_root,
+        observations = self.target.call(
+            Operation.standalone(query_files), list(sources), root=remote_root,
             grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
         present = set()
@@ -579,7 +577,7 @@ class FileSession:
             # collected regular outputs own the normalized content evidence.
             self._files = manifest.map_entries(publish, results_only=True)
 
-    async def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
+    def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
                                     sync, digest_inputs=True):
         """Publish concrete input members separately from their declarations."""
         def selected_inputs():
@@ -593,8 +591,8 @@ class FileSession:
         if self.files_are_local:
             from kkrunner.files.availability import snapshot_paths
 
-            versions = await run_blocking(
-                snapshot_paths, {os.path.abspath(entry.local_path) for _, entry in selected_inputs()
+            versions = snapshot_paths(
+                {os.path.abspath(entry.local_path) for _, entry in selected_inputs()
                                  if entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
             )
@@ -611,7 +609,7 @@ class FileSession:
             observation_paths = ([target for target, entry in selected_inputs() if entry.kind == "file"]
                                  if verify else digest_paths)
             if capture_caches:
-                signatures, present = await self._cache_observations(
+                signatures, present = self._cache_observations(
                     manifest, plan, observation_paths, digest_paths, digests,
                 )
                 from kkrunner.files.availability import bind_cache_baselines
@@ -624,9 +622,7 @@ class FileSession:
             elif observation_paths:
                 digest = (True if len(digest_paths) == len(observation_paths)
                           else dict.fromkeys(digest_paths) if digest_paths else False)
-                observed = await run_blocking(
-                    file_transport.query_target_files, self.target, observation_paths, digest=digest,
-                )
+                observed = file_transport.query_target_files(self.target, observation_paths, digest=digest)
                 present = {item["path"] for item in observed
                            if item["status"] == "ok" and item["type"] == "file"}
                 digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
@@ -669,45 +665,43 @@ class FileSession:
     def working_directory(self):
         return self._directory
 
-    async def submission_footprint_async(self):
+    def submission_footprint(self):
         """Resolve names once, without creating or transferring files."""
         if self._directory is None:
             raise RuntimeError("Result collection cannot prepare a submission")
         if not self.is_local and self._directory.remote is None:
             if self._mapping is None:
                 raise RuntimeError("Submission requires a file mapping declaration")
-            mapping = await self._mapping.resolve(self.target)
+            mapping = self._mapping.resolve(self.target)
             transfer = file_transport.requires_file_transfer(
                 self.target, shared_filesystem=mapping.shared_filesystem,
             )
             files = self._files if transfer else replace(
                 self._files, input_sync=FileSyncPolicy.NEVER.value, output_sync=FileSyncPolicy.NEVER.value,
             )
-            self._files, self._directory = await run_blocking(
-                mapping.map_footprint, files, self._directory,
-            )
+            self._files, self._directory = mapping.map_footprint(files, self._directory)
         self._mapping = None
         return self.working_directory, self._files
 
-    async def prepare_submission_async(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
+    def prepare_submission(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
         """Stage the declared inputs and prepare a native request for this submission."""
         # The caller has reserved the paths and owns the output handles.
         try:
-            directory, manifest = await self.submission_footprint_async()
+            directory, manifest = self.submission_footprint()
             if self.is_local:
                 require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
             elif (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
-            await run_blocking(self._flush_declared_handles, spec.file_plan)
+            self._flush_declared_handles(spec.file_plan)
             if not self.is_local:
-                await self.target.run(("mkdir", "-p", "--", directory.target))
+                run_on_client_loop_sync(self.target.run, ("mkdir", "-p", "--", directory.target))
 
-            plan, input_targets = await self._resolve_inputs(manifest)
+            plan, input_targets = self._resolve_inputs(manifest)
             remote_root = None if self.is_local else manifest.mapping.remote_root
             digest_targets = self._input_digest_targets(plan, input_targets, digest_inputs)
-            digests = await self._stage_inputs(plan, remote_root, digest_targets)
-            captured = await self._capture_staged_files(
+            digests = self._stage_inputs(plan, remote_root, digest_targets)
+            captured = self._capture_staged_files(
                 manifest, plan, input_targets, digest_targets, digests,
                 sync=sync, digest_inputs=digest_inputs,
             )

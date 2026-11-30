@@ -23,7 +23,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     present, absent = (entry.remote_path for entry in entries)
     calls = []
 
-    async def observe(target, paths, *, digest=False):
+    def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
         return query_files(paths, digest=digest)
 
@@ -108,7 +108,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
         entries[str(target)] = FileEntry(source, target)
     calls = []
 
-    async def observe(target, paths, *, digest=False):
+    def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
         result = query_files(paths, digest=digest)
         if len(calls) == 1:
@@ -123,7 +123,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
-    missing, digests = asyncio.run(session._stage_regular_inputs(entries, remote, set(entries)))
+    missing, digests = session._stage_regular_inputs(entries, remote, set(entries))
     assert not missing
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
@@ -136,7 +136,7 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
     source.write_text("local")
     entry = FileEntry(source, remote, optional=not required)
 
-    async def observe(target, paths, *, digest=False):
+    def observe(target, paths, *, digest=False):
         result = query_files(paths, digest=digest)
         source.unlink()
         return result
@@ -150,9 +150,9 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
-            asyncio.run(session._stage_regular_inputs({str(remote): entry}, tmp_path, ()))
+            session._stage_regular_inputs({str(remote): entry}, tmp_path, ())
     else:
-        missing, digests = asyncio.run(session._stage_regular_inputs({str(remote): entry}, tmp_path, ()))
+        missing, digests = session._stage_regular_inputs({str(remote): entry}, tmp_path, ())
         assert missing == [str(remote)]
         assert not digests
 
@@ -176,7 +176,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
                 local.write_text("different")
         return digest
 
-    async def observe(target, paths, *, digest=False):
+    def observe(target, paths, *, digest=False):
         return query_files(paths, digest=digest)
 
     async def upload(target, pairs, *, source_directory, destination_directory, digest):
@@ -189,9 +189,9 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
-    missing, digests = asyncio.run(session._stage_regular_inputs(
+    missing, digests = session._stage_regular_inputs(
         {str(remote): entry}, tmp_path, {str(remote)},
-    ))
+    )
     assert not missing
     assert len(reads) == 2
     assert remote.read_text() == "different"
@@ -211,7 +211,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
              for name in names}
     calls = []
 
-    async def observe(target, paths, *, digest=False):
+    def observe(target, paths, *, digest=False):
         calls.append(("query", list(paths), digest))
         return query_files(paths, digest=digest)
 
@@ -223,7 +223,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), input_sync="always"), None)
-    missing, digests = asyncio.run(session._stage_regular_inputs(group, remote, set(group)))
+    missing, digests = session._stage_regular_inputs(group, remote, set(group))
     retained = str(remote / "retained")
     absent = str(remote / "missing")
     destinations = [str(remote / name) for name in ("one", "two")]
@@ -258,7 +258,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
     session = FileSession(_OperationLoopbackTransport(), files,
                           WorkingDirectory(str(local), str(remote)))
-    plan, inputs = asyncio.run(session._resolve_inputs(files))
+    plan, inputs = session._resolve_inputs(files)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
@@ -282,9 +282,9 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote))
     session = FileSession(SshTarget("cluster"), files, None)
     digests = {first: "a" * 64, second: "b" * 64, cache: "c" * 64}
-    captured = asyncio.run(session._capture_staged_files(
+    captured = session._capture_staged_files(
         files, plan, {first, second}, {first, second}, digests, sync=False,
-    ))
+    )
     assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
     assert [entry.version.digest for entry in captured.inputs.entries] == [digests[first], digests[second]]
     assert all(entry.availability_state == "available" for entry in captured.inputs.entries)
@@ -304,15 +304,15 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
                          mapping=FileMapping(local, remote), input_sync="never")
     session = FileSession(SshTarget("cluster"), files, None)
 
-    async def observe(target, paths, *, digest=False):
+    def observe(target, paths, *, digest=False):
         assert paths == [present, missing]
         assert digest is False
         return query_files(paths, digest=digest)
 
     monkeypatch.setattr(transport, "query_target_files", observe)
-    captured = asyncio.run(session._capture_staged_files(
+    captured = session._capture_staged_files(
         files, plan, {present, missing}, set(), {}, sync=False,
-    ))
+    )
     assert list(plan) == [present, cache]
     member, = captured.inputs.entries
     assert member.remote_path == present

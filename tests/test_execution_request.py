@@ -401,7 +401,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         file_plan=FilePlan(directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,)),
     )
     session = ExecutionClient().file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
+    request = session.prepare_submission(spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -591,7 +591,7 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     from kkrunner.files.manifest import FileManifest
     directory = WorkingDirectory(spec.file_plan.directory)
     session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local), directory, mapping=mapping)
-    directory, files = asyncio.run(session.submission_footprint_async())
+    directory, files = session.submission_footprint()
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
         FileEntry(work / "input.dat", "/remote/work/input.dat"),
@@ -639,7 +639,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
             "result-*.dat", "cache.dat",
         )
     }
-    mapped_directory, files = asyncio.run(session.submission_footprint_async())
+    mapped_directory, files = session.submission_footprint()
     request = target_request(spec, mapped_directory, files, selected_entries=(
         FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     ))
@@ -684,7 +684,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    plan, input_targets = asyncio.run(session._resolve_inputs(session.files))
+    plan, input_targets = session._resolve_inputs(session.files)
     assert list(plan) == [str(first), str(second)]
     assert calls == list(plan)
     assert input_targets == set(plan)
@@ -773,9 +773,9 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, input_files=declarations))
     session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    plan, input_targets = asyncio.run(session._resolve_inputs(session.files))
+    plan, input_targets = session._resolve_inputs(session.files)
     assert not plan[str(path)].optional
-    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    session.prepare_submission(spec=spec, sync=False)
     assert input_targets == {str(path)}
     entry, = session.files.inputs.entries
     assert isinstance(session.files.inputs, InputFiles)
@@ -840,7 +840,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         file_plan=FilePlan(directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",)),
     )
     session = ExecutionClient().file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    request = session.prepare_submission(spec=spec, sync=False)
     member, = session.files.inputs.entries
     assert isinstance(session.files.inputs, InputFiles)
     assert member.local_path == str(first)
@@ -1032,7 +1032,7 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     declared = session.files
     assert declared.inputs
     assert not isinstance(declared.inputs, InputFiles)
-    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    session.prepare_submission(spec=spec, sync=False)
     assert session.files.inputs == InputFiles()
     assert session.files.input_entries == ()
     from kkrunner.files import FileManifest
@@ -1063,3 +1063,48 @@ def test_native_request_consumes_concrete_selection_once(tmp_path):
         "/remote/job/input.dat", "/remote/job/restart.dat", "/remote/job/absent.dat",
     ]
     assert request["protected_patterns"] == ["/remote/job/restart*"]
+
+
+def test_local_staging_runs_on_caller_thread_without_event_loop(tmp_path, monkeypatch):
+    from threading import get_ident
+    from kkrunner import ExecutionClient
+    from kkrunner.client import file_session
+    from kkrunner.files import availability
+
+    source = tmp_path / "input.dat"
+    source.write_text("input")
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source))
+    session = ExecutionClient().file_session(spec.file_plan)
+    caller = get_ident()
+    calls = []
+    original = availability.snapshot_paths
+
+    def snapshot(*args, **kwargs):
+        assert get_ident() == caller
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(availability, "snapshot_paths", snapshot)
+    monkeypatch.setattr(file_session, "run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Local staging needs no client loop"))
+    request = session.prepare_submission(spec=spec)
+    assert request["input_file"] == str(source)
+    assert calls == [True]
+    assert session.files.input_version(source).is_current()
+
+
+def test_absolute_remote_footprint_needs_no_client_loop(tmp_path, monkeypatch):
+    from kkrunner import ExecutionClient
+    from kkrunner.files.manifest import FileMapping
+    from kkrunner.support import client_loop
+    from kkrunner.targets import SshTarget
+
+    target = SshTarget("cluster")
+    plan = FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, "/work"))
+    session = ExecutionClient(target=target).file_session(plan)
+    monkeypatch.setattr(client_loop, "run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Absolute mapping needs no client loop"))
+    directory, files = session.submission_footprint()
+    assert directory.remote == "/work"
+    assert files.mapping.remote_root == "/work"
+    assert session.submission_footprint() == (directory, files)

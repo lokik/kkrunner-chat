@@ -44,7 +44,7 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
         return "/home/user"
 
     monkeypatch.setattr(SshTarget, "resolve_path", resolve)
-    working, files = asyncio.run(executor.file_session(spec.file_plan).submission_footprint_async())
+    working, files = executor.file_session(spec.file_plan).submission_footprint()
     assert working.target == expected
     assert files.mapping.remote_root == (remote_root if remote_root not in (None, "~") else "/home/user")
     assert calls == (["~"] if remote_root in (None, "~") else [])
@@ -68,7 +68,7 @@ def test_mapping_and_submission_directory_share_local_path_resolution(tmp_path, 
     )
 
     expected = "/scratch/project" + suffix
-    working, files = asyncio.run(executor.file_session(spec.file_plan).submission_footprint_async())
+    working, files = executor.file_session(spec.file_plan).submission_footprint()
     assert working.target == expected
     assert files.mapping.map_local(local_root / name) == expected
 
@@ -86,4 +86,4 @@ def test_mapping_and_submission_directory_reject_symlink_escaping_root(tmp_path)
         file_plan=FilePlan(directory=local_root / "escape", input_file=None, output_file=None, mapping=launch),
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        asyncio.run(executor.file_session(spec.file_plan).submission_footprint_async())
+        executor.file_session(spec.file_plan).submission_footprint()

@@ -74,7 +74,7 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     ),
     )
     part_files = client.file_session(spec.file_plan)
-    request = asyncio.run(part_files.prepare_submission_async(spec=spec))
+    request = part_files.prepare_submission(spec=spec)
     manifest = part_files.files
     request = submitted_request(client.backend, dict(request, submission_key="test-run"), detached=True)
     remote_directory = remote_root / "calculation"
@@ -115,7 +115,7 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
         file_plan=FilePlan(directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root)),
     )
     part_files = client.file_session(spec.file_plan)
-    request = asyncio.run(part_files.prepare_submission_async(spec=spec))
+    request = part_files.prepare_submission(spec=spec)
     complete = submitted_request(client.backend, request, detached=True)
     assert complete["submission_key"] is None
 
@@ -139,7 +139,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     ),
     )
     part_files = client.file_session(spec.file_plan)
-    request = asyncio.run(part_files.prepare_submission_async(spec=spec))
+    request = part_files.prepare_submission(spec=spec)
     manifest = part_files.files
     complete = submitted_request(client.backend, request, detached=False)
     remote_dir = remote_root / "work"
@@ -158,7 +158,7 @@ def test_submission_binding_owns_effective_detachment(tmp_path, backend, detache
     client = ExecutionClient(backend)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path))
     part_files = client.file_session(spec.file_plan)
-    prepared = asyncio.run(part_files.prepare_submission_async(spec=spec))
+    prepared = part_files.prepare_submission(spec=spec)
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
     request = submitted_request(client.backend, dict(prepared, submission_key="native-submission"), detached=detached)
     assert request["backend_options"] == dict(client.backend.options)
