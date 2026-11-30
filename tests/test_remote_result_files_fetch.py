@@ -1361,13 +1361,13 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     calls = []
     fail_second = True
 
-    async def download(self, pairs, source_directory, destination_directory):
+    async def download(self, pairs, source_directory, destination_directory, *, digest=True):
         received = {}
         for source, destination in pairs:
             calls.append(str(source))
             if fail_second and str(source) == str(remote / "second-1.dat"):
                 raise OSError("second pattern transfer failed")
-            received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination)
+            received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
         return received
 
     monkeypatch.setattr(SshTarget, "get_files", download)
@@ -1558,8 +1558,8 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         assert root is None, "A persisted plan is not rediscovered"
         return await LocalTarget.query_files(self, sources, digest=digest)
 
-    async def download(self, pairs, source_directory, destination_directory):
-        return {str(destination): await LoopbackFileTransfer.get_file(self, source, destination)
+    async def download(self, pairs, source_directory, destination_directory, *, digest=True):
+        return {str(destination): await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
                 for source, destination in pairs}
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries_only)
@@ -2128,8 +2128,8 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
         calls.append(str(source))
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    async def download_batch(self, pairs, source_directory, destination_directory):
-        return {str(destination): await download(self, source, destination)
+    async def download_batch(self, pairs, source_directory, destination_directory, *, digest=True):
+        return {str(destination): await download(self, source, destination, digest=digest)
                 for source, destination in pairs}
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries)

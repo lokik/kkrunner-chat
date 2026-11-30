@@ -1664,3 +1664,36 @@ def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch,
         name: b"new" if name in expected else b"old" for name in names
     }
     assert not list(destination.glob(".*.tmp"))
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_ssh_metadata_only_download_does_not_hash_contents(tmp_path, monkeypatch, batch):
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+
+    def unexpected_hash(*args, **kwargs):
+        pytest.fail("A metadata-only download must not compute SHA-256")
+
+    monkeypatch.setattr(hashlib, "sha256", unexpected_hash)
+    transport = _LoopbackSshTransport(compression=None)
+    if batch:
+        versions = asyncio.run(transport.get_files(
+            (("file", "first"), ("file", "second")), source, destination, digest=False,
+        ))
+    else:
+        version = asyncio.run(transport.get_file(source / "file", destination / "first", digest=False))
+        versions = {str(version.path): version}
+    assert len(versions) == (2 if batch else 1)
+    for version in versions.values():
+        assert version.digest is None
+        assert version.is_current()
+        assert version.path.read_bytes() == b"payload"
+
+
+def test_ssh_verified_download_cannot_disable_digest(tmp_path):
+    with pytest.raises(ValueError, match="Expected digest requires"):
+        asyncio.run(_LoopbackSshTransport().get_file(
+            tmp_path / "source", tmp_path / "destination",
+            expected_digest="0" * 64, digest=False,
+        ))

@@ -97,15 +97,18 @@ class Target:
         """Retrieve a tree and its digest, optionally confined to source_directory."""
         raise NotImplementedError
 
-    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True):
+    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
+                       digest=True):
         """Publish a regular file, optionally confined to source_directory."""
         raise NotImplementedError
 
     async def put_files(self, files, source_directory, destination_directory):
         raise NotImplementedError
 
-    async def get_files(self, files, source_directory, destination_directory, *, published=None):
+    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
         """Publish exact files and return destination-keyed FileVersions.
+
+        With digest=False, receipts contain only metadata identity.
 
         If supplied, published receives each verified local publication, even
         when a later publication fails. An invalid archive publishes nothing.
