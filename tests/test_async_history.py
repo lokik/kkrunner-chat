@@ -223,3 +223,40 @@ def test_busy_history_ownership_does_not_read_unless_requested(tmp_path, monkeyp
         acquired.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_explicit_history_edits_require_ownership_and_forget_does_not_preread(
+    tmp_path, monkeypatch, memory,
+):
+    from kkrunner.runs import manager as history
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
+    manager = RunManager(store)
+    record = manager.reserve(manager.new_record(directory=tmp_path))
+    owner = store.observation_lock(record)
+    original = history.resolve_record
+    reads = []
+
+    def resolve(*args):
+        reads.append(args[0])
+        return original(*args)
+
+    monkeypatch.setattr(history, "resolve_record", resolve)
+    assert owner.acquire(blocking=False)
+    try:
+        with pytest.raises(RuntimeError, match="A live client owns"):
+            manager.mark_failed(record.id)
+        with pytest.raises(RuntimeError, match="A live client owns"):
+            manager.forget(record.id, force=True)
+        assert reads == []
+    finally:
+        owner.release()
+
+    failed = manager.mark_failed(record.id)
+    assert failed.file_state == RunFileState.FAILED
+    assert reads == [record.id]
+    assert manager.forget(record.id, force=True) == failed
+    assert reads == [record.id]
+    assert owner.acquire(blocking=False)
+    owner.release()
