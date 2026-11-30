@@ -555,3 +555,26 @@ def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, ex
     assert native_id == "123"
     assert (recovered.state.value if recovered is not None else "unknown") == expected
     assert calls == ["squeue", "squeue"]
+
+
+def test_accounting_status_and_recovery_share_native_query_contract(monkeypatch):
+    marker = name()
+    queries = []
+    submitted = "2026-10-13T08:00:00"
+
+    def output(argv):
+        if argv[0] in ("squeue", "scontrol"):
+            return ""
+        queries.append(argv)
+        if "-j" in argv:
+            return f"123|{marker}|COMPLETED|0:0|{submitted}\n"
+        return f"123|{marker}\n"
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    assert SlurmBackend.status(handle(cluster="test"))["return_code"] == 0
+    assert slurm.recover("run-123", submitted_at=submitted, cluster="test") == ("123", None)
+    common = ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P")
+    assert queries == [
+        (*common, "-j", "123", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit"),
+        (*common, "--starttime=" + submitted, "--format=JobIDRaw,JobName%64"),
+    ]
