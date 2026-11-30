@@ -232,7 +232,7 @@ def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
 
     workdir = tmp_path / "local" / "calculation"
     executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=(FileSpec(workdir / "*_SCFSTART.dos", optional=True),), code="print('done')"
+        tmp_path, declared_output_files=(FileSpec(workdir / "*_SCFSTART.dos", kind="pattern", optional=True),), code="print('done')"
     )
     runner = _processed_run(executor, spec)
     result = runner.run()
@@ -250,8 +250,8 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
 
     transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
-    optional = FileSpec(workdir / "part-*.dat", optional=True)
-    required = FileSpec(workdir / "part-a*.dat")
+    optional = FileSpec(workdir / "part-*.dat", kind="pattern", optional=True)
+    required = FileSpec(workdir / "part-a*.dat", kind="pattern")
     declarations = (optional, required) if optional_first else (required, optional)
     if explicit_member:
         # Exact paths must take precedence even when declared after globs.
@@ -304,7 +304,7 @@ def test_remote_missing_optional_input_is_not_staged(tmp_path, pattern):
     pathname = "optional-*.pot" if pattern else "optional.pot"
     missing = workdir / pathname
     executor, spec, _, remote_root = _text_run(
-        tmp_path, declared_input_files=(FileSpec(missing, optional=True),), code="print('ok')"
+        tmp_path, declared_input_files=(FileSpec(missing, kind="pattern" if pattern else "file", optional=True),), code="print('ok')"
     )
     runner = _processed_run(executor, spec)
     assert runner.run().return_code == 0
@@ -722,7 +722,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     monkeypatch.setattr(file_session, "discover_members", observe)
     executor, spec, _, remote_root = _text_run(
         tmp_path, declared_input_files=(
-            FileSpec(local / "part-*.dat", optional=True),
+            FileSpec(local / "part-*.dat", kind="pattern", optional=True),
             local / "alias" / "part-*.dat",
             local / "part-o*.dat",
         ),
