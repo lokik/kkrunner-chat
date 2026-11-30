@@ -11,6 +11,7 @@ from kkrunner.client.file_session import FileSession
 from kkrunner.files import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.runs.manager import RunManager
+from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.run import Run
 
 from .transfer_helpers import LoopbackFileTransfer
@@ -28,18 +29,16 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager, metadata={"example": {"task": "DOS"}})
-    expected = asyncio.run(FileContext(client.target, spec.staging).map_manifest(FileManifest.from_spec(spec)))
+    expected, directory = asyncio.run(FileContext(client.target, spec.staging).map_footprint(
+        FileManifest.from_spec(spec), WorkingDirectory(str(local)),
+    ))
     target = str(remote / "local")
-    request = {
-        "argv": ["ignored"], "directory": target,
-        "input_file": None, "output_file": str(remote / "local" / "run.out"),
-        "error_file": None,
-    }
+    assert directory.target == target
 
-    async def prepared(_session, *, sync):
-        return request, expected
+    async def mkdir(self, argv, **kwargs):
+        assert tuple(argv) == ("mkdir", "-p", "--", target)
 
-    monkeypatch.setattr(FileSession, "_prepare_async", prepared)
+    monkeypatch.setattr(SshTarget, "run", mkdir)
     snapshots = []
 
     async def stop_at_submission(*args, **kwargs):
@@ -76,7 +75,10 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     )
     local = FileManifest.from_spec(spec)
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    manifest = asyncio.run(FileContext(client.target, spec.staging).map_manifest(local))
+    manifest, working = asyncio.run(FileContext(client.target, spec.staging).map_footprint(
+        local, WorkingDirectory(str(directory)),
+    ))
+    assert working.target == str(remote / "local")
 
     assert manifest.input.local_path == str(directory / "main.inp")
     assert manifest.input.remote_path == str(remote / "local" / "main.inp")
@@ -225,14 +227,14 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     run = client.create_run(spec, tracked=manager)
     calls = []
     reserved_directories = []
-    original = FileContext.map_manifest
+    original = FileContext.map_footprint
 
-    async def mapped(self, manifest):
-        result = await original(self, manifest)
+    async def mapped(self, manifest, directory):
+        result = await original(self, manifest, directory)
         calls.append(result)
         return result
 
-    monkeypatch.setattr(FileContext, "map_manifest", mapped)
+    monkeypatch.setattr(FileContext, "map_footprint", mapped)
 
     def preprocess():
         reserved_directories.append(manager.store.get(run.id).execution.directory)
@@ -243,8 +245,10 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         record = manager.store.get(run.id)
         assert record.execution.directory == reserved_directories[0] == run._file_session.working_directory
         assert record.execution.directory.remote == str(target)
-        assert record.files.inputs == calls[0].inputs == run.files.inputs
-        assert record.files.stdout == calls[0].stdout == run.files.stdout
+        mapped_manifest, mapped_directory = calls[0]
+        assert record.execution.directory == mapped_directory
+        assert record.files.inputs == mapped_manifest.inputs == run.files.inputs
+        assert record.files.stdout == mapped_manifest.stdout == run.files.stdout
         assert len(calls) == 1
         assert (target / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
@@ -299,12 +303,13 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
         return original(path, root)
 
     monkeypatch.setattr(context, "_map_path", observed)
-    mapped = asyncio.run(context.map_manifest(local))
+    directory = WorkingDirectory(str(tmp_path))
+    mapped, _ = asyncio.run(context.map_footprint(local, directory))
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/first"
-    assert calls == [str(alias)]
+    assert calls == [str(alias), str(tmp_path)]
 
     alias.unlink()
     alias.symlink_to(second)
-    mapped = asyncio.run(context.map_manifest(local))
+    mapped, _ = asyncio.run(context.map_footprint(local, directory))
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
-    assert calls == [str(alias), str(alias)]
+    assert calls == [str(alias), str(tmp_path), str(alias), str(tmp_path)]

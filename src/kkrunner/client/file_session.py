@@ -703,41 +703,6 @@ class FileSession:
             seen.add(id(value))
             value.flush()
 
-    async def _prepare_async(self, *, sync):
-        try:
-            directory, manifest = await self.submission_footprint_async()
-            if self.is_local:
-                request = local_request(
-                    self.spec, directory.local, manifest,
-                    allow_live_streams=self._allow_live_streams,
-                )
-            elif (manifest.stdout is not None and manifest.stderr is not None
-                    and manifest.stdout.local_path == manifest.stderr.local_path):
-                raise ValueError("Remote stdout and stderr must have distinct output files")
-            self._flush_declared_handles()
-            if not self.is_local:
-                await self.context.target.run(("mkdir", "-p", "--", directory.target))
-
-            plan = self._resolve_inputs(manifest)
-            if sync and self.context.transfers_files:
-                self._sync_upload_sources(plan)
-            remote_root = None if self.is_local else manifest.mapping.remote_root
-            used = await self._stage_inputs(plan, remote_root)
-            caches, versions = await self._capture_staged_files(manifest, plan, used, sync=sync)
-            if not self.is_local:
-                request = target_request(
-                    self.spec, directory.target, manifest,
-                    path=lambda entry: entry.remote_path,
-                    staged_paths={target: plan[target][0].local_path for target in used},
-                )
-            return request, replace(manifest, caches=caches, input_versions=versions)
-        except Exception as exc:
-            # Preserve local validation errors; remote preparation reports
-            # failure before a native calculation has been launched.
-            if self.is_local and not isinstance(exc, OSError):
-                raise
-            raise SubmissionNotStarted(str(exc)) from exc
-
     @classmethod
     def from_attachment(cls, target, execution, files):
         """Restore file declarations and their mapping without target I/O."""
@@ -772,9 +737,40 @@ class FileSession:
                 None if isinstance(value, (str, bytes, os.PathLike)) else value
                 for value in (self.spec.output_file, self.spec.error_file)
             )
-        request, manifest = await self._prepare_async(sync=sync)
-        self._files = manifest
-        return request
+        try:
+            directory, manifest = await self.submission_footprint_async()
+            if self.is_local:
+                request = local_request(
+                    self.spec, directory.local, manifest,
+                    allow_live_streams=self._allow_live_streams,
+                )
+            elif (manifest.stdout is not None and manifest.stderr is not None
+                    and manifest.stdout.local_path == manifest.stderr.local_path):
+                raise ValueError("Remote stdout and stderr must have distinct output files")
+            self._flush_declared_handles()
+            if not self.is_local:
+                await self.context.target.run(("mkdir", "-p", "--", directory.target))
+
+            plan = self._resolve_inputs(manifest)
+            if sync and self.context.transfers_files:
+                self._sync_upload_sources(plan)
+            remote_root = None if self.is_local else manifest.mapping.remote_root
+            used = await self._stage_inputs(plan, remote_root)
+            caches, versions = await self._capture_staged_files(manifest, plan, used, sync=sync)
+            if not self.is_local:
+                request = target_request(
+                    self.spec, directory.target, manifest,
+                    path=lambda entry: entry.remote_path,
+                    staged_paths={target: plan[target][0].local_path for target in used},
+                )
+            self._files = replace(manifest, caches=caches, input_versions=versions)
+            return request
+        except Exception as exc:
+            # Preserve local validation errors; remote preparation reports
+            # failure before a native calculation has been launched.
+            if self.is_local and not isinstance(exc, OSError):
+                raise
+            raise SubmissionNotStarted(str(exc)) from exc
 
     def local_call_io(self, detached=False, *, use_stdin=True):
         """Borrow local live streams for an in-process backend invocation."""
