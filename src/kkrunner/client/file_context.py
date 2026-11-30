@@ -48,7 +48,7 @@ class FileContext:
         mapped_paths = {}
 
         def mapped(entry):
-            if entry is None or entry.local_path is None:
+            if entry.local_path is None:
                 return entry
             path = entry.local_path
             if path not in mapped_paths:
@@ -60,15 +60,7 @@ class FileContext:
             input_sync=self.input_files.value, output_sync=self.output_files.value,
             filesystem_id=self.filesystem_id, shared_filesystem=self.shared_filesystem,
         )
-        return replace(
-            manifest,
-            input=mapped(manifest.input),
-            inputs=tuple(mapped(entry) for entry in manifest.inputs),
-            outputs=tuple(mapped(entry) for entry in manifest.outputs),
-            caches=tuple(replace(cache, file=mapped(cache.file)) for cache in manifest.caches),
-            stdin=mapped(manifest.stdin), stdout=mapped(manifest.stdout),
-            stderr=mapped(manifest.stderr), mapping=mapping,
-        )
+        return manifest.map_entries(mapped, mapping=mapping)
 
     def _unmap_path(self, path, remote_root):
         path = posixpath.normpath(os.fspath(path))
