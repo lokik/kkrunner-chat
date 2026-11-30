@@ -417,11 +417,11 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
 def test_download_reactivation_preserves_completed_members_and_native_outcome(tmp_path, memory, monkeypatch):
     from kkrunner import MemoryRunStore
     from kkrunner.execution import FailurePhase, ExecutionStatus
-    from kkrunner.support.async_utils import run_coro_sync
+    from kkrunner.files import OutputFiles
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
+        outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
                            availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped")),
     )
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
@@ -429,15 +429,16 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     failed = ended.update_files(file_state=RunFileState.FAILED,
                                 file_failure_phase=FailurePhase.DOWNLOAD,
                                 file_message="interrupted")
-    reserve = manager._reserve
+    reserve = manager._reactivate_file_reservation
 
     def refine(candidate, activate, **kwargs):
         failed.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
         return reserve(candidate, activate, **kwargs)
 
-    monkeypatch.setattr(manager, "_reserve", refine)
-    with manager._history_edit(failed):
-        reopened = run_coro_sync(manager._reopen_download_owned_async(failed))
+    monkeypatch.setattr(manager, "_reactivate_file_reservation", refine)
+    with manager._try_file_ownership(failed, required=True) as (current, owned):
+        assert owned
+        reopened = manager._reopen_download_owned(current)
     assert reopened.file_state == RunFileState.COLLECTING
     assert reopened.finished_at is None
     assert reopened.file_failure_phase is None
@@ -445,8 +446,8 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     assert reopened.state == RunState.FAILED
     assert reopened.return_code == 7
     assert reopened.files.stdout == files.stdout
-    assert reopened.files.outputs[0].availability_state == "pending"
-    assert reopened.files.outputs[0].availability_message is None
+    assert reopened.files.outputs.entries[0].availability_state == "pending"
+    assert reopened.files.outputs.entries[0].availability_message is None
     assert manager.store.get(failed.id) == reopened
 
 
