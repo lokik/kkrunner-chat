@@ -389,12 +389,12 @@ def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, 
 
 
 def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path, monkeypatch):
-    from kkrunner.client import file_session
+    from kkrunner.files import transport as file_transport
 
     def unexpected(*args, **kwargs):
         pytest.fail("Local staging must not enter the event loop")
 
-    monkeypatch.setattr(file_session, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(file_transport, "run_on_client_loop_sync", unexpected)
     from kkrunner import ExecutionClient, FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 

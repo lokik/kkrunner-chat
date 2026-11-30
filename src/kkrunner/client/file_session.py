@@ -25,7 +25,6 @@ from kkrunner.files.queries import (
 )
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
-from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.targets.contracts import Operation
 
 
@@ -324,8 +323,8 @@ class FileSession:
 
         if uploads:
             # Resolve source aliases only at the transfer boundary.
-            received = run_on_client_loop_sync(
-                file_transport.put_files, transport,
+            received = file_transport.put_files(
+                transport,
                 [(os.path.realpath(source), target) for source, target in uploads],
                 source_directory=self.local_root,
                 destination_directory=remote_root,
@@ -458,8 +457,8 @@ class FileSession:
             if not options["digest"]:
                 options["digest"] = tuple(conditions)
         try:
-            run_on_client_loop_sync(
-                file_transport.get_files, transport, [(remote, destination) for remote, _, destination in downloads],
+            file_transport.get_files(
+                transport, [(remote, destination) for remote, _, destination in downloads],
                 source_directory=root, destination_directory=self.local_root,
                 **options,
             )

@@ -294,7 +294,7 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     (tmp_path / "nested").mkdir()
     (tmp_path / "nested" / "deep.dat").write_bytes(b"deep")
 
-    async def check():
+    def check():
         transport = factory()
         results = query_target_files(transport, paths)
         assert [item["path"] for item in results] == list(map(str, paths))
@@ -313,7 +313,7 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         assert (regular["size"], regular["mtime_ns"]) == (4, paths[0].stat().st_mtime_ns)
         assert regular["digest"] == hashlib.sha256(b"data").hexdigest()
 
-    asyncio.run(check())
+    check()
 
 
 def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
@@ -355,20 +355,20 @@ def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(t
     remote = tmp_path / "remote" / "target"
     destination = tmp_path / "downloaded"
 
-    async def check():
+    def check():
         transport = _LoopbackSshTransport()
         from kkrunner.files.transport import get_files, put_files
-        await put_files(transport, [(source.name, remote.name)], source.parent, remote.parent)
+        put_files(transport, [(source.name, remote.name)], source.parent, remote.parent)
         assert remote.read_bytes() == source.read_bytes()
         assert remote.stat().st_mtime_ns == source.stat().st_mtime_ns
-        await get_files(transport, [(remote.name, destination.name)], remote.parent, destination.parent)
+        get_files(transport, [(remote.name, destination.name)], remote.parent, destination.parent)
         assert destination.read_bytes() == source.read_bytes()
         assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
         received, = query_target_files(transport, [remote], digest=True)
         assert received["digest"] == hashlib.sha256(b"payload").hexdigest()
         assert not list(remote.parent.glob(".*.tmp"))
 
-    asyncio.run(check())
+    check()
 
 
 def test_remote_endpoint_reuses_configured_target_python_command():
@@ -401,17 +401,17 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
     alias.symlink_to(real, target_is_directory=True)
     destination = tmp_path / "downloaded"
 
-    async def check():
+    def check():
         transport = _LoopbackSshTransport()
         assert _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
         from kkrunner.files.transport import get_files
-        transfers = await get_files(transport, "file.dat", alias, destination)
+        transfers = get_files(transport, "file.dat", alias, destination)
         version = transfers[str(destination / "file.dat")]
         assert version.digest == hashlib.sha256(b"payload").hexdigest()
         assert version.is_current()
         assert (destination / "file.dat").read_bytes() == b"payload"
 
-    asyncio.run(check())
+    check()
 
 
 def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
@@ -596,7 +596,7 @@ def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
     (other / "file1.dat").write_text("unrelated")
     (root / "alias").symlink_to(other / "file1.dat")
 
-    async def check():
+    def check():
         target = factory()
         assert _matching_paths(target, str(root / "*.dat"), root) == (str(literal),)
         escaped = str(root / glob.escape(literal.name))
@@ -605,7 +605,7 @@ def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
         with pytest.raises((ValueError, subprocess.CalledProcessError)):
             _matching_paths(target, "alias", root)
 
-    asyncio.run(check())
+    check()
 
 
 def test_local_signature_observes_regular_files_and_propagates_io_errors(tmp_path, monkeypatch):

@@ -35,28 +35,28 @@ class LoopbackFileTransfer(LocalTarget):
             stream.seek(0)
             return stream_to(stream=stream)
 
-    async def put_file(self, source, destination, **kwargs):
+    def put_file(self, source, destination, **kwargs):
         source, destination = Path(source).absolute(), Path(destination).absolute()
-        uploaded = await upload_files(
+        uploaded = upload_files(
             LoopbackFileTransfer(), [(source, destination.name)],
             source.anchor, destination.parent, **kwargs,
         )
         digest, = uploaded.values()
         return digest
 
-    async def get_file(self, source, destination, *, source_directory=None, **kwargs):
+    def get_file(self, source, destination, *, source_directory=None, **kwargs):
         source, destination = Path(source), Path(destination).absolute()
         if source_directory is None:
             source = source.absolute()
             source_directory = source.anchor
-        downloaded = await download_files(
+        downloaded = download_files(
             LoopbackFileTransfer(), [(source, destination.name)],
             source_directory, destination.parent, **kwargs,
         )
         version, = downloaded.values()
         return version
 
-    async def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
+    def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
         source_root = Path(source_directory).expanduser().resolve()
         destination_root = Path(destination_directory).expanduser().resolve()
         pairs = relative_file_pairs(files, source_root, destination_root)
@@ -64,18 +64,18 @@ class LoopbackFileTransfer(LocalTarget):
         for source, destination in pairs:
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, destination, source=False)
-            version = await transfer(source, destination)
+            version = transfer(source, destination)
             path = os.fspath(destination)
             result[path] = version
             if published is not None:
                 published[path] = version
         return result
 
-    async def put_files(self, files, source_directory, destination_directory, **kwargs):
-        return await upload_files(self, files, source_directory, destination_directory, **kwargs)
+    def put_files(self, files, source_directory, destination_directory, **kwargs):
+        return upload_files(self, files, source_directory, destination_directory, **kwargs)
 
-    async def get_files(self, files, source_directory, destination_directory, **kwargs):
-        return await download_files(self, files, source_directory, destination_directory, **kwargs)
+    def get_files(self, files, source_directory, destination_directory, **kwargs):
+        return download_files(self, files, source_directory, destination_directory, **kwargs)
 
 
 def local_query_files(target, sources, *, root=None, digest=False):

@@ -44,7 +44,7 @@ def loopback_file_transport(monkeypatch):
     original_sync = SshTarget.call
 
     def call_sync(self, operation, *args, **kwargs):
-        if operation.resolve() is discover_members:
+        if operation.resolve() in (discover_members, archive_compressions):
             return LocalTarget().call(operation, *args, **kwargs)
         return original_sync(self, operation, *args, **kwargs)
 
@@ -65,7 +65,7 @@ def _batch_download(download):
     from subprocess import SubprocessError
     from kkrunner.files.transfer import relative_file_pairs, transfer_path
 
-    async def get_files(self, files, source_directory, destination_directory, *,
+    def get_files(self, files, source_directory, destination_directory, *,
                         results=None, digest=True, conditions=None, best_effort=False):
         source_root = Path(source_directory).resolve()
         destination_root = Path(destination_directory).resolve()
@@ -79,7 +79,7 @@ def _batch_download(download):
                 if condition is not None:
                     options["conditions"] = {destination.name: condition}
             try:
-                version = await download(self, source, destination, digest=digest, **options)
+                version = download(self, source, destination, digest=digest, **options)
             except (OSError, SubprocessError, RuntimeError) as exc:
                 if not best_effort:
                     raise
@@ -90,11 +90,11 @@ def _batch_download(download):
     return get_files
 
 
-async def _download_resolved(access, entry, *, source_directory, expected_digest=None):
+def _download_resolved(access, entry, *, source_directory, expected_digest=None):
     """Exercise exact historical mapping with the shared transfer."""
     from pathlib import Path
     path = Path(entry.local_path)
-    return await file_transport.get_files(
+    return file_transport.get_files(
         access.target, [(entry.remote_path, path.name)], source_directory, path.parent,
         conditions={path.name: (False, expected_digest)},
     )
@@ -108,17 +108,17 @@ def _freeze_historical_outputs(record):
 
 
 def _download_discovered(access, run, paths):
-    async def download():
+    def download():
         source_directory, resolved = access.resolve_result_files(run, paths)
         for entry in resolved.values():
             if entry is not None:
                 assert isinstance(entry, FileEntry)
                 try:
-                    await _download_resolved(access, entry, source_directory=source_directory)
+                    _download_resolved(access, entry, source_directory=source_directory)
                 except FileExistsError:
                     pass
 
-    asyncio.run(download())
+    download()
 
 
 def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
@@ -183,9 +183,9 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     def unexpected_query(*args, **kwargs):
         pytest.fail("Historical transfer must not query remote files first")
 
-    async def observed_get(self, source, destination, **kwargs):
+    def observed_get(self, source, destination, **kwargs):
         downloaded.append(os.fspath(source))
-        return await native_get(self, source, destination, **kwargs)
+        return native_get(self, source, destination, **kwargs)
 
     from unittest.mock import patch
     local_root = tmp_path / "local"
@@ -394,12 +394,12 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     )
     downloading, release = Event(), Event()
 
-    async def download(self, source_path, destination, **kwargs):
+    def download(self, source_path, destination, **kwargs):
         assert str(source_path) == str(source)
         assert str(destination) == str(path)
         downloading.set()
         assert release.wait(5), "transfer was not released"
-        return await LoopbackFileTransfer.get_file(self, source_path, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source_path, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
 
@@ -513,12 +513,12 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
     (remote / "part-later.dat").write_text("not a historical artifact")
     original = LoopbackFileTransfer.get_file
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         from pathlib import Path
         assert Path(destination).parent == local
         assert not Path(destination).exists()
         assert next(iter(kwargs["conditions"].values()))[0] is False
-        return await original(self, source, destination, **kwargs)
+        return original(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     restored = manager.retrieve_result_files(record)
@@ -573,11 +573,11 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
     proposed = manager.new_record(directory=work, files=reader.files)
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         assert {r.id for r in manager.store.runs()} == {record.id, reader.id, abandoned.id}
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(proposed)
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     assert manager.retrieve_result_files(record).files.stdout.availability_state == "available"
@@ -658,7 +658,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
     source_directory, resolved = access.resolve_result_files(record, (destination,))
     entry = resolved[destination]
     with pytest.raises(FileExistsError):
-        asyncio.run(_download_resolved(access, entry, source_directory=source_directory))
+        _download_resolved(access, entry, source_directory=source_directory)
     if existing == "dangling_link":
         assert destination.is_symlink()
         assert not (local / "missing").exists()
@@ -713,9 +713,9 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     def unexpected_query(*args, **kwargs):
         pytest.fail("Historical restoration must not query remote files")
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         downloaded.append(str(source))
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
@@ -808,11 +808,11 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
     source_directory, resolved = access.resolve_result_files(run, (destination,))
     entry = resolved[destination]
     with pytest.raises(OSError, match="overwritten"):
-        asyncio.run(_download_resolved(access, entry, source_directory=source_directory, expected_digest="wrong-digest"))
+        _download_resolved(access, entry, source_directory=source_directory, expected_digest="wrong-digest")
     assert not destination.exists()
-    asyncio.run(_download_resolved(access,
+    _download_resolved(access,
         entry, source_directory=source_directory, expected_digest=file_digest(remote / destination.name),
-    ))
+    )
     assert destination.read_text() == "result"
 
 
@@ -1063,9 +1063,9 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     (remote / "actual" / "second.dat").write_text("second result")
     attempts = []
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         attempts.append(str(destination))
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -1124,9 +1124,9 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
                                 execution=record.execution.submitted("historical"))
 
-    async def concurrent_writer(self, source, destination, **kwargs):
+    def concurrent_writer(self, source, destination, **kwargs):
         Path(destination).write_text("another producer")
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(concurrent_writer))
     restored = manager.retrieve_result_files(record)
@@ -1156,10 +1156,10 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     error = (CalledProcessError(255, ["ssh", "download"]) if subprocess_error
              else OSError("stderr transfer failed"))
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         if str(source) == str(remote / "stderr"):
             raise error
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     client = ExecutionClient(target=SshTarget("loopback"))
@@ -1332,7 +1332,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     record = replace(record, state=RunState.CANCELLED, file_state=RunFileState.COLLECTING)
     status = record.observed_status()
 
-    async def unexpected_io(*args, **kwargs):
+    def unexpected_io(*args, **kwargs):
         pytest.fail("Captured results must not query or transfer remote files")
 
     monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("No file query needed"))
@@ -1382,11 +1382,11 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     calls = []
     fail_second = True
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         calls.append(str(source))
         if fail_second and str(source) == str(remote / "second.cache"):
             raise OSError("second cache transfer failed")
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     status = ExecutionStatus(RunState.FINISHED)
@@ -1439,13 +1439,13 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     calls = []
     fail_second = True
 
-    async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
         received = {} if results is None else results
         for source, destination in pairs:
             calls.append(str(source))
             if fail_second and str(source) == str(remote / "second-1.dat"):
                 raise OSError("second pattern transfer failed")
-            received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
+            received[str(destination)] = LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
         return received
 
     monkeypatch.setattr(file_transport, "get_files", download)
@@ -1569,7 +1569,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
                 raise PermissionError("cannot expand source")
         return original(self, operation, *args, **kwargs)
 
-    async def unexpected_transfer(*args, **kwargs):
+    def unexpected_transfer(*args, **kwargs):
         pytest.fail("No download may start before every pattern is resolved")
 
     monkeypatch.setattr(SshTarget, "call", discover)
@@ -1640,7 +1640,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     )))
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
-    async def fail_first(self, source, destination, **kwargs):
+    def fail_first(self, source, destination, **kwargs):
         saved = manager.store.get(record.id)
         assert saved.file_state == RunFileState.COLLECTING
         assert {entry.local_path for entry in saved.files.outputs if entry.kind == "file"} == {
@@ -1659,10 +1659,10 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         assert root is None, "A persisted plan is not rediscovered"
         return local_query_files(self, sources, digest=digest)
 
-    async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
         received = {} if results is None else results
         for source, destination in pairs:
-            received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
+            received[str(destination)] = LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
         return received
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
@@ -1742,7 +1742,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
             digests.extend(sources)
         return local_query_files(self, sources, root=root, digest=digest)
 
-    async def unexpected_transfer(*args, **kwargs):
+    def unexpected_transfer(*args, **kwargs):
         pytest.fail("NEVER must not transfer output")
 
     monkeypatch.setattr(file_transport, "query_target_files", query)
@@ -2279,14 +2279,14 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
         assert root is None
         return local_query_files(self, sources, digest=digest)
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         calls.append(str(source))
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    async def download_batch(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download_batch(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
         received = {} if results is None else results
         for source, destination in pairs:
-            received[str(destination)] = await download(self, source, destination, digest=digest)
+            received[str(destination)] = download(self, source, destination, digest=digest)
         return received
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries)
@@ -2340,7 +2340,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     source.unlink()
     source.symlink_to(outside)
     with pytest.raises(ValueError):
-        asyncio.run(_download_resolved(access, resolved[destination], source_directory=root))
+        _download_resolved(access, resolved[destination], source_directory=root)
     assert not destination.exists()
     assert outside.read_text() == "unrelated"
 
@@ -2428,11 +2428,11 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     attempts = []
     fail = True
 
-    async def download(self, source, destination, **kwargs):
+    def download(self, source, destination, **kwargs):
         attempts.append(str(source))
         if fail:
             raise OSError("transfer failed")
-        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -2468,11 +2468,11 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     from dataclasses import replace
     record = replace(record, file_state=RunFileState.COLLECTING)
 
-    async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
         for source, destination in pairs:
             if str(source) == str(remote / "err"):
                 raise OSError("second transfer failed")
-            results[str(destination)] = await LoopbackFileTransfer.get_file(
+            results[str(destination)] = LoopbackFileTransfer.get_file(
                 self, source, destination, digest=digest,
             )
 
@@ -2556,13 +2556,13 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
                      file_state=RunFileState.COLLECTING)
     failure = OSError("transport failed after publication")
 
-    async def download(target, pairs, source_directory, destination_directory, *, results, digest=True, conditions=None):
+    def download(target, pairs, source_directory, destination_directory, *, results, digest=True, conditions=None):
         assert conditions == {str(first): (True, original.digest)}
         # Deliberately violate the publication condition in this double to
         # test the defensive receipt boundary independently.
         assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
         for source, destination in pairs:
-            results[str(destination)] = await LoopbackFileTransfer.get_file(
+            results[str(destination)] = LoopbackFileTransfer.get_file(
                 target, source, destination, digest=True,
             )
         if transport_fails:
@@ -2689,7 +2689,7 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
         check(*args)
         raise KeyboardInterrupt
 
-    async def no_transfer(*args, **kwargs):
+    def no_transfer(*args, **kwargs):
         pytest.fail("A cancelled reservation must not start a transfer")
 
     async def ping():
@@ -2741,10 +2741,8 @@ def test_local_historical_restore_does_not_enter_client_loop(tmp_path, monkeypat
         return get(run_id)
 
     monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.runs.files.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.files.transport.run_on_client_loop_sync",
                         lambda *a, **k: pytest.fail("Local history needs no transfer"))
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
-                        lambda *a, **k: pytest.fail("Local history needs no event loop"))
     assert manager.retrieve_result_files(record) == current
     assert owner.acquire(blocking=False)
     owner.release()

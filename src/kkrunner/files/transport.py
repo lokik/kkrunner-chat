@@ -23,7 +23,7 @@ def requires_file_transfer(target, *, shared_filesystem=False):
     return target.supports_file_transfer and not shared_filesystem
 
 
-async def archive_compression(target):
+def archive_compression(target):
     """Negotiate with the configured target Python, once per transport."""
     if target.compression is None:
         return ""
@@ -32,7 +32,7 @@ async def archive_compression(target):
         requested = ("zstd", "gz") if target.compression == "auto" else (target.compression,)
         local = archive_compressions(requested)
         common = (set(local).intersection(
-            await target.call_async(Operation.standalone(archive_compressions), local),
+            target.call(Operation.standalone(archive_compressions), local),
         ) if local else set())
         for name in requested:
             if name in common:
@@ -45,7 +45,7 @@ async def archive_compression(target):
     return cache[archive_compression]
 
 
-async def _transfer_files(target, files, source_directory, destination_directory, *, upload,
+def _transfer_files(target, files, source_directory, destination_directory, *, upload,
                           conditions=None, results=None, best_effort=False, digest=True):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
@@ -76,9 +76,10 @@ async def _transfer_files(target, files, source_directory, destination_directory
     if not pairs:
         return {} if results is None else results
     selection = True if hashed == expected else sorted(hashed)
-    compression = await archive_compression(target)
+    compression = archive_compression(target)
     if upload:
-        digests = await target.call_stream(
+        digests = run_on_client_loop_sync(
+            target.call_stream,
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
             names=names, digest=selection,
             stream_from=partial(send_archive, source_root, compression=compression, files=pairs),
@@ -106,8 +107,8 @@ async def _transfer_files(target, files, source_directory, destination_directory
                                    names=names, digest=selection, best_effort=best_effort)
 
     try:
-        await target.call_stream(
-            Operation.standalone(send_archive), os.fspath(source_root), compression,
+        run_on_client_loop_sync(
+            target.call_stream, Operation.standalone(send_archive), os.fspath(source_root), compression,
             files=pairs, allow_member_errors=best_effort, stream_to=receive,
         )
     except BaseException:
@@ -129,13 +130,13 @@ async def _transfer_files(target, files, source_directory, destination_directory
     return results
 
 
-async def put_files(target, files, source_directory, destination_directory, *, digest=True):
+def put_files(target, files, source_directory, destination_directory, *, digest=True):
     """Upload files; hash all, none, or selected exact destination paths."""
-    return await _transfer_files(target, files, source_directory, destination_directory,
+    return _transfer_files(target, files, source_directory, destination_directory,
                                  upload=True, digest=digest)
 
 
-async def get_files(target, files, source_directory, destination_directory, *, results=None, digest=True,
+def get_files(target, files, source_directory, destination_directory, *, results=None, digest=True,
                     conditions=None, best_effort=False):
     """Return one absolute-destination map of FileVersions or error messages.
 
@@ -146,7 +147,7 @@ async def get_files(target, files, source_directory, destination_directory, *, r
     With digest=False, versions contain only metadata identity. Conditions
     map exact destination paths to (overwrite, expected digest).
     """
-    return await _transfer_files(target, files, source_directory, destination_directory,
+    return _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, results=results, digest=digest,
                                  conditions=conditions, best_effort=best_effort)
 
