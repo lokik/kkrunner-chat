@@ -576,3 +576,80 @@ def test_directory_and_glob_reservations_are_symmetric(tmp_path, name, pattern, 
         outputs=OutputDeclarations((FileEntry(tmp_path / pattern, kind="pattern"),))))
     assert submission_conflicts(directory, wildcard) == expected
     assert submission_conflicts(wildcard, directory) == expected
+
+
+def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs import DuplicateSubmissionError
+
+    manager = RunManager(MemoryRunStore())
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(first, target_is_directory=True)
+
+    def reader(root):
+        return manager.new_record(directory=tmp_path, files=FileManifest(
+            inputs=(FileEntry(local_path=str(root / "file")),),
+        ))
+
+    with manager.file_mutation((FileEntry(local_path=str(alias), kind="directory"),)):
+        with pytest.raises(DuplicateSubmissionError) as error:
+            manager.reserve(reader(first))
+        scope, = error.value.conflicts
+        assert scope.local_writes == frozenset((FileReference(str(alias), directory=True),))
+        assert not scope.local_reads
+        assert not scope.remote_writes
+        assert not manager.conflicts(reader(second))
+        alias.unlink()
+        alias.symlink_to(second, target_is_directory=True)
+        assert not manager.conflicts(reader(first))
+        assert manager.conflicts(reader(second)) == (scope,)
+    assert not manager.conflicts(reader(second))
+
+
+def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_path, monkeypatch):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileMapping
+    from kkrunner.runs import files as run_files
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(MemoryRunStore())
+    target = SshTarget("cluster")
+    source = "/work/source"
+    destination = str(tmp_path / "result")
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, remote_directory="/work", target=target,
+        files=FileManifest(mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs")),
+    ))
+
+    def candidate(*, inputs=(), outputs=(), filesystem_id="cluster-fs"):
+        return manager.new_record(
+            directory=tmp_path, remote_directory="/work", target=target,
+            files=FileManifest(inputs=inputs, outputs=OutputDeclarations(outputs),
+                               input_sync="never",
+                               mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id)),
+        )
+
+    def restore(current, *, reserve):
+        with reserve(current, (FileEntry(local_path=destination, remote_path=source),)):
+            # Concurrent reads of the source are safe, writes are not.
+            assert not manager.conflicts(candidate(inputs=(FileEntry(remote_path=source),)))
+            scope, = manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),)))
+            assert scope.remote_reads == frozenset((FileReference(source),))
+            assert scope.local_writes == frozenset((FileReference(destination),))
+            assert not scope.local_reads and not scope.remote_writes
+            assert not manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),),
+                                                   filesystem_id="other-fs"))
+            reader = manager.new_record(directory=tmp_path, files=FileManifest(
+                inputs=(FileEntry(local_path=destination),),
+            ))
+            assert manager.conflicts(reader) == (scope,)
+            assert manager.file_reference_records() == (current,)
+        assert not manager.conflicts(reader)
+        return current
+
+    monkeypatch.setattr(run_files, "retrieve_result_files", restore)
+    assert manager.retrieve_result_files(record) == record
