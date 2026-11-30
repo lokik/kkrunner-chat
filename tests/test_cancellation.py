@@ -232,7 +232,9 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails, mo
                         caller.result(timeout=5)
                 else:
                     assert caller.result(timeout=5).state == RunState.RUNNING
+            assert job._cancel_future is None
             assert job.cancel().state == RunState.CANCELLED
+            assert job._cancel_future is None
             assert execution.cancel_calls == 2
             if observation is not None:
                 observation.result(timeout=5)
@@ -277,7 +279,9 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
     with pytest.raises(OSError, match="record publication failed"):
         invoke()
     assert job.state is RunState.RUNNING
+    assert job._cancel_future is None
     assert invoke().state is RunState.CANCELLED
+    assert job._cancel_future is None
     assert job.state is RunState.CANCELLED
     assert len(attempts) == 2
 
@@ -385,7 +389,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         return ExecutionStatus(RunState.CANCELLED), None
 
     async def close():
-        closed.append(job._cancel_future.done())
+        closed.append(pending.done())
 
     execution.cancel = cancel
     execution.observe = observe
@@ -394,6 +398,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         cancellation = pool.submit(job.cancel)
         try:
             assert entered.wait(5)
+            pending = job._cancel_future
             observation = pool.submit(drive_native, job)
             assert observed.wait(5)
             assert not closed
@@ -543,7 +548,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_c
         return ExecutionStatus(RunState.RUNNING), None
 
     async def close():
-        closed.append(run._cancel_future.done())
+        closed.append(pending.done())
 
     def interrupt_wait(futures):
         if not draining.is_set():
@@ -564,6 +569,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_c
             if not idle:
                 cancellation = pool.submit(run.cancel)
             assert draining.wait(5)
+            pending = run._cancel_future
             assert run._observer is None
             assert not observation.done()
             assert not cancellation.done()
@@ -720,7 +726,7 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def close():
-        closed.append(run._cancel_future.done())
+        closed.append(pending.done())
 
     execution.cancel = cancel
     execution.observe = observe
@@ -730,6 +736,7 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
         cancellation = pool.submit(run.cancel)
         try:
             assert observed.wait(5)
+            pending = run._cancel_future
             assert not closed
             assert not cancellation.done()
         finally:
@@ -779,6 +786,7 @@ def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypa
         with pytest.raises(SubmissionNotStarted, match="cancelled before submission"):
             task.result(timeout=5)
     assert job.state == RunState.CANCELLED
+    assert job._cancel_future is None
     assert not execution.entered.is_set()
     assert execution.cancel_calls == 0
 

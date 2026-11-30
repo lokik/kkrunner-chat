@@ -54,6 +54,7 @@ def test_confirmed_cancellation_is_committed_on_requester_after_publication_inte
     assert attempts == [status, status]
     assert run.state is RunState.CANCELLED
     assert run.return_code == -15
+    assert run._cancel_future is None
     assert run.cancel() is None
 
 
@@ -104,6 +105,7 @@ def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypat
     assert calls == ["native-1"]
     assert run.state is RunState.CANCELLED
     assert run.return_code == -15
+    assert run._cancel_future is None
 
 
 def test_blocking_cancel_rejects_internal_output_callback():
