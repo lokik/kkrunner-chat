@@ -468,13 +468,13 @@ class FileSession:
             root = self._files.mapping.remote_root if self._files.mapping is not None else None
             if not batch:
                 for remote, local in downloads:
-                    version = await transport.get_file(remote, local, source_directory=root)
+                    version = await transport.get_file(remote, local, source_directory=root, digest=kind == "output")
                     record_version(local, version)
                     changes[local] = ("available", None)
             else:
                 received = await transport.get_files(
                     downloads, source_directory=root if root is not None else await self.context._resolved_remote_root(),
-                    destination_directory=self.context.local_root,
+                    destination_directory=self.context.local_root, digest=kind == "output",
                 )
                 if kind == "output":
                     for _, local in downloads:

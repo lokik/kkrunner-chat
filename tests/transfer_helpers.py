@@ -3,6 +3,7 @@
 import asyncio
 import os
 import shutil
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,7 +22,9 @@ class LoopbackFileTransfer(LocalTarget):
     supports_file_transfer = True
 
     @staticmethod
-    async def _copy_file(source, destination, *, expected_digest=None, overwrite=True):
+    async def _copy_file(source, destination, *, expected_digest=None, overwrite=True, digest=True):
+        if expected_digest is not None and not digest:
+            raise ValueError("Expected digest requires content hashing")
         source = os.fspath(source)
         signature = local_file_signature(source)
         if signature is None:
@@ -31,24 +34,24 @@ class LoopbackFileTransfer(LocalTarget):
             if os.path.samefile(source, destination):
                 if not overwrite:
                     raise FileExistsError(destination)
-                digest = file_digest(source)
-                if expected_digest is not None and expected_digest != digest:
+                content_digest = file_digest(source) if digest else None
+                if expected_digest is not None and expected_digest != content_digest:
                     raise OSError(f"Historical result files have been overwritten: {destination}")
-                return FileVersion(destination, file_fingerprint(source), digest)
+                return FileVersion(destination, file_fingerprint(source), content_digest)
         except FileNotFoundError:
             pass  # A new destination will be published by atomic replacement.
         receipt = SimpleNamespace(fingerprint=None)
         with staged_local_file(destination, overwrite=overwrite, receipt=receipt) as temporary:
             await asyncio.to_thread(shutil.copyfile, source, temporary)
-            digest = file_digest(temporary)
-            if expected_digest is not None and expected_digest != digest:
+            content_digest = file_digest(temporary) if digest else None
+            if expected_digest is not None and expected_digest != content_digest:
                 raise OSError(f"Historical result files have been overwritten: {destination}")
             if local_file_signature(source) != signature:
                 raise RuntimeError(f"Local file changed while copying: {source}")
             stat = temporary.stat()
             os.utime(temporary, ns=(stat.st_atime_ns, signature[1]))
             receipt.fingerprint = file_fingerprint(temporary)
-        return FileVersion(destination, receipt.fingerprint, digest)
+        return FileVersion(destination, receipt.fingerprint, content_digest)
 
     async def put_file(self, source, destination, **kwargs):
         return (await LoopbackFileTransfer._copy_file(source, destination, **kwargs)).digest
@@ -108,7 +111,7 @@ class LoopbackFileTransfer(LocalTarget):
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, self.put_file)
 
-    async def get_files(self, files, source_directory, destination_directory, *, published=None):
+    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
         return await self._transfer_files(files, source_directory, destination_directory,
-                                          self.get_file, published=published)
+                                          partial(self.get_file, digest=digest), published=published)
 

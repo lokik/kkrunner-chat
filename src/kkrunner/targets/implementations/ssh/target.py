@@ -213,7 +213,8 @@ class SshTarget(Target):
         digest, = receipts.values()
         return digest
 
-    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True):
+    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
+                       digest=True):
         """Return the version of the published file, optionally verifying identity.
 
         Historical retrieval verifies the received bytes before the final
@@ -236,7 +237,7 @@ class SshTarget(Target):
 
         receipts = await self._transfer_files(
             [(member, destination.name)], root, destination.parent,
-            upload=False, expected_digest=expected_digest, overwrite=overwrite,
+            upload=False, expected_digest=expected_digest, overwrite=overwrite, digest=digest,
         )
         version, = receipts.values()
         if expected_digest is not None or not overwrite:
@@ -383,7 +384,9 @@ class SshTarget(Target):
                               compression, str(int(tree))))
 
     async def _transfer_files(self, files, source_directory, destination_directory, *, upload,
-                              expected_digest=None, overwrite=True, published=None):
+                              expected_digest=None, overwrite=True, published=None, digest=True):
+        if expected_digest is not None and not digest:
+            raise ValueError("Expected digest requires content hashing")
         local = Path(source_directory if upload else destination_directory).expanduser().resolve()
         remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
         source_root, destination_root = (local, remote) if upload else (remote, local)
@@ -435,7 +438,7 @@ class SshTarget(Target):
                 receipts[temporary.relative_to(destination_root).as_posix()] = received
             command = self._archive_command(send_archive, source_root, compression)
             local = partial(receive_archive, destination_root, compression=compression,
-                            publish=False, staged_receipts=receipts)
+                            publish=False, staged_receipts=receipts, digest=digest)
             with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
                 json.dump([(receipt.source, name) for name, receipt in receipts.items()],
                           manifest)
@@ -454,8 +457,8 @@ class SshTarget(Target):
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, upload=True)
 
-    async def get_files(self, files, source_directory, destination_directory, *, published=None):
+    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
         return await self._transfer_files(files, source_directory, destination_directory,
-                                          upload=False, published=published)
+                                          upload=False, published=published, digest=digest)
 
 

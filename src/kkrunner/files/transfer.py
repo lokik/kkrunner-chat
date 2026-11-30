@@ -178,7 +178,8 @@ def send_archive(directory, compression="", tree=False, *, stream, files=None, s
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
             stat_identity, update_directory_digest)
-def receive_archive(directory, compression="", tree=False, *, stream, publish=True, staged_receipts=None):
+def receive_archive(directory, compression="", tree=False, *, stream, publish=True, staged_receipts=None,
+                    digest=True):
     """Receive a complete tree or exact files and return their identities.
 
     The destination owner supplies private stages and their receipts when
@@ -192,6 +193,8 @@ def receive_archive(directory, compression="", tree=False, *, stream, publish=Tr
     from pathlib import Path
     from types import SimpleNamespace
 
+    if not digest and (publish or tree):
+        raise ValueError("Metadata-only receipt requires a staged regular file download")
     if (staged_receipts is not None) != (not publish and not tree):
         raise ValueError("Staging receipts are required for client-owned regular files")
 
@@ -264,17 +267,18 @@ def receive_archive(directory, compression="", tree=False, *, stream, publish=Tr
                     else:
                         receipt = receipts[member.name]
                         temporary = destination
-                    digest = tree_digest if tree else hashlib.sha256()
+                    hasher = tree_digest if tree else hashlib.sha256() if digest else None
                     mode = "wb" if publish else "xb"
                     with archive.extractfile(member) as incoming, temporary.open(mode) as output:
                         while chunk := incoming.read(1024 * 1024):
                             output.write(chunk)
-                            digest.update(chunk)
+                            if hasher is not None:
+                                hasher.update(chunk)
                     timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
                     os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
                     os.chmod(temporary, member.mode & 0o777)
                     if not tree:
-                        receipt.digest = digest.hexdigest()
+                        receipt.digest = hasher.hexdigest() if hasher is not None else None
                         receipt.fingerprint = stat_identity(temporary.stat())
                 else:
                     raise RuntimeError("Incomplete file transfer")

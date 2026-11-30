@@ -351,9 +351,11 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
             batches.append(("put", tuple(files)))
             return await super().put_files(files, source_directory, destination_directory)
 
-        async def get_files(self, files, source_directory, destination_directory):
+        async def get_files(self, files, source_directory, destination_directory, *, digest=True, published=None):
+            assert not digest, "Cache downloads have no content digest consumer"
             batches.append(("get", tuple(files)))
-            return await super().get_files(files, source_directory, destination_directory)
+            return await super().get_files(files, source_directory, destination_directory,
+                                           digest=digest, published=published)
 
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
