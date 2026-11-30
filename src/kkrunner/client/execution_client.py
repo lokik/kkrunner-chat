@@ -245,6 +245,7 @@ class ExecutionClient:
             "directory": state.get("directory") or directory,
             "output_file": state.get("output_file"),
             "error_file": state.get("error_file"),
+            "status": state.get("status"),
         }
 
     def file_session(self, spec):

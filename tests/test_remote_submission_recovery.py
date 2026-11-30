@@ -17,7 +17,7 @@ def test_slurm_recovery_uses_backend_native_identity(monkeypatch):
 
     def recover(run_id, *, submitted_at=None, cluster=None):
         calls.append((run_id, submitted_at))
-        return "42"
+        return "42", None
 
     monkeypatch.setattr(scheduler_operations.scheduler, "recover", recover)
     recovered = scheduler_operations.SlurmBackend.recover(
@@ -49,9 +49,15 @@ def test_slurm_recovery_returns_none_when_backend_has_no_match(monkeypatch):
 
 def test_slurm_accounting_delay_keeps_recovery_retryable(monkeypatch):
     slurm = scheduler_operations.scheduler
-    monkeypatch.setattr(slurm, "_slurm_current_matches", lambda key, cluster: ())
     accounting = []
-    monkeypatch.setattr(slurm, "_slurm_accounting_matches", lambda key, since, cluster: accounting)
+
+    def output(argv):
+        if argv[0] == "squeue":
+            return ""
+        assert argv[0] == "sacct"
+        return "\n".join(f"{native_id}|{slurm.submission_marker('client-run')}" for native_id in accounting)
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
 
     request = {"directory": "/scratch/case"}
     since = "2026-10-13T08:00:00+02:00"

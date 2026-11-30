@@ -134,15 +134,19 @@ class SlurmBackend(Backend):
     def recover(run_id, request, *, submitted_at=None):
         options = SlurmBackend.validate_options(**dict(request.get("backend_options") or {}))
         cluster = options["cluster"]
-        native_id = scheduler.recover(run_id, submitted_at=submitted_at, cluster=cluster)
-        if native_id is None:
+        recovered = scheduler.recover(run_id, submitted_at=submitted_at, cluster=cluster)
+        if recovered is None:
             return None
-        return {
+        native_id, status = recovered
+        receipt = {
             "remote_id": _handle(native_id, cluster, scheduler.submission_marker(run_id)),
             "directory": request["directory"],
             "output_file": None,
             "error_file": None,
         }
+        if status is not None:
+            receipt["status"] = native_status_reply(status)
+        return receipt
 
     @staticmethod
     async def follow(remote_id, stdout, stderr, *, stdout_offset=0, stderr_offset=0,

@@ -121,6 +121,14 @@ def _facts(state, code=None, message=None):
                            message=message)
 
 
+def _queue_rows(cluster):
+    output = _scheduler_output(scheduler_command(
+        "squeue", cluster, "--local", "--noheader", "--me",
+        "--states=all", "--format=%i|%j|%T",
+    ))
+    return _identity_rows(output, 3)
+
+
 def statuses(identities, cluster=None):
     """Return facts only for the requested (numeric ID, unique job name).
 
@@ -132,16 +140,10 @@ def statuses(identities, cluster=None):
     if not identities:
         return {}
     try:
-        output = _scheduler_output(scheduler_command(
-            "squeue", cluster, "--local", "--noheader", "--me",
-            "--states=all", "--format=%i|%j|%T",
-        ))
+        queue = {identity: _facts(state) for identity, (state,) in _queue_rows(cluster)
+                 if identity in identities}
     except (OSError, subprocess.SubprocessError) as exc:
         return {key: ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for key in identities}
-    queue = {}
-    for identity, (state,) in _identity_rows(output, 3):
-        if identity in identities:
-            queue[identity] = _facts(state)
     results = {key: facts for key, facts in queue.items() if not facts.state.is_terminal}
     missing = identities - results.keys()
     if not missing:
@@ -189,17 +191,24 @@ def statuses(identities, cluster=None):
 
 
 def recover(run_id, *, submitted_at=None, cluster=None):
-    """Recover only the native ID; paths were persisted before submission."""
+    """Recover the native ID and any unambiguous active controller state."""
     marker = submission_marker(run_id)
-    matches = _matching_ids(_scheduler_output(scheduler_command(
-        "squeue", cluster, "--local", "--noheader", "--me", "--states=all", "--format=%i|%j",
-    )), marker)
+    matches = {}
+    for (native_id, name), (state,) in _queue_rows(cluster):
+        if name != marker:
+            continue
+        facts = _facts(state)
+        if facts.state not in (RunState.QUEUED, RunState.RUNNING):
+            facts = None  # Terminal states need exit details; unknown states need a fresh query.
+        if native_id in matches and matches[native_id] != facts:
+            facts = None
+        matches[native_id] = facts
     if not matches and submitted_at is not None:
-        matches = _matching_ids(_scheduler_output(scheduler_command(
+        matches = dict.fromkeys(_matching_ids(_scheduler_output(scheduler_command(
             "sacct", cluster, "--local", "-X", "--duplicates", "-n", "-P",
             f"--starttime={_slurm_time(submitted_at)}", "--format=JobIDRaw,JobName%64",
-        )), marker)
+        )), marker))
     if len(matches) > 1:
         raise RuntimeError(f"Multiple Slurm jobs carry KKRunner run id {run_id!r}")
     # Missing rows are not proof that no submission occurred.
-    return next(iter(matches), None)
+    return next(iter(matches.items()), None)

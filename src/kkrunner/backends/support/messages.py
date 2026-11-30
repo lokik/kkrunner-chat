@@ -76,11 +76,16 @@ class ExecutionReply(ObservationReply):
     remote_id: Optional[str]
 
 
-class RecoveryReceipt(TypedDict):
+class _RecoveryIdentity(TypedDict):
     remote_id: str
     directory: str
     output_file: Optional[str]
     error_file: Optional[str]
+
+
+class RecoveryReceipt(_RecoveryIdentity, total=False):
+    # A status observed in the same native query as the recovered identity.
+    status: StatusReply
 
 
 class SubmissionReply(StatusReply):
