@@ -10,6 +10,7 @@ import os
 import stat
 from dataclasses import replace
 from datetime import datetime, timezone
+from itertools import chain
 from functools import cache
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
@@ -158,11 +159,15 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
-    new_outputs, new_caches, changes = [], [], {}
-    retired = {"output": set(), "cache": set()}
-    resolved_roots = {"output": set(), "cache": set()}
-    failed_patterns = {"output": [], "cache": []}
+    members = {"output": [], "cache": []}
+    replacements = {}
     required_paths = set()
+
+    def declaration_key(role, entry):
+        # Availability may have been updated since the discovery request.
+        # Literal members and declarations can share the same spelling.
+        return role, entry.local_path, entry.remote_path, entry.kind, entry.discovered
+
     for kind, declaration, matches in observations:
         pattern = declaration.local_path
         matched = collected = False
@@ -192,10 +197,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                                  optional=kind == "cache" or declaration.optional, write=False)
                 known[local] = state
                 concrete[kind, local] = path
-                if kind == "output":
-                    new_outputs.append(member)
-                else:
-                    new_caches.append(member)
+                members[kind].append(member)
             if concrete.get((kind, local)) == path and kind == "output" and not declaration.optional:
                 required_paths.add(local)
             if not remote and (known[local] == "available" or is_directory and local == pattern):
@@ -211,45 +213,28 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             result = (("skipped", None) if matched and not collected else
                       _local_availability(kind, declaration, state, require_outputs))
 
-        if is_directory:
-            resolved_roots[kind].add((declaration.local_path, declaration.remote_path))
-            if result is not None:
-                changes[pattern] = result
-                if not remote:
-                    known[pattern] = result[0]
-        else:
-            retired[kind].add((declaration.local_path, declaration.remote_path))
-            if result is not None and result[0] == "failed":
-                failed_patterns[kind].append(replace(
-                    declaration, availability_state=result[0], availability_message=result[1],
-                ))
+        # Each declaration has exactly one disposition: a concrete root,
+        # a failed diagnostic, or removal in favor of its selected members.
+        replacement = replace(declaration, discovered=True) if is_directory else None
+        if result is not None:
+            if is_directory or result[0] == "failed":
+                replacement = replace(replacement or declaration,
+                                      availability_state=result[0], availability_message=result[1])
+            if is_directory and not remote:
+                known[pattern] = result[0]
+        replacements[declaration_key(kind, declaration)] = replacement
 
-    def retained(kind, entry):
-        return not (files.is_pattern(entry)
-                    and (entry.local_path, entry.remote_path) in retired[kind])
+    def resolved_entries(role, entries):
+        selected = (replacements.get(declaration_key(role, entry), entry) for entry in entries)
+        for entry in chain(selected, members[role]):
+            if entry is None:
+                continue
+            if role == "output" and entry.optional and entry.local_path in required_paths:
+                entry = replace(entry, optional=False)
+            yield entry
 
-    def concrete_entry(kind, entry):
-        # The root is itself a concrete result, not a recursive declaration
-        # after discovery. Its children have already been selected.
-        if (entry.kind == "directory" and not entry.discovered
-                and (entry.local_path, entry.remote_path) in resolved_roots[kind]):
-            entry = replace(entry, discovered=True)
-        if kind == "output" and entry.optional and entry.local_path in required_paths:
-            entry = replace(entry, optional=False)
-        return entry
-
-    manifest = replace(
-        files, outputs=tuple(concrete_entry("output", entry)
-                             for entry in (*files.outputs, *new_outputs) if retained("output", entry)),
-        caches=tuple(concrete_entry("cache", entry)
-                     for entry in (*files.caches, *new_caches) if retained("cache", entry)),
-    ).with_file_availabilities(changes)
-    # Diagnostics are not concrete paths. Append them after applying path-keyed
-    # updates so a literal member cannot mask a failed declaration.
-    if failed_patterns["output"] or failed_patterns["cache"]:
-        manifest = replace(manifest, outputs=(*manifest.outputs, *failed_patterns["output"]),
-                           caches=(*manifest.caches, *failed_patterns["cache"]))
-    return manifest
+    return replace(files, outputs=tuple(resolved_entries("output", files.outputs)),
+                   caches=tuple(resolved_entries("cache", files.caches)))
 
 
 def discover_local_files(files, *, include_streams=True, require_outputs=True):

@@ -376,8 +376,8 @@ class FileManifest:
 
     @property
     def result_files(self):
-        """Output streams, declared outputs and caches (one status per local file)."""
-        unique = {entry.local_path: entry
+        """Output streams, outputs and caches, deduplicated by concrete or pattern identity."""
+        unique = {(entry.local_path, self.is_pattern(entry)): entry
                   for _, entries in self.result_entry_groups() for entry in entries
                   if entry.local_path is not None}
         return tuple(unique.values())
