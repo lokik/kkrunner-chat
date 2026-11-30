@@ -170,14 +170,16 @@ def send_archive(directory, compression="", tree=False):
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
             stat_identity, update_directory_digest)
-def receive_archive(directory, compression="", tree=False, *, staged_member=None):
+def receive_archive(directory, compression="", tree=False, *, staged_manifest=None):
     """Stage files and return content identities after successful publication.
 
     Whole-tree transfers return the digest of the complete received tree;
-    exact-file transfers return individual file identities. A client-owned
-    stage receives exactly one member and leaves publication to its owner.
+    exact-file transfers return individual file identities. For client-owned
+    stages, receive only the members listed in the shared transfer manifest
+    and leave publication to the caller.
     """
     import hashlib
+    import json
     import os
     import sys
     import tarfile
@@ -185,8 +187,13 @@ def receive_archive(directory, compression="", tree=False, *, staged_member=None
     from pathlib import Path
     from types import SimpleNamespace
 
-    if staged_member is not None and tree:
-        raise ValueError("A client-owned file stage cannot receive a directory tree")
+    staged_members = None
+    if staged_manifest is not None:
+        if tree:
+            raise ValueError("A client-owned file stage cannot receive a directory tree")
+        with open(staged_manifest, encoding="utf-8") as manifest:
+            staged_members = {pair if isinstance(pair, str) else pair[1]
+                              for pair in json.load(manifest)}
 
     seen = set()
     directories = []
@@ -216,10 +223,10 @@ def receive_archive(directory, compression="", tree=False, *, staged_member=None
                             raise ValueError("Unexpected data after transfer completion")
                         if tree and root not in seen:
                             raise ValueError("Missing tree root in transfer")
-                        if staged_member is not None and staged_member not in receipts:
-                            raise ValueError("Missing expected staged file")
+                        if staged_members is not None and staged_members != receipts.keys():
+                            raise ValueError("Missing expected staged files")
                         break
-                    if staged_member is not None and member.name != staged_member:
+                    if staged_members is not None and member.name not in staged_members:
                         raise ValueError("Unexpected member in staged file transfer")
                     if tree and member.isdir() and member.name == ".":
                         destination = root
@@ -251,12 +258,12 @@ def receive_archive(directory, compression="", tree=False, *, staged_member=None
                         temporary = destination
                     else:
                         receipt = receipts[member.name] = SimpleNamespace(fingerprint=None, digest=None)
-                        temporary = (destination if staged_member is not None else
+                        temporary = (destination if staged_members is not None else
                                      staged.enter_context(contextmanager(_staged_local_file)(
                                          destination, receipt=receipt,
                                      )))
                     digest = tree_digest if tree else hashlib.sha256()
-                    mode = "xb" if staged_member is not None else "wb"
+                    mode = "xb" if staged_members is not None else "wb"
                     with archive.extractfile(member) as incoming, temporary.open(mode) as output:
                         while chunk := incoming.read(1024 * 1024):
                             output.write(chunk)

@@ -1311,7 +1311,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         class SingleStageTarget(Target):
             def _archive_command(self, function, *args, **kwargs):
                 command = super()._archive_command(function, *args, **kwargs)
-                if kwargs.get("staged_member") is not None:
+                if kwargs.get("staged_manifest") is not None:
                     # No rename may happen in the receiver of an already staged file.
                     command = (*command[:2], "import os\n"
                                "def unexpected_replace(*args):\n"
@@ -1340,11 +1340,12 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         assert not list(tmp_path.glob(".*.tmp"))
 
         class RewritingTarget(Target):
-            async def _transfer_files(self, *args, **kwargs):
-                receipts = await super()._transfer_files(*args, **kwargs)
-                version, = receipts.values()
-                version.path.write_bytes(b"changed staged content")
-                return receipts
+            async def _transfer_tar(self, producer, consumer, *, producer_input=None):
+                (_, name), = json.load(producer_input)
+                producer_input.seek(0)
+                receipt = await super()._transfer_tar(producer, consumer, producer_input=producer_input)
+                (tmp_path / name).write_bytes(b"changed staged content")
+                return receipt
 
         with pytest.raises(OSError, match="Staged file identity changed before publication"):
             await RewritingTarget(compression=None).get_file(
@@ -1353,10 +1354,10 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         assert not destination.exists()
 
         class RacingTarget(Target):
-            async def _transfer_files(self, *args, **kwargs):
-                receipts = await super()._transfer_files(*args, **kwargs)
+            async def _transfer_tar(self, producer, consumer, *, producer_input=None):
+                receipt = await super()._transfer_tar(producer, consumer, producer_input=producer_input)
                 destination.write_bytes(b"another producer")
-                return receipts
+                return receipt
 
         with pytest.raises(FileExistsError):
             await RacingTarget(compression=None).get_file(
@@ -1428,11 +1429,50 @@ def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_pa
     producer = transport._archive_command(send_archive, source, "", remote=False)
     archive = subprocess.run(producer, input=json.dumps(names).encode(),
                              capture_output=True, check=True).stdout
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(["result"]), encoding="utf-8")
     consumer = transport._archive_command(
-        receive_archive, destination, "", remote=False, staged_member="result",
+        receive_archive, destination, "", remote=False, staged_manifest=manifest,
     )
     result = subprocess.run(consumer, input=archive, capture_output=True)
     assert result.returncode != 0
     assert not (destination / "extra").exists()
     # The outer client context owns cleanup of the staged member itself.
     assert set(path.name for path in destination.iterdir()) <= {"result"}
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    names = ("first", "second") if batch else ("first",)
+    for name in names:
+        (source / name).write_bytes(b"new")
+        (destination / name).write_bytes(b"old")
+
+    class FailedProducer(_LoopbackSshTransport):
+        def _archive_command(self, function, *args, **kwargs):
+            command = super()._archive_command(function, *args, **kwargs)
+            if function.__name__ == "send_archive":
+                command = (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
+            return command
+
+    async def download(target):
+        if batch:
+            return await target.get_files(names, source, destination)
+        return {str(destination / names[0]): await target.get_file(
+            source / names[0], destination / names[0],
+        )}
+
+    with pytest.raises(OSError, match="exit status 7"):
+        asyncio.run(download(FailedProducer(compression=None)))
+    assert {path.name: path.read_bytes() for path in destination.iterdir()} == {
+        name: b"old" for name in names
+    }
+    received = asyncio.run(download(_LoopbackSshTransport(compression=None)))
+    assert set(received) == {str(destination / name) for name in names}
+    assert all(version.is_current() for version in received.values())
+    assert {path.name: path.read_bytes() for path in destination.iterdir()} == {
+        name: b"new" for name in names
+    }
