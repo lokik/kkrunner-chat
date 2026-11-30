@@ -4,6 +4,7 @@ Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -287,15 +288,19 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 def test_run_synchronizes_before_postprocessing(tmp_path):
     events = []
     files = _Files(tmp_path, events)
-    run = _run_with_job(_FinishedExecution(events), files, process_result=lambda outcome: (
-        events.append("process") or outcome.return_code
-    ))
+    def process(outcome):
+        assert run._file_session is None
+        events.append("process")
+        return outcome.return_code
+
+    run = _run_with_job(_FinishedExecution(events), files, process_result=process)
     assert run.run() == 0
     assert run.state == RunState.FINISHED
     # Owned streams must be flushed/closed before postprocessing sees files.
     assert events.index("stage") < events.index("close") < events.index("submit")
     assert events.index("observe") < events.index("sync") < events.index("close", events.index("sync")) < events.index("process")
     assert events.count("observe") == 1
+    assert events.count("close") == 2  # Before remote launch and during collection.
     assert "wait" not in events
 
 
@@ -953,3 +958,32 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
             await binding.submit({}, lambda *_: None, detached=False, follow_options=options)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("process", [False, True])
+def test_local_successful_collection_closes_session_once(tmp_path, monkeypatch, process):
+    from kkrunner.backends import DirectBackend
+    from kkrunner.client import ExecutionClient
+    from kkrunner.client.file_session import FileSession
+
+    closed = []
+    close = FileSession.close
+
+    def counted(session):
+        closed.append(session)
+        return close(session)
+
+    monkeypatch.setattr(FileSession, "close", counted)
+
+    def postprocess(outcome):
+        assert run._file_session is None
+        return outcome
+
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path, output_file="out"),
+        process_result=postprocess if process else None,
+    )
+    assert run.run().return_code == 0
+    assert run._file_session is None
+    assert len(closed) == 1
+    assert (tmp_path / "out").read_text() == "output\n"
