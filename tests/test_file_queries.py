@@ -630,7 +630,7 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
         for name, kind in (("first", "directory"), ("input.dat", "file"),
                            ("missing", "directory"), ("second", "directory"))
     }
-    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True, False)
+    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True)
             for remote, (local, kind) in paths.items()}
     try:
         _, versions = asyncio.run(session._capture_staged_files(
