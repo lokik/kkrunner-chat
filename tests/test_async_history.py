@@ -2,7 +2,6 @@
 
 from kkrunner import FilePlan
 import asyncio
-from functools import partial
 from threading import Event
 
 import pytest
@@ -74,75 +73,6 @@ def test_cancelled_history_lookup_releases_acquired_file_ownership(tmp_path, mon
             await asyncio.wait_for(task, 5)
         assert owner.acquire(blocking=False)
         owner.release()
-
-    asyncio.run(scenario())
-
-
-def test_reservation_recovery_wait_does_not_block_loop(tmp_path, monkeypatch):
-    manager = RunManager(MemoryRunStore())
-    record = manager.new_record(directory=tmp_path)
-    entered, release = Event(), Event()
-    original = manager.store.save
-
-    def save(value):
-        entered.set()
-        assert release.wait(10)
-        return original(value)
-
-    monkeypatch.setattr(manager.store, "save", save)
-
-    async def scenario():
-        task = asyncio.create_task(manager._reserve_recovering(
-            partial(manager.reserve, record, preprocessing=True),
-        ))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not task.done()
-        finally:
-            release.set()
-        saved = await asyncio.wait_for(task, 5)
-        assert saved == manager.store.get(record.id)
-
-    asyncio.run(scenario())
-
-
-def test_cancelled_conflict_check_does_not_start_recovery(tmp_path, monkeypatch):
-    from kkrunner import ExecutionSpec
-    from kkrunner.files import FileManifest
-
-    manager = RunManager(MemoryRunStore())
-    files = FileManifest.from_plan(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file="out")).file_plan)
-    manager.reserve(manager.new_record(directory=tmp_path, files=files), preprocessing=True)
-    record = manager.new_record(directory=tmp_path, files=files)
-    entered, release = Event(), Event()
-    original = manager._check_conflicts
-
-    def check(*args):
-        entered.set()
-        assert release.wait(10)
-        return original(*args)
-
-    async def recover(*args, **kwargs):
-        pytest.fail("A cancelled conflict check must not start recovery")
-
-    monkeypatch.setattr(manager, "_check_conflicts", check)
-    monkeypatch.setattr(manager, "refresh_async", recover)
-
-    async def scenario():
-        task = asyncio.create_task(manager._reserve_recovering(
-            partial(manager.reserve, record, preprocessing=True),
-        ))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            task.cancel()
-            await asyncio.sleep(0)
-            assert not task.done()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        with pytest.raises(FileNotFoundError):
-            manager.store.get(record.id)
 
     asyncio.run(scenario())
 

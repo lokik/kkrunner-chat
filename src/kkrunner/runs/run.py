@@ -530,7 +530,7 @@ class Run:
                 )
                 # Keep staging ownership from the instant the reservation becomes visible.
                 self._claim_observation()
-                manager._reserve_sync(partial(self._reserve_submission, proposed))
+                manager._reserve_with_recovery(partial(self._reserve_submission, proposed))
             else:
                 self._set_file_state(RunFileState.PREPROCESSING)
             if self.state == RunState.CANCELLED:

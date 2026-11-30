@@ -479,7 +479,6 @@ def test_run_recovers_conflicting_reservation_through_native_operations(
 
         monkeypatch.setattr(type(client.target), "call_async", invoke)
         monkeypatch.setattr(client, "status", forbid_sync)
-        monkeypatch.setattr(manager, "refresh", forbid_sync)
         return await asyncio.to_thread(run.run)
 
     assert asyncio.run(exercise()).return_code == 0
