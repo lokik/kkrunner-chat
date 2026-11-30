@@ -522,3 +522,25 @@ def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
     assert spec.output_files == ("result.dat",)
     assert spec.cache_files == (cache,)
     assert spec.cache_files[0] is cache
+
+
+def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
+    from kkrunner.client.execution_request import local_request
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import FileManifest
+    from kkrunner.targets import SshTarget
+
+    for field in ("stdin", "output_file", "error_file"):
+        spec = ExecutionSpec(("true",), directory=tmp_path, **{field: io.BytesIO()})
+        files = FileManifest.from_spec(spec)
+        with pytest.raises(ValueError, match="A named file or path is required"):
+            local_request(spec, str(tmp_path), files)
+        local_request(spec, str(tmp_path), files, allow_live_streams=True)
+        with pytest.raises(ValueError, match="Remote execution requires named files"):
+            FileSession(FileContext(SshTarget("cluster"), None), spec, allow_live_streams=True)
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, input_file=io.BytesIO())
+    files = FileManifest.from_spec(spec)
+    with pytest.raises(ValueError, match="A named file or path is required"):
+        local_request(spec, str(tmp_path), files, allow_live_streams=True)

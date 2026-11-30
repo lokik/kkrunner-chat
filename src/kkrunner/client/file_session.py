@@ -11,7 +11,7 @@ import stat
 from dataclasses import replace
 from pathlib import PurePosixPath
 
-from kkrunner.client.execution_request import local_request, target_request
+from kkrunner.client.execution_request import local_request, require_named_files, target_request
 from kkrunner.files.manifest import (
     CacheEntry,
     FileEntry,
@@ -57,14 +57,7 @@ class FileSession:
         self._remote_directory = remote_directory
         self._streams = None
         if spec is not None and not context.target.is_local:
-            for value, entry in (
-                (spec.input_file, self._files.input),
-                (spec.stdin, self._files.stdin),
-                (spec.output_file, self._files.stdout),
-                (spec.error_file, self._files.stderr),
-            ):
-                if value is not None and (entry is None or entry.local_path is None):
-                    raise ValueError("Remote execution requires named files")
+            require_named_files(spec, self._files, message="Remote execution requires named files")
 
     @property
     def files(self):
