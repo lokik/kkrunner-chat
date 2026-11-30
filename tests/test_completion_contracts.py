@@ -214,7 +214,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     async def observe(backend_id, on_output, *, output_requested=None):
         observed.append(manager.store.get(run.id))
         assert job.state == run.state == run.record.state == RunState.FINISHED
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job.execution, "submit", submit)
     monkeypatch.setattr(job.execution, "observe", observe)

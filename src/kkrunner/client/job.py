@@ -234,7 +234,7 @@ class Job:
                 return
             self._ensure_cancel_task()
             try:
-                status = await self._observer
+                status, delivery_error = await self._observer
             except asyncio.CancelledError as exc:
                 if not self._observation_stopped.is_set():
                     self._observation_lost(str(exc), before=before)
@@ -257,7 +257,7 @@ class Job:
             except BaseException as exc:
                 self._observation_lost(str(exc), before=before)
                 raise
-            self._output_error = self._output_error or self.execution.output_error
+            self._output_error = self._output_error or delivery_error
             if not status.state.is_terminal and not self.state.is_terminal:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")

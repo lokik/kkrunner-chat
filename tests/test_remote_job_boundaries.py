@@ -25,7 +25,6 @@ class _BackendExecution:
         self.status_calls = 0
         self.native_status = ExecutionStatus(RunState.NEW)
         self.can_stop_observation = True
-        self.output_error = None
 
     def configure_detached(self, detached):
         pass
@@ -45,7 +44,7 @@ class _BackendExecution:
 
     async def observe(self, backend_id, on_output, *, output_requested=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        return self.native_status
+        return self.native_status, None
 
     async def status(self, backend_id):
         self.status_calls += 1
@@ -182,7 +181,7 @@ class _FinishedExecution:
     def __init__(self, events):
         self.events = events
         self.state = RunState.NEW
-        self.output_error = None
+        self.delivery_error = None
         self.return_code = 0
         self.failure_phase = None
         self.failure_message = None
@@ -199,7 +198,7 @@ class _FinishedExecution:
 
     async def observe(self, backend_id, on_output, **options):
         self.events.append("observe" if self.submitted else "wait")
-        return await self.status(backend_id)
+        return await self.status(backend_id), self.delivery_error
 
     async def status(self, backend_id):
         return ExecutionStatus(
@@ -365,7 +364,7 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
     job.state = backend_state
     job.failure_phase = FailurePhase.EXECUTION if backend_state is RunState.FAILED else None
     delivery_error = OSError("local FOLLOW stream interrupted")
-    job.output_error = delivery_error
+    job.delivery_error = delivery_error
     run = _run_with_job(job)
     run.wait()
     assert run._job.state is backend_state
@@ -381,7 +380,7 @@ def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow
     observed = []
     job = _FinishedExecution(observed)
     job.state = RunState.FINISHED
-    job.output_error = RuntimeError("FOLLOW decoder failed")
+    job.delivery_error = RuntimeError("FOLLOW decoder failed")
     run = _run_with_job(job, process_result=lambda outcome: observed.append("processed"))
     run.wait()
     assert run.state is RunState.FINISHED
@@ -402,7 +401,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
         (tmp_path / name).write_text("authoritative output")
     job = _FinishedExecution([])
     job.state = RunState.FINISHED
-    job.output_error = OSError("FOLLOW stream truncated")
+    job.delivery_error = OSError("FOLLOW stream truncated")
     files = ExecutionClient(DirectBackend).file_session(spec)
     run = _run_with_job(job, files)
     run.wait()
@@ -470,7 +469,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
 
     async def observe(backend_id, on_output, *, output_requested=None):
         assert await asyncio.to_thread(finish.wait, 5)
-        return ExecutionStatus(RunState.FAILED, return_code=7)
+        return ExecutionStatus(RunState.FAILED, return_code=7), None
 
     execution.status = status
     execution.observe = observe
@@ -524,8 +523,9 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
         binding.configure_observation(stream_offsets={"out": 0, "err": None},
                                       stream_paths=(str(path), None))
         seen = []
-        status = await binding.observe("test", lambda data, kind: seen.append((kind, data)),
-                                       output_requested=OutputSubscription(False))
+        status, error = await binding.observe("test", lambda data, kind: seen.append((kind, data)),
+                                              output_requested=OutputSubscription(False))
+        assert error is None
         assert status.return_code == 0
         assert b"".join(data for kind, data in seen if kind == "out") == b"saved\n"
         assert calls == (["native wait"] if delivered == 6 else ["native wait", "file replay"])
@@ -724,7 +724,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
     async def observe(backend_id, on_output, *, output_requested=None):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
-        return ExecutionStatus(RunState.UNKNOWN)
+        return ExecutionStatus(RunState.UNKNOWN), None
 
     async def status(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -800,7 +800,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
     execution.native_status = ExecutionStatus(RunState.CANCELLED)
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution")
+        return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution"), None
 
     execution.observe = observe
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
@@ -872,7 +872,8 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 return {"state": "finished", "return_code": 0}
 
         execution = bind_execution(configured_backend(backend_name), Transport(), attachment=True)
-        status = await execution.observe("accepted", lambda *_: None)
+        status, error = await execution.observe("accepted", lambda *_: None)
+        assert error is None
         assert status.state == RunState.FINISHED
         assert not hasattr(execution, "backend_id")
         await execution.status("accepted")

@@ -58,7 +58,6 @@ class _Execution:
         self.target = transport
         # An observer of an existing job does not own its lifetime.
         self._detached = attachment or backend.implementation.default_detached
-        self.output_error = None
         self._follow_options = {
             "stdout_offset": 0, "stderr_offset": 0,
             "stdout_path": None, "stderr_path": None,
@@ -125,6 +124,7 @@ class _Execution:
         return await self._call.submission()
 
     async def observe(self, backend_id, on_output, *, output_requested=None):
+        """Return native facts and a separate, optional client delivery error."""
         if self._call is None:
             facts = await follow_native(
                 self.backend.implementation, self.target, backend_id,
@@ -137,8 +137,7 @@ class _Execution:
             facts = await self._call.wait_with_output(output_requested)
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
-            self.output_error = OSError(facts["output_error"])
-            return status
+            return status, OSError(facts["output_error"])
         # A late request can cross the terminal frame. Complete named-stream
         # replay from the bytes already delivered, without another backend wait.
         if (output_requested is not None and output_requested.enabled
@@ -153,11 +152,10 @@ class _Execution:
                         **self._follow_options, subscription=output_requested,
                     )
                 except Exception as exc:
-                    self.output_error = exc
-                else:
-                    if replay.get("output_error") is not None:
-                        self.output_error = OSError(replay["output_error"])
-        return status
+                    return status, exc
+                if replay.get("output_error") is not None:
+                    return status, OSError(replay["output_error"])
+        return status, None
 
     async def status(self, backend_id):
         """Query native facts only when independently observable."""
