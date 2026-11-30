@@ -228,8 +228,22 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
 
-    monkeypatch.setattr(session, "_collect_remote_results", unexpected_transfer)
-    final = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=phase)))
+    from dataclasses import replace
+    from kkrunner import RunFileState
+    from kkrunner.runs import RunRecord
+    from kkrunner.runs.processing import collect_result_files
+
+    record = replace(RunRecord.new(directory=session.working_directory, target=client.target,
+                                   files=session.files),
+                     state=RunState.FAILED, return_code=127, failure_phase=phase,
+                     file_state=RunFileState.COLLECTING)
+    with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
+        asyncio.run(session.finalize_async(record.observed_status()))
+    monkeypatch.setattr(session, "finalize_async", unexpected_transfer)
+    fields, error = asyncio.run(collect_result_files(record, session=session))
+    assert error is None
+    assert fields["file_state"] is RunFileState.DONE
+    final = fields["files"]
     assert final.captured_at is None
     assert not final.output_versions
     assert not final.caches

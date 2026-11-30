@@ -252,15 +252,12 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
 
 
 def local_manifest(files, status):
-    """Resolve stream availability, including partial cancelled-run output.
+    """Resolve local availability after collection has been authorized.
 
     The supervisor writes streams directly during execution. Cancellation and
     execution failure do not retract already written bytes.
     """
-    from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunState
-
-    if status.failure_phase in NO_EXECUTION_FAILURES:
-        return files.skip_pending_files()
+    from kkrunner.execution import FailurePhase, RunState
 
     published = status.state in (RunState.FINISHED, RunState.CANCELLED) or (
         status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION

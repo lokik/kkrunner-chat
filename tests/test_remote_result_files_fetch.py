@@ -1271,7 +1271,9 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     record = RunManager(RunStore(tmp_path / "runs")).new_record(
         directory=local, remote_directory=remote, target=target, files=files,
     )
-    status = ExecutionStatus(RunState.CANCELLED)
+    from dataclasses import replace
+    record = replace(record, state=RunState.CANCELLED, file_state=RunFileState.COLLECTING)
+    status = record.observed_status()
 
     async def unexpected_io(*args, **kwargs):
         pytest.fail("Captured results must not query or transfer remote files")
@@ -1280,13 +1282,17 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     monkeypatch.setattr(file_transport, "get_file", unexpected_io)
     monkeypatch.setattr(file_transport, "get_files", unexpected_io)
 
-    if via_client:
-        fields, error = asyncio.run(collect_result_files(record, status))
-        finalized = fields["files"]
-        assert error is None
-    else:
+    session = None
+    if not via_client:
         session = FileSession.from_attachment(target, record.execution, record.files)
-        finalized = asyncio.run(session.finalize_async(status))
+        with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
+            asyncio.run(session.finalize_async(status))
+        assert session.files == files
+    monkeypatch.setattr(FileSession, "finalize_async", unexpected_io)
+    fields, error = asyncio.run(collect_result_files(record, session=session))
+    finalized = fields["files"]
+    assert fields["file_state"] is RunFileState.FAILED
+    assert error is None
 
     assert finalized == files
     assert output.read_text() == "original result"
