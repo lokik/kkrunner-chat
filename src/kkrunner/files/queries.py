@@ -265,26 +265,39 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
     expanded = expand_file_patterns(
         (path for path, kind in declarations if kind == "pattern"), root=boundary,
     )
-    # A tree already provides the kind of its members. A wildcard or exact
-    # declaration that names one of them does not need another stat.
+    # A tree supplies non-following observations for both files and directories.
     observed = {path: kind for members in trees.values() for path, kind in members}
+    followed = {}
     resolved = {}
 
-    def regular(path, *, pattern):
-        if path not in observed:
+    def observe(path, *, follow=False):
+        # A followed stat cannot establish that the entry itself is a directory.
+        if follow and path in followed:
+            return followed[path]
+        if path in observed and (not follow or observed[path] != "symlink"):
+            return observed[path]
+        observations = followed if follow else observed
+        try:
+            observations[path] = _file_kind((os.stat if follow else os.lstat)(path).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            observations[path] = None
+        return observations[path]
+
+    def resolve(path):
+        if path not in resolved:
+            actual = Path(path).resolve()
             try:
-                observed[path] = _file_kind(os.stat(path).st_mode)
-            except (FileNotFoundError, NotADirectoryError):
-                observed[path] = None
-        kind = observed[path]
+                actual.relative_to(real_root)
+            except ValueError as exc:
+                raise ValueError(f"Expanded file {actual} is outside source root {root}") from exc
+            resolved[path] = actual
+        return resolved[path]
+
+    def regular(path, *, pattern):
+        kind = observe(path, follow=True)
         if real_root is not None and kind is not None:
-            if path not in resolved:
-                resolved[path] = Path(path).resolve()
-                try:
-                    resolved[path].relative_to(real_root)
-                except ValueError as exc:
-                    raise ValueError(f"Expanded file {resolved[path]} is outside source root {root}") from exc
-            if pattern and reject_file_aliases and kind == "file" and os.fspath(resolved[path]) != path:
+            actual = resolve(path)
+            if pattern and reject_file_aliases and kind == "file" and os.fspath(actual) != path:
                 raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
         return kind == "file"
 
@@ -301,12 +314,9 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
                 if ".." in relative.parts:
                     raise ValueError(f"File outside source root: {member}")
             if kind == "directory":
-                try:
-                    actual = _file_kind(os.lstat(member).st_mode)
-                except (FileNotFoundError, NotADirectoryError):
-                    actual = None
+                actual = observe(member)
                 if actual == "directory" and real_root is not None:
-                    Path(member).resolve().relative_to(real_root)
+                    resolve(member)
                 members = [(member, "directory")] if actual == "directory" else []
             else:
                 members = [(member, "file")] if regular(member, pattern=False) else []
