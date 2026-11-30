@@ -39,28 +39,31 @@ class FileContext:
         relative = relative_local_path(path, self.local_root)
         return recorded if recorded is not None else posixpath.join(remote_root, *relative.parts)
 
-    async def map_manifest(self, manifest):
-        """Project declared file identities; do not stage files or capture versions."""
+    async def map_footprint(self, manifest, directory):
+        """Map the working directory and all declared files in one observation."""
         if self.target.is_local:
-            return manifest
+            return manifest, os.path.abspath(directory)
 
         remote_root = await self._resolved_remote_root()
         mapped_paths = {}
 
+        def mapped_path(path):
+            path = os.fspath(path)
+            if path not in mapped_paths:
+                mapped_paths[path] = self._map_path(path, remote_root)
+            return mapped_paths[path]
+
         def mapped(entry):
             if entry.local_path is None:
                 return entry
-            path = entry.local_path
-            if path not in mapped_paths:
-                mapped_paths[path] = self._map_path(path, remote_root)
-            return replace(entry, remote_path=mapped_paths[path])
+            return replace(entry, remote_path=mapped_path(entry.local_path))
 
         mapping = FileMapping(
             local_root=os.fspath(self.local_root), remote_root=remote_root,
             input_sync=self.input_files.value, output_sync=self.output_files.value,
             filesystem_id=self.filesystem_id, shared_filesystem=self.shared_filesystem,
         )
-        return manifest.map_entries(mapped, mapping=mapping)
+        return manifest.map_entries(mapped, mapping=mapping), mapped_path(directory)
 
     def _unmap_path(self, path, remote_root):
         path = posixpath.normpath(os.fspath(path))
