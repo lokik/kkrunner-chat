@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import stat
 from dataclasses import dataclass, replace
-from functools import cache
+
 from pathlib import Path, PurePosixPath
 
 from kkrunner.client.execution_request import target_request
@@ -18,9 +18,9 @@ from kkrunner.files.manifest import (
     FileEntry,
     FileSyncPolicy,
 )
-from kkrunner.files.paths import directory_entry_path, expand_local_candidates, file_path, rooted_literal_pattern
+from kkrunner.files.paths import directory_entry_path, file_path, rooted_literal_pattern
 from kkrunner.files.queries import (
-    checked_files, directory_members, ensure_directories, local_file_signature, query_files,
+    checked_files, discover_members, ensure_directories, local_file_signature, query_files,
 )
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
@@ -71,58 +71,55 @@ class FileSession:
             return entry.local_path if self.is_local else entry.remote_path
 
         declarations = [
-            (role, entry, manifest.is_pattern(entry))
+            (role, entry, manifest.discovery_kind(entry))
             for role, entries in (
                 ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
                 ("cache", () if self.is_local else manifest.cache_entries),
             )
             for entry in entries if entry is not None
         ]
-        patterns = {}
-        for _, entry, pattern in declarations:
-            if pattern:
-                patterns.setdefault(pathname(entry), entry)
-        if self.is_local:
-            is_file = cache(os.path.isfile)
-            expanded = {
-                path: tuple(
-                    replace(entry, local_path=member, availability_state="available",
-                            source_pattern=entry.local_path)
-                    for member in expand_local_candidates(path) if is_file(member)
-                )
-                for path, entry in patterns.items()
-            }
-        else:
-            expanded = self.context.expand_inputs(patterns, manifest.mapping.remote_root) if patterns else {}
-
-        trees = {entry.local_path: entry for _, entry, _ in declarations
-                 if entry.kind == "directory"}
         separate = self.context.transfers_files
         policy = self.context.input_files
-        local_trees = directory_members(
-            trees, root=self.context.local_root if separate else None,
-        ) if trees and (not separate or policy != FileSyncPolicy.NEVER) else {}
-        remote_trees = await self.context.target.call(
-            Operation.standalone(directory_members),
-            [entry.remote_path for entry in trees.values()], root=manifest.mapping.remote_root,
-        ) if trees and separate else {}
+        remote_root = None if self.is_local else manifest.mapping.remote_root
+        patterns = {}
+        local_requests, remote_requests = {}, {}
+        for _, entry, syntax in declarations:
+            if syntax == "pattern":
+                key = pathname(entry)
+                if key not in patterns:
+                    patterns[key] = (entry.local_path if self.is_local else
+                                     os.fspath(self.context._unmap_path(key, remote_root)), syntax)
+                local_requests[patterns[key]] = None
+            elif syntax == "directory":
+                if not separate or policy != FileSyncPolicy.NEVER:
+                    local_requests[entry.local_path, syntax] = None
+                if separate:
+                    remote_requests[entry.remote_path, syntax] = None
+        local = dict(zip(local_requests, discover_members(
+            local_requests, root=None if self.is_local else self.context.local_root,
+            reject_file_aliases=not self.is_local,
+        ))) if local_requests else {}
+        remote = dict(zip(remote_requests, await self.context.target.call(
+            Operation.standalone(discover_members), list(remote_requests), root=remote_root,
+        ))) if remote_requests else {}
 
         plan = {}
-        for role, entry, pattern in declarations:
+        for role, entry, syntax in declarations:
             required = role == "input" and (
                 entry is manifest.input or entry is manifest.stdin or not entry.optional
             )
             if entry.kind == "directory":
-                local = local_trees.get(entry.local_path, ())
-                remote = remote_trees.get(entry.remote_path, ())
+                local_members = local.get((entry.local_path, syntax), ())
+                remote_members = remote.get((entry.remote_path, syntax), ())
                 if required and not self.is_local and (
-                        not (local or remote)
-                        or policy == FileSyncPolicy.ALWAYS and not local):
+                        not (local_members or remote_members)
+                        or policy == FileSyncPolicy.ALWAYS and not local_members):
                     raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
                 members_by_name = {}
                 remote_names, local_names = set(), set()
                 for items, root, on_target in (
-                    (local, entry.local_path, False), (remote, entry.remote_path, True),
+                    (local_members, entry.local_path, False),
+                    (remote_members, entry.remote_path, True),
                 ):
                     for path, kind in items:
                         relative = PurePosixPath(path).relative_to(root)
@@ -135,10 +132,18 @@ class FileSession:
                     remote_path=None if self.is_local else str(PurePosixPath(entry.remote_path).joinpath(*name.parts)),
                     kind=kind, source_pattern=entry.local_path if name.parts else None,
                 ) for name, kind in members_by_name.items())
-            else:
-                members = expanded[pathname(entry)] if pattern else (entry,)
-                if pattern and not self.is_local and required and not members:
+            elif syntax == "pattern":
+                members = tuple(replace(
+                    entry, local_path=path,
+                    remote_path=None if self.is_local else str(PurePosixPath(remote_root).joinpath(
+                        *Path(path).relative_to(self.context.local_root).parts)),
+                    availability_state="available" if self.is_local else entry.availability_state,
+                    source_pattern=entry.local_path,
+                ) for path, _ in local[patterns[pathname(entry)]])
+                if not self.is_local and required and not members:
                     raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+            else:
+                members = (entry,)
             for member in members:
                 path = pathname(member)
                 member_required = required
@@ -347,7 +352,7 @@ class FileSession:
                               and entry.local_path is not None and entry.remote_path is not None)
 
     async def _resolve_result_patterns(self, required, on_resolved):
-        """Freeze all remote output/cache glob members before any download."""
+        """Freeze remote result declaration membership before any download."""
         state = self._files.remote_patterns_resolved
         if state is False:
             raise OSError(self._files.availability_message or "Remote pattern discovery failed")
@@ -364,27 +369,21 @@ class FileSession:
         try:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
+            requests = list(dict.fromkeys(
+                (entry.remote_path, manifest.discovery_kind(entry)) for _, entry in patterns
+            ))
+            discovered = dict(zip(requests, await self.context.target.call(
+                Operation.standalone(discover_members), requests, root=root,
+            )))
             observations = []
-            globs = [entry.remote_path for _, entry in patterns if entry.kind != "directory"]
-            grouped = await self.context.target.query_file_groups(globs, root=root) if globs else {}
-            by_pattern = {pattern: tuple(item["path"] for item in observed
-                                         if item["status"] == "ok" and item["type"] == "file")
-                          for pattern, observed in grouped.items()}
-            # Reject missing required globs before walking unrelated trees.
-            for kind, entry in patterns:
-                if (entry.kind != "directory" and kind == "output" and required
-                        and not entry.optional and not by_pattern[entry.remote_path]):
-                    raise FileNotFoundError(f"Declared remote output pattern did not match any files: {entry.remote_path}")
-            trees = [entry.remote_path for _, entry in patterns if entry.kind == "directory"]
-            if trees:
-                by_pattern.update(await self.context.target.call(
-                    Operation.standalone(directory_members), trees, root=root,
-                ))
             for kind, declaration in patterns:
                 pattern = declaration.remote_path
-                matches = by_pattern[pattern]
+                syntax = manifest.discovery_kind(declaration)
+                matches = discovered[pattern, syntax]
                 if not matches and kind == "output" and required and not declaration.optional:
-                    raise FileNotFoundError(f"Declared remote output did not exist: {pattern}")
+                    reason = ("pattern did not match any files" if syntax == "pattern" else
+                              "directory did not exist")
+                    raise FileNotFoundError(f"Declared remote output {reason}: {pattern}")
                 observations.append((kind, declaration, matches))
             manifest = record_result_patterns(
                 manifest, observations, remote_to_local=lambda path: self.context._unmap_path(path, root),

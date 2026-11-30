@@ -305,6 +305,10 @@ class FileManifest:
         """Whether this entry declares a glob rather than a concrete pathname."""
         return entry.is_pattern() and entry not in (self.input, self.stdin, self.stdout, self.stderr)
 
+    def discovery_kind(self, entry):
+        """Syntax of a declaration, distinct from the type of its members."""
+        return "pattern" if self.is_pattern(entry) else entry.kind
+
     def output_excluded(self, path, *, remote=False):
         """Exclude input/cache namespaces and uncollected outputs from output globs."""
         return self._output_exclusion(remote=remote)(path)

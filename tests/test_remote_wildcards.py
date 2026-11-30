@@ -696,10 +696,11 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     calls = []
 
     class Observed(_OperationLoopbackTransport):
-        async def query_file_groups(self, sources, *, root):
-            sources = tuple(dict.fromkeys(sources))
-            calls.append(sources)
-            return await super().query_file_groups(sources, root=root)
+        async def call(self, operation, *args, **kwargs):
+            from kkrunner.files.queries import discover_members
+            if operation.resolve() is discover_members:
+                calls.append(tuple(path for path, _ in args[0]))
+            return await super().call(operation, *args, **kwargs)
 
     files = FileManifest(outputs=tuple(FileEntry(path, pattern, optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations)),
@@ -730,7 +731,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
 @pytest.mark.parametrize("present", (False, True))
 def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatch, present):
     from kkrunner import FileSpec
-    from kkrunner.client.file_context import FileContext
+    from kkrunner.client import file_session
 
     local = tmp_path / "local" / "calculation"
     local.mkdir(parents=True)
@@ -738,13 +739,13 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     if present:
         (local / "part-one.dat").write_text("input")
     calls = []
-    expand = FileContext.expand_inputs
+    expand = file_session.discover_members
 
-    def observe(context, entries, remote_root):
-        calls.append(tuple(entries))
-        return expand(context, entries, remote_root)
+    def observe(requests, **kwargs):
+        calls.append(tuple(requests))
+        return expand(requests, **kwargs)
 
-    monkeypatch.setattr(FileContext, "expand_inputs", observe)
+    monkeypatch.setattr(file_session, "discover_members", observe)
     executor, spec, _, remote_root = _text_run(
         tmp_path, declared_input_files=(
             FileSpec(local / "part-*.dat", optional=True),
@@ -762,8 +763,8 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
         else:
             with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
                 asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert calls == [(str(remote_root / "calculation" / "part-*.dat"),
-                          str(remote_root / "calculation" / "part-o*.dat"))]
+        assert calls == [((str(local / "part-*.dat"), "pattern"),
+                          (str(local / "part-o*.dat"), "pattern"))]
     finally:
         session.close()
 

@@ -1160,7 +1160,7 @@ def test_remote_staging_does_not_fsync_local_sources(tmp_path, monkeypatch, sync
 
 def test_directory_input_members_are_captured_as_regular_files(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import file_digest, directory_members
+    from kkrunner.files.queries import file_digest, discover_members
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -1171,7 +1171,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
 
     class Target(_OperationLoopbackTransport):
         async def call(self, operation, *args, **kwargs):
-            if operation.resolve() is directory_members:
+            if operation.resolve() is discover_members:
                 calls.append(tuple(args[0]))
             return await super().call(operation, *args, **kwargs)
 
@@ -1182,7 +1182,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
     )
     session = _executor(Target()).file_session(spec)
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-    assert calls == [(str(remote / "first"), str(remote / "second"))]
+    assert calls == [((str(remote / "first"), "directory"), (str(remote / "second"), "directory"))]
     assert {version.path: version.digest for version in session.files.input_versions} == {
         local / name / "data": file_digest(remote / name / "data")
         for name in ("first", "second")
@@ -1194,13 +1194,13 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER])
 def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path, policy):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import directory_members, query_files
+    from kkrunner.files.queries import discover_members, query_files
     from kkrunner.files.fingerprints import file_fingerprint
 
     calls, queries = [], []
     class Target(_OperationLoopbackTransport):
         async def call(self, operation, *args, **kwargs):
-            if operation.resolve() is directory_members:
+            if operation.resolve() is discover_members:
                 calls.append(tuple(args[0]))
             elif operation.resolve() is query_files:
                 assert kwargs["grouped"] is False
@@ -1236,7 +1236,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER))
 def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import directory_members, file_digest, query_files
+    from kkrunner.files.queries import discover_members, file_digest, query_files
     from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -1249,7 +1249,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
 
     class Target(LoopbackFileTransfer):
         async def call(self, operation, *args, **kwargs):
-            if operation.resolve() is directory_members:
+            if operation.resolve() is discover_members:
                 calls.append(tuple(args[0]))
             elif operation.resolve() is query_files:
                 queries.append((tuple(args[0]), kwargs))
@@ -1269,7 +1269,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     session = _executor(Target()).file_session(spec)
     try:
         asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert calls == [tuple(str(remote / name) for name in names)]
+        assert calls == [tuple((str(remote / name), "directory") for name in names)]
         assert len(queries) == 1
         sources, options = queries[0]
         input_members = {str(remote / name / "data") for name in names[:2]}

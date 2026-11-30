@@ -76,16 +76,16 @@ def test_local_discovery_expands_shared_pattern_once(tmp_path, monkeypatch):
     pattern = str(tmp_path / "*.dat")
     entry = FileEntry(pattern, availability_state="pending")
     files = FileManifest(outputs=(entry,), caches=(CacheEntry(entry),))
-    original = availability.expand_local_candidates
+    original = availability.discover_members
     calls = []
 
-    def expand(pattern):
-        calls.append(pattern)
-        return original(pattern)
+    def expand(requests, **kwargs):
+        calls.append(tuple(requests))
+        return original(requests, **kwargs)
 
-    monkeypatch.setattr(availability, "expand_local_candidates", expand)
+    monkeypatch.setattr(availability, "discover_members", expand)
     found = discover_local_files(files)
-    assert calls == [pattern]
+    assert calls == [((pattern, "pattern"),)]
     assert found.result_pattern_members == (
         ("output", pattern, ()),
         ("cache", pattern, (str(path),)),
@@ -372,7 +372,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     def unexpected_expansion(path):
         pytest.fail(f"Version capture must not expand {path}")
 
-    monkeypatch.setattr(availability, "expand_local_candidates", unexpected_expansion)
+    monkeypatch.setattr(availability, "discover_members", unexpected_expansion)
     spec = ExecutionSpec(
         ("true",), directory=tmp_path, input_file=literal,
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
