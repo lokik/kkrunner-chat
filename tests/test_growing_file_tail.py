@@ -834,11 +834,16 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset)
         pytest.fail("A known terminal range must not wait for further output")
 
     drained = size == 0 or offset == size
-    result = asyncio.run(follow_file_output(
-        read, sizes, {"out": offset}, lambda *_: pytest.fail("No data available"),
-        lambda: "finished", wait, active=lambda: True,
-        result="finished" if already_completed else None,
-    ))
+    async def check():
+        wakeup = asyncio.get_running_loop().create_future()
+        if already_completed:
+            wakeup.set_result(None)
+        return await follow_file_output(
+            read, sizes, {"out": offset}, lambda *_: pytest.fail("No data available"),
+            lambda: "finished", wait, active=lambda: True, wakeup=wakeup,
+        )
+
+    result = asyncio.run(check())
     assert result == ("finished", drained)
     assert snapshots == [True]
     frozen = {"out": size}
@@ -966,5 +971,37 @@ def test_named_file_observation_projects_both_streams_and_offsets(tmp_path):
         assert reply == facts
         assert stdout.getvalue() == b"output"
         assert stderr.getvalue() == b"error"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("installed_reader", [False, True])
+def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path, installed_reader):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files, follow_polled_files
+
+    path = tmp_path / "out"
+    original = b"x" * (65536 * 2)
+    path.write_bytes(original)
+
+    class Sink(io.BytesIO):
+        def write(self, data):
+            with path.open("ab") as stream:
+                stream.write(b"later")
+            return super().write(data)
+
+    async def check():
+        facts = {"state": "finished", "return_code": 0}
+        completed = asyncio.get_running_loop().create_future()
+        completed.set_result(facts)
+        sink = Sink()
+        reply = await asyncio.wait_for(controlled_named_files(
+            completed, sink, None, stdout_path=path, stderr_path=None,
+            stdout_offset=0, stderr_offset=None, output=True, control=None, poll_interval=.02,
+            reader=follow_growing_files if installed_reader else follow_polled_files,
+        ), 2)
+        assert reply == facts
+        assert sink.getvalue() == original
+        assert path.stat().st_size > len(original)
 
     asyncio.run(check())
