@@ -451,22 +451,17 @@ class Run:
                             and (completion is None or completion["file_state"] != RunFileState.FAILED)):
                         completion = self._failed_files(close_error, completion)
                 record = self._record
-                if record.is_active and completion is not None:
-                    try:
+                try:
+                    if record.is_active and completion is not None:
                         # Commit before releasing the file reservation.
                         self._set_file_state(**completion)
-                    except BaseException:
-                        if record.store is not None:
-                            with self._lock:
-                                self._record = resolve_record(record, record.store)
-                        raise
-                    receipt = self._record
-                else:
-                    if record.store is not None:
+                        receipt = self._record
+                finally:
+                    if receipt is None and record.store is not None:
                         with self._lock:
                             self._record = resolve_record(record, record.store)
-                    if self._record.file_state == RunFileState.READY:
-                        receipt = self._record
+                if self._record.file_state == RunFileState.READY:
+                    receipt = self._record
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
@@ -476,26 +471,24 @@ class Run:
         receipt, interrupted = await finish_blocking(self._settle_files, completion, handles)
         if interrupted is not None and self._exception is None:
             self._exception = interrupted
-        try:
-            # Receipt cleanup is independent of file ownership. A slow or
-            # unavailable backend must not prevent another client claiming
-            # already captured files for processing.
-            if receipt is not None:
-                try:
-                    await acknowledge_receipts(receipt, result=True, client=self.client)
-                except BaseException as exc:
-                    if self._exception is None:
-                        self._exception = exc
-        finally:
-            # An operational failure takes precedence over an unavailable result.
-            if self._exception is None:
-                self._exception = pending
+        # Receipt cleanup is independent of file ownership. A slow or
+        # unavailable backend must not prevent another client claiming
+        # already captured files for processing.
+        if receipt is not None:
             try:
-                if self.callback is not None:
-                    await run_blocking(self.callback, self.result)
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception("Completion observer failed")
+                await acknowledge_receipts(receipt, result=True, client=self.client)
+            except BaseException as exc:
+                if self._exception is None:
+                    self._exception = exc
+        # An operational failure takes precedence over an unavailable result.
+        if self._exception is None:
+            self._exception = pending
+        try:
+            if self.callback is not None:
+                await run_blocking(self.callback, self.result)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Completion observer failed")
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
