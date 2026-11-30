@@ -270,7 +270,6 @@ def test_invalid_explicit_handle_does_not_select_a_backend():
 
 @pytest.mark.parametrize("reason", ["unsubmitted", "unavailable", "unsupported"])
 def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason):
-    import asyncio
     from kkrunner import RunFileState, RunState
     from kkrunner.client import ExecutionClient
     from kkrunner.runs.observation import status_record
@@ -287,7 +286,7 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason)
     )
     monkeypatch.setattr(ExecutionClient, "from_config",
                         lambda *args: pytest.fail("No client should be constructed"))
-    facts = asyncio.run(status_record(record))
+    facts = status_record(record)
     assert facts["state"] == "queued"
     assert facts["file_state"] == "waiting"
 
@@ -366,7 +365,6 @@ assert "kkrunner.remote.handles" not in sys.modules
 
 @pytest.mark.parametrize("unreachable", [False, True])
 def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path, unreachable):
-    import asyncio
     from kkrunner import RunState, RunFileState
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.config import BackendConfig
@@ -399,7 +397,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     monkeypatch.setattr(ExecutionClient, "from_config", unexpected)
     monkeypatch.setattr(SupervisedBackend, "__new__", unexpected)
     monkeypatch.setattr(LocalTarget, "call", call)
-    facts = asyncio.run(status_record(record))
+    facts = status_record(record)
     assert calls == ["native-id"]
     assert facts["state"] == ("unknown" if unreachable else "finished")
     assert facts["file_state"] == "waiting"
@@ -428,8 +426,7 @@ def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch
     assert json.loads(capsys.readouterr().out) == result
 
 
-@pytest.mark.parametrize("action", ["status", "follow"])
-def test_cli_persisted_observation_uses_shared_loop(monkeypatch, action):
+def test_cli_persisted_follow_uses_shared_loop(monkeypatch):
     import asyncio
     from kkrunner.runs import observation
     from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -447,8 +444,8 @@ def test_cli_persisted_observation_uses_shared_loop(monkeypatch, action):
         assert asyncio.get_running_loop() is shared
         return {"state": "finished"}
 
-    monkeypatch.setattr(observation, action + "_record", observe)
-    assert client._persisted(SimpleNamespace(host=None, action=action, stdout_path=None,
+    monkeypatch.setattr(observation, "follow_record", observe)
+    assert client._persisted(SimpleNamespace(host=None, action="follow", stdout_path=None,
                                                stderr_path=None, from_start=True)) == {"state": "finished"}
 
 
@@ -469,3 +466,26 @@ def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
     assert main(["status", "--remote-id", identity]) == {"state": "running"}
     assert seen == [identity]
     assert json.loads(capsys.readouterr().out) == {"state": "running"}
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_saved_status_does_not_enter_client_loop(monkeypatch, capsys, terminal):
+    from kkrunner import RunState, RunFileState
+    from kkrunner.support import client_loop
+    from kkrunner_cli import client
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Reading saved status must not enter the client loop")
+
+    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
+    record = SimpleNamespace(
+        state=RunState.FINISHED if terminal else RunState.NEW,
+        return_code=0 if terminal else None, message=None, failure_phase=None,
+        file_state=RunFileState.DONE if terminal else RunFileState.WAITING,
+        file_failure_phase=None, file_message=None,
+        execution=SimpleNamespace(backend_id=None),
+    )
+    monkeypatch.setattr(client, "_record", lambda args: record)
+    facts = client.main(["--store", "/runs", "status", "record"])
+    assert facts["state"] == record.state.value
+    assert json.loads(capsys.readouterr().out) == facts

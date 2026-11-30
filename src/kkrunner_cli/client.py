@@ -75,7 +75,7 @@ def _persisted(args):
     if args.action == "follow":
         return run_on_client_loop_sync(follow_record, record, _emit_output, from_start=args.from_start)
     if args.action == "status":
-        return run_on_client_loop_sync(status_record, record)
+        return status_record(record)
     from kkrunner.runs.manager import RunManager
 
     return record_facts(RunManager(record.store).cancel(record))
