@@ -74,7 +74,7 @@ def test_client_loop_survives_base_exception_and_allows_nested_async_call():
     asyncio.run(scenario())
 
 
-def test_public_runs_reuse_one_internal_loop_for_sync_and_async_callers(tmp_path, monkeypatch):
+def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, monkeypatch):
     import sys
     from kkrunner import ExecutionSpec
     from kkrunner.backends import DirectBackend
@@ -100,7 +100,7 @@ def test_public_runs_reuse_one_internal_loop_for_sync_and_async_callers(tmp_path
         caller = asyncio.get_running_loop()
         with ThreadPoolExecutor(max_workers=1) as pool:
             sync_result = pool.submit(runs[0].run)
-            results = await asyncio.gather(runs[1].run_async(), runs[2].run_async())
+            results = await asyncio.gather(asyncio.to_thread(runs[1].run), asyncio.to_thread(runs[2].run))
             assert sync_result.result(timeout=5).return_code == 0
         assert all(result.return_code == 0 for result in results)
         assert len(loops) == 3 and all(loop is loops[0] for loop in loops)

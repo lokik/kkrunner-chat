@@ -790,5 +790,5 @@ class RunManager:
             owner.release()
             raise
         # Ownership was transferred to Run. The caller explicitly observes
-        # and finalizes it with wait()/wait_async(); no background work starts.
+        # and finalizes it with wait(); no background work starts.
         return attached
