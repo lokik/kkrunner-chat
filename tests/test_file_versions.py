@@ -64,33 +64,22 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
 
 
 def test_metadata_only_capture_cannot_validate_directory_as_regular_file(tmp_path):
-    from kkrunner.files import FileState, FileVersion
-
     directory = tmp_path / "data"
     directory.mkdir()
-    wrongly_typed = FileVersion.capture(directory, digest=False)
-    assert wrongly_typed.kind == "file"
-    assert not wrongly_typed.available
-    assert wrongly_typed.state() is FileState.OVERWRITTEN
-    assert not wrongly_typed.is_current()
-
-    proper = FileVersion.capture(directory, digest=False, kind="directory")
-    # A directory metadata-only identity does not claim verified contents.
-    assert not proper.available
+    version = FileVersion.capture(directory, digest=False)
+    assert not version.available
+    assert version.state() is FileState.OVERWRITTEN
+    assert not version.is_current()
 
 
-@pytest.mark.parametrize("kind", ["file", "directory"])
-def test_strict_capture_rejects_wrong_filesystem_object(tmp_path, kind):
+def test_strict_capture_rejects_directory(tmp_path):
     from kkrunner.files.versions import FileVersionCaptureError
 
     path = tmp_path / "data"
-    if kind == "file":
-        path.mkdir()
-    else:
-        path.write_bytes(b"not a directory")
-    with pytest.raises(FileVersionCaptureError, match=f"Expected {kind}"):
-        FileVersion.capture(path, kind=kind, require_digest=True)
-    assert not FileVersion.capture(path, kind=kind).available
+    path.mkdir()
+    with pytest.raises(FileVersionCaptureError, match="Expected file"):
+        FileVersion.capture(path, require_digest=True)
+    assert not FileVersion.capture(path).available
 
 
 def test_strict_capture_cannot_disable_digest(tmp_path):
@@ -101,21 +90,13 @@ def test_strict_capture_cannot_disable_digest(tmp_path):
     assert FileVersion.capture(path, require_digest=True).available
 
 
-@pytest.mark.parametrize("kind", ("file", "directory"))
-def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
+def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     from kkrunner.files import versions
 
     path = tmp_path / "result"
-    if kind == "directory":
-        path.mkdir()
-        member = path / "member"
-    else:
-        member = path
-    member.write_bytes(b"old")
-    original = FileVersion.capture(path, kind=kind)
-
-    digest_name = "directory_digest" if kind == "directory" else "file_digest"
-    digest = getattr(versions, digest_name)
+    path.write_bytes(b"old")
+    original = FileVersion.capture(path)
+    digest = versions.file_digest
     calls = []
     fingerprints = []
     fingerprint = versions.file_fingerprint
@@ -128,14 +109,13 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
         fingerprints.append(path)
         return fingerprint(path)
 
-    monkeypatch.setattr(versions, digest_name, observe)
+    monkeypatch.setattr(versions, "file_digest", observe)
     monkeypatch.setattr(versions, "file_fingerprint", stat)
-    if kind == "file":
-        assert original.current() is original
-        assert calls == []
-        assert fingerprints == [path]
-        info = member.stat()
-        os.utime(member, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    assert original.current() is original
+    assert not calls
+    assert fingerprints == [path]
+    info = path.stat()
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
 
     fingerprints.clear()
     refreshed = original.current()
@@ -143,13 +123,10 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch, kind):
     assert calls == [path]
     assert fingerprints == [path, path]
     calls.clear()
-    if kind == "file":
-        # Equal contents can have a new fingerprint. Retaining it avoids
-        # rehashing the unchanged file on every subsequent observation.
-        assert refreshed.current() is refreshed
-        assert calls == []
+    assert refreshed.current() is refreshed
+    assert not calls
 
-    member.write_bytes(b"new contents")
+    path.write_bytes(b"new contents")
     fingerprints.clear()
     refreshed = refreshed.current()
     assert refreshed.available
@@ -189,19 +166,13 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
     assert saved.merge_result(missing).input_versions == (original,)
 
 
-@pytest.mark.parametrize("kind", ["file", "directory"])
 @pytest.mark.parametrize("strict", [False, True])
-def test_capture_does_not_retry_io_errors(tmp_path, monkeypatch, kind, strict):
+def test_capture_does_not_retry_io_errors(tmp_path, monkeypatch, strict):
     from kkrunner.files import versions
 
     path = tmp_path / "data"
-    if kind == "directory":
-        path.mkdir()
-        (path / "member").write_bytes(b"data")
-    else:
-        path.write_bytes(b"data")
-    name = "directory_digest" if kind == "directory" else "file_digest"
-    digest = getattr(versions, name)
+    path.write_bytes(b"data")
+    digest = versions.file_digest
     error = PermissionError("cannot read data")
     failed = False
 
@@ -212,13 +183,13 @@ def test_capture_does_not_retry_io_errors(tmp_path, monkeypatch, kind, strict):
             raise error
         return digest(path)
 
-    monkeypatch.setattr(versions, name, fail_once)
+    monkeypatch.setattr(versions, "file_digest", fail_once)
     if strict:
         with pytest.raises(PermissionError) as raised:
-            FileVersion.capture(path, kind=kind, require_digest=True)
+            FileVersion.capture(path, require_digest=True)
         assert raised.value is error
     else:
-        assert not FileVersion.capture(path, kind=kind).available
+        assert not FileVersion.capture(path).available
 
 
 def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
@@ -243,29 +214,20 @@ def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
     assert captured.is_current()
 
 
-def test_strict_capture_does_not_retry_unsupported_directory(tmp_path, monkeypatch):
+def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
     from kkrunner.files import versions
 
     tree = tmp_path / "tree"
     tree.mkdir()
     (tree / "data").write_bytes(b"data")
-    try:
-        (tree / "alias").symlink_to(tree / "data")
-    except OSError:
-        pytest.skip("Symlinks not supported")
 
-    digest = versions.directory_digest
-    calls = []
+    def unexpected(path):
+        pytest.fail("A directory has no file content version")
 
-    def observe(path):
-        calls.append(path)
-        return digest(path)
-
-    monkeypatch.setattr(versions, "directory_digest", observe)
+    monkeypatch.setattr(versions, "file_digest", unexpected)
     with pytest.raises(versions.FileVersionCaptureError):
-        FileVersion.capture(tree, kind="directory", require_digest=True)
-    assert calls == [tree]
-    assert not FileVersion.capture(tree, kind="directory").available
+        FileVersion.capture(tree, require_digest=True)
+    assert not FileVersion.capture(tree).available
 
 
 @pytest.mark.parametrize("stage", ["before", "digest", "after"])
@@ -412,7 +374,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
                              availability_state="available"), before=(1, 2, 3, 4, 5, 6)),
         CacheEntry(FileEntry(remote_path="/remote/old-cache.dat"), before=(2, 3, 4, 5, 6, 7)),
         CacheEntry(FileEntry(tmp_path / "tree", "/remote/tree", kind="directory",
-                             availability_state="skipped"), before=("directory", "old-digest")),
+                             availability_state="skipped"), before=("directory",)),
         CacheEntry(FileEntry(tmp_path / "new-cache.dat", "/remote/new-cache.dat",
                              availability_state="available")),
     )

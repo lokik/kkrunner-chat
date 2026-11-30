@@ -609,7 +609,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
     ]
 
 
-def test_remote_input_versions_batch_directory_digests(tmp_path):
+def test_remote_input_versions_capture_only_regular_members(tmp_path):
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient
     from kkrunner.files.manifest import FileEntry
@@ -631,8 +631,8 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
     session = client.file_session(ExecutionSpec(("unused",), directory=tmp_path))
     paths = {
         str(remote / name): (str(tmp_path / name), kind)
-        for name, kind in (("first", "directory"), ("input.dat", "file"),
-                           ("missing", "directory"), ("second", "directory"))
+        for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),
+                           ("missing", "directory"), ("second", "directory"), ("second/data", "file"))
     }
     from kkrunner.client.file_session import _StagedInput
 
@@ -652,13 +652,12 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
         ))
     finally:
         session.close()
-    assert [operation for operation, _ in calls] == [queries.query_files, queries.directory_digests]
-    assert calls[1][1] == ([str(remote / name) for name in ("first", "missing", "second")],)
-    assert [(version.path.name, version.kind, version.digest) for version in versions] == [
-        ("first", "directory", queries.directory_digest(remote / "first")),
-        ("input.dat", "file", queries.file_digest(remote / "input.dat")),
-        ("second", "directory", queries.directory_digest(remote / "second")),
-    ]
+    assert [operation for operation, _ in calls] == [queries.query_files]
+    assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
+    assert {version.path: version.digest for version in versions} == {
+        tmp_path / name: queries.file_digest(remote / name)
+        for name in ("first/data", "input.dat", "second/data")
+    }
 
 
 @pytest.mark.parametrize("directory_alias", [False, True])

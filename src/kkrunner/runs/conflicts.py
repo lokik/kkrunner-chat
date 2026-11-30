@@ -128,7 +128,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 
 def _version_references(files):
     """Project captured local identities without sorting or expanding patterns."""
-    return {FileReference(identity, directory=version.kind == "directory")
+    return {FileReference(identity)
             for version in files.versions_by_path.values()
             for identity in local_path_identities(version.path)}
 
@@ -159,6 +159,12 @@ def _reservation_accesses(record, *, remote=None):
         remote=False,
     )}
     reads.update(_version_references(files))
+    # A recorded directory is a namespace declaration, not a content version.
+    reads.update(ref for _, ref in _entry_references(
+        record, (entry for entry in (*files.input_entries, *files.collected_output_entries)
+                 if entry.kind == "directory" and entry.availability_state == "available"),
+        remote=False,
+    ))
     return reads, set()
 
 
