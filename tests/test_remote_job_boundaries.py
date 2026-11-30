@@ -262,6 +262,44 @@ def _run_with_job(job, files=None, **options):
                backend_id=backend_id, **options)
 
 
+@pytest.mark.parametrize("finalized", [False, True])
+def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
+    from kkrunner.client import ExecutionClient
+
+    client = ExecutionClient()
+    execution = _BackendExecution()
+    files = client.file_session(ExecutionSpec(("true",), directory=tmp_path))
+    run = native_run(execution, files, client=client, backend_id="existing",
+                     initial_status=ExecutionStatus(RunState.RUNNING))
+    if finalized:
+        # File history can be explicitly failed while the native job remains running.
+        run._record = run.record.update_files(file_state=RunFileState.FAILED,
+                                              file_failure_phase=FailurePhase.FILES,
+                                              file_message="files abandoned")
+    decisions, configured = [], []
+    original = run._needs_native_observation
+    configure = execution.configure_observation
+
+    def decide(record):
+        decisions.append(record)
+        return original(record)
+
+    def configuration(**kwargs):
+        configured.append(kwargs)
+        return configure(**kwargs)
+
+    monkeypatch.setattr(run, "_needs_native_observation", decide)
+    monkeypatch.setattr(execution, "configure_observation", configuration)
+    if finalized:
+        with pytest.raises(RuntimeError, match="files abandoned"):
+            run.wait()
+        assert run.state is RunState.RUNNING
+        assert decisions == configured == []
+    else:
+        assert run.wait().return_code == 0
+        assert len(decisions) == len(configured) == 1
+
+
 def test_run_synchronizes_before_postprocessing(tmp_path):
     events = []
     files = _Files(tmp_path, events)

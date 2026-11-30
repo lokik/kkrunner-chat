@@ -274,6 +274,11 @@ class Run:
         """Observe execution once, then independently finalize its files."""
         completion = None
         accepted = request is None
+        record = self._record
+        observe = request is not None or (record.is_active and self._needs_native_observation(record))
+        if request is None and observe:
+            # Configuration failures remain outside the completion transaction.
+            self._job.configure_observation(**self._file_session.observation())
 
         async def mark_accepted():
             nonlocal accepted
@@ -282,7 +287,6 @@ class Run:
                 await on_submitted()
 
         try:
-            record = self._record
             if request is None and not record.is_active:
                 if record.file_state == RunFileState.FAILED:
                     self._exception = RuntimeError(record.file_message or "Run file processing failed")
@@ -293,7 +297,7 @@ class Run:
                 return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
-            if request is None and not self._needs_native_observation(record):
+            if not observe:
                 status = record.observed_status()
             else:
                 try:
@@ -676,8 +680,6 @@ class Run:
                         self._file_session = FileSession.from_attachment(
                             self.client.target, self._record.execution, self._record.files,
                         )
-                if self._needs_native_observation(self._record):
-                    self._job.configure_observation(**self._file_session.observation())
                 await self._finish_async()
             except BaseException:
                 if not self._settled:
