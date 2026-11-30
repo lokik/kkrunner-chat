@@ -514,21 +514,25 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
     request = prepare_native_submission(run, {"directory": str(tmp_path)})
     seen = []
 
+    def listener(*_):
+        pass
+
     def subscription(enabled):
         assert not enabled()
         # Registration during construction is visible without a snapshot
         # refresh or scheduling anything on a client loop.
         with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(run.add_output_listener, lambda *_: None).result(timeout=5)
+            pool.submit(run.add_output_listener, listener).result(timeout=5)
         return OutputSubscription(enabled)
 
     original = execution.submit
 
     def submit(*args, **kwargs):
         seen.append(run._output_requested.enabled)
-        listener = lambda *_: None
-        run.add_output_listener(listener)
         run.remove_output_listener(listener)
+        assert not run._output_requested.enabled
+        run.add_output_listener(listener)
+        assert run._output_requested.enabled
         return original(*args, **kwargs)
 
     monkeypatch.setattr(run_module, "schedule_on_client_loop",
