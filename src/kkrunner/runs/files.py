@@ -67,23 +67,24 @@ async def acknowledge_receipts(record, *, submission=False, result=False, client
 
 def _missing_result_files(result_files, *, include_outputs=True):
     # Submission captures inputs independently of terminal output capture.
-    # Historical restoration consumes concrete identities only. Pattern
-    # discovery belongs to staging and result collection, not retrieval.
+    # Historical restoration never expands unresolved declarations.
     captured = result_files.captured_at is not None
-    versions = result_files.input_versions
-    entries = () if captured or versions else result_files.input_entries
+    inputs = result_files.input_entries
+    paths = {os.fspath(entry.version.path): False for entry in inputs
+             if entry.version is not None}
+    declarations = () if captured or paths else inputs
     if include_outputs:
+        outputs = result_files.collected_output_entries
         if captured:
-            versions += result_files.output_versions
+            paths.update((os.fspath(path), False) for path in sorted(
+                entry.version.path for entry in outputs if entry.version is not None
+            ))
         else:
-            entries += result_files.collected_output_entries
+            declarations += outputs
 
-    # Retrieval needs existence, not content identity. Only verify the
-    # contents of files actually being restored.
-    # Versions require existence; unresolved declarations also require
-    # a regular file. A pathname appearing in both roles is observed once.
-    paths = dict.fromkeys((os.fspath(version.path) for version in versions), False)
-    paths.update((entry.local_path, True) for entry in entries
+    # Recorded identities require existence; uncaptured declarations need a
+    # regular file. Preserve the stronger check for overlapping roles.
+    paths.update((entry.local_path, True) for entry in declarations
                  if entry.kind == "file" and entry.local_path is not None
                  and not result_files.is_pattern(entry))
     missing = []

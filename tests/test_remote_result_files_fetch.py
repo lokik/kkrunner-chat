@@ -2102,6 +2102,52 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
     assert calls == [str(path)]
 
 
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("include_outputs", [False, True])
+def test_history_checks_entry_paths_without_version_projections(tmp_path, monkeypatch, captured, include_outputs):
+    from kkrunner.runs.files import _missing_result_files
+
+    source, unused, result, pending = (tmp_path / name for name in
+                                       ("source", "unused", "result", "pending"))
+    for path in (source, result):
+        path.write_text(path.name)
+    source_entry = FileEntry(source, version=FileVersion.capture(source))
+    result_entry = FileEntry(result, version=FileVersion.capture(result))
+    source.unlink()
+    result.unlink()
+    files = FileManifest(
+        inputs=(source_entry, FileEntry(unused)),
+        outputs=(result_entry, FileEntry(pending)),
+        captured_at="2026-11-30T12:00:00+00:00" if captured else None,
+    )
+
+    def unexpected(self):
+        pytest.fail("Historical existence checks must not construct version projections")
+
+    monkeypatch.setattr(FileManifest, "input_versions", property(unexpected))
+    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
+    expected = [str(source)]
+    if include_outputs:
+        expected.append(str(result))
+        if not captured:
+            expected.append(str(pending))
+    assert _missing_result_files(files, include_outputs=include_outputs) == tuple(expected)
+
+
+def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path, monkeypatch):
+    from kkrunner.runs.files import _missing_result_files
+
+    monkeypatch.chdir(tmp_path)
+    files = FileManifest(
+        inputs=(FileEntry("input", version=FileVersion.capture("input")),),
+        outputs=tuple(FileEntry(name, version=FileVersion.capture(name))
+                      for name in ("z", "a")),
+        captured_at="2026-11-30T12:00:00+00:00",
+    )
+    assert _missing_result_files(files) == tuple(str(tmp_path / name)
+                                                 for name in ("input", "a", "z"))
+
+
 def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunStore
