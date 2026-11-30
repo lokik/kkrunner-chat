@@ -196,7 +196,7 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
-    session = FileSession(target, files, WorkingDirectory(directory), mapping=mapping)
+    session = FileSession(target, files, WorkingDirectory(directory))
     original = FileMapping.map_local
     calls = []
 
@@ -207,12 +207,13 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     monkeypatch.setattr(FileMapping, "map_local", map_path)
     monkeypatch.setattr("kkrunner.support.client_loop.run_on_client_loop_sync",
                         lambda *a, **k: pytest.fail("Absolute mapping must not enter the event loop"))
-    footprint, mapped = session.submission_footprint()
+    footprint, mapped = session.map_submission(mapping)
     assert footprint.target == "/remote/work"
     assert mapped.inputs[0].remote_path == footprint.target
-    again, again_files = session.submission_footprint()
-    assert again is footprint is session.working_directory
-    assert again_files is mapped
+    with pytest.raises(ValueError, match="already committed"):
+        session.map_submission(mapping)
+    assert footprint is session.working_directory
+    assert mapped is session.files
     assert calls == [str(directory)]
 
 
@@ -237,11 +238,9 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
     assert session.files.mapping is None
-    assert session._mapping is None
+    assert not hasattr(session, "_mapping")
     assert session.working_directory.remote is None
     assert session.working_directory.target == str(directory)
-    footprint, _ = session.submission_footprint()
-    assert footprint is session.working_directory
 
 
 def test_file_mapping_does_not_reresolve_mapping_root_per_path(tmp_path, monkeypatch):
@@ -343,7 +342,7 @@ def test_collector_uses_committed_mapping_without_staging(tmp_path):
     session = FileSession.from_attachment(target, files)
     assert session.files is files
     assert session.target is target
-    assert session._mapping is None
+    assert not hasattr(session, "_mapping")
     assert session.input_policy.value == "missing"
     assert session.output_policy.value == "always"
     assert not hasattr(session, "context")
@@ -377,8 +376,8 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
             input_sync=policy, output_sync=policy,
         )) for policy in ("missing", "never")
     )
-    _, a = first.submission_footprint()
-    _, b = second.submission_footprint()
+    a = first.files
+    b = second.files
     assert a.mapping == b.mapping
     assert a.input_sync == a.output_sync == "missing"
     assert b.input_sync == b.output_sync == "never"
@@ -396,7 +395,7 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
     )
     client = ExecutionClient(target=SshTarget("cluster"))
     session = client.file_session(plan)
-    directory, files = session.submission_footprint()
+    directory, files = session.working_directory, session.files
     assert directory.target == "/remote"
     assert files.mapping == mapping
     assert (files.input_sync, files.output_sync) == ("missing", "always")
@@ -404,5 +403,5 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
         "/remote/main.inp", "/remote/stdin", "/remote/extra.inp", "/remote/stdout",
         "/remote/stderr", "/remote/result*.dat", "/remote/cache",
     }
-    assert session._mapping is None
+    assert not hasattr(session, "_mapping")
     assert not hasattr(plan, "argv")
