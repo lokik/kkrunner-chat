@@ -178,24 +178,28 @@ class ExecutionClient:
         return _run_sync(self.status_async(*executions))
 
     async def status_async(self, *executions):
-        """Query each native job; a failed connection leaves only that observation unknown."""
+        """Query each distinct native job once, returning facts in caller order."""
         for execution in executions:
             self._validate_execution(execution)
             if not execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
 
-        if executions and BackendCapability.BATCH_STATUS in self.backend.supports:
+        identities = [execution.backend_id for execution in executions]
+        unique = list(dict.fromkeys(identities))
+        if unique and BackendCapability.BATCH_STATUS in self.backend.supports:
             try:
-                replies = await self._invoke("status_many", [item.backend_id for item in executions])
+                replies = await self._invoke("status_many", unique)
             except (OSError, SubprocessError) as exc:
-                return tuple(ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for _ in executions)
-            if len(replies) != len(executions):
+                return (ExecutionStatus(RunState.UNKNOWN, message=str(exc)),) * len(identities)
+            if len(replies) != len(unique):
                 raise ValueError("Backend status batch cardinality mismatch")
-            return tuple(decode_job_status(reply) for reply in replies)
-        return tuple([
-            await status_or_unknown(self._invoke("status", execution.backend_id))
-            for execution in executions
-        ])
+            observed = dict(zip(unique, map(decode_job_status, replies)))
+        else:
+            observed = {
+                identity: await status_or_unknown(self._invoke("status", identity))
+                for identity in unique
+            }
+        return tuple(observed[identity] for identity in identities)
 
     def cancel(self, execution):
         return _run_sync(self.cancel_async(execution))
