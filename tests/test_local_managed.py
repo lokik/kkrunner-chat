@@ -457,7 +457,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
         assert backend_id == runner.backend_id
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    monkeypatch.setattr(runner._binding, "observe", follow)
+    monkeypatch.setattr(runner._binding, "_observe", follow)
     monkeypatch.setattr(runner._binding, "status", status)
     drive_native(runner)
     assert runner.state is RunState.FINISHED
@@ -512,7 +512,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
     def never_poll(backend_id):
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
-    monkeypatch.setattr(job._binding, "observe", follow)
+    monkeypatch.setattr(job._binding, "_observe", follow)
     monkeypatch.setattr(job._binding, "status", never_poll)
     drive_native(job)
     assert job.state is RunState.FINISHED
@@ -555,7 +555,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
         on_output(b"second", "out")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job._binding, "observe", observe)
+    monkeypatch.setattr(job._binding, "_observe", observe)
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0
