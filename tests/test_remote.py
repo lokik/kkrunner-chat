@@ -610,12 +610,12 @@ def test_remote_directory_mapping_rejects_path_outside_local_root(tmp_path):
     local_root = tmp_path / "local"
     endpoint = _executor()
     with pytest.raises(ValueError, match="outside mapped root"):
-    endpoint.file_session(ExecutionSpec(
+        endpoint.file_session(ExecutionSpec(
             ("true",),
             file_plan=FilePlan(
-            directory=tmp_path / "elsewhere",
-            mapping=FileMapping(local_root=local_root, remote_root="/scratch/tester"),
-        ),
+                directory=tmp_path / "elsewhere",
+                mapping=FileMapping(local_root=local_root, remote_root="/scratch/tester"),
+            ),
         ).file_plan)
 
 
