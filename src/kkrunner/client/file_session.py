@@ -323,32 +323,44 @@ class FileSession:
                            if target in group and digest is not None)
         return missing
 
-    def _cache_observations(self, manifest, plan, observation_paths, digest_paths, digests):
-        """Capture cache metadata and remaining input digests in one observation."""
-        exact, patterns = [], []
-        remote_root = manifest.mapping.remote_root
-        trees = set()
-        for entry in manifest.caches:
-            (patterns if entry.is_pattern() else exact).append(entry.remote_path)
-            if entry.kind == "tree":
-                trees.add(PurePosixPath(entry.remote_path))
+    def _observe_staged_files(self, manifest, plan, observation_paths, digest_paths, digests):
+        """Consume input identity and cache baseline evidence in one pass."""
+        caches = manifest.caches
+        capture_caches = bool(caches) and self.output_policy != FileSyncPolicy.NEVER
+        if capture_caches:
+            exact, patterns = [], []
+            remote_root = manifest.mapping.remote_root
+            trees = set()
+            for entry in manifest.caches:
+                (patterns if entry.is_pattern() else exact).append(entry.remote_path)
+                if entry.kind == "tree":
+                    trees.add(PurePosixPath(entry.remote_path))
 
-        tree_members = {target: entry.kind for target, entry in plan.items()
-                        if any(
-                            PurePosixPath(target).is_relative_to(tree) for tree in trees
-                        )}
-        cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
-                                      for path in (*exact, *tree_members))))
-        sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
-                                                 for path in observation_paths)))
-        observations = self.target.call(
-            Operation.standalone(query_files), list(sources), root=remote_root,
-            grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
-        )
+            tree_members = {target: entry.kind for target, entry in plan.items()
+                            if any(
+                                PurePosixPath(target).is_relative_to(tree) for tree in trees
+                            )}
+            cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
+                                          for path in (*exact, *tree_members))))
+            sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
+                                                     for path in observation_paths)))
+            observations = self.target.call(
+                Operation.standalone(query_files), list(sources), root=remote_root,
+                grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
+            )
+            groups = observations.items() if observation_paths else ((None, observations),)
+        elif observation_paths:
+            digest = (True if len(digest_paths) == len(observation_paths)
+                      else dict.fromkeys(digest_paths) if digest_paths else False)
+            groups = ((None, file_transport.query_target_files(
+                self.target, observation_paths, digest=digest,
+            )),)
+        else:
+            return caches, set()
+
         present, signatures = set(), {}
-        groups = observations.items() if observation_paths else ((None, observations),)
         for source, entries in groups:
-            cache_source = source is None or source in cache_sources
+            cache_source = capture_caches and (source is None or source in cache_sources)
             for item in checked_files(entries):
                 if item["status"] != "ok":
                     continue
@@ -364,7 +376,11 @@ class FileSession:
                     signatures[path] = tuple(item["fingerprint"])
                 elif kind == "directory" and tree_members.get(path) == "directory":
                     signatures[path] = ("directory",)
-        return signatures, present
+        if capture_caches:
+            from kkrunner.files.availability import bind_cache_baselines
+
+            caches = bind_cache_baselines(caches, signatures)
+        return caches, present
 
     @staticmethod
     def _published_locally(entry):
@@ -548,7 +564,6 @@ class FileSession:
             selected = ((entry, versions.get(os.path.abspath(entry.local_path)))
                         for entry in inputs.values())
         else:
-            capture_caches = bool(manifest.caches) and self.output_policy != FileSyncPolicy.NEVER
             digest_paths = [target for target in inputs
                             if target in digests and digests[target] is None]
             # NEVER suppresses transfer, not observation of the materialized
@@ -556,24 +571,9 @@ class FileSession:
             verify = self.input_policy == FileSyncPolicy.NEVER
             observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
                                  if verify else digest_paths)
-            if capture_caches:
-                signatures, present = self._cache_observations(
-                    manifest, plan, observation_paths, digest_paths, digests,
-                )
-                from kkrunner.files.availability import bind_cache_baselines
-
-                caches = bind_cache_baselines(caches, signatures)
-            elif observation_paths:
-                digest = (True if len(digest_paths) == len(observation_paths)
-                          else dict.fromkeys(digest_paths) if digest_paths else False)
-                observed = file_transport.query_target_files(
-                    self.target, observation_paths, digest=digest,
-                )
-                present = {item["path"] for item in observed
-                           if item["status"] == "ok" and item["type"] == "file"}
-                digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
-            else:
-                present = set()
+            caches, present = self._observe_staged_files(
+                manifest, plan, observation_paths, digest_paths, digests,
+            )
             if verify:
                 for target in observation_paths:
                     if target not in present:
