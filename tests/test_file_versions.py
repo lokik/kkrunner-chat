@@ -319,3 +319,33 @@ def test_version_state_classifies_io_failure_at_each_stage(tmp_path, monkeypatch
     monkeypatch.setattr(versions, "file_fingerprint", observe)
     monkeypatch.setattr(versions, "file_digest", read)
     assert captured.state() is expected
+
+
+def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner.files import versions
+
+    path = tmp_path / "data"
+    path.write_bytes(b"old")
+    original = FileVersion.capture(path, require_digest=True)
+    without_fingerprint = replace(original, fingerprint=None)
+    path.write_bytes(b"new contents")
+    digest = versions.file_digest
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(versions, "file_digest", observe)
+    assert original.state() is FileState.OVERWRITTEN
+    assert calls == []
+    # Remote provenance may carry only a digest, not a local fingerprint.
+    assert without_fingerprint.state() is FileState.OVERWRITTEN
+    assert calls == [path]
+
+    # Equal size alone does not establish content identity.
+    path.write_bytes(b"new")
+    calls.clear()
+    assert original.state() is FileState.OVERWRITTEN
+    assert calls == [path]
