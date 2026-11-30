@@ -711,3 +711,28 @@ def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monk
         assert isinstance(asyncio.run(target.call(Operation.standalone(_remote_pid))), int)
     finally:
         target.close()
+
+
+@pytest.mark.parametrize("pool_size", [0, 2])
+def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_size, monkeypatch):
+    from dataclasses import replace
+    from kkrunner.support import client_loop
+
+    target = replace(loopback, pool_size=pool_size)
+    pid = Operation.standalone(_remote_pid)
+    operation = Operation.standalone(_json_contract_case)
+    monkeypatch.setattr(client_loop, "_client_loop",
+                        lambda: pytest.fail("Synchronous RPC must not enter the client loop"))
+    try:
+        first = target.call_sync(pid)
+        assert first != os.getpid()
+        assert target.call_sync(operation, "success") == {"value": [1, 2]}
+        with pytest.raises(FileNotFoundError, match="missing"):
+            target.call_sync(operation, "missing")
+        second = asyncio.run(target.call(pid))
+        if pool_size:
+            assert first == second
+            assert target.call_sync(pid) == first
+        assert target.call_sync(operation, "success") == {"value": [1, 2]}
+    finally:
+        target.close()
