@@ -109,14 +109,13 @@ async def wait_slurm(target, identity, *, recent_output=None):
         group = _groups.get(target)
         if group is None:
             group = _groups[target] = _Waiters(target)
-            group.pending[future] = (identity, 0, recent_output)
             try:
                 group.thread.start()
             except BaseException:
                 del _groups[target]
                 raise
-        else:
-            group.pending[future] = (identity, 0, recent_output)
+        # The worker cannot inspect its waiters until this lock is released.
+        group.pending[future] = (identity, 0, recent_output)
     try:
         return await asyncio.wrap_future(future)
     finally:
