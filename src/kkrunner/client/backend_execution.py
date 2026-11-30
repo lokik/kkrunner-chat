@@ -172,15 +172,6 @@ class ExecutionBinding:
                     return status, OSError(replay["output_error"])
         return status, None
 
-    async def status(self, backend_id):
-        """Query native facts only when independently observable."""
-        if backend_id is None:
-            return None
-        reply, = await query_status_replies(
-            partial(self.target.call, self._operation("status")), [backend_id],
-        )
-        return decode_job_status(reply)
-
     async def close(self):
         call, self._call = self._call, None
         if call is not None:

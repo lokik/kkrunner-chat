@@ -254,13 +254,13 @@ def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
     def unexpected(_):
         pytest.fail("Native identity must come from the observed record")
 
-    async def status(backend_id):
-        assert backend_id == before.execution.backend_id
+    async def status(execution):
+        assert execution is before.execution
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        return ExecutionStatus(RunState.RUNNING)
+        return (ExecutionStatus(RunState.RUNNING),)
 
     monkeypatch.setattr(type(run), "backend_id", property(unexpected))
-    monkeypatch.setattr(job._binding, "status", status)
+    monkeypatch.setattr(job.client, "status_async", status)
     assert run.refresh() is RunState.FINISHED
     assert run.record.return_code == 0
 
@@ -274,17 +274,17 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     )
     job = run
 
-    async def pending(backend_id):
-        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
+    async def pending(execution):
+        return (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),)
 
-    async def lost(backend_id):
-        return ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost")
+    async def lost(execution):
+        return (ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost"),)
 
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
-    monkeypatch.setattr(job._binding, "status", pending)
+    monkeypatch.setattr(job.client, "status_async", pending)
     assert run.refresh() is RunState.FINISHED
     assert run.record.observed_status().output_pending
-    monkeypatch.setattr(job._binding, "status", lost)
+    monkeypatch.setattr(job.client, "status_async", lost)
     assert run.refresh() is RunState.FINISHED
     status = run.record.observed_status()
     assert status.state == RunState.FINISHED

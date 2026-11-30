@@ -290,7 +290,7 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
     async def forbidden_status(backend_id):
         pytest.fail("Reading cached terminal state must not query the backend")
 
-    monkeypatch.setattr(runner._binding, "status", forbidden_status)
+    monkeypatch.setattr(runner.client, "status_async", forbidden_status)
     assert runner.state is RunState.FINISHED
     assert runner.status().return_code == 0
 
@@ -361,7 +361,7 @@ def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
     async def forbidden_status(backend_id):
         pytest.fail("Terminal Run must not query the backend on state access")
 
-    monkeypatch.setattr(runner._binding, "status", forbidden_status)
+    monkeypatch.setattr(runner.client, "status_async", forbidden_status)
     assert runner.state is RunState.FINISHED
     assert runner.status().return_code == 0
 
@@ -448,11 +448,11 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
     async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
         raise StreamProtocolError("Unknown supervisor stream protocol")
 
-    async def status(backend_id):
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+    async def status(execution):
+        return (ExecutionStatus(RunState.FINISHED, return_code=0),)
 
     monkeypatch.setattr(runner._binding, "observe", follow)
-    monkeypatch.setattr(runner._binding, "status", status)
+    monkeypatch.setattr(runner.client, "status_async", status)
     drive_native(runner)
     assert runner.state is RunState.FINISHED
     assert isinstance(runner._output_error, StreamProtocolError)
@@ -506,7 +506,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
     monkeypatch.setattr(job._binding, "observe", follow)
-    monkeypatch.setattr(job._binding, "status", never_poll)
+    monkeypatch.setattr(job.client, "status_async", never_poll)
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0
@@ -568,7 +568,7 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
         pytest.fail("Native terminal reply already supplied the outcome")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
-    monkeypatch.setattr(job._binding, "status", forbidden_status)
+    monkeypatch.setattr(job.client, "status_async", forbidden_status)
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0

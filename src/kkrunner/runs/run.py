@@ -784,9 +784,8 @@ class Run:
         elif record.execution.backend_id is not None:
             if not (record.state.is_terminal and record.return_code is not None
                     and record.file_state != RunFileState.WAITING):
-                observed = run_coro_sync(self._binding.status(record.execution.backend_id))
-                if observed is not None:
-                    self._record_native(observed, before=record)
+                observed, = self.client.status(record.execution)
+                self._record_native(observed, before=record)
         return self.state
 
     def close(self):
@@ -898,9 +897,10 @@ class Run:
             self._output_error = self._output_error or exc
             queried = self.record
             observed = queried.observed_status()
-            if not observed.state.is_terminal or observed.output_pending:
+            if (queried.execution.backend_id is not None
+                    and (not observed.state.is_terminal or observed.output_pending)):
                 try:
-                    status = await self._binding.status(queried.execution.backend_id)
+                    status, = await self.client.status_async(queried.execution)
                 except Exception:
                     status = None
                 if status is not None and (status.state.is_terminal or status.file_error is not None):
