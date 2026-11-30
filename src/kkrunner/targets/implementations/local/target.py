@@ -55,15 +55,6 @@ class LocalTarget(Target):
     async def call_async(self, operation: Operation, *args, **kwargs):
         return await asyncio.to_thread(self.call, operation, *args, **kwargs)
 
-    async def start(self, argv, *, cwd=None, stdin=None):
-        return await asyncio.create_subprocess_exec(
-            *(os.fspath(arg) for arg in argv),
-            cwd=cwd,
-            stdin=stdin,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
     def run(self, argv, *, cwd=None, input=None, check=True):
         return subprocess.run(tuple(os.fspath(arg) for arg in argv), cwd=cwd,
                               input=input, capture_output=True, check=check)

@@ -199,8 +199,8 @@ class _DiagnosticTransport(SshTarget):
         assert cwd is None
         return tuple(argv)
 
-    async def start(self, argv, *, cwd=None, stdin=None):
-        return _DiagnosticProcess(await super().start(argv, cwd=cwd, stdin=stdin))
+    async def _start_command(self, argv):
+        return _DiagnosticProcess(await super()._start_command(argv))
 
 
 def test_ssh_diagnostic_is_not_written_into_calculation_output(tmp_path):
