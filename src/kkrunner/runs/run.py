@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from dataclasses import replace
 from functools import partial
 from threading import Event, RLock
@@ -953,12 +953,9 @@ class Run:
         # cancellation decision. Wait only for that existing transaction,
         # not for requests queued during native submission.
         if prelaunch is not None:
-            try:
-                prelaunch.result()
-            except BaseException:
-                # The cancellation requester receives the publication error.
-                # Submission may proceed if the record is still NEW.
-                pass
+            # Wait for completion without consuming the requester's error.
+            # An interruption of this caller must still abort submission.
+            wait((prelaunch,))
         with self._lock:
             if self.state == RunState.CANCELLED:
                 raise SubmissionNotStarted("Run was cancelled before submission")

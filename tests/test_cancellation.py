@@ -539,8 +539,16 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
             return await original(**kwargs)
 
         monkeypatch.setattr(run, "_native_io", native_io)
-        entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        entered, release, draining = asyncio.Event(), asyncio.Event(), asyncio.Event()
         closed = []
+        wrap = asyncio.wrap_future
+
+        def wrap_future(request, *args, **kwargs):
+            if request is run._cancel_future:
+                draining.set()
+            return wrap(request, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "wrap_future", wrap_future)
 
         async def cancel(backend_id, *, detached):
             entered.set()
@@ -549,7 +557,6 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
 
         async def observe(backend_id, on_output, **options):
             await entered.wait()
-            observed.set()
             return ExecutionStatus(RunState.RUNNING), None
 
         async def close():
@@ -565,12 +572,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
             await asyncio.sleep(0)
             future = run.cancel()
         try:
-            await asyncio.wait_for(observed.wait(), 5)
-            # Let the observer retire and enter cancellation drain.
-            for _ in range(10):
-                if run._observer is None:
-                    break
-                await asyncio.sleep(0)
+            await asyncio.wait_for(draining.wait(), 5)
             assert run._observer is None
             assert native_task is not None
             native_task.cancel()
