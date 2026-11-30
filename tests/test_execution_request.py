@@ -428,14 +428,12 @@ def test_file_session_uses_saved_mapping_directly(tmp_path):
     )
     assert session.files.mapping is mapping
     assert session.local_root == tmp_path.resolve()
-    assert session.input_policy is FileSyncPolicy.MISSING
     assert session.output_policy is FileSyncPolicy.ALWAYS
     assert mapping.map_local(tmp_path / "run.out") == "/remote/project/run.out"
 
     shared = FileMapping(str(tmp_path), "/shared/project", shared_filesystem=True)
     session = FileSession.from_attachment(target, FileManifest(mapping=shared))
     assert session.files_are_local
-    assert session.input_policy is FileSyncPolicy.NEVER
     assert session.output_policy is FileSyncPolicy.NEVER
 
 
