@@ -522,20 +522,25 @@ class FileSession:
                         raise FileNotFoundError(failures[0])
 
                 paths = [member.local_path for member in directories]
+                existing = {}
+                transfers = self.output_policy != FileSyncPolicy.NEVER
                 if paths:
-                    create = self.output_policy != FileSyncPolicy.NEVER
-                    if create and kind == "cache":
+                    create = transfers
+                    if transfers and kind == "cache":
                         create = [member.local_path for member in directories
                                   if member.remote_baseline != ("directory",)]
-                    ensure_directories(paths, root=self.local_root, create=create)
+                    existing = ensure_directories(paths, root=self.local_root, create=create)
                 self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
                     mark=mark, progress=progress, digest_regular_files=digest_regular_files,
                 )
-                if paths:
-                    existing = ensure_directories(paths, root=self.local_root, create=False)
-                    for path, present in existing.items():
-                        mark(path, "available" if present else "skipped")
+                # Only absent directories may have been created implicitly by
+                # a selected child or by publishing a regular file.
+                missing = [path for path, present in existing.items() if not present]
+                if transfers and missing:
+                    existing.update(ensure_directories(missing, root=self.local_root, create=False))
+                for path, present in existing.items():
+                    mark(path, "available" if present else "skipped")
         finally:
             def publish(entry, role):
                 if entry.kind in ("pattern", "tree"):

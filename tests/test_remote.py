@@ -1777,7 +1777,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
         assert session.files.outputs[0].availability_state == "failed"
 
 
-@pytest.mark.parametrize("policy", ("always", "missing", "changed"))
+@pytest.mark.parametrize("policy", ("always", "missing", "changed", "never"))
 @pytest.mark.parametrize("baseline_exists", (False, True))
 @pytest.mark.parametrize("changed", [False, True])
 def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, baseline_exists, changed):
@@ -1813,11 +1813,13 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
     monkeypatch.setattr(file_session, "ensure_directories", observe)
     session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
-    assert calls == [
-        ((str(local),), [] if baseline_exists else [str(local)]),
-        ((str(local),), False),
-    ]
-    if baseline_exists and not changed:
+    if policy == "never":
+        assert calls == [((str(local),), False)]
+    elif baseline_exists:
+        assert calls == [((str(local),), []), ((str(local),), False)]
+    else:
+        assert calls == [((str(local),), [str(local)])]
+    if policy == "never" or baseline_exists and not changed:
         assert not local.exists()
     else:
         assert (local / "data").read_bytes() == (b"changed cache" if changed else b"cache")
