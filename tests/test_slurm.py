@@ -266,17 +266,22 @@ def test_waiters_across_threads_share_one_scheduler_batch(monkeypatch):
     assert calls == [{handle("1"), handle("2")}]
 
 
-def test_unknown_wait_is_bounded_and_does_not_invent_completion(monkeypatch):
+@pytest.mark.parametrize("transport_error", [None, OSError, subprocess.SubprocessError])
+def test_unknown_wait_is_bounded_and_does_not_invent_completion(monkeypatch, transport_error):
     calls = []
     monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
     async def call(self, operation, ids):
         calls.append(ids)
+        if transport_error is not None:
+            raise transport_error("transport unavailable")
         return [status_reply(RunState.UNKNOWN) for _ in ids]
     monkeypatch.setattr(LocalTarget, "call_async", call)
     facts = run_on_client_loop_sync(asyncio.wait_for, waits.wait_slurm(LocalTarget(), handle()), 2)
     assert facts["state"] == "unknown"
     assert len(calls) == 2
+    if transport_error is not None:
+        assert "transport unavailable" in facts["error"]
 
 
 def test_recent_output_defers_whole_batch_but_has_maximum_delay(monkeypatch):
@@ -751,6 +756,32 @@ def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
             await waits.wait_slurm(Target(True), handle())
         assert caught.value.code == 42
         assert (await waits.wait_slurm(Target(False), handle()))["state"] == "finished"
+
+    run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
+
+
+def test_stopped_slurm_poll_worker_releases_waiters(monkeypatch):
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+
+    async def scenario():
+        entered = asyncio.Event()
+
+        class Target:
+            async def call_async(self, operation, ids):
+                entered.set()
+                await asyncio.Future()
+
+        target = Target()
+        waiter = asyncio.create_task(waits.wait_slurm(target, handle()))
+        await entered.wait()
+        worker = waits._groups[target].task
+        worker.cancel()
+        facts = await waiter
+        assert facts["state"] == "unknown"
+        assert "worker stopped" in facts["error"]
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+        assert target not in waits._groups
 
     run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
 
