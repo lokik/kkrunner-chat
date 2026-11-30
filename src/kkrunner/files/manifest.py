@@ -74,10 +74,9 @@ class FileEntry:
 
 @dataclass(frozen=True)
 class CacheEntry:
-    """Pre-run target observation: file fingerprint or tagged directory digest.
+    """Pre-run target observation: file fingerprint or directory existence marker.
 
-    A regular cache uses metadata change detection, not content identity.
-    A directory cache needs a tree digest to observe changed descendants.
+    All regular cache members use metadata change detection, not content identity.
     The baseline is discarded after successful result capture; the file
     declaration and concrete namespace remain available to history.
     """

@@ -66,7 +66,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert request["output_file"] == str(remote / "stdout")
     assert request["argv"][-1] == str(remote / "in")
     assert session.files.input_version(local / "in").is_current()
-    assert session.files.input_version(local / "tree").is_current()
+    assert session.files.input_version(local / "tree" / "data").is_current()
     assert not (local / "stdout").exists()
 
     (remote / "stdout").write_text("out")
@@ -79,7 +79,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert files.shared_filesystem
     assert not files.failed_files
     assert {version.path.name for version in files.output_versions} == {
-        "stdout", "stderr", "result.dat", "outdir",
+        "stdout", "stderr", "result.dat", "result",
     }
     assert any(cache.file.availability_state == "available" for cache in files.caches)
     assert all(version.is_current() for version in files.all_versions)

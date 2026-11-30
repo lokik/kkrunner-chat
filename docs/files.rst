@@ -23,8 +23,8 @@ for a file elsewhere.
 * ``cache_files`` declares files the program may both read and rewrite.
   Regular remote caches are collected when their filesystem fingerprint changes
   relative to the pre-run observation; this does not require reading their contents.
-  Directory caches use a tree content digest because a directory's own metadata
-  cannot detect changes inside an existing child file.
+  A directory cache uses the same per-file fingerprints for its discovered
+  members; directory entries record existence only.
 
 .. testcode::
 
@@ -158,10 +158,13 @@ after a metadata change. On separate filesystems, plain untracked runs
 reuse digests already obtained by regular input transfers or content
 comparison, without hashing retained auxiliary inputs solely for provenance.
 The named main input still has content identity so the returned local
-input path is not mistaken for different target contents. Auxiliary input
-directories are not scanned solely for provenance when no consumer needs
-their content identity; directory digests obtained for synchronization and
-cache baselines are retained. Output directory semantics are unchanged.
+input path is not mistaken for different target contents.
+Directory declarations freeze their concrete members before input staging
+or terminal output collection. Each regular member follows the ordinary
+file policy, and empty directories are retained. Destination-only files
+are not deleted by synchronization. Captured identities belong to regular
+files; directories record existence only. A directory remains a recursive
+reservation even when its members have been resolved.
 Historical applications should verify captured files before interpreting them.
 :class:`~kkrunner.runs.HistoricalFileMismatchError` indicates that historical content
 was replaced. A missing required local output is an ``FILES`` failure;

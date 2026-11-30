@@ -87,7 +87,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         before = part_files.files
         assert source.read_text() == "launch input"
         assert before.input_version(source).digest == file_digest(source)
-    assert before.input_version(tau).is_current()
+    assert before.input_version(tau / "mesh").is_current()
     assert not before.output_versions
 
     source.write_text("different input")
