@@ -152,6 +152,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     }
     mapped = {}
     excluded = {}
+    exclude = None
     membership = {(kind, pattern): members
                   for kind, pattern, members in files.result_pattern_members}
     new_outputs, new_caches, changes = [], [], {}
@@ -164,7 +165,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             matched = True
             if kind == "output":
                 if path not in excluded:
-                    excluded[path] = files.output_excluded(path, remote=remote)
+                    if exclude is None:
+                        exclude = files._output_exclusion(remote=remote)
+                    excluded[path] = exclude(path)
                 if excluded[path]:
                     continue
             collected = True
