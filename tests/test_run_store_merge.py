@@ -640,3 +640,46 @@ def test_record_transition_validation_is_independent_of_storage(tmp_path, storag
     assert seen == [record, record]
     if storage != "local":
         assert store.get(record.id) == record
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypatch, memory):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.availability import capture_result_files
+    from kkrunner.runs import records
+    from kkrunner.runs.files import _update_file_availabilities
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    output = tmp_path / "out"
+    output.write_text("answer")
+    record = store.save(manager.new_record(
+        directory=tmp_path, files=FileManifest(stdout=FileEntry(str(output))),
+    ))
+    completed = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.DONE, files=capture_result_files(record.files),
+    )
+    stamps = []
+
+    def now():
+        stamps.append("2099-01-01T00:00:00+00:00")
+        return stamps[-1]
+
+    monkeypatch.setattr(records, "_now", now)
+    unchanged = _update_file_availabilities(completed, {str(output): ("available", None)})
+    assert unchanged == completed
+    assert stamps == []
+    updates = {str(output): ("failed", "unavailable")}
+    failed = _update_file_availabilities(completed, updates)
+    assert failed.updated_at == stamps[0]
+    assert len(stamps) == 1
+    assert failed.files.stdout.availability_state == "failed"
+    assert failed.files.output_versions == completed.files.output_versions
+    assert failed.finished_at == completed.finished_at
+    assert failed.state == completed.state
+    assert failed.file_state == completed.file_state
+    assert _update_file_availabilities(completed, updates) == failed
+    assert len(stamps) == 1
+    assert store.get(record.id) == failed

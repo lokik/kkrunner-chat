@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import replace
-from datetime import datetime, timezone
 from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
+from kkrunner.runs.records import _changed_record
 
 
 def receipt_ready_to_acknowledge(run):
@@ -75,11 +75,9 @@ def _update_file_availabilities(record, updates):
         )
         if missing:
             files = replace(files, outputs=(*files.outputs, *missing))
-        if files == latest.files:
-            return latest
-        return replace(latest, updated_at=datetime.now(timezone.utc).isoformat(), files=files)
+        return _changed_record(latest, files=files)
 
-    return record.store.update(record, update)
+    return record.update(update)
 
 
 async def retrieve_result_files(record, *, reserve):
