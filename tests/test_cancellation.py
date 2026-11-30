@@ -656,11 +656,11 @@ def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monk
     entered, release = Event(), Event()
     original = job._begin_native_submission
 
-    def begin():
+    def begin(prelaunch=None):
         with job._lock:
             entered.set()
             assert release.wait(5)
-            original()
+            original(prelaunch)
 
     monkeypatch.setattr(job, "_begin_native_submission", begin)
 
@@ -728,3 +728,47 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
         assert run._cancel_task is None
 
     run_on_client_loop_sync(scenario)
+
+
+def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    job, execution, request = _controlled_job()
+    execution.release.set()
+    entered, release = Event(), Event()
+    publish = job._record_native
+
+    def slow_publish(status, **kwargs):
+        if status.state == RunState.CANCELLED:
+            entered.set()
+            assert release.wait(10)
+        return publish(status, **kwargs)
+
+    monkeypatch.setattr(job, "_record_native", slow_publish)
+
+    async def scenario():
+        task = asyncio.create_task(job._execute_native(
+            request=request, follow_options=native_observation(job),
+        ))
+        await asyncio.sleep(0)
+        assert job._native_active
+        assert not task.done()
+        assert not execution.entered.is_set()
+        # A second request observes the same pending completion without
+        # acquiring the record lock or blocking the common event loop.
+        assert not job.cancel().done()
+        release.set()
+        with pytest.raises(SubmissionNotStarted, match="cancelled before submission"):
+            await asyncio.wait_for(task, 5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cancelled = pool.submit(job.cancel)
+        try:
+            assert entered.wait(5)
+            run_on_client_loop_sync(scenario)
+        finally:
+            release.set()
+        assert cancelled.result(timeout=5).result(timeout=5) is None
+    assert job.state == RunState.CANCELLED
+    assert not execution.entered.is_set()
+    assert execution.cancel_calls == 0

@@ -328,11 +328,11 @@ def test_cancelled_submission_commit_does_not_launch_or_block_other_run(tmp_path
     entered, release = Event(), Event()
     original = first._begin_native_submission
 
-    def begin():
+    def begin(prelaunch=None):
         with first._lock:
             entered.set()
             assert release.wait(10)
-            original()
+            original(prelaunch)
 
     async def unexpected(*args, **kwargs):
         pytest.fail("A cancelled submission boundary must not start a producer")

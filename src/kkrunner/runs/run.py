@@ -901,13 +901,14 @@ class Run:
             # Register the native scope before its durable submission boundary.
             # Cancellation from now on queues a native request, even while the
             # record is still NEW. No backend call precedes the store commit.
+            prelaunch = self._cancel_future if starting else None
             self._native_active = True
             self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
         completed = False
         try:
             try:
                 if starting:
-                    _, interrupted = await finish_blocking(self._begin_native_submission)
+                    _, interrupted = await finish_blocking(self._begin_native_submission, prelaunch)
                     if interrupted is not None:
                         # No producer has been called: this is a confirmed local
                         # cancellation, not an ambiguous remote submission.
@@ -964,8 +965,20 @@ class Run:
                         "Observation ended before cancellation was dispatched"
                     ))
 
-    def _begin_native_submission(self):
+    def _begin_native_submission(self, prelaunch=None):
+        # A request registered before the native scope owns the local
+        # cancellation decision. Wait only for that existing transaction,
+        # not for requests queued during native submission.
+        if prelaunch is not None:
+            try:
+                prelaunch.result()
+            except BaseException:
+                # The cancellation requester receives the publication error.
+                # Submission may proceed if the record is still NEW.
+                pass
         with self._lock:
+            if self.state == RunState.CANCELLED:
+                raise SubmissionNotStarted("Run was cancelled before submission")
             self._record = self._record.begin_submission()
 
     def _ensure_cancel_task(self, *, starting=False):
@@ -1029,21 +1042,23 @@ class Run:
                 future.set_result(None)
                 return future
             self._cancel_future = future
-            if not self._native_active and self.state == RunState.NEW:
-                # A prelaunch cancellation only latches the native decision.
-                # Submission (or the caller's close()) owns resource cleanup.
-                try:
-                    if not self.file_state.is_terminal:
-                        self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
-                except BaseException as exc:
-                    future.set_exception(exc)
+            if self._native_active or self.state != RunState.NEW:
+                if not self._native_active and self.record.execution.backend_id is None:
+                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 else:
-                    future.set_result(None)
+                    schedule_on_client_loop(self._ensure_cancel_task)
                 return future
-            if not self._native_active and self.record.execution.backend_id is None:
-                future.set_exception(RuntimeError("No execution reference available for cancellation"))
-                return future
-            schedule_on_client_loop(self._ensure_cancel_task)
+        # The request is already visible to the native scope. Publish its
+        # local decision without holding the observer control lock.
+        # Submission (or the caller's close()) owns resource cleanup.
+        try:
+            with self._lock:
+                if not self.file_state.is_terminal:
+                    self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(None)
         return future
 
     def _can_stop_observation(self):
