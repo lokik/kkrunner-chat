@@ -296,6 +296,52 @@ def test_changed_artifact_prevents_processing_success(tmp_path, change):
     assert manager.store.get(record.id).file_state == RunFileState.FAILED
 
 
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("change", ["remove", "replace"])
+def test_processing_uses_captured_output_directory_state(tmp_path, when, change):
+    from kkrunner.files import FileState
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    directory = tmp_path / "output-directory"
+    directory.mkdir()
+    manifest = capture_result_files(FileManifest(outputs=(FileEntry(directory, kind="tree"),)))
+    assert manifest.captured_at is not None
+    assert manifest.state is FileState.CURRENT
+    assert manifest.output_versions == ()
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, processing_required=True, files=manifest,
+    ))
+    record = save_snapshot(
+        record, state=RunState.FINISHED, file_state=RunFileState.READY,
+        return_code=0,
+    )
+    calls = []
+
+    def modify():
+        directory.rmdir()
+        if change == "replace":
+            directory.write_text("not a directory")
+
+    def process(outcome):
+        calls.append(outcome)
+        if when == "during":
+            modify()
+        return 42
+
+    if when == "before":
+        modify()
+        with pytest.raises(ValueError, match="unchanged captured"):
+            manager.retry_postprocessing(record.id, process)
+        assert not calls
+        assert manager.store.get(record.id).file_state == RunFileState.READY
+    else:
+        with pytest.raises(RuntimeError, match="changed during postprocessing"):
+            manager.retry_postprocessing(record.id, process)
+        assert len(calls) == 1
+        assert manager.store.get(record.id).file_state == RunFileState.FAILED
+    assert manager.store.get(record.id).state == RunState.FINISHED
+
+
 def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypatch):
     from kkrunner.runs import FailurePhase
 
