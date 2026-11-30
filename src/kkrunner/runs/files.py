@@ -32,18 +32,31 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD
 
 
-async def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
-    """Best-effort receipt cleanup using one client for the requested ACKs."""
+def receipt_acknowledgements(record, *, submission=False, result=False):
+    """Select eligible receipt operations using only recorded facts."""
     execution = record.execution
     if execution.backend_id is None or not execution.backend.available:
-        return False
+        return False, False
     backend = execution.backend.implementation
-    submission = (submission and execution.submission_key is not None
-                  and hasattr(backend, "acknowledge_submission"))
-    result = (result and hasattr(backend, "acknowledge")
-              and receipt_ready_to_acknowledge(record))
+    return (
+        submission and execution.submission_key is not None and hasattr(backend, "acknowledge_submission"),
+        result and hasattr(backend, "acknowledge") and receipt_ready_to_acknowledge(record),
+    )
+
+
+async def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
+    """Best-effort receipt cleanup using one client for the requested ACKs."""
+    submission, result = receipt_acknowledgements(record, submission=submission, result=result)
     if not (submission or result):
         return False
+    return await acknowledge_selected_receipts(
+        record, submission=submission, result=result, client=client, client_for=client_for,
+    )
+
+
+async def acknowledge_selected_receipts(record, *, submission, result, client=None, client_for=None):
+    """Execute the selected receipt operations with one client."""
+    execution = record.execution
     try:
         if client is None:
             client = client_for(record)

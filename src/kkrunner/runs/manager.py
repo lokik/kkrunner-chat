@@ -583,12 +583,15 @@ class RunManager:
 
     def reconcile_acknowledgements(self, run):
         """Retry receipt ACKs for one selected run; return whether its outcome was removed."""
-        return run_on_client_loop_sync(self.reconcile_acknowledgements_async, run)
-
-    async def reconcile_acknowledgements_async(self, run):
-        record = await run_blocking(resolve_record, run, self.store)
-        return record.execution.available and await run_files.acknowledge_receipts(
-            record, submission=True, result=True, client_for=self.client_for,
+        record = resolve_record(run, self.store)
+        if not record.execution.available:
+            return False
+        submission, result = run_files.receipt_acknowledgements(record, submission=True, result=True)
+        if not (submission or result):
+            return False
+        return run_on_client_loop_sync(
+            run_files.acknowledge_selected_receipts, record,
+            submission=submission, result=result, client_for=self.client_for,
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):

@@ -447,3 +447,40 @@ def test_acknowledgement_dispatches_only_supported_saved_identity(
         invoke.assert_awaited_once_with(operation, getattr(execution, field))
     else:
         invoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize("backend, identity, state, file_state", [
+    ("direct", "native", RunState.FINISHED, RunFileState.DONE),
+    ("kkrunner", None, RunState.SUBMITTING, RunFileState.WAITING),
+    ("kkrunner", "native", RunState.RUNNING, RunFileState.WAITING),
+])
+def test_no_eligible_historical_receipts_need_no_client_loop(
+    tmp_path, monkeypatch, backend, identity, state, file_state,
+):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+    from kkrunner.backends.config import BackendConfig
+
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    record = store.save(manager.new_record(
+        directory=tmp_path, backend=BackendConfig(backend), submission_key=None,
+    ))
+    execution = record.execution if identity is None else record.execution.submitted(identity)
+    current = save_snapshot(record, state=state, file_state=file_state, execution=execution)
+    caller = get_ident()
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        assert get_ident() == caller
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No eligible receipt"))
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("No receipt operation needs the client loop"))
+    assert manager.reconcile_acknowledgements(record) is False
+    assert reads == [record.id]
+    assert get(record.id) == current
