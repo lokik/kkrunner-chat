@@ -78,16 +78,17 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, *
     execution = _ControlledExecution(fail_submit=fail_submit, already_running=already_running)
     job = native_job(execution, initial_status=execution.native_status,
                      backend_id="job-1" if already_running else None, **options)
+    request = None
     if not already_running and prepare:
-        prepare_native_submission(job,
+        request = prepare_native_submission(job,
             {"argv": ["program"]}, stream_offsets={}, stream_paths={},
         )
-    return job, execution
+    return job, execution, request
 
 
 def test_public_run_latches_cancel_before_submit(tmp_path):
     resource = _Resource()
-    job, execution = _controlled_job(prepare=False, owned_resources=ExecutionResources(resource))
+    job, execution, _ = _controlled_job(prepare=False, owned_resources=ExecutionResources(resource))
     run = job._run
     run.cancel().result(timeout=3)
     assert run.state is RunState.CANCELLED
@@ -98,12 +99,12 @@ def test_public_run_latches_cancel_before_submit(tmp_path):
 
 
 def test_cancel_during_submit_is_dispatched_after_submission():
-    job, execution = _controlled_job()
+    job, execution, request = _controlled_job()
     errors = []
 
     def submit():
         try:
-            drive_native(job)
+            drive_native(job, request=request)
         except BaseException as exc:
             errors.append(exc)
 
@@ -128,7 +129,7 @@ def test_cancel_during_submit_is_dispatched_after_submission():
 def test_cancel_started_run_does_not_close_owned_resources_before_monitor_finishes():
     resource = _Resource()
     resources = ExecutionResources(resource)
-    job, execution = _controlled_job(already_running=True, owned_resources=resources)
+    job, execution, _ = _controlled_job(already_running=True, owned_resources=resources)
     run = job._run
     future = run.cancel()
     future.result(timeout=5)
@@ -138,7 +139,7 @@ def test_cancel_started_run_does_not_close_owned_resources_before_monitor_finish
 
 
 def test_attached_job_observes_only_in_the_caller():
-    job, execution = _controlled_job(already_running=True)
+    job, execution, _ = _controlled_job(already_running=True)
     assert execution.observation_calls == 0
     execution.cancelled.set()
     run = job._run
@@ -151,7 +152,7 @@ def test_attached_job_observes_only_in_the_caller():
 @pytest.mark.parametrize("observe", [False, True])
 @pytest.mark.parametrize("first_fails", [False, True])
 def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
-    job, execution = _controlled_job(already_running=True)
+    job, execution, _ = _controlled_job(already_running=True)
     entered, release = Event(), Event()
 
     async def cancel(backend_id):
@@ -201,7 +202,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
 
 @pytest.mark.parametrize("in_loop", [False, True])
 def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
-    job, execution = _controlled_job(already_running=True)
+    job, execution, _ = _controlled_job(already_running=True)
     run = job._run
     original = run._record_native
     attempts = []
@@ -234,7 +235,7 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
 
 
 def test_cancel_while_observation_closes_reports_undispatched_request():
-    job, execution = _controlled_job(already_running=True)
+    job, execution, _ = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()
 
     async def observe(backend_id, on_output, *, output_requested=None):
@@ -275,8 +276,8 @@ def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
 
 
 def test_cancel_during_submission_survives_detaching_observation():
-    job, execution = _controlled_job()
-    thread = Thread(target=drive_native, args=(job,), daemon=True)
+    job, execution, request = _controlled_job()
+    thread = Thread(target=drive_native, args=(job,), kwargs={"request": request}, daemon=True)
     thread.start()
     try:
         assert execution.entered.wait(5)
@@ -296,12 +297,12 @@ def test_cancel_during_submission_survives_detaching_observation():
 
 
 def test_cancel_during_uncertain_submission_does_not_claim_success():
-    job, execution = _controlled_job(fail_submit="unknown")
+    job, execution, request = _controlled_job(fail_submit="unknown")
     errors = []
 
     def submit():
         try:
-            drive_native(job, submit_only=True)
+            drive_native(job, request=request, submit_only=True)
         except BaseException as exc:
             errors.append(exc)
 
@@ -323,7 +324,7 @@ def test_cancel_during_uncertain_submission_does_not_claim_success():
 
 
 def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
-    job, execution = _controlled_job(already_running=True)
+    job, execution, _ = _controlled_job(already_running=True)
 
     async def scenario():
         entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -363,7 +364,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
     asyncio.run(scenario())
 
 
-def test_cancel_between_record_submission_and_native_caller(tmp_path, monkeypatch):
+def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     execution = _ControlledExecution()
@@ -385,12 +386,47 @@ def test_cancel_between_record_submission_and_native_caller(tmp_path, monkeypatc
         outcome = pool.submit(run.run)
         try:
             assert entered.wait(5)
+            assert run.record.state == job.state == RunState.NEW
+            cancelled = run.cancel()
+            assert cancelled.done()
+        finally:
+            release.set()
+        cancelled.result(timeout=5)
+        with pytest.raises(asyncio.CancelledError):
+            outcome.result(timeout=5)
+    assert run.record.state == RunState.CANCELLED
+    assert execution.cancel_calls == 0
+    assert not execution.entered.is_set()
+
+
+def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    execution = _ControlledExecution()
+    client = ExecutionClient()
+    run = Run(execution, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
+              client=client)
+    job = run._job
+    entered, release = Event(), Event()
+    original = job._monitor
+
+    async def monitor(*args, **kwargs):
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(job, "_monitor", monitor)
+    execution.release.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        outcome = pool.submit(run.run)
+        try:
+            assert entered.wait(5)
             assert run.record.state == job.state == RunState.SUBMITTING
+            assert job.observing
             cancelled = run.cancel()
             assert not cancelled.done()
         finally:
             release.set()
         cancelled.result(timeout=5)
         assert outcome.result(timeout=5).state == RunState.CANCELLED
-    assert run.record.state == RunState.CANCELLED
     assert execution.cancel_calls == 1

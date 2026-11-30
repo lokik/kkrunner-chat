@@ -59,7 +59,7 @@ class _BackendExecution:
 
 
 def _configure(job, tmp_path):
-    prepare_native_submission(job,
+    return prepare_native_submission(job,
         {"directory": str(tmp_path)},
         stream_offsets={"out": None, "err": None},
         stream_paths=(None, None),
@@ -69,11 +69,13 @@ def _configure(job, tmp_path):
 def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     execution = _BackendExecution(submit_error=ConnectionError("reply lost"))
     job = native_job(execution, initial_status=execution.native_status)
-    _configure(job, tmp_path)
+    request = _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
-        drive_native(job, submit_only=True)
+        drive_native(job, request=request, submit_only=True)
     assert job.state == RunState.SUBMITTING
     assert job.backend_id is None
+    with pytest.raises(RuntimeError, match="prepared"):
+        drive_native(job, request=request, submit_only=True)
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, submit_only=True)
     assert execution.submit_calls == 1
@@ -90,8 +92,8 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
                 return await super().submit(*args, **kwargs)
 
         job = native_job(SlowSubmission())
-        _configure(job, tmp_path)
-        task = asyncio.create_task(job.execute(submit_only=True))
+        request = _configure(job, tmp_path)
+        task = asyncio.create_task(job.execute(request=request, submit_only=True))
         await entered.wait()
         try:
             assert job.state == job.status().state == RunState.SUBMITTING
@@ -109,8 +111,8 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
     job = native_job(execution, initial_status=execution.native_status)
-    _configure(job, tmp_path)
-    drive_native(job, submit_only=True)
+    request = _configure(job, tmp_path)
+    drive_native(job, request=request, submit_only=True)
     result = drive_native(job)
     assert isinstance(result, ExecutionStatus)
     assert result.return_code == 0
@@ -133,7 +135,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
 
     execution = _BackendExecution()
     job = native_job(execution, initial_status=execution.native_status)
-    _configure(job, tmp_path)
+    request = _configure(job, tmp_path)
     closing, release = Event(), Event()
     observations = []
     original_observe = execution.observe
@@ -149,7 +151,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     monkeypatch.setattr(execution, "observe", observe)
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(drive_native, job)
+        first = pool.submit(drive_native, job, request=request)
         try:
             assert closing.wait(5)
             with pytest.raises(RuntimeError, match="active caller"):
@@ -161,17 +163,17 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     assert observations == [True]
 
 
-def test_pre_submit_configuration_failure_leaves_no_publishable_request(tmp_path):
-    job = native_job(_BackendExecution())
+def test_pre_submit_configuration_failure_does_not_publish_submission(tmp_path):
+    execution = _BackendExecution()
+    job = native_job(execution)
     with pytest.raises(TypeError):
-        job.configure_submission(
-            {"directory": str(tmp_path)},
-            stream_offsets=None,
-            stream_paths=(None, None),
-        )
-    assert job._request is None
-    _configure(job, tmp_path)
-    assert job._request is not None
+        job.configure_observation(stream_offsets=None, stream_paths=(None, None))
+    assert job.state == RunState.NEW
+    with pytest.raises(RuntimeError, match="prepared"):
+        drive_native(job, submit_only=True)
+    assert execution.submit_calls == 0
+    request = _configure(job, tmp_path)
+    assert drive_native(job, request=request, submit_only=True).state == RunState.QUEUED
 
 
 class _FinishedExecution:
@@ -434,8 +436,8 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
 
     execution.status = status
     execution.observe = observe
-    _configure(job, tmp_path)
-    drive_native(job, submit_only=True)
+    request = _configure(job, tmp_path)
+    drive_native(job, request=request, submit_only=True)
     query = Thread(target=lambda: refreshed.append(job.refresh_status()), daemon=True)
     query.start()
     try:
@@ -851,9 +853,9 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
 
     execution = ManagedExecution(BackendConfig("kkrunner"), Transport())
     job = native_job(execution)
-    _configure(job, tmp_path)
+    request = _configure(job, tmp_path)
     with pytest.raises(ObservationUnavailable):
-        drive_native(job, submit_only=True)
+        drive_native(job, request=request, submit_only=True)
     assert job.backend_id == job._run.record.execution.backend_id == "accepted"
     assert job.state == RunState.UNKNOWN
     assert not hasattr(execution, "backend_id")

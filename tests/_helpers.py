@@ -28,13 +28,13 @@ def create_job_parts(client, spec, *, submission_key=None):
 
 
 def prepare_native_submission(job, request, **observation):
-    """A native-only test explicitly crosses the same Run submission boundary."""
+    """Stage a native-only test; execute() commits the actual submission boundary."""
     from kkrunner import RunFileState
 
-    job.configure_submission(request, **observation)
+    job.configure_observation(**observation)
     run = job._run
     run._record = run.record.update_files(file_state=RunFileState.PREPROCESSING)
-    run._record = run.record.begin_submission()
+    return request
 
 
 async def open_job_parts(endpoint, execution, manifest, *, output_listener=None):
@@ -84,6 +84,6 @@ def save_snapshot(record, **fields):
     return record.store.update(record, lambda current: replace(current, updated_at=now, **fields))
 
 
-def drive_native(job, *, submit_only=False):
+def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
-    return asyncio.run(job.execute(submit_only=submit_only))
+    return asyncio.run(job.execute(request=request, submit_only=submit_only))
