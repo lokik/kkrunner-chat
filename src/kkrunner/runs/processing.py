@@ -124,19 +124,16 @@ class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
 
 
-def check_processing(record, *, retry=False):
+def check_processing(record):
     """Validate the phase before claiming or using captured results."""
     if record.state == RunState.CANCELLED:
         raise ValueError("Cancelled calculations cannot be postprocessed")
     if not record.processing_required or not record.state.is_terminal:
         raise ValueError("Processing requires an ended calculation and a declared processor")
-    if retry:
-        if not (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                or (record.file_state == RunFileState.FAILED
-                    and record.file_failure_phase == FailurePhase.POSTPROCESSING)):
-            raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
-    elif record.file_state != RunFileState.READY:
-        raise ProcessingPending("Run files are not awaiting processing")
+    if not (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+            or (record.file_state == RunFileState.FAILED
+                and record.file_failure_phase == FailurePhase.POSTPROCESSING)):
+        raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
     if record.files.captured_at is None:
         raise ValueError("Postprocessing requires captured artifacts")
 
@@ -152,9 +149,9 @@ def verify_processing_files(record):
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
-def begin_processing(record, *, retry=False):
+def begin_processing(record):
     """Enter postprocessing when the caller already owns the files."""
-    check_processing(record, retry=retry)
+    check_processing(record)
     verify_processing_files(record)
     return record.update_files(file_state=RunFileState.POSTPROCESSING)
 

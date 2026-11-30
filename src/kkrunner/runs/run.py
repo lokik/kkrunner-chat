@@ -394,7 +394,7 @@ class Run:
             if self._process_result is None and self.state != RunState.CANCELLED:
                 pending = ProcessingPending("Postprocessing requires a client callback")
                 return
-            (receipt, pending), interrupted = await finish_blocking(self._complete_processing)
+            receipt, interrupted = await finish_blocking(self._complete_processing)
             if interrupted is not None and self._exception is None:
                 self._exception = interrupted
         except BaseException as exc:
@@ -433,25 +433,21 @@ class Run:
             # Finish with the existing captured evidence, without claiming a processor.
             return self._complete_collection(
                 dict(file_state=RunFileState.DONE, files=record.files), None,
-            ), None
+            )
         try:
             check_processing(record)
             verify_processing_files(record)
-        except ProcessingPending as exc:
-            self.result = None
-            receipt = self._record if self.file_state == RunFileState.READY else None
-            return receipt, exc
         except BaseException as exc:
             self.result = None
             self._exception = exc
             fields = self._failed_files(exc, phase=FailurePhase.POSTPROCESSING)
         else:
             if self._publish_completion(file_state=RunFileState.POSTPROCESSING) is None:
-                return None, None
+                return None
             self.result, fields, error = process_captured_outcome(self._record, self._process_result)
             if error is not None:
                 self._exception = error
-        return self._publish_completion(**fields), None
+        return self._publish_completion(**fields)
 
     def _publish_completion(self, **fields):
         """Return only a confirmed commit; uncertain writes must not be acknowledged."""

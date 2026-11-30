@@ -559,9 +559,9 @@ class RunManager:
             run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
         ) as (record, _):
             if record.is_active:
-                claimed = begin_processing(record, retry=True)
+                claimed = begin_processing(record)
             else:
-                check_processing(record, retry=True)
+                check_processing(record)
                 try:
                     claimed = self._reserve_sync(partial(
                         self._reactivate_file_reservation, record, RunFileState.POSTPROCESSING,
