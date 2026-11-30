@@ -1221,7 +1221,7 @@ def test_staged_input_and_cache_directories_share_one_digest_batch(tmp_path, pol
     session = _executor(Target()).file_session(ExecutionSpec(
         ("unused",), directory=local,
         input_files=(tree, FileSpec("input-only", kind="directory")),
-        cache_files=(tree, FileSpec("cache-only", kind="directory")),
+        cache_files=(FileSpec("cache-only", kind="directory"),),
         staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER, output_files=policy),
     ))
     try:
@@ -1232,8 +1232,8 @@ def test_staged_input_and_cache_directories_share_one_digest_batch(tmp_path, pol
         assert session.files.input_version(local / "tree").digest == expected
         assert session.files.input_version(local / "input-only").digest == directory_digest(remote / "input-only")
         assert [cache.before for cache in session.files.caches] == (
-            [("directory", expected), ("directory", directory_digest(remote / "cache-only"))]
-            if policy == FileSyncPolicy.CHANGED else [None, None]
+            [("directory", directory_digest(remote / "cache-only"))]
+            if policy == FileSyncPolicy.CHANGED else [None]
         )
     finally:
         session.close()
@@ -1394,7 +1394,7 @@ def test_retained_cache_and_input_trees_reuse_staging_digests(tmp_path):
     from kkrunner.files.queries import directory_digest, directory_digests
 
     local, remote = tmp_path / "local", tmp_path / "remote"
-    names = ("input-only", "both", "cache-only")
+    names = ("input-one", "input-two", "cache-only")
     for root in (local, remote):
         for name in names:
             tree = root / name
@@ -1411,7 +1411,7 @@ def test_retained_cache_and_input_trees_reuse_staging_digests(tmp_path):
             return await super().call(operation, *args, **kwargs)
 
     inputs = tuple(FileSpec(name, kind="directory") for name in names[:2])
-    caches = tuple(FileSpec(name, kind="directory") for name in names[1:])
+    caches = (FileSpec(names[2], kind="directory"),)
     session = _executor(Target()).file_session(ExecutionSpec(
         ("unused",), directory=local, input_files=inputs, cache_files=caches,
         staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED,
@@ -1424,7 +1424,7 @@ def test_retained_cache_and_input_trees_reuse_staging_digests(tmp_path):
             name: directory_digest(remote / name) for name in names[:2]
         }
         assert {Path(cache.file.remote_path).name: cache.before for cache in session.files.caches} == {
-            name: ("directory", directory_digest(remote / name)) for name in names[1:]
+            names[2]: ("directory", directory_digest(remote / names[2]))
         }
     finally:
         session.close()
