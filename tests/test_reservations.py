@@ -202,6 +202,45 @@ def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, monkeypatch,
     assert published.files == new
 
 
+def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatch):
+    from kkrunner import RunState
+    from contextlib import contextmanager
+
+    primary = RunStore(tmp_path / "runs")
+    owner = RunStore(primary.directory)
+    manager = RunManager(primary)
+    files = FileManifest(stdout=FileEntry(tmp_path / "out"))
+    historical = owner.save(replace(
+        RunManager(owner).new_record(directory=tmp_path, files=files),
+        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
+    ))
+    acquired = []
+
+    def observe(store):
+        lock = store.submission_lock
+
+        @contextmanager
+        def submission_lock():
+            with lock():
+                acquired.append(store)
+                yield
+
+        monkeypatch.setattr(store, "submission_lock", submission_lock)
+
+    observe(primary)
+    observe(owner)
+    with manager._history_edit(historical) as current:
+        published = asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING))
+    assert acquired == [owner]
+    assert published.store is owner
+
+    acquired.clear()
+    fresh = RunManager(owner).new_record(directory=tmp_path)
+    reserved = manager.reserve(fresh)
+    assert acquired == [primary]
+    assert reserved.store is primary
+
+
 def test_processing_reserves_cache_members_without_content_versions(tmp_path):
     from kkrunner import RunState
 
