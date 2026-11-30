@@ -686,20 +686,6 @@ class FileSession:
         # MISSING can preserve a stale copy which must not become an output.
         return False, version if local_digest == remote_digest else None
 
-    @staticmethod
-    def _sync_upload_sources(plan):
-        """Synchronize local upload sources before contacting the target."""
-        from kkrunner.support.durability import fsync_directory, sync_file_data
-
-        directories = set()
-        for item in plan.values():
-            entry = item.entry
-            if item.is_input and entry.kind == "file" and os.path.isfile(entry.local_path):
-                sync_file_data(entry.local_path)
-                directories.add(os.path.dirname(entry.local_path))
-        for directory in sorted(directories):
-            fsync_directory(directory)
-
     async def _capture_staged_files(self, manifest, plan, *, sync, digest_inputs=True):
         """Complete the receipts of selected inputs and capture cache baselines."""
         inputs = {target: item for target, item in plan.items() if item.selected and item.is_input}
@@ -805,8 +791,6 @@ class FileSession:
                 await self.context.target.run(("mkdir", "-p", "--", directory.target))
 
             plan = await self._resolve_inputs(manifest)
-            if sync and self.context.transfers_files:
-                self._sync_upload_sources(plan)
             remote_root = None if self.is_local else manifest.mapping.remote_root
             await self._stage_inputs(
                 plan, remote_root, digest_inputs=digest_inputs,
