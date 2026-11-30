@@ -1,6 +1,6 @@
 """Text observers decode UTF-8 across arbitrary byte boundaries."""
 
-from kkrunner.client.job import OutputObservers
+from kkrunner.client.output import OutputObservers
 
 
 def test_utf8_chunks_and_independent_channels():

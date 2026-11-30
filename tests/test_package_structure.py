@@ -1,4 +1,4 @@
-from tests._helpers import create_job_parts
+from tests._helpers import create_native_run_parts
 from kkrunner.backends.config import BackendConfig
 """Public names and dependency boundaries for the standalone package."""
 
@@ -119,19 +119,19 @@ def test_local_process_backend_selects_one_execution_strategy(tmp_path):
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client.job import Job
+    from kkrunner.runs.run import Run
 
     client = ExecutionClient()
     spec = ExecutionSpec(argv=("dummy",), directory=str(tmp_path), input_file=None)
-    assert isinstance(create_job_parts(client, spec)[0], Job)
-    assert isinstance(create_job_parts(client, spec, submission_key="run-1")[0], Job)
-    assert isinstance(create_job_parts(ExecutionClient(SupervisedBackend), spec, submission_key="run-1")[0], Job)
+    assert isinstance(create_native_run_parts(client, spec)[0], Run)
+    assert isinstance(create_native_run_parts(client, spec, submission_key="run-1")[0], Run)
+    assert isinstance(create_native_run_parts(ExecutionClient(SupervisedBackend), spec, submission_key="run-1")[0], Run)
 
 
 def test_direct_process_import_does_not_load_supervisor():
     code = """
 import sys
-from kkrunner.client.job import Job
+from kkrunner.runs.run import Run
 assert 'kkrunner.backends.implementations.supervised' not in sys.modules
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)

@@ -1,6 +1,6 @@
 """Behavioral regression coverage for orthogonal persistence and detachment."""
 
-from tests._helpers import create_job_parts
+from tests._helpers import create_native_run_parts
 
 import json
 import os
@@ -35,8 +35,8 @@ def test_explicit_persistence(tmp_path):
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)
     assert untracked_supervised.record.store is None
     assert untracked_supervised.record.execution.submission_key is None
-    assert not hasattr(untracked_supervised._job.execution, "_submission_key")
-    assert not hasattr(tracked._job.execution, "_submission_key")
+    assert not hasattr(untracked_supervised._binding, "_submission_key")
+    assert not hasattr(tracked._binding, "_submission_key")
 
 
 def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
@@ -158,7 +158,7 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
 
 
 def test_supervised_job_never_owns_client_manifest(tmp_path):
-    job, _ = create_job_parts(ExecutionClient(SupervisedBackend), 
+    job, _ = create_native_run_parts(ExecutionClient(SupervisedBackend), 
         ExecutionSpec((sys.executable, "-c", "print('ok')"), directory=str(tmp_path)),
     )
     assert not hasattr(job, "set_manifest")

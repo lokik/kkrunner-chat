@@ -1,6 +1,6 @@
 """Output streams belong to FileSession, not backend Job state."""
 
-from tests._helpers import native_job, native_run, drive_native
+from tests._helpers import native_run, drive_native
 
 import asyncio
 
@@ -11,7 +11,6 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
-from kkrunner.client.job import Job
 from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
 
@@ -73,7 +72,7 @@ def _managed_job():
         client.backend, client.target,
         attachment=True,
     )
-    return native_job(binding, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
+    return native_run(binding, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
 
 def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):
@@ -89,10 +88,10 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     async def unavailable(backend_id):
         raise ConnectionError("remote STATUS unavailable")
 
-    monkeypatch.setattr(job.execution, "observe", disconnected)
-    monkeypatch.setattr(job.execution, "status", unavailable)
+    monkeypatch.setattr(job._binding, "observe", disconnected)
+    monkeypatch.setattr(job._binding, "status", unavailable)
     drive_native(job)
-    assert job._run.state is RunState.UNKNOWN
+    assert job.state is RunState.UNKNOWN
     assert output.close_calls == 0
     files.close()
     assert output.close_calls == 1
@@ -118,20 +117,20 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
         if finish_fails:
             raise errors[1]
 
-    monkeypatch.setattr(job.execution, "observe", observe)
+    monkeypatch.setattr(job._binding, "observe", observe)
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
     if monitor_fails:
         # Task cancellation is not guaranteed to preserve exception identity.
         with pytest.raises(asyncio.CancelledError):
             drive_native(job)
-        assert job._run.state is RunState.UNKNOWN
+        assert job.state is RunState.UNKNOWN
     else:
         result = drive_native(job)
         assert result.state is RunState.FINISHED
-        assert result is job._run.record
+        assert result is job.record
     assert calls == ["observe", "finish"]
     if finish_fails:
-        assert job.output_error is errors[1]
+        assert job._output_error is errors[1]
 
 
 def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, monkeypatch):
@@ -145,14 +144,14 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     def close_decoder():
         raise error
 
-    monkeypatch.setattr(job.execution, "observe", finished)
+    monkeypatch.setattr(job._binding, "observe", finished)
     monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
     result = drive_native(job)
-    assert result is job._run.record
-    assert job._run.state is RunState.FINISHED
-    assert job._run.record.observed_status().return_code == 0
-    assert job._run.record.observed_status().failure_phase is None
-    assert job.output_error is error
+    assert result is job.record
+    assert job.state is RunState.FINISHED
+    assert job.record.observed_status().return_code == 0
+    assert job.record.observed_status().failure_phase is None
+    assert job._output_error is error
 
 
 def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):
@@ -165,17 +164,17 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     from kkrunner.client.backend_execution import bind_execution
     binding = bind_execution(client.backend, client.target, attachment=True)
     run = native_run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
-    job = run._job
+    job = run
 
     async def finished(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job.execution, "observe", finished)
+    monkeypatch.setattr(job._binding, "observe", finished)
     with pytest.raises(OSError, match="cannot close output"):
         run.wait()
-    assert job._run.state is RunState.FINISHED
-    assert job._run.record.observed_status().return_code == 0
-    assert job._run.record.observed_status().failure_phase is None
+    assert job.state is RunState.FINISHED
+    assert job.record.observed_status().return_code == 0
+    assert job.record.observed_status().failure_phase is None
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
     assert run.file_failure_phase is FailurePhase.FILES

@@ -88,7 +88,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
         assert openings[0][1:3] == (record.execution, record.files)
         assert openings[0][3:] == (None, None)
         assert attached.backend_id == "native-job-42"
-        assert not attached._job.observing
+        assert attached._loop is None
     finally:
         attached.close()
 

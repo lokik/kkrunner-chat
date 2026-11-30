@@ -126,8 +126,8 @@ def test_completion_close_failure_keeps_collected_manifest(tmp_path, monkeypatch
         monkeypatch.setattr(run._file_session, "close", fail_close)
         return dict(files=manifest, file_state=RunFileState.DONE), None
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
-    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     monkeypatch.setattr(run_module, "collect_result_files", collect)
     with pytest.raises(OSError, match="close failed"):
         run.run()
@@ -146,9 +146,9 @@ def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monk
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
-    monkeypatch.setattr(run._job.execution, "observe", observe)
-    assert not hasattr(run._job, "status")
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
+    assert not hasattr(run, "status")
     result = run.run()
     assert result.state is RunState.FINISHED
     assert result.return_code == run.record.return_code == 0
@@ -174,8 +174,8 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
         return dict(files=record.files, file_state=RunFileState.FAILED,
                     file_failure_phase=FailurePhase.FILES, file_message=str(failure)), failure
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
-    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     monkeypatch.setattr(run_module, "collect_result_files", collect)
     with pytest.raises(OSError, match="collection failed"):
         run.run()
@@ -193,7 +193,7 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
     async def submit(*args, **kwargs):
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._binding, "submit", submit)
     run.submit()
 
     failure = OSError("observation setup failed")
@@ -201,7 +201,7 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
     def fail(**kwargs):
         raise failure
 
-    monkeypatch.setattr(run._job, "configure_observation", fail)
+    monkeypatch.setattr(run._binding, "configure_observation", fail)
     with pytest.raises(OSError) as first:
         run.wait()
     assert first.value is failure
@@ -231,8 +231,8 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
-    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     with pytest.raises(ProcessingPending, match="still being published") as first:
         run.run()
     with pytest.raises(ProcessingPending) as second:
@@ -358,7 +358,7 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
 
 
 def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
-    """Use real Run/Job/FileSession, intercepting only the native submit boundary."""
+    """Use real Run/FileSession, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
@@ -375,7 +375,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=lambda outcome: outcome)
     assert run.execution is run.record.execution
-    job = run._job
+    job = run
     observed = []
 
     async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
@@ -386,8 +386,8 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
         assert run.state == run.record.state == RunState.FINISHED
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job.execution, "submit", submit)
-    monkeypatch.setattr(job.execution, "observe", observe)
+    monkeypatch.setattr(job._binding, "submit", submit)
+    monkeypatch.setattr(job._binding, "observe", observe)
     run.run()
     assert len(observed) == 1
     assert observed[0].state == RunState.FINISHED
@@ -411,8 +411,8 @@ def test_observation_interrupted_after_acceptance_is_not_submission_failure(tmp_
         assert manager.store.get(run.id).execution.backend_id == "native-1"
         raise asyncio.CancelledError("observation interrupted")
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
-    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     # Python 3.9 may discard the message when propagating cancellation
     # across a Task boundary. The native identity and outcome must survive.
     with pytest.raises(asyncio.CancelledError):
@@ -438,8 +438,8 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
     async def observe(*args, **kwargs):
         pytest.fail("No identity to observe")
 
-    monkeypatch.setattr(run._job.execution, "submit", submit)
-    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     with pytest.raises(ObservationUnavailable, match="no execution identity"):
         run.run()
     assert run.backend_id is None
@@ -458,7 +458,7 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
     def unexpected_config(_client):
         pytest.fail("Submission recovery must reuse the reserved execution configuration")
 
-    monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
+    monkeypatch.setattr(run._binding, "submit", accepted_but_reply_lost)
     monkeypatch.setattr(type(run.client), "backend_config", property(unexpected_config))
     with pytest.raises(OSError, match="could not start observer"):
         run.submit()
@@ -489,7 +489,7 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
     async def failed_submit(*args, **kwargs):
         raise original
 
-    monkeypatch.setattr(run._job.execution, "submit", failed_submit)
+    monkeypatch.setattr(run._binding, "submit", failed_submit)
     monkeypatch.setattr(run._file_session, "close", failed_cleanup)
     with pytest.raises(SubmissionNotStarted) as caught:
         (run.run if operation == "run" else run.submit)()
@@ -552,7 +552,7 @@ def test_uncertain_submission_relinquishes_application_resources(tmp_path, monke
         from kkrunner.backends.contracts import ObservationUnavailable
         raise ObservationUnavailable("lost reply", backend_id="native-1")
 
-    monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
+    monkeypatch.setattr(run._binding, "submit", accepted_but_reply_lost)
     with pytest.raises(OSError, match="lost reply"):
         run.submit()
     assert calls == ["detached"]
@@ -869,7 +869,7 @@ def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(t
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id="native-1")
         raise ConnectionError("reply lost after confirmed exit")
 
-    monkeypatch.setattr(run._job.execution, "submit", failed_reply)
+    monkeypatch.setattr(run._binding, "submit", failed_reply)
     with pytest.raises(ConnectionError, match="reply lost"):
         run.submit()
     saved = manager.store.get(run.id)
@@ -884,7 +884,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     async def lost_reply(*args, **kwargs):
         raise ConnectionError("reply lost")
 
-    monkeypatch.setattr(run._job.execution, "submit", lost_reply)
+    monkeypatch.setattr(run._binding, "submit", lost_reply)
     with pytest.raises(ConnectionError):
         run.submit()
 
@@ -897,7 +897,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     monkeypatch.setattr(manager, "refresh", refresh)
     assert run.refresh() == RunState.RUNNING
     assert run.backend_id == "recovered"
-    assert not hasattr(run._job.execution, "backend_id")
+    assert not hasattr(run._binding, "backend_id")
     assert run.files is run.record.files
     observed = []
 
@@ -905,7 +905,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
         observed.append(identity)
         return ExecutionStatus(RunState.CANCELLED)
 
-    monkeypatch.setattr(run._job.execution, "cancel", cancel)
+    monkeypatch.setattr(run._binding, "cancel", cancel)
     run.cancel().result()
     assert observed == ["recovered"]
 
@@ -915,12 +915,12 @@ def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_p
     import asyncio
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    job = run._job
+    job = run
 
     async def submit(*args, **kwargs):
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
-    monkeypatch.setattr(job.execution, "submit", submit)
+    monkeypatch.setattr(job._binding, "submit", submit)
     run.submit()
 
     calls = []
@@ -945,7 +945,7 @@ def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_p
             await release.wait()
             return ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
-        monkeypatch.setattr(job.execution, "cancel", cancel)
+        monkeypatch.setattr(job._binding, "cancel", cancel)
         first = run.cancel()
         try:
             await asyncio.wait_for(entered.wait(), 5)

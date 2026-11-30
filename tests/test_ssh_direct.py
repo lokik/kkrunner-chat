@@ -1,6 +1,6 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
-from tests._helpers import create_job_parts
+from tests._helpers import create_native_run_parts
 
 import asyncio
 import json
@@ -85,9 +85,9 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
 def test_direct_ssh_persistence_is_separate_from_job_mechanism(tmp_path):
     spec = ExecutionSpec(argv=("true",), directory=str(tmp_path))
     backend = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
-    part_job, part_files = create_job_parts(backend, spec, submission_key="client-submission-key")
-    from kkrunner.client.job import Job
-    assert type(part_job) is Job
+    part_job, part_files = create_native_run_parts(backend, spec, submission_key="client-submission-key")
+    from kkrunner.runs.run import Run
+    assert type(part_job) is Run
     assert BackendCapability.REATTACH in backend.backend.supports
     assert BackendCapability.RECOVER not in backend.backend.supports
 
@@ -133,13 +133,13 @@ def test_direct_ssh_query_source_reports_metadata(tmp_path):
 
 def test_direct_ssh_uses_same_job_type_as_local_direct(tmp_path):
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.job import Job
-    local = create_job_parts(ExecutionClient(DirectBackend), ExecutionSpec(argv=("true",), directory=str(tmp_path)))[0]
-    remote = create_job_parts(ExecutionClient(DirectBackend, target=LoopbackSshTransport()), 
+    from kkrunner.runs.run import Run
+    local = create_native_run_parts(ExecutionClient(DirectBackend), ExecutionSpec(argv=("true",), directory=str(tmp_path)))[0]
+    remote = create_native_run_parts(ExecutionClient(DirectBackend, target=LoopbackSshTransport()), 
         ExecutionSpec(argv=("true",), directory=str(tmp_path))
     )[0]
-    assert type(local) is Job
-    assert type(remote) is Job
+    assert type(local) is Run
+    assert type(remote) is Run
     assert local.execution.target.is_local
     assert not remote.execution.target.is_local
 
@@ -232,11 +232,11 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
 
     spec = ExecutionSpec(argv=("true",), directory=tmp_path)
     client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
-    part_job, part_files = create_job_parts(client, spec)
-    assert isinstance(part_job.execution, DirectExecution)
-    assert part_job._run.spec is spec
+    part_job, part_files = create_native_run_parts(client, spec)
+    assert isinstance(part_job._binding, DirectExecution)
+    assert part_job.spec is spec
     assert not hasattr(part_files, "spec")
-    assert part_job.execution.target is client.target
+    assert part_job._binding.target is client.target
 
 
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):

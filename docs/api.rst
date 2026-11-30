@@ -119,7 +119,7 @@ Projects
 Implementation interfaces
 -------------------------
 
-These modules expose concrete job implementations and resource-ownership
+These modules expose native execution and resource-ownership
 helpers. They are not re-exported by the public facades.
 
 .. currentmodule:: kkrunner
@@ -127,5 +127,5 @@ helpers. They are not re-exported by the public facades.
 .. autosummary::
    :toctree: _generated
 
-   client.job.Job
+   client.output.OutputObservers
    client.file_session.FileSession

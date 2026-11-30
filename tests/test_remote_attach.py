@@ -1,4 +1,4 @@
-from tests._helpers import native_run, open_job_parts
+from tests._helpers import native_run, open_native_run_parts
 import asyncio
 import sys
 import time
@@ -238,10 +238,10 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
         return {"state": "running"}
 
     monkeypatch.setattr(type(endpoint.target), "call", status)
-    part_job, part_files = asyncio.run(open_job_parts(endpoint, run.execution, run.files))
+    part_job, part_files = asyncio.run(open_native_run_parts(endpoint, run.execution, run.files))
     assert calls == ["opaque-handle"]
-    assert part_job._run.record.observed_status().state == RunState.RUNNING
-    assert part_job._run.spec is None
+    assert part_job.record.observed_status().state == RunState.RUNNING
+    assert part_job.spec is None
     assert not hasattr(part_files, "spec")
     assert part_files.files == run.files
     assert part_files.working_directory == run.execution.directory

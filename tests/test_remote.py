@@ -173,7 +173,7 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     assert runner.backend_id is not None
     # An untracked loopback transport is intentionally not persistable;
     # inspect the runtime binding and mapped workspace, not a RunRecord.
-    assert runner._job.execution.target is executor.target
+    assert runner._binding.target is executor.target
     assert Path(runner._file_session.working_directory.remote) == remote_root
 
 

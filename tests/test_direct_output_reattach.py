@@ -1,6 +1,6 @@
 """Direct attachments follow saved output without re-submitting a computation."""
 
-from tests._helpers import open_job_parts
+from tests._helpers import open_native_run_parts
 
 import asyncio
 import subprocess
@@ -42,15 +42,15 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
     files = FileManifest(stdout=FileEntry(local_path=str(output)))
-    part_job, part_files = asyncio.run(open_job_parts(endpoint, execution, files))
+    part_job, part_files = asyncio.run(open_native_run_parts(endpoint, execution, files))
     try:
-        assert part_job._run.backend_id == "legacy-opaque-id"
+        assert part_job.backend_id == "legacy-opaque-id"
         assert not hasattr(part_files, "spec")
         assert part_files.files == files
         assert part_files.stream_paths == (str(output), None)
-        options = part_job.configure_observation(**part_files.observation())
-        asyncio.run(asyncio.wait_for(part_job.execute(follow_options=options), timeout=3))
-        record = part_job._run.record
+        options = part_job._binding.configure_observation(**part_files.observation())
+        asyncio.run(asyncio.wait_for(part_job._execute_native(follow_options=options), timeout=3))
+        record = part_job.record
         assert record.state.value == "unknown"
         assert "identity" in record.message
     finally:

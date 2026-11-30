@@ -12,18 +12,18 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_job, native_run, prepare_native_submission, drive_native, native_observation
+from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation
 from kkrunner.runs.base import FailurePhase
 
 
 def _refresh(job):
     """Refresh through the owning Run and inspect committed native facts."""
-    job._run.refresh()
-    return job._run.record.observed_status()
+    job.refresh()
+    return job.record.observed_status()
 
 
 class _BackendExecution:
-    """One controllable backend binding; the real Job owns its lifecycle."""
+    """One controllable backend binding; the Run owns its lifecycle."""
 
     def __init__(self, *, submit_error=None):
         self.submit_error = submit_error
@@ -65,12 +65,12 @@ def _configure(job, tmp_path):
 
 def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path):
     execution = _BackendExecution(submit_error=ConnectionError("reply lost"))
-    job = native_job(execution, initial_status=execution.native_status)
+    job = native_run(execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     with pytest.raises(ConnectionError, match="reply lost"):
         drive_native(job, request=request, submit_only=True)
-    assert job._run.state == RunState.SUBMITTING
-    assert job._run.backend_id is None
+    assert job.state == RunState.SUBMITTING
+    assert job.backend_id is None
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, request=request, submit_only=True)
     with pytest.raises(RuntimeError, match="prepared"):
@@ -88,34 +88,34 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
                 await release.wait()
                 return await super().submit(*args, **kwargs)
 
-        job = native_job(SlowSubmission())
+        job = native_run(SlowSubmission(), detached=True)
         request = _configure(job, tmp_path)
-        task = asyncio.create_task(job.execute(request=request, submit_only=True, follow_options=native_observation(job)))
+        task = asyncio.create_task(job._execute_native(request=request, submit_only=True, follow_options=native_observation(job)))
         await entered.wait()
         try:
-            assert job._run.state == job._run.record.observed_status().state == RunState.SUBMITTING
-            assert job._run.record.observed_status().return_code is None
-            assert job._run.backend_id is None
+            assert job.state == job.record.observed_status().state == RunState.SUBMITTING
+            assert job.record.observed_status().return_code is None
+            assert job.backend_id is None
         finally:
             release.set()
             await task
-        assert job._run.state == job._run.record.observed_status().state == RunState.QUEUED
-        assert job._run.backend_id == "opaque-job"
+        assert job.state == job.record.observed_status().state == RunState.QUEUED
+        assert job.backend_id == "opaque-job"
 
     asyncio.run(exercise())
 
 
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
     execution = _BackendExecution()
-    job = native_job(execution, initial_status=execution.native_status)
+    job = native_run(execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     drive_native(job, request=request, submit_only=True)
     result = drive_native(job)
-    assert result is job._run.record
+    assert result is job.record
     assert result.return_code == 0
-    assert job._run.backend_id == "opaque-job"
+    assert job.backend_id == "opaque-job"
     # The committed record is passive; Run.refresh() invokes the backend.
-    status = job._run.record.observed_status()
+    status = job.record.observed_status()
     assert status.state is RunState.FINISHED
     assert status.return_code == 0
     assert execution.status_calls == 0
@@ -131,7 +131,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     from threading import Event
 
     execution = _BackendExecution()
-    job = native_job(execution, initial_status=execution.native_status)
+    job = native_run(execution, initial_status=execution.native_status, detached=True)
     request = _configure(job, tmp_path)
     closing, release = Event(), Event()
     observations = []
@@ -156,16 +156,16 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
         finally:
             release.set()
         result = first.result(timeout=5)
-    assert job._run.record is result
+    assert job.record is result
     assert observations == [True]
 
 
 def test_pre_submit_configuration_failure_does_not_publish_submission(tmp_path):
     execution = _BackendExecution()
-    job = native_job(execution)
+    job = native_run(execution, detached=True)
     with pytest.raises(TypeError):
-        job.configure_observation(stream_offsets=None, stream_paths=(None, None))
-    assert job._run.state == RunState.NEW
+        job._binding.configure_observation(stream_offsets=None, stream_paths=(None, None))
+    assert job.state == RunState.NEW
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, submit_only=True)
     assert execution.submit_calls == 0
@@ -367,7 +367,7 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
     assert run.failure_phase is expected_phase
     if backend_state is RunState.FINISHED:
         assert run.exception is None
-        assert run._job.output_error is delivery_error
+        assert run._output_error is delivery_error
         assert run.result.return_code == 0
 
 
@@ -401,7 +401,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
     run = _run_with_job(job, files)
     run.wait()
     assert run.state is RunState.FINISHED
-    assert run._job.output_error is not None
+    assert run._output_error is not None
     assert all(entry.availability_state == "available" for entry in run.files.result_files)
 
 
@@ -440,7 +440,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     execution = ManagedExecution(BackendConfig("kkrunner"), target)
     files = FileSession(FileContext(target, None), None, files=FileManifest(),
                         directory=WorkingDirectory(str(tmp_path)))
-    job = native_job(execution, client=ExecutionClient(SupervisedBackend, target=target),
+    job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=ExecutionStatus(RunState.RUNNING))
     if when == "before_start":
@@ -453,9 +453,9 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
             job.stop_observation()
             job.stop_observation()
         assert future.result(timeout=5).return_code is None
-    assert job._run.state == RunState.UNKNOWN
-    assert job._run.backend_id == "opaque"
-    assert job._run.record.detached is detached
+    assert job.state == RunState.UNKNOWN
+    assert job.backend_id == "opaque"
+    assert job.record.detached is detached
     assert started.is_set() == stopped.is_set() == (when == "observing")
 
 
@@ -463,7 +463,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     from threading import Event, Thread
 
     execution = _BackendExecution()
-    job = native_job(execution, initial_status=execution.native_status)
+    job = native_run(execution, initial_status=execution.native_status, detached=True)
     entered = Event()
     release_query = Event()
     finish = Event()
@@ -494,7 +494,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
         query.join(5)
     assert not query.is_alive()
     assert refreshed == [ExecutionStatus(RunState.FAILED, return_code=7)]
-    assert job._run.state == RunState.FAILED
+    assert job.state == RunState.FAILED
 
 
 @pytest.mark.parametrize("delivered", [0, 2, 6])
@@ -563,12 +563,12 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
     execution = bind_execution(
         BackendConfig("direct"), Transport(), attachment=True,
     )
-    job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0))
+    job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
     result = drive_native(job)
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
     if reply is None:
-        assert isinstance(job.output_error, OSError)
+        assert isinstance(job._output_error, OSError)
 
 
 @pytest.mark.parametrize("initial", [
@@ -577,14 +577,14 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
 ])
 def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
     execution = _BackendExecution()
-    job = native_job(execution, backend_id="existing", initial_status=initial)
+    job = native_run(execution, backend_id="existing", initial_status=initial, detached=True)
     queried = []
 
     async def follow(backend_id, on_output, **options):
         assert backend_id == "existing"
         # After entering FOLLOW, the fallback must obtain identity from its
         # own observation baseline rather than rereading the Run property.
-        monkeypatch.setattr(type(job._run), "backend_id", property(
+        monkeypatch.setattr(type(job), "backend_id", property(
             lambda _: pytest.fail("Fallback must use the queried record's identity"),
         ))
         raise OSError("follow connection lost")
@@ -600,7 +600,7 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
     assert result.state is RunState.FINISHED
     assert result.return_code == 0
     assert result.file_state == RunFileState.COLLECTING
-    assert str(job.output_error) == "follow connection lost"
+    assert str(job._output_error) == "follow connection lost"
 
 
 def test_late_cancel_reply_does_not_replace_observed_outcome():
@@ -623,12 +623,12 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         execution = bind_execution(backend, Transport(), attachment=True)
         cancellation = asyncio.create_task(execution.cancel("existing", detached=True))
         await entered.wait()
-        job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
-        assert await job.execute(follow_options=native_observation(job)) is None
+        job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+        assert await job._execute_native(follow_options=native_observation(job)) is None
         release.set()
         assert (await cancellation).state == RunState.RUNNING
-        assert _refresh(job) == job._run.record.observed_status()
-        assert job._run.record.return_code == 0
+        assert _refresh(job) == job.record.observed_status()
+        assert job.record.return_code == 0
 
     asyncio.run(scenario())
 
@@ -742,7 +742,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
 
     execution.observe = observe
     execution.status = status
-    job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
+    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(drive_native, job)
@@ -769,8 +769,8 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
         return final
 
     execution.status = status
-    job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
-    before = job._run.record.observed_status()
+    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    before = job.record.observed_status()
     observed = _refresh(job)
     assert observed.state == RunState.FINISHED
     assert observed.return_code == 0
@@ -778,8 +778,8 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     assert observed.file_error == final.file_error
     assert before.output_pending
     assert before.file_error is None
-    assert job._run.record.observed_status() == observed
-    assert job._run.state == observed.state
+    assert job.record.observed_status() == observed
+    assert job.state == observed.state
 
 
 def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
@@ -790,9 +790,9 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
         return ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution")
 
     execution.status = status
-    job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
+    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     assert _refresh(job).return_code == 7
-    assert job._run.state == RunState.FAILED
+    assert job.state == RunState.FAILED
 
 
 def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
@@ -803,9 +803,9 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     execution.cancel = cancel
-    job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
+    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     assert job.cancel().result().return_code == 0
-    assert job._run.record.observed_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
+    assert job.record.observed_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
 
 
 def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
@@ -816,7 +816,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path):
         return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution"), None
 
     execution.observe = observe
-    job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
+    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     record = drive_native(job)
     assert record.state == RunState.CANCELLED
     assert record.return_code == -15
@@ -835,17 +835,17 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
         return ExecutionStatus(RunState.QUEUED)
 
     execution.status = status
-    job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
-    query = Thread(target=job._run.refresh)
+    job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    query = Thread(target=job.refresh)
     query.start()
     try:
         assert entered.wait(5)
-        job._run._record_native(ExecutionStatus(RunState.RUNNING))
+        job._record_native(ExecutionStatus(RunState.RUNNING))
     finally:
         release.set()
         query.join(5)
     assert not query.is_alive()
-    assert job._run.state == RunState.RUNNING
+    assert job.state == RunState.RUNNING
 
 
 def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
@@ -860,10 +860,10 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
             pytest.fail("No independent status query is supported")
 
     execution = ManagedExecution(BackendConfig("direct"), Target())
-    job = native_job(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING))
+    job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
     job.stop_observation()
     drive_native(job)
-    assert job._run.state == RunState.UNKNOWN
+    assert job.state == RunState.UNKNOWN
     assert _refresh(job).state == RunState.UNKNOWN
 
 
@@ -908,10 +908,10 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
             return {"remote_id": "accepted", "state": "not-a-native-state"}
 
     execution = ManagedExecution(BackendConfig("kkrunner"), Transport())
-    job = native_job(execution)
+    job = native_run(execution, detached=True)
     request = _configure(job, tmp_path)
     with pytest.raises(ObservationUnavailable):
         drive_native(job, request=request, submit_only=True)
-    assert job._run.backend_id == job._run.record.execution.backend_id == "accepted"
-    assert job._run.state == RunState.UNKNOWN
+    assert job.backend_id == job.record.execution.backend_id == "accepted"
+    assert job.state == RunState.UNKNOWN
     assert not hasattr(execution, "backend_id")

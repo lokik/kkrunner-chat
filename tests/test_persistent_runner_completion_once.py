@@ -17,13 +17,12 @@ from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
-from kkrunner.client.job import Job
 from kkrunner.runs.manager import RunManager
 from kkrunner.files import FileManifest
 
 
 def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, output_file=None):
-    """Use a real client Job and FileSession, controlling only backend observation."""
+    """Use a real Run and FileSession, controlling only backend observation."""
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
     client = client or ExecutionClient(SupervisedBackend)
     acknowledgements = getattr(client, "_test_acknowledgements", None)
@@ -53,7 +52,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
     binding, part_files = client.create_run_parts(spec)
     run = Run(binding, part_files, client=client, manager=manager, record=record, callback=callback,
               initial_status=ExecutionStatus(RunState.RUNNING))
-    job = run._job
+    job = run
     complete = Event()
 
     observed = None
@@ -73,7 +72,7 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         ), before=observed)
         complete.set()
 
-    job.execute = wait_for_backend
+    job._execute_native = wait_for_backend
     job.observation_entered = observation_entered
     job.finish = finish
     return run, job, manager, client
@@ -163,7 +162,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     async def unexpected_cancel(backend_id, *, detached):
         pytest.fail("Native execution already finished")
 
-    monkeypatch.setattr(job.execution, "cancel", unexpected_cancel)
+    monkeypatch.setattr(job._binding, "cancel", unexpected_cancel)
     assert run.cancel().result(timeout=1) is None
 
 
@@ -288,7 +287,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
             job.finish(RunState.UNKNOWN, "old observer disconnected")
         future.result(timeout=5)
     assert run.state == RunState.QUEUED
-    assert run.failure_message == job._run.record.observed_status().message == "requeued"
+    assert run.failure_message == job.record.observed_status().message == "requeued"
     assert manager.store.get(run.id).state == RunState.QUEUED
 
 
@@ -337,7 +336,7 @@ def test_application_cleanup_does_not_hold_native_lock(tmp_path):
     checked = []
 
     def inspect():
-        assert job._run.record.observed_status().state == RunState.FINISHED
+        assert job.record.observed_status().state == RunState.FINISHED
         return run.refresh()
 
     # The durable path detaches application resources rather than deleting
@@ -368,12 +367,12 @@ def test_application_cleanup_does_not_hold_native_lock(tmp_path):
 
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
     run, job, manager, _ = _run(tmp_path)
-    job.execute = Job.execute.__get__(job)
+    job._execute_native = Run._execute_native.__get__(job)
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job.execution, "observe", observe)
+    monkeypatch.setattr(job._binding, "observe", observe)
     attempted = []
 
     def fail_commit(record, updater):

@@ -7,11 +7,16 @@ postprocessing.  RunRecord is the authority for committed execution and file fac
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import replace
 from enum import Enum, auto
 from functools import partial
-from threading import RLock
+from threading import Event, RLock
+
+from kkrunner.backends.contracts import ObservationUnavailable
+from kkrunner.client.contracts import OutputSubscription
+from kkrunner.client.output import OutputObservers
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.base import (
@@ -25,6 +30,7 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
+from kkrunner.support.async_utils import run_coro_sync
 
 
 class _ClientPhase(Enum):
@@ -39,8 +45,8 @@ class Run:
     """Client-side execution with one completion and processing state machine.
 
     Every Run owns a RunRecord. Only tracked runs register it in a store.
-    Its Job handles raw execution and observation, not client
-    postprocessing or persistence.
+    Native execution, observation and file completion share one owner.
+    The backend binding supplies backend-specific operations.
 
     preprocess is an optional zero-argument client callback, invoked before
     staging or backend submission. Tracked runs reserve their file footprint
@@ -59,8 +65,6 @@ class Run:
         preprocess=None, observation_lock=None,
         initial_status=None, output_listener=None,
     ):
-        from kkrunner.client.job import Job
-
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
@@ -84,7 +88,17 @@ class Run:
         # One lock for the client lifecycle and its native operations.
         self._lock = RLock()
         self._observation_lock = observation_lock
-        self._job = Job(self, execution, output_listener=output_listener)
+        self._binding = execution
+        self._loop = None
+        self._cancel_future = None
+        self._cancel_task = None
+        self._observer = None
+        self._observation_stopped = Event()
+        self._output_observers = OutputObservers(
+            output_listener, on_subscription_change=self._output_listeners_changed,
+        )
+        self._output_requested = None
+        self._output_error = None
         if initial_status is not None:
             self._record_native(initial_status)
 
@@ -230,11 +244,6 @@ class Run:
         with self._lock:
             self._record = self._record.update_files(file_state=state, files=files)
 
-    def _commit_submission(self):
-        """Publish the native submission boundary under the shared Run/Job lock."""
-        with self._lock:
-            self._record = self._record.begin_submission()
-
     def _record_native(self, status, *, before=None, backend_id=None):
         with self._lock:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
@@ -255,12 +264,6 @@ class Run:
         return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
                     file_message=str(exc))
 
-    def add_output_listener(self, callback):
-        return self._job.add_output_listener(callback)
-
-    def remove_output_listener(self, callback):
-        return self._job.remove_output_listener(callback)
-
     def snapshot_file(self, file, *, destination=None):
         from kkrunner.client.file_access import FileAccess
         return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)
@@ -271,7 +274,7 @@ class Run:
         # A caller explicitly subscribing to output may still need stream replay
         # even though publication has been confirmed. Collection needs no query.
         return (record.file_state == RunFileState.COLLECTING
-                and self._job.has_output_listeners and record.execution.available
+                and self._has_output_listeners and record.execution.available
                 and record.execution.backend_id is not None)
 
     async def _finish_async(self, *, request=None, on_submitted=None, local_io=None, follow_options=None):
@@ -283,7 +286,7 @@ class Run:
         observe = request is not None or (record.is_active and self._needs_native_observation(record))
         if request is None and observe:
             # Configuration failures remain outside the completion transaction.
-            follow_options = self._job.configure_observation(**self._file_session.observation())
+            follow_options = self._binding.configure_observation(**self._file_session.observation())
 
         async def mark_accepted():
             nonlocal accepted
@@ -304,7 +307,7 @@ class Run:
             # Fresh execution still owns its live call and must drain it.
             if observe:
                 try:
-                    await self._job.execute(
+                    await self._execute_native(
                         request=request, on_submitted=mark_accepted if request is not None else None,
                         local_io=local_io, follow_options=follow_options,
                     )
@@ -312,7 +315,7 @@ class Run:
                     if not accepted:
                         raise
                     self._exception = exc
-            # Job commits native facts before returning. Use one snapshot for
+            # Native observation commits facts before returning. Use one snapshot for
             # both the collection decision and its input, never a projected status.
             record = self._record
             if not record.state.is_terminal:
@@ -444,7 +447,6 @@ class Run:
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
-        from kkrunner.support.async_utils import run_coro_sync
         return run_coro_sync(self.submit_async(
             validate_inputs=validate_inputs, on_submitted=on_submitted,
         ))
@@ -523,7 +525,7 @@ class Run:
                 if not self._file_session.is_local:
                     # Release client handles before the remote producer starts.
                     self._file_session.close()
-                follow_options = self._job.configure_observation(**self._file_session.observation(starting=True))
+                follow_options = self._binding.configure_observation(**self._file_session.observation(starting=True))
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
@@ -550,7 +552,7 @@ class Run:
                 await self._finish_async(request=request, on_submitted=accepted,
                                          local_io=local_io, follow_options=follow_options)
             else:
-                await self._job.execute(
+                await self._execute_native(
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
@@ -703,7 +705,6 @@ class Run:
 
     def wait(self):
         """Observe and finalize an already submitted execution in this thread."""
-        from kkrunner.support.async_utils import run_coro_sync
         if self._phase is _ClientPhase.SETTLED:
             return self._result_or_raise()
         return run_coro_sync(self.wait_async())
@@ -763,7 +764,6 @@ class Run:
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute in the caller's thread, without starting client monitors."""
-        from kkrunner.support.async_utils import run_coro_sync
         if self._phase is _ClientPhase.SETTLED:
             return self._result_or_raise()
         return run_coro_sync(self.run_async(
@@ -795,15 +795,10 @@ class Run:
         elif record.execution.backend_id is not None:
             if not (record.state.is_terminal and record.return_code is not None
                     and record.file_state != RunFileState.WAITING):
-                from kkrunner.support.async_utils import run_coro_sync
-
-                observed = run_coro_sync(self._job.execution.status(record.execution.backend_id))
+                observed = run_coro_sync(self._binding.status(record.execution.backend_id))
                 if observed is not None:
                     self._record_native(observed, before=record)
         return self.state
-
-    def stop_observation(self):
-        return self._job.stop_observation()
 
     def close(self):
         """Close the client handle after its own work settles, without cancelling the job."""
@@ -817,8 +812,291 @@ class Run:
             if close_error is not None:
                 raise close_error
 
+    @property
+    def _has_output_listeners(self):
+        return self._output_observers.has_listeners and not self._observation_stopped.is_set()
+
+    def _observation_lost(self, message, *, before=None, backend_id=None):
+        with self._lock:
+            record = self.record
+            if not record.state.is_terminal:
+                # A lost submission reply without an identity remains recoverable.
+                state = (RunState.SUBMITTING
+                         if record.state == RunState.SUBMITTING and record.execution.backend_id is None and backend_id is None
+                         else RunState.UNKNOWN)
+                self._record_native(
+                    replace(record.observed_status(), state=state, failure_phase=None, message=message),
+                    before=before, backend_id=backend_id,
+                )
+
+    def add_output_listener(self, callback):
+        self._output_observers.add(callback)
+
+    def remove_output_listener(self, callback):
+        """Unsubscribe without stopping observation of the calculation."""
+        self._output_observers.remove(callback)
+
+    def _output_listeners_changed(self):
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            self._update_output_subscription()
+        else:
+            self._schedule(self._update_output_subscription)
+
+    def _update_output_subscription(self):
+        if self._output_requested is not None:
+            self._output_requested.set(self._has_output_listeners)
+
+    def _observed_output(self, data, kind):
+        if not self._observation_stopped.is_set():
+            self._output_observers.emit_bytes(data, kind)
+
+    async def _monitor_native(self, request, on_submitted=None, *, follow_options, submit_only=False, local_io=None):
+        with self._lock:
+            # Standalone submission does not subscribe, even if listeners
+            # have been registered for a later explicit wait().
+            self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
+        before = self.record
+        try:
+            if request is not None:
+                try:
+                    identity, status = await self._binding.submit(
+                        dict(request, submission_key=before.execution.submission_key),
+                        self._observed_output, detached=before.detached,
+                        output_requested=self._output_requested,
+                        submit_only=submit_only, local_io=local_io, follow_options=follow_options,
+                    )
+                except SubmissionNotStarted as exc:
+                    self._record_native(exc.status or ExecutionStatus(
+                        RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
+                    ))
+                    raise
+                except ObservationUnavailable as exc:
+                    self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
+                    raise
+                except BaseException as exc:
+                    self._observation_lost(str(exc), before=before)
+                    raise
+                self._record_native(status, before=before, backend_id=identity)
+                if on_submitted is not None:
+                    await on_submitted()
+            before = self.record
+            with self._lock:
+                # Dispatch queued cancellation and register the observer atomically.
+                # A detached or submit-only call still dispatches queued requests.
+                self._ensure_cancel_task(starting=True)
+                if submit_only:
+                    return
+                detached = self._observation_stopped.is_set() and self._can_stop_observation()
+                if not detached:
+                    self._observer = asyncio.create_task(self._binding.observe(
+                        self.backend_id, self._observed_output, output_requested=self._output_requested,
+                        follow_options=follow_options, detached=before.detached,
+                    ))
+            if detached:
+                self._observation_lost("Observation detached", before=before)
+                return
+            try:
+                status, output_error = await self._observer
+            except asyncio.CancelledError as exc:
+                if not self._observation_stopped.is_set():
+                    self._observation_lost(str(exc), before=before)
+                    raise
+                self._observation_lost("Observation detached", before=before)
+                return
+            except Exception as exc:
+                self._output_error = self._output_error or exc
+                queried = self.record
+                observed = queried.observed_status()
+                if not observed.state.is_terminal or observed.output_pending:
+                    try:
+                        status = await self._binding.status(queried.execution.backend_id)
+                    except Exception:
+                        status = None
+                    if status is not None and (status.state.is_terminal or status.file_error is not None):
+                        self._record_native(status, before=queried)
+                self._observation_lost(str(exc), before=before)
+                return
+            except BaseException as exc:
+                self._observation_lost(str(exc), before=before)
+                raise
+            self._output_error = self._output_error or output_error
+            if not status.state.is_terminal and not self.state.is_terminal:
+                status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
+                                 message=status.message or "Observation ended without terminal backend status")
+            self._record_native(status, before=before)
+        finally:
+            with self._lock:
+                self._observer = None
+                self._output_requested = None
+                cancel_task = self._cancel_task
+            try:
+                if cancel_task is not None:
+                    # An idle cancellation may already have been dispatched
+                    # when this caller starts observing the same execution.
+                    # wrap_future also accepts an existing asyncio Task unchanged.
+                    await asyncio.gather(asyncio.wrap_future(cancel_task), return_exceptions=True)
+                try:
+                    await self._binding.close()
+                except BaseException as exc:
+                    self._output_error = self._output_error or exc
+            finally:
+                with self._lock:
+                    if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
+                        self._cancel_task = None
+
+    async def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
+        """Submit or observe, committing native facts to the owning RunRecord."""
+        if submit_only and not self.detached:
+            from kkrunner.backends.contracts import UnsupportedCapability
+            raise UnsupportedCapability("This execution requires run() or run_async()")
+        with self._lock:
+            if self._loop is not None:
+                raise RuntimeError("Run already has an active caller")
+            if submit_only or request is not None or self.backend_id is None:
+                if self.state == RunState.CANCELLED:
+                    raise SubmissionNotStarted("Run was cancelled before submission")
+                if (self.state != RunState.NEW or request is None
+                        or self.backend_id is not None):
+                    raise RuntimeError("Run is not prepared for submission")
+                # Publish SUBMITTING and register its active caller atomically.
+                # A cancelled or uncertain submission cannot be replayed.
+                self._record = self._record.begin_submission()
+            self._loop = asyncio.get_running_loop()
+        completed = False
+        try:
+            await self._monitor_native(request, on_submitted, submit_only=submit_only,
+                                local_io=local_io, follow_options=follow_options)
+            completed = True
+        finally:
+            if not submit_only or not completed:
+                try:
+                    if not self._observation_stopped.is_set():
+                        self._output_observers.finish_bytes()
+                except BaseException as exc:
+                    self._output_error = self._output_error or exc
+            with self._lock:
+                self._loop = None
+                future = self._cancel_future if self._cancel_task is None else None
+                terminal = self.state.is_terminal
+            if future is not None and not future.done():
+                if terminal:
+                    future.set_result(None)
+                else:
+                    future.set_exception(RuntimeError(
+                        "Observation ended before cancellation was dispatched"
+                    ))
+
+    def _ensure_cancel_task(self, *, starting=False):
+        with self._lock:
+            future = self._cancel_future
+            if (future is None or future.done() or self._cancel_task is not None
+                    or self.backend_id is None or (not starting and self._observer is None)):
+                return
+            if not self.state.is_terminal:
+                task = asyncio.create_task(self._cancel_and_publish(self.backend_id))
+                self._cancel_task = task
+                task.add_done_callback(lambda task: self._cancel_completed(task, future))
+                return
+        future.set_result(None)
+
+    def _cancel_completed(self, task, future):
+        # Resolve the particular request, not whichever request is current
+        # when this callback runs. A caller may immediately submit another.
+        try:
+            result = task.result()
+        except BaseException as exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    async def _cancel_and_publish(self, backend_id):
+        before = self.record
+        status = await self._binding.cancel(backend_id, detached=before.detached)
+        self._record_cancellation(status, before=before)
+        return status
+
     def cancel(self):
-        return self._job.cancel()
+        """Cancel in the active caller loop, or synchronously when idle."""
+        with self._lock:
+            future = self._cancel_future
+            if future is not None and not future.done():
+                return future
+            future = Future()
+            future.set_running_or_notify_cancel()
+            if self.state.is_terminal:
+                future.set_result(None)
+                return future
+            self._cancel_future = future
+            self._cancel_task = None
+            before_submission = self.state == RunState.NEW
+            if before_submission:
+                try:
+                    idle = self._cancel_before_submission()
+                except BaseException as exc:
+                    future.set_exception(exc)
+                    return future
+            else:
+                if self._loop is not None:
+                    self._schedule(self._ensure_cancel_task)
+                    return future
+                if self.backend_id is None:
+                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
+                    return future
+                self._cancel_task = future  # dispatched outside the observation loop
+                backend_id = self.backend_id
+
+        if before_submission:
+            try:
+                if idle:
+                    self._finish_idle_cancellation()
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(None)
+            return future
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                future.set_result(run_coro_sync(self._cancel_and_publish(backend_id)))
+            except BaseException as exc:
+                future.set_exception(exc)
+        else:
+            task = loop.create_task(self._cancel_and_publish(backend_id))
+            task.add_done_callback(lambda task: self._cancel_completed(task, future))
+        return future
+
+    def _schedule(self, action):
+        loop = self._loop
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(action)
+            except RuntimeError:
+                pass  # Observation has already closed its loop.
+
+    def _can_stop_observation(self):
+        # A reattached observer does not own the original process lifetime,
+        # even if that producer was launched in attached mode.
+        return self.detached or self.spec is None
+
+    def stop_observation(self):
+        """Stop listeners; interrupt observation only if the execution survives."""
+        with self._lock:
+            if self._observation_stopped.is_set():
+                return
+            self._observation_stopped.set()
+            observer = self._observer
+        self._output_listeners_changed()
+        if observer is not None and self._can_stop_observation():
+            self._schedule(observer.cancel)
 
 
 __all__ = ["Run"]

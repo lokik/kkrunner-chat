@@ -174,7 +174,7 @@ def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_pa
         transport, "follow_error", subprocess.CalledProcessError(17, ("ssh",)),
     )
     assert run.wait().return_code == 0
-    assert isinstance(run._job.output_error, subprocess.CalledProcessError)
+    assert isinstance(run._output_error, subprocess.CalledProcessError)
     assert destination.read_bytes() == b"streamed\n"
     assert run.state == RunState.FINISHED
     assert run.failure_phase is None
@@ -273,7 +273,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
         result = native_run(execution, session, client=client, manager=manager, record=record,
                      backend_id="opaque-handle" if record is None else None,
                      initial_status=ExecutionStatus(RunState.RUNNING))
-        job = result._job
+        job = result
 
         async def wait(**kwargs):
             result._record_native(status)
@@ -281,7 +281,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
         async def acknowledge(record, **kwargs):
             pass
 
-        monkeypatch.setattr(job, "execute", wait)
+        monkeypatch.setattr(job, "_execute_native", wait)
         if manager is not None:
             monkeypatch.setattr(manager, "_acknowledge_receipts_async", acknowledge)
         with pytest.raises(OSError, match="publisher lost"):

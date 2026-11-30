@@ -1,6 +1,6 @@
 """Output listeners on reopened jobs must be installed before observation."""
 
-from tests._helpers import open_job_parts, drive_native
+from tests._helpers import open_native_run_parts, drive_native
 
 import asyncio
 from dataclasses import replace
@@ -92,7 +92,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = asyncio.run(open_job_parts(client, 
+    part_job, part_files = asyncio.run(open_native_run_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
@@ -106,11 +106,11 @@ def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, repl
 def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = asyncio.run(open_job_parts(client, 
+    part_job, part_files = asyncio.run(open_native_run_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
-        assert not part_job.observing
+        assert part_job._loop is None
         assert events == []
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
