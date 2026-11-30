@@ -88,7 +88,7 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     assert request["input_file"] == str(remote_directory / "run.inp")
     assert request["stdin"] == str(remote_directory / "run.inp")
     assert request["output_file"] == str(remote_directory / "run.out")
-    assert request["output_files"] == []
+    assert request["output_declarations"] == []
     assert request["protected_patterns"] == []
     assert set(request["protected_files"]) == {
         str(remote_directory / "run.inp"), str(remote_directory / "start.pot"),
@@ -136,7 +136,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     manifest = part_files.files
     complete = submitted_request(client.backend, request, detached=False)
     remote_dir = remote_root / "work"
-    assert complete["output_files"] == [str(remote_dir / "plot-*.dat")]
+    assert complete["output_declarations"] == [[str(remote_dir / "plot-*.dat"), "pattern"]]
     assert complete["protected_files"] == [str(remote_dir / "restart.dat")]
     assert complete["protected_patterns"] == []
     assert complete["output_file"] == str(remote_dir / "run.out")

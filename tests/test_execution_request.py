@@ -99,7 +99,7 @@ def test_remote_command_without_files_uses_mapped_directory(tmp_path):
     spec = ExecutionSpec(("true",), directory=str(tmp_path))
     request = mapped_request(spec)
     assert request["directory"] == "/remote/job"
-    assert request["output_files"] == []
+    assert request["output_declarations"] == []
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
@@ -121,11 +121,9 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.outputs[1].availability_state is None
     assert all(entry.availability_state == "pending" for entry in manifest.result_files)
     local = local_execution_request(spec)
-    assert local["output_files"] == [str(tmp_path / "log"), str(tmp_path / "tree")]
-    assert local["output_directories"] == [str(tmp_path / "tree")]
+    assert local["output_declarations"] == [[str(tmp_path / "log"), "file"], [str(tmp_path / "tree"), "tree"]]
     remote = mapped_request(spec)
-    assert remote["output_files"] == ["/remote/job/log", "/remote/job/tree"]
-    assert remote["output_directories"] == ["/remote/job/tree"]
+    assert remote["output_declarations"] == [["/remote/job/log", "file"], ["/remote/job/tree", "tree"]]
 
 
 def test_file_spec_identity_includes_metadata_not_just_path():
@@ -195,10 +193,9 @@ def test_target_request_normalizes_directory_outputs_before_cleanup(tmp_path):
     (tree / "old").write_text("stale")
     request = normalize_request({
         "argv": ["true"], "directory": str(tmp_path),
-        "output_files": ["results"],
-        "output_directories": ["./results", "results"],
+        "output_declarations": [["./results", "tree"], ["results", "tree"]],
     })
-    assert request["output_files"] == request["output_directories"] == [str(tree)]
+    assert request["output_declarations"] == [[str(tree), "tree"]]
     prepare_target_outputs(request)
     assert not tree.exists()
 
@@ -362,7 +359,7 @@ def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, 
     output.write_text("keep")
     request = normalize_request({
         "argv": ["true"], "directory": str(tmp_path),
-        "output_files": [str(output)], old_field: [str(output)],
+        "output_declarations": [[str(output), "file"]], old_field: [str(output)],
     })
     with pytest.raises(ValueError, match="requires protected_files"):
         prepare_target_outputs(request)
@@ -447,7 +444,7 @@ def test_local_request_rejects_nonserializable_command_before_submission(tmp_pat
         local_execution_request(spec)
 
 
-@pytest.mark.parametrize("field", ["protected_files", "protected_patterns", "output_files", "output_directories"])
+@pytest.mark.parametrize("field", ["protected_files", "protected_patterns"])
 def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(tmp_path, field):
     from kkrunner.backends.support.messages import normalize_request
 
@@ -833,3 +830,29 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         assert not session.files.output_excluded(late)
     finally:
         session.close()
+
+
+def test_target_output_types_are_not_inferred_from_literal_names(tmp_path):
+    from kkrunner.backends.support.messages import normalize_request
+    from kkrunner.files.availability import prepare_target_outputs
+
+    literal = tmp_path / "result[1].dat"
+    similar = tmp_path / "result1.dat"
+    for path in (literal, similar):
+        path.write_text("previous")
+    request = normalize_request({
+        "argv": ["true"], "directory": str(tmp_path),
+        "output_declarations": [["result[1].dat", "file"]],
+    })
+    prepare_target_outputs(request)
+    assert not literal.exists()
+    assert similar.read_text() == "previous"
+
+
+@pytest.mark.parametrize("invalid", [[["a", "unknown"]], [["a"]], [[None, "file"]], ["a"]])
+def test_target_rejects_invalid_typed_outputs(tmp_path, invalid):
+    from kkrunner.backends.support.messages import normalize_request
+
+    with pytest.raises(ValueError):
+        normalize_request({"argv": ["true"], "directory": str(tmp_path),
+                           "output_declarations": invalid})

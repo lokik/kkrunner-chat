@@ -13,8 +13,8 @@ def request(root, directory, *, input_file=None):
     return {
         "directory": str(root), "input_file": None if input_file is None else str(input_file),
         "stdin": None, "protected_files": [], "output_file": None,
-        "error_file": None, "protected_patterns": [], "output_files": [str(directory)],
-        "output_directories": [str(directory)],
+        "error_file": None, "protected_patterns": [],
+        "output_declarations": [[str(directory), "tree"]],
     }
 
 
@@ -63,7 +63,7 @@ def test_directory_reservation_conflicts_with_child_file(tmp_path):
 
 
 def test_target_request_declares_directory_outputs(tmp_path):
-    from kkrunner.client.execution_request import execution_request
+    from tests._helpers import local_execution_request
     from kkrunner.files import FileSpec
     from kkrunner.runs.base import ExecutionSpec
 
@@ -71,9 +71,8 @@ def test_target_request_declares_directory_outputs(tmp_path):
         argv=("true",), directory=str(tmp_path),
         output_files=(FileSpec("Fe.tau.dir", kind="directory", optional=True),),
     )
-    request = execution_request(spec)
-    assert request["output_directories"] == [str(tmp_path / "Fe.tau.dir")]
-    assert request["output_files"] == [str(tmp_path / "Fe.tau.dir")]
+    request = local_execution_request(spec)
+    assert request["output_declarations"] == [[str(tmp_path / "Fe.tau.dir"), "tree"]]
 
 
 def test_directory_output_refuses_to_remove_working_directory(tmp_path):

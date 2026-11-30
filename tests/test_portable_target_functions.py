@@ -99,7 +99,7 @@ def test_portable_output_cleanup_preserves_wildcard_cache(tmp_path):
     request = {
         "output_file": None,
         "protected_patterns": [str(tmp_path / "saved*.pot")],
-        "output_files": [str(tmp_path / "*.pot")],
+        "output_declarations": [[str(tmp_path / "*.pot"), "pattern"]],
     }
     payload = json.dumps({"args": [request], "kwargs": {}})
     assert operation_result(_isolated(_operation_script(prepare_target_outputs), input=payload)) is None

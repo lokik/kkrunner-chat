@@ -107,7 +107,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     request = mpi_request(tmp_path, missing)
     stale = tmp_path / "old.out"
     stale.write_text("previous result")
-    request["output_files"] = [str(stale)]
+    request["output_declarations"] = [[str(stale), "file"]]
     async def exercise():
         try:
             with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
