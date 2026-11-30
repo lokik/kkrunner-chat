@@ -77,7 +77,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 12
+    assert loaded.schema_version == 13
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (
@@ -291,11 +291,17 @@ def test_output_membership_round_trips_independently_of_publication(entries):
     assert frozen.outputs == OutputFiles(entries)
     assert frozen.captured_at is None
     data = asdict(frozen)
-    assert set(data["outputs"]) == {"entries"}
+    assert set(data["outputs"]) == {"entries", "captured_at"}
+    assert data["outputs"]["captured_at"] is None
     restored = FileManifest(**json.loads(json.dumps(data)))
     assert restored == frozen
     assert restored.freeze_outputs() is restored
     assert type(files.outputs) is tuple
+    captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
+    data = json.loads(json.dumps(asdict(captured)))
+    assert "captured_at" not in data
+    assert data["outputs"]["captured_at"] == "captured"
+    assert FileManifest(**data) == captured
 
 
 

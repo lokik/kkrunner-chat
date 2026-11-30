@@ -1,3 +1,4 @@
+from kkrunner.files import OutputFiles
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 from ._helpers import use_test_client
@@ -1125,8 +1126,8 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     files = FileManifest(
         stdout=None if layout == "none" else stream(stdout),
         stderr=None if layout == "none" else stream(stdout if layout == "merged" else stderr),
-        outputs=(FileEntry(other, version=FileVersion.capture(other)),),
-        captured_at="2026-11-29T21:00:00+00:00",
+        outputs=OutputFiles((FileEntry(other, version=FileVersion.capture(other)),),
+                            captured_at="2026-11-29T21:00:00+00:00"),
     )
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.output_file == (str(stdout) if layout != "none" and "stdout" in captured else None)
@@ -1265,7 +1266,8 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     elif evidence == "uncaptured_missing":
         source.unlink()
     inputs = () if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
-    files = FileManifest(input=FileEntry(source), inputs=inputs, captured_at=captured)
+    files = FileManifest(input=FileEntry(source), inputs=inputs,
+                         outputs=OutputFiles(captured_at=captured) if captured is not None else ())
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.input_file == (str(source) if expected else None)
 

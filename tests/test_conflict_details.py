@@ -1,3 +1,4 @@
+from kkrunner.files import OutputFiles
 """Collision reporting exposes exact (or conservatively overlapping) file paths."""
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
@@ -490,7 +491,7 @@ def test_history_retains_distinct_captured_path_of_relative_entry(tmp_path, monk
     record = replace(
         RunManager().new_record(directory=directory, files=FileManifest(
             inputs=InputFiles((FileEntry("data[1]", version=FileVersion(captured, None)),)),
-            captured_at="2026-11-29T12:00:00+00:00",
+            outputs=OutputFiles(captured_at="2026-11-29T12:00:00+00:00"),
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
@@ -522,8 +523,8 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
             inputs=InputFiles((FileEntry(literal, version=FileVersion(literal, None)),)),
-            outputs=(FileEntry(alias, kind="directory", availability_state="available"),),
-            captured_at="2026-11-29T12:00:00+00:00",
+            outputs=OutputFiles((FileEntry(alias, kind="directory", availability_state="available"),),
+                                captured_at="2026-11-29T12:00:00+00:00"),
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )

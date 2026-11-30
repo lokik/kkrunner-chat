@@ -497,7 +497,7 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
                   "version": {"path": str(tmp_path / "output"), "fingerprint": None}},),
         caches=[{"local_path": str(tmp_path / "cache")}],
     )
-    updated = replace(manifest, captured_at="2026-01-01T00:00:00+00:00")
+    updated = replace(manifest, output_sync="never")
     assert isinstance(manifest.inputs, InputFiles)
     assert type(manifest.inputs.entries) is tuple
     assert isinstance(manifest.inputs.entries[0], FileEntry)

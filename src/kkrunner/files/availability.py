@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from itertools import chain
 from functools import cache
 
+from kkrunner.files.manifest import OutputFiles
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path
@@ -269,7 +270,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             yield entry
 
     caches = resolved_entries("cache", files.caches)
-    return replace(files, outputs=type(files.outputs)(tuple(resolved_entries("output", files.outputs))),
+    outputs = tuple(resolved_entries("output", files.outputs))
+    return replace(files, outputs=replace(files.outputs, entries=outputs)
+                   if isinstance(files.outputs, OutputFiles) else outputs,
                    caches=bind_cache_baselines(caches) if remote else tuple(caches),
                    failed_declarations=(*files.failed_declarations, *diagnostics))
 
@@ -414,11 +417,12 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
             raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
     versions = snapshot_paths(paths, sync=sync, previous=result_files.normalized_output_versions(),
                               digest_regular_files=digest_regular_files)
+    result_files = result_files.with_output_versions(versions)
     return replace(
-        result_files.with_output_versions(versions),
+        result_files,
+        outputs=replace(result_files.outputs, captured_at=datetime.now(timezone.utc).isoformat()),
         # Baselines are needed only until collection succeeds. Keep the
         # exact cache namespace (including remote-only paths) for deletion.
         caches=tuple(replace(entry, remote_baseline=None) if entry.remote_baseline is not None else entry
                      for entry in result_files.caches),
-        captured_at=datetime.now(timezone.utc).isoformat(),
     )
