@@ -774,7 +774,7 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
     uncollected = tmp_path / "scratch.dat"
     for path in (stream, result, skipped, uncollected):
         path.write_text(path.name)
-    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern", availability_state="available")
+    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern", availability_state="skipped")
     named = FileEntry(stream, availability_state="available")
     manifest = FileManifest(
         stdout=named, stderr=named,
@@ -1075,3 +1075,31 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
     assert by_path[disappeared.remote_path] is disappeared
     assert by_path["/remote/cache/new"].remote_baseline is None
     assert by_path["/remote/cache"].remote_baseline == ("directory",)
+
+
+
+@pytest.mark.parametrize("matched", [False, True])
+def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, matched):
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files.availability import local_manifest
+
+    literal = tmp_path / "result[1].dat"
+    literal.write_text("stream")
+    member = tmp_path / "result1.dat"
+    if matched:
+        member.write_text("output")
+    files = FileManifest(
+        stdout=FileEntry(literal, availability_state="pending"),
+        outputs=(FileEntry(literal, kind="pattern", availability_state="pending"),),
+    )
+    found = local_manifest(files, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert found.stdout.availability_state == "available"
+    output, = found.outputs
+    if matched:
+        assert output.local_path == str(member)
+        assert output.kind == "file"
+        assert found.availability_state == "available"
+    else:
+        assert output.kind == "pattern"
+        assert output.availability_state == "failed"
+        assert found.availability_state == "failed"
