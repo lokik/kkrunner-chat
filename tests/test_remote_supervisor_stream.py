@@ -174,6 +174,45 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("command", ["wait", "follow"])
+@pytest.mark.parametrize("offsets", [None, {}, {"out": 0}])
+def test_supervisor_requires_complete_cursors_for_observation(tmp_path, command, offsets):
+    import json
+    from kkrunner.backends.implementations.supervised.streams import MAGIC
+
+    async def check():
+        streams = SupervisorStreams(tmp_path / "out", tmp_path / "err")
+        await streams.start(_socket_path())
+        try:
+            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+            try:
+                request = {"command": command, "offsets": offsets}
+                writer.write(json.dumps(request).encode() + b"\n")
+                await writer.drain()
+                assert await asyncio.wait_for(reader.read(), 2) == b""
+                assert not _registered(streams)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            # A complete request is accepted for either command.
+            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+            try:
+                writer.write(json.dumps({
+                    "command": command, "offsets": {"out": 0, "err": 0},
+                }).encode() + b"\n")
+                await writer.drain()
+                assert await asyncio.wait_for(reader.readexactly(len(MAGIC)), 2) == MAGIC
+                follower, = _registered(streams)
+                assert follower.enabled == (command == "follow")
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            await streams.finish()
+
+    asyncio.run(check())
+
+
 def test_supervisor_rejects_offsets_outside_spool(tmp_path):
 
     async def run():
@@ -1015,7 +1054,7 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch,
 
     # The same validation applies to untrusted requests reaching the server.
     with pytest.raises(ValueError, match="Invalid out output offset"):
-        SupervisorStreams()._register_follower(_Connection(None), {"out": offset, "err": None})
+        SupervisorStreams()._register_follower(_Connection(None), {"out": offset, "err": None}, output=True)
 
 
 def test_supervisor_resolves_live_cursor_without_mutating_request():
@@ -1025,7 +1064,7 @@ def test_supervisor_resolves_live_cursor_without_mutating_request():
     writer = _FakeFollowerWriter()
     writer.transport.set_write_buffer_limits = lambda **kwargs: None
     follower = _Connection(writer)
-    streams._register_follower(follower, requested)
+    streams._register_follower(follower, requested, output=True)
     assert requested == {"out": None, "err": 0}
     assert follower.offsets == {"out": 7, "err": 0}
 
