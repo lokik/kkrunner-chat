@@ -25,8 +25,9 @@ def mapped_request(spec, *, staged_paths=None):
     ))
 
     async def resolve():
+        directory = WorkingDirectory(spec.directory)
         files, directory = await context.map_footprint(
-            FileManifest.from_spec(spec), WorkingDirectory(spec.directory),
+            FileManifest.from_spec(spec, directory=directory.local), directory,
         )
         return target_request(spec, directory, files, staged_paths=staged_paths)
 
@@ -574,3 +575,52 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     assert request["argv"] == ["program", "/remote/work/input.dat", "unmapped.dat"]
     assert request["mpi_argv"] == ["parallel", "/remote/work/input.dat"]
     assert request["input_file"] == "/remote/work/input.dat"
+
+
+def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.client.staging import StagingSpec
+    from kkrunner.targets import SshTarget
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.chdir(first)
+    spec = ExecutionSpec(
+        ("program", "input.dat"), directory="work", input_file="input.dat",
+        stdin="input.dat", output_file="stdout.log", error_file="stderr.log",
+        input_files=("extra.dat",), output_files=("result-*.dat",),
+        cache_files=("cache.dat",),
+    )
+    directory = WorkingDirectory(spec.directory)
+    monkeypatch.chdir(second)
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=tmp_path, remote_root="/remote",
+    ))
+    session = FileSession(context, spec, directory=directory)
+    try:
+        assert session.working_directory is directory
+        assert {entry.local_path for entry in session.files.entries} == {
+            str(first / "work" / name) for name in (
+                "input.dat", "extra.dat", "stdout.log", "stderr.log",
+                "result-*.dat", "cache.dat",
+            )
+        }
+        mapped_directory, files = asyncio.run(session.submission_footprint_async())
+        request = target_request(spec, mapped_directory, files, staged_paths={
+            "/remote/first/work/input.dat": str(first / "work" / "input.dat"),
+        })
+        assert request["directory"] == "/remote/first/work"
+        assert request["argv"] == ["program", "/remote/first/work/input.dat"]
+        assert request["input_file"] == request["stdin"] == "/remote/first/work/input.dat"
+        assert request["output_file"] == "/remote/first/work/stdout.log"
+    finally:
+        session.close()
+
+
+def test_explicit_manifest_directory_must_be_absolute():
+    from kkrunner.files.manifest import FileManifest
+
+    with pytest.raises(ValueError, match="working directory must be absolute"):
+        FileManifest.from_spec(ExecutionSpec(("program",)), directory="relative")

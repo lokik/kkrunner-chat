@@ -63,7 +63,8 @@ class FileSession:
         if spec is None and (files is None or directory is None):
             raise ValueError("An observation session requires saved files and working directory")
         self._directory = WorkingDirectory(spec.directory) if directory is None else directory
-        self._files = FileManifest.from_spec(spec) if files is None else files
+        self._files = (FileManifest.from_spec(spec, directory=self._directory.local)
+                       if files is None else files)
         self._streams = None
         if spec is not None and not context.target.is_local:
             require_named_files(spec, self._files, message="Remote execution requires named files")

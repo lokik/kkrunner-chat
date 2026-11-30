@@ -70,7 +70,8 @@ def local_execution_request(spec):
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
-    return target_request(spec, WorkingDirectory(spec.directory), FileManifest.from_spec(spec))
+    directory = WorkingDirectory(spec.directory)
+    return target_request(spec, directory, FileManifest.from_spec(spec, directory=directory.local))
 
 
 def use_test_client(manager, client):
