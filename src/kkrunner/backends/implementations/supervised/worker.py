@@ -85,6 +85,12 @@ def _set_active_state(active, facts):
     temporary.replace(active)
 
 
+def _send_submission(response, facts, remote_id):
+    """Send the native submission reply and close its one-shot channel."""
+    with response:
+        json.dump(dict(facts, remote_id=remote_id), response)
+
+
 async def _run(spec, remote_id):
     streams = SupervisorStreams(spec["channels"])
     detached = spec["detached"]
@@ -94,32 +100,27 @@ async def _run(spec, remote_id):
     initial_socket = None
     active = None
     exited = asyncio.get_running_loop().create_future()
+    response = os.fdopen(spec["handshake_fd"], "w", encoding="utf-8")
     try:
+        if "initial_follower_fd" in spec:
+            initial_socket = socket.socket(fileno=spec["initial_follower_fd"])
+        elif not detached:
+            raise ValueError("Attached supervisor requires an initial observer")
+        await streams.start(spec["socket_path"])
+        active = Path(streams.socket_path).with_name("active")
+        _set_active_state(active, status_reply(RunState.RUNNING))
+        if initial_socket is not None:
+            await streams.attach_initial(
+                initial_socket, owner=not detached, output=spec.get("initial_output", True),
+            )
+            initial_socket = None  # The asyncio stream now owns the socket.
         try:
-            if "initial_follower_fd" in spec:
-                initial_socket = socket.socket(fileno=spec["initial_follower_fd"])
-            elif not detached:
-                raise ValueError("Attached supervisor requires an initial observer")
-            await streams.start(spec["socket_path"])
-            # From here, the worker owns terminal publication and cleanup.
-            active = Path(streams.socket_path).with_name("active")
-            _set_active_state(active, status_reply(RunState.RUNNING))
-            if initial_socket is not None:
-                await streams.attach_initial(
-                    initial_socket, owner=not detached, output=spec.get("initial_output", True),
-                )
-                initial_socket = None  # The asyncio stream now owns the socket.
-            try:
-                os.write(int(spec["handshake_fd"]), b"1" + remote_id.encode("ascii") + b"\n")
-            except (BrokenPipeError, ConnectionResetError):
-                if not detached:
-                    raise
-                # A detached calculation does not depend on the launcher
-                # receiving its acknowledgement.
-        finally:
-            # Closing the handshake FD also wakes a waiting parent when the
-            # supervisor cannot create its FOLLOW socket.
-            os.close(int(spec["handshake_fd"]))
+            _send_submission(response, status_reply(RunState.RUNNING), remote_id)
+        except (BrokenPipeError, ConnectionResetError):
+            if not detached:
+                raise
+            # A detached calculation does not depend on the launcher
+            # receiving its acknowledgement.
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
@@ -226,11 +227,21 @@ async def _run(spec, remote_id):
             # active run and retry recovery, never commit FINISHED from a socket.
             outcome = status_reply(RunState.UNKNOWN, error=f"Unable to persist terminal receipt: {exc}")
         finally:
-            # start() already attempted cleanup if startup failed. There is
-            # no server to notify in that case; avoid a second failing cleanup.
-            if active is not None:
-                active.unlink(missing_ok=True)
-                await streams.finish(outcome)
+            try:
+                # A failed startup has not sent acceptance yet. Return the
+                # same confirmed facts as the receipt, never a fabricated RUNNING.
+                if not response.closed:
+                    if outcome is not None:
+                        _send_submission(response, outcome, remote_id)
+                    else:
+                        response.close()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                # start() already attempted cleanup if startup failed.
+                if active is not None:
+                    active.unlink(missing_ok=True)
+                    await streams.finish(outcome)
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
 
 
@@ -260,10 +271,12 @@ def main():
         try:
             # No producer could have started.
             if isinstance(exc, Exception):
-                with os.fdopen(fd, "wb", closefd=False) as response:
-                    response.write(b"0" + str(exc).encode("utf-8", errors="replace"))
+                _send_submission(os.fdopen(fd, "w", encoding="utf-8"),
+                                 status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+                                              error=str(exc)), None)
+            else:
+                os.close(fd)
         finally:
-            os.close(fd)
             if socket_dir is not None:
                 shutil.rmtree(socket_dir, ignore_errors=True)
         raise

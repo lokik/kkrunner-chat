@@ -83,6 +83,8 @@ class SupervisedBackend(Backend):
             notification = started(reply)
             if inspect.isawaitable(notification):
                 await notification
+            if reply["state"] != RunState.RUNNING.value:
+                return reply
             offsets = dict.fromkeys(paths, 0)
             live_only = tuple(kind for kind, path in paths.items() if path is None) if control is not None else ()
             return await follow_socket(
@@ -229,7 +231,7 @@ def _status(handle) -> StatusReply:
 
 
 def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> tuple[SubmissionReply, dict[str, str | None]]:
-    """Submit one process job, preserving the atomic release barrier."""
+    """Submit one process job and receive the supervisor's native reply."""
     if os.name != "posix":
         raise SubmissionNotStarted("Managed local execution requires POSIX process groups and Unix sockets")
     from kkrunner.backends.support.process import prepare_mpi
@@ -304,13 +306,18 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         if initial_follower is not None:
             initial_follower.close()
         with os.fdopen(read_fd, "rb", closefd=False) as response:
-            ready = response.read()
-        if ready.startswith(b"0"):
-            raise SubmissionNotStarted(ready[1:].decode("utf-8", errors="replace"))
-        if not ready.startswith(b"1") or not ready.endswith(b"\n") or len(ready) <= 2:
-            raise RuntimeError("Remote supervisor did not create its follow socket")
-        remote_id = ready[1:-1].decode("ascii")
+            try:
+                reply = json.load(response)
+            except ValueError as exc:
+                raise RuntimeError("Missing or incomplete supervisor submission reply") from exc
+        if not isinstance(reply, dict):
+            raise RuntimeError("Invalid supervisor submission reply")
+        remote_id = reply.get("remote_id")
+        if remote_id is None and reply.get("state") == "failed" and reply.get("failure_phase") == "submission":
+            raise SubmissionNotStarted(reply.get("error") or "Supervisor rejected submission")
+        if not isinstance(remote_id, str) or not remote_id:
+            raise RuntimeError("Invalid supervisor submission identity")
     finally:
         os.close(read_fd)
 
-    return {**status_reply(RunState.RUNNING), "remote_id": remote_id}, channels
+    return reply, channels
