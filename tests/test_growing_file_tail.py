@@ -998,16 +998,19 @@ def test_already_completed_reader_freezes_before_delivering_first_chunk(tmp_path
     asyncio.run(check())
 
 
-def test_completed_wakeup_does_not_hide_unsubscribe():
+@pytest.mark.parametrize("stopped", [False, True])
+def test_completed_wakeup_returns_without_polling(stopped):
     from kkrunner.support.growing_file_tail import wait_for_output_change
 
     async def check():
         loop = asyncio.get_running_loop()
         wakeup, stop = loop.create_future(), loop.create_future()
         wakeup.set_result(None)
-        stop.set_result(None)
+        if stopped:
+            stop.set_result(None)
         await asyncio.wait_for(wait_for_output_change(30, wakeup=wakeup, stop=stop), 1)
         assert not wakeup.cancelled() and not stop.cancelled()
+        assert stop.done() is stopped
 
     asyncio.run(check())
 
@@ -1314,3 +1317,17 @@ def test_close_output_sources_retires_all_distinct_handles_after_error():
     assert not opened
     close_output_sources(opened)
     assert closed == ["out", "err", "last"]
+
+
+def test_eof_cursor_uses_frozen_range_not_later_appends(tmp_path, sources):
+    path = tmp_path / "output"
+    path.write_bytes(b"old")
+    paths = {"out": path}
+    offsets = {"out": None}
+    limits = output_sizes(paths, sources)
+    with path.open("ab") as stream:
+        stream.write(b"new")
+    assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == []
+    assert offsets == {"out": 3}
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"new")]
+    assert offsets == {"out": 6}

@@ -88,10 +88,6 @@ async def wait_for_output_change(poll_interval, *, wakeup=None, stop=None, chang
     import asyncio
 
     pending = [future for future in (wakeup, stop) if future is not None]
-    # Completion is a one-shot notification. If confirmation still lags,
-    # wait for another file change or the timeout rather than spin.
-    if wakeup is not None and wakeup.done():
-        pending.remove(wakeup)
     file_change = None
     if changed is not None:
         file_change = asyncio.create_task(changed.wait())
@@ -160,7 +156,7 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
         size = os.fstat(source.fileno()).st_size
         offset = offsets[kind]
         if offset is None:
-            offsets[kind] = size
+            offsets[kind] = size if max_sizes is None else min(size, max_sizes[kind])
             continue
         if size < offset:
             raise ValueError(f"Offset is beyond the spool: {paths[kind]}")
