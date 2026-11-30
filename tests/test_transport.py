@@ -1963,3 +1963,44 @@ def test_transfer_selection_rejects_unknown_destinations_before_rpc(tmp_path, op
         asyncio.run(file_transport.get_files(
             Target(), ["file"], tmp_path / "source", tmp_path / "destination", **options,
         ))
+
+
+def test_archive_sender_reuses_opened_file_metadata(tmp_path, monkeypatch):
+    from io import BytesIO
+    import stat
+    import tarfile
+    from kkrunner.files.transfer import send_archive, receive_and_publish_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    path = source / "file"
+    path.write_bytes(b"content")
+    path.chmod(0o640)
+    timestamp = 1700000000123456789
+    os.utime(path, ns=(timestamp, timestamp))
+    original = path.stat()
+    name = "nested/" + "ž" * 60 + ".dat"
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Archive metadata must reuse the opened descriptor stat")
+
+    monkeypatch.setattr(tarfile.TarFile, "gettarinfo", unexpected)
+    archive = BytesIO()
+    send_archive(source, stream=archive, files=[("file", name)])
+    archive.seek(0)
+    with tarfile.open(fileobj=archive, mode="r:") as contents:
+        member = contents.next()
+        assert member.name == name
+        assert member.isreg()
+        assert member.size == original.st_size
+        assert member.mode == stat.S_IMODE(original.st_mode)
+        assert member.pax_headers["kkrunner.mtime_ns"] == str(original.st_mtime_ns)
+        assert not member.uname and not member.gname
+    archive.seek(0)
+    assert receive_and_publish_archive(destination, stream=archive, names=[name]) == {
+        name: hashlib.sha256(b"content").hexdigest(),
+    }
+    received = destination / name
+    assert received.read_bytes() == b"content"
+    assert received.stat().st_mtime_ns == original.st_mtime_ns
+    assert stat.S_IMODE(received.stat().st_mode) == stat.S_IMODE(original.st_mode)

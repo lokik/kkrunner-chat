@@ -114,13 +114,14 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
     outside an in-progress TAR member are reported at the completion marker.
     """
     import json
+    import stat
     import tarfile
     from pathlib import Path
 
     root = Path(directory).resolve()
     failures = {}
     with tarfile.open(fileobj=stream, mode="w|" + compression,
-                      format=tarfile.PAX_FORMAT, dereference=True) as archive:
+                      format=tarfile.PAX_FORMAT) as archive:
         for value in files:
             source, destination = (value, value) if isinstance(value, str) else value
             writing = False
@@ -128,7 +129,12 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
                 path = transfer_path(root, source, source=True)
                 source_stream, before = open_regular_file(path)
                 with source_stream:
-                    info = archive.gettarinfo(fileobj=source_stream, arcname=destination)
+                    # The receiver preserves content, permissions and mtime,
+                    # not source ownership. Use the already verified descriptor.
+                    info = tarfile.TarInfo(destination)
+                    info.size = before.st_size
+                    info.mode = stat.S_IMODE(before.st_mode)
+                    info.mtime = before.st_mtime
                     info.pax_headers["kkrunner.mtime_ns"] = str(before.st_mtime_ns)
                     writing = True
                     archive.addfile(info, source_stream)
