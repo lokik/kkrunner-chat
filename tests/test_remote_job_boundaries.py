@@ -518,6 +518,38 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         assert isinstance(job.output_error, OSError)
 
 
+@pytest.mark.parametrize("initial", [
+    ExecutionStatus(RunState.RUNNING),
+    ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),
+])
+def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
+    execution = _BackendExecution()
+    job = native_job(execution, backend_id="existing", initial_status=initial)
+    queried = []
+
+    async def follow(backend_id, on_output, **options):
+        assert backend_id == "existing"
+        # After entering FOLLOW, the fallback must obtain identity from its
+        # own observation baseline rather than rereading the Job property.
+        monkeypatch.setattr(type(job), "backend_id", property(
+            lambda _: pytest.fail("Fallback must use the queried record's identity"),
+        ))
+        raise OSError("follow connection lost")
+
+    async def status(backend_id):
+        queried.append(backend_id)
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
+
+    monkeypatch.setattr(execution, "observe", follow)
+    monkeypatch.setattr(execution, "status", status)
+    result = drive_native(job)
+    assert queried == ["existing"]
+    assert result.state is RunState.FINISHED
+    assert result.return_code == 0
+    assert not result.output_pending
+    assert str(job.output_error) == "follow connection lost"
+
+
 def test_late_cancel_reply_does_not_replace_observed_outcome():
     from kkrunner.backends import SupervisedBackend
     from kkrunner.client.backend_execution import bind_execution
