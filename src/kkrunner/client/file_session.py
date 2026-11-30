@@ -18,7 +18,7 @@ from kkrunner.files.manifest import (
     FileEntry,
     FileSyncPolicy,
 )
-from kkrunner.files.paths import directory_entry_path, file_path, rooted_literal_pattern
+from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
 from kkrunner.files.queries import (
     checked_files, discover_members, ensure_directories, local_file_signature, query_files,
 )
@@ -691,8 +691,8 @@ class FileSession:
         # or other file use. Named paths are opened by the backend.
         if self._streams is None:
             self._streams = tuple(
-                None if isinstance(value, (str, bytes, os.PathLike)) else value
-                for value in (spec.output_file, spec.error_file)
+                value for value in (spec.output_file, spec.error_file)
+                if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
         try:
             directory, manifest = await self.submission_footprint_async()
@@ -745,31 +745,13 @@ class FileSession:
                 raise
             raise SubmissionNotStarted(str(exc)) from exc
 
-    def local_call_io(self, spec, detached=False, *, use_stdin=True):
-        """Borrow local live streams for an in-process backend invocation."""
-        if detached:
-            for value in (spec.output_file, spec.error_file):
-                if value is None or isinstance(value, (str, bytes, os.PathLike)):
-                    continue
-                file_path(value, self._directory.local, required=True)
-                try:
-                    os.fstat(value.fileno())
-                except (AttributeError, OSError, ValueError, TypeError) as exc:
-                    raise ValueError("Detached output requires a named file with a file descriptor") from exc
-        files = {kind: stream for kind, stream in zip(("out", "err"), self._streams)
-                 if stream is not None}
-        stdin = spec.stdin
-        if not use_stdin or isinstance(stdin, (str, bytes, os.PathLike)):
-            stdin = None  # Disabled or opened by the backend from its pathname.
-        return files, stdin
-
     def _check_finalization(self, status):
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
         if (not status.state.is_terminal or status.output_pending or status.file_error is not None
                 or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
             raise RuntimeError("File finalization requires confirmed uncaptured producer output")
-        if self._streams and any(stream is not None for stream in self._streams):
+        if self._streams:
             raise RuntimeError("File collection requires closed output handles")
 
     async def discover_async(self, status):
@@ -819,6 +801,6 @@ class FileSession:
     def close(self):
         """Release owned streams once, even if cleanup itself raises."""
         streams, self._streams = self._streams, None
-        if streams is not None:
-            _close_distinct(stream for stream in streams if not isinstance(stream, int))
+        if streams:
+            _close_distinct(streams)
 
