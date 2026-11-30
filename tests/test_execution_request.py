@@ -526,7 +526,6 @@ def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
 
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
-    from kkrunner.client.execution_request import local_request
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileManifest
@@ -536,15 +535,15 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
         spec = ExecutionSpec(("true",), directory=tmp_path, **{field: io.BytesIO()})
         files = FileManifest.from_spec(spec)
         with pytest.raises(ValueError, match="A named file or path is required"):
-            local_request(spec, WorkingDirectory(tmp_path), files)
-        local_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
+            target_request(spec, WorkingDirectory(tmp_path), files)
+        target_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
         with pytest.raises(ValueError, match="Remote execution requires named files"):
             FileSession(FileContext(SshTarget("cluster"), None), spec, allow_live_streams=True)
 
     spec = ExecutionSpec(("true",), directory=tmp_path, input_file=io.BytesIO())
     files = FileManifest.from_spec(spec)
     with pytest.raises(ValueError, match="A named file or path is required"):
-        local_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
+        target_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
 
 
 def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):

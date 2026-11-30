@@ -66,11 +66,11 @@ def open_job(endpoint, record, **options):
 
 def local_execution_request(spec):
     """Prepare a local wire request from the same manifest as FileSession."""
-    from kkrunner.client.execution_request import local_request
+    from kkrunner.client.execution_request import target_request
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
-    return local_request(spec, WorkingDirectory(spec.directory), FileManifest.from_spec(spec))
+    return target_request(spec, WorkingDirectory(spec.directory), FileManifest.from_spec(spec))
 
 
 def use_test_client(manager, client):

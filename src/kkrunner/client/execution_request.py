@@ -27,14 +27,11 @@ def require_named_files(spec, files, *, allow_live_streams=False,
             raise ValueError(message)
 
 
-def local_request(spec, directory, files, *, allow_live_streams=False):
-    """Build the local request using the already resolved file manifest."""
-    require_named_files(spec, files, allow_live_streams=allow_live_streams)
-    return target_request(spec, directory, files)
-
-
-def target_request(spec, directory, files, *, staged_paths=None):
+def target_request(spec, directory, files, *, staged_paths=None, allow_live_streams=False):
     """Project manifest roles using the prepared working directory and file paths."""
+    if directory.remote is None:
+        require_named_files(spec, files, allow_live_streams=allow_live_streams)
+
     def path(entry):
         return os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
 
