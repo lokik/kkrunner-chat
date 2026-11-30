@@ -6,7 +6,7 @@ from functools import partial
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import BackendCapability, decode_job_status
+from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import cancel_native, query_status_replies
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
@@ -191,7 +191,7 @@ class ExecutionClient:
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""
         from kkrunner.backends.contracts import UnsupportedCapability
 
-        if BackendCapability.RECOVER not in self.backend.supports:
+        if not hasattr(self.backend.implementation, "recover"):
             raise UnsupportedCapability("The selected backend has no submission recovery")
         self._validate_execution(execution)
         if execution.submission_key is None:

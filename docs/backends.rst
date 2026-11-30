@@ -230,8 +230,8 @@ Recovery capabilities
 All supported backends implement the native batch status operation. A configured
 backend exposes an immutable set of additional capabilities through
 ``client.backend.supports``. ``REATTACH`` means reconnecting with a known
-job ID is supported; ``RECOVER`` means the selected configuration implements
-submission discovery without a known job ID. ``BackendConfig("slurm")`` supports both. PSI/J supports reattachment but not ``RECOVER``. ``INDEPENDENT_OUTCOME`` distinguishes
+job ID is supported. The optional native ``recover()`` operation provides submission
+discovery without a known job ID. Slurm and Supervised implement it; PSI/J and Direct do not. ``INDEPENDENT_OUTCOME`` distinguishes
 backends that can report the terminal execution outcome independently of the
 original observer from liveness-only status (Direct). Backend capabilities describe
 available operations, not guaranteed success or retention of scheduler records.

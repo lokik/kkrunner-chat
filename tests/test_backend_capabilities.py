@@ -14,7 +14,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 
-MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER,
+MANAGED = frozenset({BackendCapability.REATTACH,
                      BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME})
 
 
@@ -22,10 +22,10 @@ def test_capabilities_are_immutable_and_backend_specific():
     assert BackendConfig("direct").supports == frozenset({BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
     assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.FLEXIBLE_DETACHMENT}
     assert BackendConfig("slurm").supports == MANAGED
-    assert BackendConfig("psij").supports == MANAGED - {BackendCapability.RECOVER}
-    assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED - {BackendCapability.RECOVER}
+    assert BackendConfig("psij").supports == MANAGED
+    assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED
     for name in ("pbs", "local", "flux"):
-        assert BackendConfig("psij", {"executor_name": name}).supports == MANAGED - {BackendCapability.RECOVER}
+        assert BackendConfig("psij", {"executor_name": name}).supports == MANAGED
     assert BackendConfig("psij", {"executor_name": "slurm", "url": "ssh://scheduler"}).supports is PsijBackend.supports
     assert BackendConfig("psij", {"executor_name": "pbs"}).supports is PsijBackend.supports
     assert not BackendConfig("unavailable").supports
@@ -41,7 +41,7 @@ def test_backend_owns_its_options_without_a_second_endpoint_copy():
         assert not hasattr(endpoint, "backend_options")
         assert not hasattr(endpoint, "supports_reattachment")
         assert not hasattr(endpoint, "requires_backend_identity")
-        assert endpoint.backend.supports == MANAGED - {BackendCapability.RECOVER}
+        assert endpoint.backend.supports == MANAGED
         assert dict(endpoint.backend.options) == {"executor_name": "pbs", "url": None}
     assert not hasattr(ExecutionClient, "supports_reattachment")
     with pytest.raises(TypeError):
@@ -85,7 +85,7 @@ def test_configuration_roundtrip_preserves_capabilities(location, executor_name,
     assert dict(restored.backend.options) == dict(backend.options)
     assert restored.target.to_dict() == transport_config
     assert restored.backend == backend_config
-    assert (BackendCapability.RECOVER in restored.backend.supports) is recover
+    assert hasattr(restored.backend.implementation, "recover") is recover
     assert backend_config == BackendConfig(backend_config.name, backend_config.options)
     assert backend_config.supports == backend.supports
 
@@ -119,11 +119,22 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
     ssh = ExecutionClient(backend, target=SshTarget("example.org"))
     assert Operation.for_backend(local.backend.implementation, "status").backend is PsijBackend
     assert Operation.for_backend(ssh.backend.implementation, "status").backend is PsijBackend
-    from kkrunner.client.backend_execution import bind_execution
-    binding = bind_execution(ssh.backend, ssh.target)
-    request = binding._submission_request({"submission_key": "id"}, detached=True)
-    assert request["backend_options"] == {"executor_name": "pbs", "url": None}
-    assert request["submission_key"] == "id"
+    from kkrunner.client.backend_execution import ExecutionBinding
+
+    class Target:
+        async def call(self, operation, request):
+            assert operation.method == "submit"
+            assert operation.backend is PsijBackend
+            assert request["backend_options"] == {"executor_name": "pbs", "url": None}
+            assert request["submission_key"] == "id"
+            return {"remote_id": "accepted", "state": "running"}
+
+    binding = ExecutionBinding(ssh.backend, Target())
+    identity, _ = asyncio.run(binding.submit(
+        {"submission_key": "id"}, lambda *_: None, detached=True,
+        follow_options={}, submit_only=True,
+    ))
+    assert identity == "accepted"
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
@@ -226,7 +237,6 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
 @pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend])
 @pytest.mark.parametrize("unsupported", [False, True])
 def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path, backend_type, unsupported):
-    from kkrunner.client import execution_client
     from kkrunner.backends.contracts import UnsupportedCapability
     from kkrunner.execution import RunState
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -247,7 +257,8 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
         return status_reply(RunState.RUNNING)
 
     monkeypatch.setattr(LocalTarget, "call", cancel)
-    monkeypatch.setattr(execution_client, "bind_execution",
+    from kkrunner.client.backend_execution import ExecutionBinding
+    monkeypatch.setattr(ExecutionBinding, "__init__",
                         lambda *args, **kwargs: pytest.fail("No observer is needed"))
     if unsupported:
         with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
@@ -255,3 +266,30 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
     else:
         assert client.cancel(execution).state is RunState.RUNNING
     assert calls == ["native-id"]
+
+
+@pytest.mark.parametrize("kind, supported", [
+    ("direct", False), ("psij", False), ("kkrunner", True), ("slurm", True),
+])
+def test_submission_recovery_dispatch_uses_native_operation(kind, supported):
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+
+    client = ExecutionClient(kind)
+    metadata = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend,
+                                 submission_key="key")
+    calls = []
+
+    async def invoke(name, key, options, *, submitted_at):
+        calls.append((name, key, options, submitted_at))
+        return {"remote_id": "recovered"}
+
+    client._invoke = invoke
+    if supported:
+        assert asyncio.run(client.recover_submission_async(metadata, submitted_at="now")) == {
+            "remote_id": "recovered",
+        }
+        assert calls == [("recover", "key", dict(client.backend.options), "now")]
+    else:
+        with pytest.raises(UnsupportedCapability, match="no submission recovery"):
+            asyncio.run(client.recover_submission_async(metadata))
+        assert not calls

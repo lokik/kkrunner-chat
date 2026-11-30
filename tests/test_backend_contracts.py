@@ -86,7 +86,7 @@ def test_direct_reattachment_does_not_imply_submission_recovery():
 
     capabilities = ExecutionClient(DirectBackend).backend.supports
     assert BackendCapability.REATTACH in capabilities
-    assert BackendCapability.RECOVER not in capabilities
+    assert not hasattr(DirectBackend, "recover")
 
 
 def test_local_and_ssh_managed_endpoints_use_one_client_job_class(tmp_path):

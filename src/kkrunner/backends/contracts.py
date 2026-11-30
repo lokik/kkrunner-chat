@@ -19,7 +19,6 @@ class BackendCapability(str, Enum):
     """Native backend guarantees, independent of client transport."""
 
     REATTACH = "reattach"
-    RECOVER = "recover"
     # Native terminal outcome is independent of the original live observer.
     INDEPENDENT_OUTCOME = "independent_outcome"
     CANCEL = "cancel"

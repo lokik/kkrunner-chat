@@ -64,7 +64,7 @@ class SlurmBackend(Backend):
     name = "slurm"
     default_detached = True
     supports = frozenset({
-        BackendCapability.REATTACH, BackendCapability.RECOVER,
+        BackendCapability.REATTACH,
         BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME,
     })
 
