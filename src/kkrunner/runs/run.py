@@ -32,7 +32,7 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
-from kkrunner.support.async_utils import run_coro_sync
+from kkrunner.support.async_utils import finish_blocking, run_blocking, run_coro_sync
 
 
 class Run:
@@ -316,7 +316,7 @@ class Run:
                 elif record.file_state == RunFileState.POSTPROCESSED:
                     pending = ProcessingPending("Another observer processed this Run")
                 else:
-                    self.result = captured_outcome(record.files, record)
+                    self.result = await run_blocking(captured_outcome, record.files, record)
                 return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
@@ -365,7 +365,11 @@ class Run:
                     self._exception = error if error is not None else OSError(fields["file_message"])
                     return
                 if state == RunFileState.DONE:
-                    self.result = captured_outcome(fields["files"], self._record)
+                    self.result, interrupted = await finish_blocking(
+                        captured_outcome, fields["files"], self._record,
+                    )
+                    if interrupted is not None and self._exception is None:
+                        self._exception = interrupted
                     return
                 self._set_file_state(RunFileState.READY, files=fields["files"])
                 completion = None
@@ -385,9 +389,16 @@ class Run:
                 self._exception = exc
                 completion = self._failed_files(FailurePhase.POSTPROCESSING, exc)
                 return
-            self.result, completion, error = process_captured_outcome(self._record, self._process_result)
+            processed, interrupted = await finish_blocking(
+                process_captured_outcome, self._record, self._process_result,
+            )
+            self.result, completion, error = processed
+            # The processor has completed its attempt even if its async owner
+            # was cancelled. Publish the actual outcome before reporting it.
             if error is not None:
                 self._exception = error
+            elif interrupted is not None and self._exception is None:
+                self._exception = interrupted
         except BaseException as exc:
             if not accepted:
                 if self._finish_failed_submission(exc, handles=handles):
@@ -461,7 +472,7 @@ class Run:
                 self._exception = pending
             try:
                 if self.callback is not None:
-                    self.callback(self.result)
+                    await run_blocking(self.callback, self.result)
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception("Completion observer failed")
@@ -521,7 +532,7 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
-                self._preprocess()
+                await run_blocking(self._preprocess)
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # Only disk-backed history requires a durability barrier.
@@ -560,7 +571,7 @@ class Run:
             except Exception as exc:
                 raise SubmissionNotStarted(str(exc)) from exc
             if validate_inputs is not None:
-                validate_inputs(self.files)
+                await run_blocking(validate_inputs, self.files)
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before submission")
 
@@ -570,7 +581,7 @@ class Run:
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:
-                        on_submitted(self)
+                        await run_blocking(on_submitted, self)
                     except Exception:
                         import logging
                         logging.getLogger(__name__).exception("Submission observer failed")

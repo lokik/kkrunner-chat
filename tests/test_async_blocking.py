@@ -1,0 +1,167 @@
+"""Blocking application work must not hold up unrelated async operations."""
+
+import asyncio
+import sys
+from contextvars import ContextVar
+from threading import Event
+
+import pytest
+
+from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager
+from kkrunner.backends import DirectBackend
+from kkrunner.client import ExecutionClient
+from kkrunner.runs.base import ExecutionResources
+from kkrunner.support.async_utils import run_blocking
+
+
+def test_blocking_worker_retains_context_and_drains_repeated_cancellation():
+    value = ContextVar("value")
+    entered, release = Event(), Event()
+
+    def work():
+        assert value.get() == "request"
+        entered.set()
+        assert release.wait(5)
+
+    async def scenario():
+        value.set("request")
+        task = asyncio.create_task(run_blocking(work))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stage", ["preprocess", "validate", "submitted", "process", "complete"])
+def test_slow_callback_does_not_block_another_run(tmp_path, stage):
+    entered, release = Event(), Event()
+
+    def slow(*args):
+        entered.set()
+        assert release.wait(10)
+        return args[0] if args else None
+
+    client = ExecutionClient(DirectBackend)
+    options = {
+        "preprocess": {"preprocess": slow},
+        "process": {"process_result": slow},
+        "complete": {"callback": slow},
+    }.get(stage, {})
+    kwargs = {
+        "validate": {"validate_inputs": slow},
+        "submitted": {"on_submitted": slow},
+    }.get(stage, {})
+    first = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('first')"), directory=tmp_path,
+                      output_file="first.out"),
+        **options,
+    )
+    second = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('second')"), directory=tmp_path,
+                      output_file="second.out"),
+    )
+
+    async def scenario():
+        task = asyncio.create_task(first.run_async(**kwargs))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            result = await asyncio.wait_for(second.run_async(), 5)
+            assert result.return_code == 0
+            assert not task.done()
+            assert not release.is_set()
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stage", ["preprocess", "process"])
+def test_cancelled_async_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
+    entered, release = Event(), Event()
+    resources = ExecutionResources()
+    manager = RunManager(MemoryRunStore())
+
+    def work(*args):
+        entered.set()
+        assert release.wait(10)
+        assert not resources.closed
+        return args[0] if args else None
+
+    spec = ExecutionSpec((sys.executable, "-c", "print('result')"),
+                         directory=tmp_path, output_file="out")
+    run = ExecutionClient(DirectBackend).create_run(
+        spec, tracked=manager, owned_resources=resources,
+        **({"preprocess": work} if stage == "preprocess" else {"process_result": work}),
+    )
+
+    async def scenario():
+        task = asyncio.create_task(run.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            owner = manager.store.observation_lock(run.record)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert not resources.closed
+            assert not owner.acquire(blocking=False)
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert resources.closed
+        assert owner.acquire(blocking=False)
+        owner.release()
+        record = manager.store.get(run.id)
+        if stage == "process":
+            assert record.file_state == RunFileState.POSTPROCESSED
+            assert run.result.return_code == 0
+        else:
+            assert record.file_state == RunFileState.FAILED
+            assert run.backend_id is None
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_result_capture_preserves_completed_files(tmp_path, monkeypatch):
+    from kkrunner.runs import run as run_module
+
+    entered, release = Event(), Event()
+    original = run_module.captured_outcome
+
+    def capture(*args):
+        entered.set()
+        assert release.wait(10)
+        return original(*args)
+
+    monkeypatch.setattr(run_module, "captured_outcome", capture)
+    manager = RunManager(MemoryRunStore())
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print('result')"),
+                      directory=tmp_path, output_file="out"),
+        tracked=manager,
+    )
+
+    async def scenario():
+        task = asyncio.create_task(run.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert manager.store.get(run.id).file_state == RunFileState.DONE
+        assert run.result.return_code == 0
+
+    asyncio.run(scenario())
