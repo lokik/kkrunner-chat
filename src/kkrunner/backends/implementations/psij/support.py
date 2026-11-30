@@ -73,7 +73,7 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
 
     def deliver(status):
         if not finished.done():
-            finished.set_result(status)
+            finished.set_result(native_status_reply(status))
 
     def status_changed(_job, status):
         facts = psij_status(status, attached=True)
@@ -84,15 +84,11 @@ async def _follow_scheduler(handle, streams, paths, offsets, poll_interval, *, o
         except RuntimeError:
             pass  # Observation has already closed its event loop.
 
-    async def wait_terminal():
-        facts = await finished
-        return native_status_reply(facts)
-
     try:
         job.set_job_status_callback(status_changed)
         status_changed(job, job.status)
         return await controlled_named_files(
-            paths, streams, offsets, wait_terminal(), max(poll_interval, 1.0),
+            paths, streams, offsets, finished, max(poll_interval, 1.0),
             output=output, control=control, reader=follow_growing_files,
         )
     finally:
