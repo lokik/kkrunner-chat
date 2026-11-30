@@ -151,12 +151,12 @@ async def get_files(target, files, source_directory, destination_directory, *, r
                                  conditions=conditions, best_effort=best_effort)
 
 
-async def query_target_files(target, sources, *, root=None, digest=False):
+def query_target_files(target, sources, *, root=None, digest=False):
     """Observe files through the same operation on either target."""
     if not target.is_local:
         sources = [os.fsdecode(path) for path in _sources(sources)]
         root = None if root is None else os.fsdecode(root)
-    return checked_files(await target.call_async(
+    return checked_files(target.call(
         Operation.standalone(query_files), sources, root=root, digest=digest,
     ))
 
