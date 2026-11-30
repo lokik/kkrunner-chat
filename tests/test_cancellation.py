@@ -491,16 +491,13 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
         raise RuntimeError("native operation failed before backend call")
 
     async def close():
-        closed.append(True)
-        assert run._observer is None
-        assert run._output_requested is None
-        assert run._native_scope == "open"
+        closed.append((run._observer, run._output_requested, run._native_scope))
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
     monkeypatch.setattr(execution, "close", close)
     with pytest.raises(RuntimeError, match="native operation failed"):
         run._execute_native(request=request, follow_options=native_observation(run))
-    assert closed == [True]
+    assert closed == [(None, None, "closing")]
     assert run._native_scope is None
     assert not execution.entered.is_set()
 
@@ -969,3 +966,38 @@ def test_prelaunch_wait_propagates_its_own_interrupt(monkeypatch):
         job._begin_native_submission(future)
     assert job.state == RunState.NEW
     assert not execution.entered.is_set()
+
+
+def test_cancellation_cannot_dispatch_against_closing_binding(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    job, execution, _ = _controlled_job(already_running=True)
+    closing, release = Event(), Event()
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.RUNNING), None
+
+    async def close():
+        closing.set()
+        assert await asyncio.to_thread(release.wait, 5)
+
+    monkeypatch.setattr(execution, "observe", observe)
+    monkeypatch.setattr(execution, "close", close)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        outcome = pool.submit(drive_native, job)
+        try:
+            assert closing.wait(5)
+            assert job._native_scope == "closing"
+            cancellation = job.cancel()
+            # A barrier on the existing loop executes after the dispatch callback.
+            async def barrier():
+                pass
+            run_on_client_loop_sync(barrier)
+            assert execution.cancel_calls == 0
+            assert not cancellation.done()
+        finally:
+            release.set()
+        outcome.result(timeout=5)
+    with pytest.raises(RuntimeError, match="Observation ended before cancellation was dispatched"):
+        cancellation.result(timeout=5)
+    assert job._native_scope is None
