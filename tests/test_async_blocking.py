@@ -469,3 +469,49 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
     assert run.record == manager.store.get(run.id)
     assert not run.record.is_active
     assert run.backend_id is None
+
+
+def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
+    from kkrunner import RunStore
+    from kkrunner.support.client_loop import run_on_client_loop
+
+    manager = RunManager(RunStore(tmp_path / "history"))
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print('done')"),
+                      directory=tmp_path, output_file="out"),
+        tracked=manager, detached=True,
+    )
+    run.submit()
+    owner = manager.store.observation_lock(run.record)
+    entered, release = Event(), Event()
+    get = manager.store.get
+
+    def slow_get(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return get(*args, **kwargs)
+
+    async def ping():
+        return True
+
+    async def scenario():
+        task = asyncio.create_task(run.wait_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert not owner.acquire(blocking=False)
+            assert await asyncio.wait_for(run_on_client_loop(ping), 3)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert owner.acquire(blocking=False)
+        owner.release()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.store, "get", slow_get)
+        asyncio.run(scenario())
+    # The interrupted setup never began observation or consumed the files.
+    assert run.wait().return_code == 0
