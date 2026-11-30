@@ -1278,7 +1278,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(local / "missing.dat", remote / "missing.dat", optional=True, availability_state="failed"),
             )),
             mapping=FileMapping(local, remote),
@@ -2460,7 +2460,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     target = SshTarget("loopback")
     out = FileEntry(local / "out", remote / "out", availability_state="pending")
     missing = FileEntry(local / "err", remote / "err", availability_state="pending")
-    files = FileManifest( outputs=OutputDeclarations((out,), caches=(out,), stdout=out, stderr=missing), mapping=FileMapping(local, remote), output_sync="always")
+    files = FileManifest( outputs=OutputFiles((out,), caches=(out,), stdout=out, stderr=missing), mapping=FileMapping(local, remote), output_sync="always")
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
     record = record.update_native(ExecutionStatus(RunState.CANCELLED))
     from dataclasses import replace
@@ -2518,10 +2518,10 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     stream = FileEntry(local / path, remote / path, availability_state="pending")
     # This declaration has no target-side location and cannot participate in
     # remote collection. Its spelling is also a literal stdout pathname.
-    declaration = FileEntry(local / path, kind="pattern", availability_state="skipped")
+    declaration = FileEntry(local / path, kind="pattern", collect=False)
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
-        files=FileManifest( outputs=OutputDeclarations(caches=(declaration,), stdout=stream),
+        files=FileManifest( outputs=OutputFiles(caches=(declaration,), stdout=stream),
                            mapping=FileMapping(local, remote), output_sync="always"),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
@@ -2554,7 +2554,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending")),
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
@@ -2635,7 +2635,7 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(path, remote / path.name, version=original, availability_state="available")),
+            outputs=OutputFiles(stdout=FileEntry(path, remote / path.name, version=original, availability_state="available")),
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     )

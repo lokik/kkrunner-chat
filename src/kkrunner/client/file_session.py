@@ -18,6 +18,7 @@ from kkrunner.files.manifest import (
     FileEntry,
     FileSyncPolicy,
     InputFiles,
+    OutputFiles,
 )
 from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
 from kkrunner.files.queries import (
@@ -687,14 +688,15 @@ class FileSession:
                     root = manifest.mapping.remote_root
                     discovered = dict(zip(requests, self.target.call(
                         Operation.standalone(discover_members), requests, root=root,
-                    ))) if requests else {}
+                    )))
                     self._files = record_result_patterns(
                         manifest, ((role, entry, discovered[request])
                                    for role, entry, request in patterns),
                         remote_to_local=manifest.mapping.map_remote,
                         require_outputs=required and self.output_policy != FileSyncPolicy.NEVER,
                     )
-                self._files = self._files.freeze_outputs()
+                else:
+                    self._files = manifest.freeze_outputs()
             if failure := self._files.first_failed_file:
                 raise FileNotFoundError(failure.availability_message or "File discovery failed")
         except Exception as exc:
@@ -705,8 +707,8 @@ class FileSession:
     def finalize(self, status, *, sync=True, digest_regular_files=True):
         """Collect the previously selected files; never expand declarations."""
         self._check_finalization(status)
-        # No discovery or transfer is allowed to change output membership here.
-        self._files = self._files.freeze_outputs()
+        if not isinstance(self._files.outputs, OutputFiles):
+            raise ValueError("File collection requires materialized output membership")
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
             if not self.files_are_local:

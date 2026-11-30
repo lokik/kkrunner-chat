@@ -105,7 +105,8 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     output = tmp_path / "run.out"
     output.write_bytes(b"partial")
     initial = save_snapshot(
-        initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=initial.execution.submitted("existing-backend")
+        initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=initial.files.freeze_outputs(),
+        execution=initial.execution.submitted("existing-backend")
     )
     failed_files = initial.files.publish_results(availability={str(output): ("failed", "interrupted transfer")})
     failed = save_snapshot(
@@ -163,7 +164,8 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         processing_required=True,
     ))
     record = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, execution=record.execution.submitted("existing-backend")
+        record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=record.files.freeze_outputs(),
+        execution=record.execution.submitted("existing-backend")
     )
     save_snapshot(
         record,

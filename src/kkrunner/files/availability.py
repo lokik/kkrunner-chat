@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from itertools import chain
 from functools import cache
 
+from kkrunner.files.manifest import OutputFiles
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path
@@ -279,8 +280,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
 
     caches = resolved_entries("cache", files.caches)
     outputs = tuple(resolved_entries("output", files.outputs))
-    return replace(files, outputs=replace(files.outputs, entries=outputs,
-                                          caches=bind_cache_baselines(caches) if remote else tuple(caches)),
+    return replace(files, outputs=OutputFiles(outputs,
+                                              bind_cache_baselines(caches) if remote else tuple(caches),
+                                              stdout=files.stdout, stderr=files.stderr),
                    failed_declarations=(*files.failed_declarations, *diagnostics))
 
 
@@ -323,7 +325,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
         for role, entry, request in exact
     })
     if patterns:
-        files = record_result_patterns(
+        return record_result_patterns(
             files, ((role, entry, discovered[request]) for role, entry, request in patterns),
             require_outputs=require_outputs,
         )
@@ -411,7 +413,8 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
     """Capture resolved files without discovering declarations again."""
     if result_files.captured_at is not None or result_files.first_failed_file is not None:
         return result_files
-    result_files = result_files.freeze_outputs()
+    if not isinstance(result_files.outputs, OutputFiles):
+        raise ValueError("File capture requires materialized output membership")
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
     paths = set()

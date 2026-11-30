@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kkrunner.files import InputFiles, OutputDeclarations
+from kkrunner.files import InputFiles, OutputDeclarations, OutputFiles
 import os
 
 import pytest
@@ -272,7 +272,7 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, require_digest=True)
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version)))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
     if changed:
         path.write_bytes(b"replaced after publication")
         with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
@@ -331,7 +331,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
                  "/remote/tree": ("directory",)}
     caches = tuple(replace(entry, remote_baseline=baselines.get(entry.remote_path)) for entry in caches)
     files = FileManifest(
-                         outputs=OutputDeclarations(caches=caches, stdout=FileEntry(output, availability_state="available", version=version)))
+                         outputs=OutputFiles(caches=caches, stdout=FileEntry(output, availability_state="available", version=version)))
     if failure == "transfer":
         files = files.publish_results(availability={
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
@@ -366,7 +366,7 @@ def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeyp
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, digest=False)
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version)))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
 
     def unexpected_digest(*args, **kwargs):
         pytest.fail("A metadata-only receipt cannot be verified using a new digest")
@@ -440,7 +440,7 @@ def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeyp
     path = tmp_path / "out"
     path.write_text("published")
     version = FileVersion.capture(path, digest=digest)
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version), stderr=FileEntry(path, availability_state="available")))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version), stderr=FileEntry(path, availability_state="available")))
 
     def unexpected(*args, **kwargs):
         pytest.fail("Final capture must reuse the entry's publication evidence")
@@ -469,7 +469,7 @@ def test_final_capture_keeps_normalized_receipt_precedence(tmp_path, reverse):
                FileEntry(path, availability_state="available", version=current))
     if reverse:
         entries = entries[::-1]
-    manifest = FileManifest(outputs=OutputDeclarations(entries))
+    manifest = FileManifest(outputs=OutputFiles(entries))
     assert manifest.outputs.normalized_versions() == {str(path): current}
     assert manifest.outputs.normalized_versions()[str(path)] is current
     result = snapshot_result_files(manifest, sync=False)

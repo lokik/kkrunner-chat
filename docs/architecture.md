@@ -246,6 +246,8 @@ An empty InputFiles is a materialized empty set, not an unresolved declaration.
 The persisted manifest is decoded at the history boundary; runtime collections
 contain typed immutable entries and are not re-decoded during publication.
 Output discovery likewise replaces the active output declarations with OutputFiles.
+Collection and capture consume this committed membership; they cannot freeze
+an unresolved declaration set implicitly.
 Collected members are literal paths; uncollected expressions remain only as
 footprint entries. Availability and captured versions can change without
 reopening discovery. The capture timestamp belongs to OutputFiles; an
