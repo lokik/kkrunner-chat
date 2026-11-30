@@ -591,12 +591,12 @@ class Run:
             files = record.files.merge_result(files)
             # Classify the actual manifest before choosing resource cleanup.
             # FileSession has already recorded output publication failures.
-            if files.failed_files and file_failure_phase is None:
+            if file_failure_phase is None and (failed := files.failed_files):
                 file_state = RunFileState.FAILED
                 file_failure_phase = collection_failure_phase(
                     record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
                 )
-                file_message = files.availability_message or file_message
+                file_message = failed[0].availability_message or file_message
         except BaseException:
             self._release_resources(preserve=True, suppress_errors=True)
             raise
