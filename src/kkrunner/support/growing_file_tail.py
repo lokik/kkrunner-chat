@@ -209,7 +209,9 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, stop=None, wakeup=None):
+@depends_on(wait_for_output_change)
+async def follow_file_output(read, sizes, offsets, emit, terminal, *, poll_interval,
+                             stop=None, wakeup=None, changed=None):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
     import inspect
@@ -254,7 +256,7 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, stop
         if copied:
             await asyncio.sleep(0)
         else:
-            await wait()
+            await wait_for_output_change(poll_interval, wakeup=wakeup, stop=stop, changed=changed)
     return result, False
 
 
@@ -267,27 +269,21 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
     """
     async with GrowingFileTail(paths, offsets=offsets, poll_interval=poll_interval,
                                sources=sources) as tail:
-        async def wait():
-            await tail.wait_for_change(wakeup=wakeup, stop=stop)
-
         return await follow_file_output(
             lambda limits: tail.read_available(max_sizes=limits), tail.snapshot_sizes, tail.offsets,
-            on_chunk, terminal, wait, stop=stop, wakeup=wakeup,
+            on_chunk, terminal, poll_interval=tail.poll_interval, stop=stop, wakeup=wakeup,
+            changed=tail._changed if tail._fd is not None else None,
         )
 
 
 @portable
-@depends_on(read_output_chunks, output_sizes, follow_file_output, wait_for_output_change)
+@depends_on(read_output_chunks, output_sizes, follow_file_output)
 async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interval, wakeup, stop, sources):
     """Portable reader using timed filesystem checks instead of inotify."""
-
-    async def wait():
-        await wait_for_output_change(poll_interval, wakeup=wakeup, stop=stop)
-
     return await follow_file_output(
         lambda limits: read_output_chunks(paths, offsets, sources, max_sizes=limits),
-        lambda: output_sizes(paths, sources), offsets, on_chunk, terminal, wait,
-        stop=stop, wakeup=wakeup,
+        lambda: output_sizes(paths, sources), offsets, on_chunk, terminal,
+        poll_interval=poll_interval, stop=stop, wakeup=wakeup,
     )
 
 
