@@ -734,15 +734,18 @@ def test_supervisor_streams_never_remove_caller_owned_directory(_socket_path):
     asyncio.run(check())
 
 
-def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path):
+def test_finish_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path):
 
     async def check():
         out = tmp_path / "out"
         err = tmp_path / "stderr-is-a-directory"
         err.mkdir()
         streams = _streams(out, err)
-        with pytest.raises(IsADirectoryError):
-            await streams.start(_socket_path())
+        try:
+            with pytest.raises(IsADirectoryError):
+                await streams.start(_socket_path())
+        finally:
+            await streams.finish()
         assert streams.channels["out"].spool.closed
         assert streams.channels["err"].spool is None
         assert streams._server is None
@@ -752,7 +755,7 @@ def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path, _s
     asyncio.run(check())
 
 
-def test_supervisor_start_closes_streams_without_removing_directory_on_socket_bind_error(tmp_path, monkeypatch, _socket_path):
+def test_finish_closes_streams_after_socket_bind_error(tmp_path, monkeypatch, _socket_path):
 
     async def fail_bind(*args, **kwargs):
         raise OSError("cannot bind supervisor socket")
@@ -761,8 +764,11 @@ def test_supervisor_start_closes_streams_without_removing_directory_on_socket_bi
 
     async def check():
         streams = _streams(tmp_path / "out", tmp_path / "err")
-        with pytest.raises(OSError, match="cannot bind supervisor socket"):
-            await streams.start(_socket_path())
+        try:
+            with pytest.raises(OSError, match="cannot bind supervisor socket"):
+                await streams.start(_socket_path())
+        finally:
+            await streams.finish()
         assert all(channel.spool.closed for channel in streams.channels.values())
         assert streams._server is None
         assert not (tmp_path / "out").is_dir()
@@ -772,7 +778,7 @@ def test_supervisor_start_closes_streams_without_removing_directory_on_socket_bi
     asyncio.run(check())
 
 
-def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socket_path):
+def test_finish_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socket_path):
     from kkrunner.backends.implementations.supervised import streams as module
 
     def fail_chmod(path, mode):
@@ -782,44 +788,16 @@ def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypat
 
     async def check():
         streams = _streams(tmp_path / "out", None)
-        with pytest.raises(OSError, match="socket permissions unavailable"):
-            await streams.start(_socket_path())
+        try:
+            with pytest.raises(OSError, match="socket permissions unavailable"):
+                await streams.start(_socket_path())
+        finally:
+            await streams.finish()
         assert streams.channels["out"].spool.closed
         assert streams._server is not None
         assert not streams._server.is_serving()
         assert Path(streams.socket_path).parent.is_dir()
         assert not Path(streams.socket_path).exists()
-
-    asyncio.run(check())
-
-
-def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, monkeypatch, _socket_path):
-    """A second failure from finish() must not mask the original error."""
-    import os
-
-    startup_error = OSError("socket bind failed")
-    cleanup_error = OSError("cleanup failed")
-    original_finish = SupervisorStreams.finish
-
-    async def fail_bind(*args, **kwargs):
-        raise startup_error
-
-    async def cleanup_then_fail(self):
-        await original_finish(self)
-        raise cleanup_error
-
-    monkeypatch.setattr(asyncio, "start_unix_server", fail_bind)
-    monkeypatch.setattr(SupervisorStreams, "finish", cleanup_then_fail)
-
-    async def check():
-        streams = _streams(tmp_path / "out", None)
-        with pytest.raises(OSError) as raised:
-            await streams.start(_socket_path())
-        assert raised.value is startup_error
-        assert raised.value.__cause__ is cleanup_error
-        assert streams.channels["out"].spool.closed
-        assert os.path.isdir(os.path.dirname(streams.socket_path))
-        assert not os.path.exists(streams.socket_path)
 
     asyncio.run(check())
 

@@ -679,6 +679,16 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         "socket_path": worker_socket_path,
         "detached": True,
     }
+    finished = []
+    original_finish = remote_process_worker.SupervisorStreams.finish
+
+    async def finish(self, outcome=None):
+        finished.append(outcome)
+        await original_finish(self, outcome)
+        if failure == "startup_cleanup":
+            raise OSError("cleanup failed")
+
+    monkeypatch.setattr(remote_process_worker.SupervisorStreams, "finish", finish)
     if failure == "stream_start":
 
         async def broken_start(_self, socket_path):
@@ -692,17 +702,10 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
 
         monkeypatch.setattr(remote_process_worker, "_set_active_state", fail_active)
     elif failure == "startup_cleanup":
-        original_finish = remote_process_worker.SupervisorStreams.finish
-
         async def fail_socket_bind(*args, **kwargs):
             raise OSError("socket bind failed")
 
-        async def cleanup_then_fail(self):
-            await original_finish(self)
-            raise OSError("cleanup failed")
-
         monkeypatch.setattr(asyncio, "start_unix_server", fail_socket_bind)
-        monkeypatch.setattr(remote_process_worker.SupervisorStreams, "finish", cleanup_then_fail)
     else:
         # A lost acknowledgement is now allowed for detached runs; exercise
         # an actual descriptor failure instead of disconnection.
@@ -713,13 +716,18 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
 
         monkeypatch.setattr(remote_process_worker, "_send_submission", fail_handshake)
     try:
-        assert asyncio.run(remote_process_worker._run(spec, "test-identity")) == 127
+        if failure == "startup_cleanup":
+            with pytest.raises(OSError, match="cleanup failed"):
+                asyncio.run(remote_process_worker._run(spec, "test-identity"))
+        else:
+            assert asyncio.run(remote_process_worker._run(spec, "test-identity")) == 127
         with os.fdopen(read_fd, "rb") as reader:
             raw = reader.read()
         read_fd = None
         with pytest.raises(OSError):
             os.fstat(write_fd)
         outcome = remote_mailbox.read_outcome(receipt)
+        assert finished == [outcome]
         if failure == "handshake":
             assert raw == b""
         else:
@@ -734,7 +742,8 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
             assert "active state publication failed" in outcome["error"]
         if failure == "startup_cleanup":
             assert "socket bind failed" in outcome["error"]
-            assert "cleanup failed" in outcome["error"]
+            # Endpoint retirement is after the immutable native receipt.
+            assert "cleanup failed" not in outcome["error"]
     finally:
         if read_fd is not None:
             os.close(read_fd)

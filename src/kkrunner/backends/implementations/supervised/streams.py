@@ -116,21 +116,13 @@ class SupervisorStreams:
             self.stop_requested.set_result(None)
 
     async def start(self, socket_path):
+        """Open resources; the caller must finish even after partial startup."""
         self.socket_path = socket_path
-        try:
-            for channel in self.channels.values():
-                if channel.path is not None:
-                    channel.spool = open_new_output(channel.path, "w+b", buffering=0)
-            self._server = await asyncio.start_unix_server(self._start_connection, self.socket_path)
-            os.chmod(self.socket_path, 0o600)
-        except BaseException as startup_error:
-            # Keep the original startup failure as the raised exception,
-            # while retaining the cleanup failure as its explicit cause.
-            try:
-                await self.finish()
-            except BaseException as cleanup_error:
-                raise startup_error from cleanup_error
-            raise
+        for channel in self.channels.values():
+            if channel.path is not None:
+                channel.spool = open_new_output(channel.path, "w+b", buffering=0)
+        self._server = await asyncio.start_unix_server(self._start_connection, self.socket_path)
+        os.chmod(self.socket_path, 0o600)
 
     async def publish(self, kind, data):
         if self._terminal is not None:
