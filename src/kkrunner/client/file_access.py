@@ -145,8 +145,8 @@ class FileAccess:
             return ()
         selected = set(paths)
         declared = {}
-        for entry in run.files.entries:
-            if entry.remote_path is None or entry.remote_path not in selected or run.files.is_pattern(entry):
+        for entry in run.files.concrete_entries:
+            if entry.remote_path is None or entry.remote_path not in selected:
                 continue
             previous = declared.setdefault(entry.remote_path, entry.kind)
             if previous != entry.kind:

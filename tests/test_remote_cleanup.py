@@ -8,7 +8,7 @@ import pytest
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import FileAccess
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.manifest import FileEntry, FileManifest
+from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.runs import WorkingDirectory
 
@@ -564,3 +564,29 @@ def test_directory_cleanup_rejects_incomplete_tree_and_preserves_link_identity(t
     assert reply["status"] == "skipped"
     assert (nested / "data").read_text() == "data"
     assert (outside / "keep").read_text() == "keep"
+
+
+def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
+    transport = LoopbackSshTransport()
+    access = FileAccess(transport)
+    stream = tmp_path / "stdout[1].log"
+    scratch = tmp_path / "scratch.dat"
+    cache = tmp_path / "remote-cache.dat"
+    for path in (stream, scratch, cache):
+        path.write_text("result")
+    files = FileManifest(
+        stdout=FileEntry(stream, stream),
+        outputs=(FileEntry(scratch, scratch, collect=False),),
+        caches=(CacheEntry(FileEntry(remote_path=cache)),),
+    )
+    record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
+    paths = tuple(map(str, (stream, scratch, cache)))
+    review = access.inspect_remote_files(record, paths)
+    assert tuple(item["path"] for item in review) == paths
+    assert all(item["status"] == "ok" for item in review)
+    with pytest.raises(ValueError, match="distinct"):
+        access.inspect_remote_files(record, (paths[0], paths[0]))
+    assert all(item["status"] == "deleted" for item in access.delete_remote_files(
+        record, {item["path"]: _identity(item) for item in review},
+    ))
+    assert not any(path.exists() for path in (stream, scratch, cache))
