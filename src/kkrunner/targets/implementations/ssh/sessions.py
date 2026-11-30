@@ -246,11 +246,11 @@ def _submit_pooled(transport, operation, args, kwargs):
     return pool, future, token
 
 
-def call_pooled(transport, operation, *args, **kwargs):
+def call_pooled(transport, operation, *args, rpc_timeout=None, **kwargs):
     pool, future, token = _submit_pooled(transport, operation, args, kwargs)
     try:
-        return future.result()
-    except KeyboardInterrupt:
+        return future.result(timeout=rpc_timeout)
+    except (KeyboardInterrupt, TimeoutError):
         if not future.done():
             with _CHANGED:
                 pool._cancel(token)

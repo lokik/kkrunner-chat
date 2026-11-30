@@ -1,6 +1,5 @@
 """Backend-independent snapshots, retrieval and cleanup on a filesystem target."""
 
-import asyncio
 import os
 import posixpath
 from pathlib import Path
@@ -12,7 +11,6 @@ from kkrunner.files.manifest import FileEntry
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
 from kkrunner.files import transport
-from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 class FileAccess:
@@ -105,21 +103,20 @@ class FileAccess:
             raise ValueError("Only distinct, declared remote manifest paths may be inspected or deleted")
         # Authorization uses the persisted names. Only the target resolves
         # those names to filesystem paths; confirmation keys remain unchanged.
-        async def request():
-            return await asyncio.wait_for(
-                self.target.call_async(
-                    Operation.standalone(remote_file_cleanup),
-                    paths, expected=expected, kinds=declared,
-                ),
-                timeout=45 if expected is not None else 15,
-            )
-
-        return tuple(run_on_client_loop_sync(request))
+        return tuple(self.target.call(
+            Operation.standalone(remote_file_cleanup),
+            paths, expected=expected, kinds=declared,
+            rpc_timeout=45 if expected is not None else 15,
+        ))
 
     def inspect_remote_files(self, run, paths):
         """Retrieve exact remote file identities for a deletion confirmation."""
         return self._remote_cleanup(run, paths)
 
     def delete_remote_files(self, run, expected):
-        """Delete explicitly approved files, reporting per-file failures."""
+        """Delete approved files, reporting per-file failures.
+
+        A transport timeout does not establish whether the remote deletion
+        occurred. Inspect the paths again before making another request.
+        """
         return self._remote_cleanup(run, tuple(expected), expected=expected)

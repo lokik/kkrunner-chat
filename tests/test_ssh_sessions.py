@@ -784,3 +784,43 @@ def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_s
         assert target.call(operation, "success") == {"value": [1, 2]}
     finally:
         target.close()
+
+
+@pytest.mark.parametrize("pool_size", [0, 2])
+def test_synchronous_rpc_timeout_retires_blocked_transport(loopback, pool_size):
+    from dataclasses import replace
+
+    target = replace(loopback, pool_size=pool_size)
+    pid = Operation.standalone(_remote_pid)
+    try:
+        first = target.call(pid)
+        with pytest.raises(TimeoutError):
+            target.call(pid, 30, rpc_timeout=0.1)
+        assert target.call(pid, rpc_timeout=5) != first
+    finally:
+        target.close()
+
+
+def test_queued_rpc_timeout_does_not_interrupt_active_session(loopback, tmp_path):
+    from dataclasses import replace
+    from concurrent.futures import ThreadPoolExecutor
+
+    target = replace(loopback, pool_size=1)
+    started, release = tmp_path / "started", tmp_path / "release"
+    operation = Operation.standalone(_wait_for_file)
+    pid = Operation.standalone(_remote_pid)
+    try:
+        first = target.call(pid)
+        with ThreadPoolExecutor(max_workers=1) as callers:
+            active = callers.submit(target.call, operation, str(started), str(release))
+            try:
+                asyncio.run(_until(started.exists))
+                with pytest.raises(TimeoutError):
+                    target.call(pid, rpc_timeout=0.1)
+                assert not active.done()
+            finally:
+                release.touch()
+            assert active.result(timeout=5) == 42
+        assert target.call(pid, rpc_timeout=5) == first
+    finally:
+        target.close()

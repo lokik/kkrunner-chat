@@ -75,8 +75,8 @@ class Target:
             return home if path == "~" else posixpath.normpath(posixpath.join(home, path[2:]))
         return posixpath.normpath(path)
 
-    def call(self, operation: Operation, *args, **kwargs):
-        """Invoke a synchronous native operation and return its reply."""
+    def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
+        """Invoke a synchronous native operation; optionally bound the transport wait."""
         raise NotImplementedError
 
     async def call_async(self, operation: Operation, *args, **kwargs):

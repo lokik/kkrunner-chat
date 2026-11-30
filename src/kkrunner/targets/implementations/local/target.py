@@ -47,7 +47,9 @@ class LocalTarget(Target):
                          output=enabled, follow_options=options)
         return await call.observe(subscription, completion)
 
-    def call(self, operation: Operation, *args, **kwargs):
+    def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
+        if rpc_timeout is not None:
+            raise NotImplementedError("A local Python call cannot be interrupted by a transport timeout")
         return invoke_sync(operation.resolve(), *args, **kwargs)
 
     async def call_async(self, operation: Operation, *args, **kwargs):

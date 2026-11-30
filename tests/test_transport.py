@@ -479,7 +479,7 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeyp
     elif status == "error":
         item["error"] = {"errno": 13, "message": "permission denied"}
 
-    def run(argv, *, input=None, check=True, capture_output=False):
+    def run(argv, *, input=None, check=True, capture_output=False, timeout=None):
         assert capture_output
         calls.append((argv, json.loads(input), check))
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"version": 1, "result": [item]}).encode(), stderr=b"")
