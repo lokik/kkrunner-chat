@@ -21,6 +21,10 @@ from kkrunner.runs.base import FailurePhase
 
 def _refresh(job):
     """Refresh through the owning Run and inspect committed native facts."""
+    # The injected native binding supplies the same status facts as the client.
+    job.client.status = lambda *executions: tuple(
+        job._binding.status(execution.backend_id) for execution in executions
+    )
     job.refresh()
     return job.record.observed_status()
 
@@ -47,7 +51,7 @@ class _BackendExecution:
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
         return self.native_status, None
 
-    async def status(self, backend_id):
+    def status(self, backend_id):
         self.status_calls += 1
         return self.native_status
 
@@ -187,13 +191,13 @@ class _FinishedExecution:
         self.events.append("submit")
         self.state = RunState.FINISHED
         self.submitted = True
-        return "opaque-job", await self.status("opaque-job")
+        return "opaque-job", self.status("opaque-job")
 
     async def observe(self, backend_id, on_output, **options):
         self.events.append("observe" if self.submitted else "wait")
-        return await self.status(backend_id), self.delivery_error
+        return self.status(backend_id), self.delivery_error
 
-    async def status(self, backend_id):
+    def status(self, backend_id):
         return ExecutionStatus(
             self.state, return_code=self.return_code,
             failure_phase=self.failure_phase, message=self.failure_message,
@@ -536,9 +540,9 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     finish = Event()
     refreshed = []
 
-    async def status(backend_id):
+    def status(backend_id):
         entered.set()
-        assert await asyncio.to_thread(release_query.wait, 5)
+        assert release_query.wait(5)
         return ExecutionStatus(RunState.RUNNING)
 
     async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
@@ -648,6 +652,8 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
 def test_failed_follow_observes_native_publication_once(initial, monkeypatch, caplog):
     execution = _BackendExecution()
     job = native_run(execution, backend_id="existing", initial_status=initial, detached=True)
+    from threading import get_ident
+    caller = get_ident()
     queried = []
 
     async def follow(backend_id, on_output, **options):
@@ -659,7 +665,9 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
         ))
         raise OSError("follow connection lost")
 
-    async def status(backend_id):
+    def status(backend_id):
+        from threading import get_ident
+        assert get_ident() == caller
         queried.append(backend_id)
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -813,7 +821,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
         assert await asyncio.to_thread(release.wait, 5)
         return ExecutionStatus(RunState.UNKNOWN), None
 
-    async def status(backend_id):
+    def status(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     execution.observe = observe
@@ -841,7 +849,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     execution = _BackendExecution()
     execution.native_status = ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
 
-    async def status(backend_id):
+    def status(backend_id):
         return final
 
     execution.status = status
@@ -862,7 +870,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
     execution = _BackendExecution()
     execution.native_status = ExecutionStatus(RunState.FINISHED)
 
-    async def status(backend_id):
+    def status(backend_id):
         return ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution")
 
     execution.status = status
@@ -905,13 +913,14 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
     execution.native_status = ExecutionStatus(RunState.QUEUED)
     entered, release = Event(), Event()
 
-    async def status(backend_id):
+    def status(backend_id):
         entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
+        assert release.wait(5)
         return ExecutionStatus(RunState.QUEUED)
 
     execution.status = status
     job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
+    job.client.status = lambda *executions: tuple(status(item.backend_id) for item in executions)
     query = Thread(target=job.refresh)
     query.start()
     try:

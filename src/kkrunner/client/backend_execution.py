@@ -9,7 +9,6 @@ or file synchronization.
 from __future__ import annotations
 
 import warnings
-from functools import partial
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
@@ -51,22 +50,13 @@ def query_native_status(backend, target, identities):
     if not identities:
         return []
     if backend.name == "slurm":
-        return run_on_client_loop_sync(query_native_status_async, backend, target, identities)
+        from kkrunner.client.slurm import status_slurm
+        return run_on_client_loop_sync(status_slurm, target, identities)
     try:
         replies = target.call(Operation.for_backend(backend, "status"), identities)
     except (OSError, SubprocessError) as exc:
         return _unavailable_status_replies(identities, exc)
     return _validate_status_replies(identities, replies)
-
-
-async def query_native_status_async(backend, target, identities):
-    """Query native status on the loop that owns live observation."""
-    if backend.name == "slurm":
-        from kkrunner.client.slurm import status_slurm
-        return await status_slurm(target, identities)
-    return await query_status_replies(
-        partial(target.call_async, Operation.for_backend(backend, "status")), identities,
-    )
 
 
 def require_submission_recovery(backend, submission_key):
@@ -226,9 +216,9 @@ class ExecutionBinding:
                     return status, OSError(replay["output_error"])
         return status, None
 
-    async def status(self, backend_id):
-        """Recover native facts for the execution being observed."""
-        reply, = await query_native_status_async(
+    def status(self, backend_id):
+        """Recover native facts through the ordinary synchronous status query."""
+        reply, = query_native_status(
             self.backend.implementation, self.target, [backend_id],
         )
         return decode_job_status(reply)

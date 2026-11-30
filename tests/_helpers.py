@@ -65,7 +65,7 @@ def prepare_native_submission(job, request):
     return request
 
 
-async def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None):
+def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None):
     from dataclasses import replace
     from kkrunner import RunFileState
     from kkrunner.runs.records import RunRecord
@@ -73,7 +73,7 @@ async def open_native_run_parts(endpoint, execution, manifest, *, output_listene
     from kkrunner.client.backend_execution import ExecutionBinding
 
     binding = ExecutionBinding(endpoint.backend, endpoint.target)
-    status = await binding.status(execution.backend_id)
+    status = binding.status(execution.backend_id)
     record = RunRecord.new(directory=execution.directory, target=execution.target,
                            backend=execution.backend, files=manifest, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
@@ -82,7 +82,7 @@ async def open_native_run_parts(endpoint, execution, manifest, *, output_listene
 
 
 def open_native_run(endpoint, record, **options):
-    return asyncio.run(open_native_run_parts(endpoint, record.execution, record.files, **options))
+    return open_native_run_parts(endpoint, record.execution, record.files, **options)
 
 
 def local_execution_request(spec):

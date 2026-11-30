@@ -31,21 +31,21 @@ class _Runner:
     def configure_observation(self, **observation):
         pass
 
-    async def status(self, backend_id):
+    def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
     async def submit(self, request, on_output, **options):
         self.state = RunState.QUEUED
-        return "job", await self.status("job")
+        return "job", self.status("job")
 
     async def observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return await self.status(backend_id), None
+        return self.status(backend_id), None
 
     async def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()
-        return await self.status(backend_id)
+        return self.status(backend_id)
 
     async def close(self):
         pass

@@ -172,9 +172,7 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     assert timeouts == [15, 45]
 
 
-def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypatch):
-    from types import SimpleNamespace
-
+def test_live_cancellation_shares_run_loop_and_status_is_synchronous(monkeypatch):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import ExecutionBinding
@@ -182,50 +180,47 @@ def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypa
 
     client = ExecutionClient(DirectBackend)
     binding = ExecutionBinding(client.backend, client.target)
-    execution = SimpleNamespace(target=client.target, backend=client.backend, backend_id="job")
-    blocked = SimpleNamespace(target=client.target, backend=client.backend, backend_id="blocked")
     loops = []
     entered, cleaned = Event(), Event()
 
-    async def call(target, operation, *args):
+    async def call_async(target, operation, identity):
         loops.append(asyncio.get_running_loop())
-        if operation.method == "status":
-            if args[0] == ["blocked"]:
-                entered.set()
-                try:
-                    await asyncio.Event().wait()
-                finally:
-                    cleaned.set()
-            return [{"state": "finished"} for _ in args[0]]
         assert operation.method == "cancel"
+        if identity == "blocked":
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaned.set()
         return {"state": "cancelled"}
 
-    monkeypatch.setattr(type(client.target), "call_async", call)
+    def call(target, operation, identities):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        assert operation.method == "status"
+        assert identities == ["job"]
+        return [{"state": "finished"}]
 
-    async def get_loop():
-        return asyncio.get_running_loop()
-
-    shared = run_on_client_loop_sync(get_loop)
+    monkeypatch.setattr(type(client.target), "call_async", call_async)
+    monkeypatch.setattr(type(client.target), "call", call)
 
     async def scenario():
-        assert asyncio.get_running_loop() is shared
-        pending = asyncio.create_task(binding.status(blocked.backend_id))
+        pending = asyncio.create_task(binding.cancel("blocked", detached=True))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            status = await asyncio.wait_for(binding.status(execution.backend_id), 5)
+            status = await asyncio.wait_for(asyncio.to_thread(binding.status, "job"), 5)
             assert status.state is RunState.FINISHED
-            status = await asyncio.wait_for(
-                binding.cancel(execution.backend_id, detached=True), 5,
-            )
+            status = await asyncio.wait_for(binding.cancel("job", detached=True), 5)
             assert status.state is RunState.CANCELLED
         finally:
             pending.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(pending, 5)
         assert cleaned.is_set()
+        assert loops == [asyncio.get_running_loop()] * 2
 
     run_on_client_loop_sync(scenario)
-    assert loops == [shared] * 3
+
 
 def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
     from concurrent.futures import Future

@@ -77,7 +77,7 @@ class _ControlledExecution:
             raise TimeoutError("test did not cancel job")
         return ExecutionStatus(RunState.CANCELLED), None
 
-    async def status(self, backend_id):
+    def status(self, backend_id):
         return self.native_status
 
     async def cancel(self, backend_id, *, detached):

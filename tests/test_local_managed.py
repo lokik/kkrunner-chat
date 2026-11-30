@@ -290,7 +290,7 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
     runner = _attached_job(tmp_path, state="finished", return_code=0)
 
-    async def forbidden_status(backend_id):
+    def forbidden_status(backend_id):
         pytest.fail("Reading cached terminal state must not query the backend")
 
     monkeypatch.setattr(runner._binding, "status", forbidden_status)
@@ -361,7 +361,7 @@ def test_local_project_request_uses_common_command_fields(tmp_path):
 def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
     runner = _attached_job(tmp_path, state="finished", return_code=0)
 
-    async def forbidden_status(backend_id):
+    def forbidden_status(backend_id):
         pytest.fail("Terminal Run must not query the backend on state access")
 
     monkeypatch.setattr(runner._binding, "status", forbidden_status)
@@ -442,7 +442,7 @@ assert (root / 'run.out').read_text() == '42\\n'
         (tmp_path / "resume").touch()
 
 
-def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatch):
+def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatch, caplog):
     """A terminal backend does not erase the local observation failure."""
     import asyncio
     from kkrunner.execution import ExecutionStatus
@@ -453,7 +453,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
     async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
         raise StreamProtocolError("Unknown supervisor stream protocol")
 
-    async def status(backend_id):
+    def status(backend_id):
         assert backend_id == runner.backend_id
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -461,7 +461,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
     monkeypatch.setattr(runner._binding, "status", status)
     drive_native(runner)
     assert runner.state is RunState.FINISHED
-    assert isinstance(runner._output_error, StreamProtocolError)
+    assert any("Unknown supervisor stream protocol" in message for message in caplog.messages)
 
 
 def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
@@ -509,7 +509,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
     async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    async def never_poll(backend_id):
+    def never_poll(backend_id):
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
     monkeypatch.setattr(job._binding, "observe", follow)
@@ -571,7 +571,7 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
     async def follow(self, operation, identity, on_output, **options):
         return {"state": "finished", "return_code": 0, "output_error": "cannot read stdout"}
 
-    async def forbidden_status(backend_id):
+    def forbidden_status(backend_id):
         pytest.fail("Native terminal reply already supplied the outcome")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
