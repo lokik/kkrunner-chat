@@ -237,14 +237,13 @@ class FileSession:
                         map_other=map_source if on_target else map_other,
                     ), role, member_required)
         if not separate:
-            # Discovery already observed local wildcard members. Select
-            # named paths here as well; no later staging decision is needed
-            # for a filesystem shared with the execution target.
-            observed = {path for (_, syntax), members in local.items()
-                        if self.is_local and syntax == "pattern" for path, _ in members}
+            # Discovery already established local member paths and kinds.
+            # Only literal declarations not covered by that observation need
+            # a separate existence check on this filesystem.
+            observed = {member for members in local.values() for member in members}
             for target, entry in tuple(plan.items()):
                 exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-                if entry.local_path in observed or (
+                if (entry.local_path, entry.kind) in observed or (
                         entry.local_path is not None and exists(entry.local_path)):
                     continue
                 if not entry.optional and not self.is_local:

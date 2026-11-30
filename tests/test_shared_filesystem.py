@@ -92,6 +92,64 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert FileManifest(**asdict(files)).mapping == files.mapping
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypatch, shared):
+    import os
+    from kkrunner.client import file_session
+
+    local = tmp_path / "local"
+    tree = local / "tree"
+    tree.mkdir(parents=True)
+    (tree / "data.dat").write_text("data")
+    (tree / "empty").mkdir()
+    pattern_member = local / "part.dat"
+    pattern_member.write_text("part")
+    literal = local / "literal"
+    literal.write_text("literal")
+    remote = tmp_path / "remote"
+    remote.symlink_to(local, target_is_directory=True)
+    mapping = FileMapping(local_root=local, remote_root=remote, shared_filesystem=True)
+    spec = ExecutionSpec(
+        ("true",),
+        file_plan=FilePlan(
+            directory=local,
+            input_files=(FileSpec("tree", kind="directory"), "part*.dat",
+                         "tree/data.dat", "literal"),
+            mapping=mapping,
+        ),
+    )
+    client = ExecutionClient(target=SharedMount() if shared else LocalTarget())
+    session = client.file_session(spec.file_plan)
+    _, manifest = session.submission_footprint()
+    original_discovery = file_session.discover_members
+    discovered = False
+    checked = []
+
+    def discover(*args, **kwargs):
+        nonlocal discovered
+        result = original_discovery(*args, **kwargs)
+        discovered = True
+        return result
+
+    def observe(original):
+        def check(path):
+            if discovered and Path(path).is_relative_to(local):
+                checked.append(Path(path))
+            return original(path)
+        return check
+
+    monkeypatch.setattr(file_session, "discover_members", discover)
+    monkeypatch.setattr(os.path, "isfile", observe(os.path.isfile))
+    monkeypatch.setattr(os.path, "isdir", observe(os.path.isdir))
+    plan, inputs = session._resolve_inputs(manifest)
+    assert checked == [literal]
+    assert set(plan) == inputs
+    assert {Path(entry.local_path): entry.kind for entry in plan.values()} == {
+        tree: "directory", tree / "data.dat": "file", tree / "empty": "directory",
+        pattern_member: "file", literal: "file",
+    }
+
+
 def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     spec = ExecutionSpec(
         ("true",),
