@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from subprocess import SubprocessError
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from threading import RLock
@@ -14,7 +13,6 @@ from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
-from kkrunner.runs.files import receipt_ready_to_acknowledge
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, check_processing,
@@ -154,14 +152,14 @@ class RunManager:
             attached = record.update(lambda latest: _changed_record(
                 latest, execution=latest.execution.submitted(recovery["remote_id"]),
             ))
-            await self._acknowledge_receipts_async(attached, submission=True, client=client)
+            await run_files.acknowledge_receipts(attached, submission=True, client=client)
             if (observation := recovery.get("status")) is None:
                 status, = await client.status_async(attached.execution)
             else:
                 status = decode_job_status(observation)
             recovered, acknowledge = await self._record_observation_owned(attached, status)
         if acknowledge:
-            await self._acknowledge_receipts_async(recovered, result=True, client=client)
+            await run_files.acknowledge_receipts(recovered, result=True, client=client)
         return recovered
 
     def recover_preprocessing(self, record):
@@ -431,7 +429,7 @@ class RunManager:
                 owned, retrieve_ended=retrieve_ended,
             )
         if acknowledge:
-            await self._acknowledge_receipts_async(current, result=True, client=client)
+            await run_files.acknowledge_receipts(current, result=True, client=client)
         return current
 
     async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
@@ -468,7 +466,7 @@ class RunManager:
                 current, status, retrieve_ended=True,
             )
         if acknowledge:
-            await self._acknowledge_receipts_async(updated, result=True)
+            await run_files.acknowledge_receipts(updated, result=True, client_for=self.client_for)
         return updated
 
     async def _reactivate_file_reservation(self, record, file_state, *, files=None):
@@ -517,7 +515,7 @@ class RunManager:
                 current, retrieve_ended=True,
             )
         if acknowledge:
-            await self._acknowledge_receipts_async(current, result=True)
+            await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
         return current
 
     async def _claim_processing_retry_async(self, record):
@@ -551,45 +549,14 @@ class RunManager:
                 raise error
             return result
 
-    async def _acknowledge_receipts_async(self, record, *, submission=False, result=False, client=None):
-        """Best-effort receipt cleanup using one client for the requested ACKs."""
-        execution = record.execution
-        if (execution.backend_id is None
-                or BackendCapability.ACKNOWLEDGE not in execution.backend.supports):
-            return False
-        submission = submission and execution.submission_key is not None
-        result = result and receipt_ready_to_acknowledge(record)
-        if not (submission or result):
-            return False
-        try:
-            if client is None:
-                client = self.client_for(record)
-        except (OSError, SubprocessError, RuntimeError):
-            return False
-        except ValueError:
-            if submission:
-                raise
-            return False
-
-        # ACKs are independent and idempotent. A failed submission ACK must
-        # not prevent cleanup of an eligible outcome receipt.
-        if submission:
-            try:
-                await client.acknowledge_submission_async(execution)
-            except (OSError, SubprocessError, RuntimeError):
-                pass
-        if result:
-            return await run_files.acknowledge_result_best_effort(client, execution)
-        return False
-
     def reconcile_acknowledgements(self, run):
         """Retry receipt ACKs for one selected run; return whether its outcome was removed."""
         return run_coro_sync(self.reconcile_acknowledgements_async(run))
 
     async def reconcile_acknowledgements_async(self, run):
         record = resolve_record(run, self.store)
-        return record.execution.available and await self._acknowledge_receipts_async(
-            record, submission=True, result=True,
+        return record.execution.available and await run_files.acknowledge_receipts(
+            record, submission=True, result=True, client_for=self.client_for,
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
@@ -641,7 +608,7 @@ class RunManager:
                         )
                     current[key] = latest
                 if acknowledge:
-                    await self._acknowledge_receipts_async(latest, result=True)
+                    await run_files.acknowledge_receipts(latest, result=True, client_for=self.client_for)
                 continue
             if not record.execution.available:
                 continue

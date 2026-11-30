@@ -374,17 +374,22 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
 
 @pytest.mark.parametrize("ack_error", [None, OSError, ValueError])
 @pytest.mark.parametrize("tracked", [False, True])
-def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked):
+@pytest.mark.parametrize("explicit_run", [False, True])
+def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked, explicit_run):
     import sys
+    from kkrunner.runs.base import ExecutionSpec
 
     client = ExecutionClient(SupervisedBackend)
     acknowledged = []
+    run = None
     original = client.acknowledge_async
 
     async def acknowledge(execution):
         assert execution.backend_id is not None
         assert execution.target == client.target
         assert execution.backend == client.backend
+        if run is not None:
+            assert run.record.file_state == RunFileState.DONE
         acknowledged.append(execution.backend_id)
         result = await original(execution)
         if ack_error:
@@ -393,8 +398,13 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
 
     monkeypatch.setattr(client, "acknowledge_async", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
-    result = client.run((sys.executable, "-c", "pass"), directory=tmp_path,
-                        tracked=manager if tracked else False)
+    argv = (sys.executable, "-c", "pass")
+    if explicit_run:
+        run = client.create_run(ExecutionSpec(argv, directory=tmp_path), tracked=manager if tracked else False)
+        result = run.run()
+        assert run.wait().return_code == result.return_code
+    else:
+        result = client.run(argv, directory=tmp_path, tracked=manager if tracked else False)
     assert result.return_code == 0
     assert len(acknowledged) == 1
     if tracked:

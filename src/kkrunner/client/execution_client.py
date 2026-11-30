@@ -65,20 +65,7 @@ class ExecutionClient:
             tracked=tracked, detached=detached, project_id=project_id, process_result=process_result,
             output_listener=output_listener,
         )
-        if runner.manager is None and BackendCapability.ACKNOWLEDGE in self.backend.supports:
-            return _run_sync(self._run_one_shot(runner))
         return runner.run()
-
-    async def _run_one_shot(self, runner):
-        """Consume the receipt when the convenience call returns only a result."""
-        from kkrunner.runs.files import acknowledge_result_best_effort, receipt_ready_to_acknowledge
-
-        try:
-            return await runner.run_async()
-        finally:
-            execution = runner.execution
-            if execution.backend_id is not None and receipt_ready_to_acknowledge(runner):
-                await acknowledge_result_best_effort(self, execution)
 
     def submit(
         self, argv, *, directory=".", input_file=None, output_file=None,

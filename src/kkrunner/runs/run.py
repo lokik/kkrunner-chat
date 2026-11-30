@@ -24,6 +24,7 @@ from kkrunner.runs.base import (
     ExecutionResources,
     SubmissionNotStarted,
 )
+from kkrunner.runs.files import acknowledge_receipts
 from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
     process_captured_outcome, skipped_collection_fields,
@@ -442,13 +443,13 @@ class Run:
                         raise
                     if cleanup_error is not None and self._exception is None:
                         self._exception = cleanup_error
+                    receipt = self._record
+                else:
                     if record.store is not None:
+                        with self._lock:
+                            self._record = resolve_record(record, record.store)
+                    if self._record.file_state == RunFileState.READY:
                         receipt = self._record
-                elif record.store is not None:
-                    with self._lock:
-                        self._record = resolve_record(record, record.store)
-                        if self._record.file_state == RunFileState.READY:
-                            receipt = self._record
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
@@ -458,7 +459,7 @@ class Run:
             # already captured files for processing.
             if receipt is not None:
                 try:
-                    await self.manager._acknowledge_receipts_async(receipt, result=True, client=self.client)
+                    await acknowledge_receipts(receipt, result=True, client=self.client)
                 except BaseException as exc:
                     if self._exception is None:
                         self._exception = exc
@@ -568,7 +569,7 @@ class Run:
 
             async def accepted():
                 if manager is not None:
-                    await manager._acknowledge_receipts_async(self._record, submission=True, client=self.client)
+                    await acknowledge_receipts(self._record, submission=True, client=self.client)
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:
