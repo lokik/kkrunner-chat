@@ -48,8 +48,8 @@ def _direct(args):
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
     if args.action == "status":
         from kkrunner.backends.contracts import decode_job_status
-        from kkrunner.client.backend_execution import query_native_status_sync
-        reply, = query_native_status_sync(backend, target, [args.remote_id])
+        from kkrunner.client.backend_execution import query_native_status
+        reply, = query_native_status(backend, target, [args.remote_id])
         decode_job_status(reply)
         return reply
     if args.action == "cancel":

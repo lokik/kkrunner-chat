@@ -161,19 +161,14 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
         def __init__(self, *args, **kwargs):
             seen.append(("target", args, kwargs))
 
-        async def call(self, operation, identity):
-            assert asyncio.get_running_loop() is shared_loop
+        def call_sync(self, operation, identity):
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
             assert operation.backend is backend
             seen.append((operation.method, identity))
             if operation.method == "status":
                 return [{"state": "running"} for _ in identity]
-            return {"state": "running"}
-
-        def call_sync(self, operation, identity):
-            with pytest.raises(RuntimeError, match="no running event loop"):
-                asyncio.get_running_loop()
-            assert operation.backend is backend and operation.method == "cancel"
-            seen.append((operation.method, identity))
+            assert operation.method == "cancel"
             return {"state": "running"}
 
         async def follow(self, operation, identity, callback, **options):
@@ -184,14 +179,6 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
             seen.append(("follow", identity, options))
             return {"state": "finished"}
 
-    if host is None and action == "status":
-        def status(identities):
-            with pytest.raises(RuntimeError, match="no running event loop"):
-                asyncio.get_running_loop()
-            seen.append(("status", identities))
-            return [{"state": "running"} for _ in identities]
-
-        monkeypatch.setattr(backend, "status", staticmethod(status))
     monkeypatch.setattr(targets, "SshTarget", FakeTarget)
     monkeypatch.setattr(targets, "LocalTarget", FakeTarget)
     args = SimpleNamespace(host=host, ssh_option=["-p", "2222"], remote_id=handle,

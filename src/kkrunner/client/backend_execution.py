@@ -46,23 +46,20 @@ def _validate_status_replies(identities, replies):
     return replies
 
 
-def query_native_status_sync(backend, target, identities):
-    """Query synchronous local backends on the caller thread.
-
-    SSH and the shared Slurm polling service retain their async I/O boundary.
-    """
+def query_native_status(backend, target, identities):
+    """Query through the synchronous transport, except for shared Slurm polling."""
     if not identities:
         return []
-    if not target.is_local or backend.name == "slurm":
-        return run_on_client_loop_sync(query_native_status, backend, target, identities)
+    if backend.name == "slurm":
+        return run_on_client_loop_sync(query_native_status_async, backend, target, identities)
     try:
-        replies = Operation.for_backend(backend, "status").resolve()(identities)
+        replies = target.call_sync(Operation.for_backend(backend, "status"), identities)
     except (OSError, SubprocessError) as exc:
         return _unavailable_status_replies(identities, exc)
     return _validate_status_replies(identities, replies)
 
 
-async def query_native_status(backend, target, identities):
+async def query_native_status_async(backend, target, identities):
     """Use the same status request path for explicit and historical observation."""
     if backend.name == "slurm":
         from kkrunner.client.slurm import status_slurm
@@ -78,19 +75,17 @@ def _cancellation_operation(backend, backend_id):
     return Operation.for_backend(backend.implementation, "cancel")
 
 
-def cancel_native_sync(backend, target, backend_id):
-    """Request native cancellation without starting a loop for local jobs."""
-    if not target.is_local:
-        return run_on_client_loop_sync(cancel_native, backend, target, backend_id)
+def cancel_native(backend, target, backend_id):
+    """Request native cancellation through the synchronous transport."""
     operation = _cancellation_operation(backend, backend_id)
     try:
-        facts = operation.resolve()(backend_id)
+        facts = target.call_sync(operation, backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)
 
 
-async def cancel_native(backend, target, backend_id):
+async def cancel_native_async(backend, target, backend_id):
     """Cancel by native identity without creating an observation binding."""
     operation = _cancellation_operation(backend, backend_id)
     try:
@@ -232,7 +227,7 @@ class ExecutionBinding:
         """Use the process-owning Direct call, otherwise the native identity."""
         call = self._call
         if call is None or not hasattr(self.backend.implementation, "stream"):
-            return await cancel_native(self.backend, self.target, backend_id)
+            return await cancel_native_async(self.backend, self.target, backend_id)
         if not detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after
