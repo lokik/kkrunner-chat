@@ -29,29 +29,37 @@ def test_client_loop_is_reused_across_caller_threads():
     assert (a[1], b[1]) == (1, 2)
 
 
-def test_client_loop_does_not_return_cancelled_waiter_before_cleanup():
-    entered, cleaned = Event(), Event()
+@pytest.mark.parametrize("cleanup_error", [False, True])
+def test_client_loop_does_not_return_cancelled_waiter_before_cleanup(cleanup_error):
+    entered, cleaning, release, cleaned = Event(), Event(), Event(), Event()
 
     async def work():
         entered.set()
         try:
             await asyncio.Event().wait()
         finally:
-            await asyncio.sleep(0.02)
+            cleaning.set()
+            assert await asyncio.to_thread(release.wait, 5)
             cleaned.set()
+            if cleanup_error:
+                raise RuntimeError("cleanup failed")
 
     async def scenario():
         task = asyncio.create_task(run_on_client_loop(work))
-        assert await asyncio.to_thread(entered.wait, 5)
-        task.cancel()
-        await asyncio.sleep(0)
-        task.cancel()
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+            assert await asyncio.to_thread(cleaning.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
         assert cleaned.is_set()
 
     asyncio.run(scenario())
-
 
 def test_client_loop_survives_base_exception_and_allows_nested_async_call():
     async def fail():
