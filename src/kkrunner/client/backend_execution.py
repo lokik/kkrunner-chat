@@ -31,7 +31,7 @@ async def status_or_unknown(reply):
 
 async def cancel_native(backend, target, backend_id):
     """Cancel by native identity without creating an observation binding."""
-    if backend_id is None or BackendCapability.CANCEL not in backend.supports:
+    if backend_id is None:
         raise UnsupportedCapability("No independent cancellation is available for this execution")
     try:
         facts = await target.call(Operation.for_backend(backend.implementation, "cancel"), backend_id)
@@ -137,7 +137,7 @@ class _Execution:
 
     async def status(self, backend_id):
         """Query native facts only when independently observable."""
-        if backend_id is None or BackendCapability.STATUS not in self.backend.supports:
+        if backend_id is None:
             return None
         return decode_job_status(await self.target.call(self._operation("status"), backend_id))
 
