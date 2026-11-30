@@ -11,7 +11,7 @@ from concurrent.futures import Future
 from dataclasses import replace
 from threading import RLock
 
-from kkrunner.execution import ExecutionStatus, FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.base import (
     ExecutionOutcome,
     ExecutionResources,
@@ -259,6 +259,15 @@ class Run:
         from kkrunner.client.file_access import FileAccess
         return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)
 
+    def _needs_native_observation(self, record):
+        if not record.state.is_terminal or record.file_state in (RunFileState.NEW, RunFileState.WAITING):
+            return True
+        # A caller explicitly subscribing to output may still need stream replay
+        # even though publication has been confirmed. Collection needs no query.
+        return (record.file_state == RunFileState.COLLECTING
+                and self._job.has_output_listeners and record.execution.available
+                and record.execution.backend_id is not None)
+
     async def _finish_async(self, *, on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
@@ -281,9 +290,8 @@ class Run:
                 return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
-            if (on_submitted is None and record.state.is_terminal
-                    and record.file_state in (RunFileState.COLLECTING, RunFileState.READY, RunFileState.POSTPROCESSING)):
-                status = ExecutionStatus.from_record(record)
+            if on_submitted is None and not self._needs_native_observation(record):
+                status = record.observed_status()
             else:
                 try:
                     status = await self._job.execute(
@@ -308,9 +316,6 @@ class Run:
                 return
 
             if self.file_state != RunFileState.READY:
-                if status.file_error is None and status.failure_phase not in NO_EXECUTION_FAILURES:
-                    self._set_file_state(RunFileState.COLLECTING)
-
                 def persist_plan(files):
                     with self._lock:
                         self._record = self._record.update_files(files=files)
@@ -671,8 +676,7 @@ class Run:
                         self._file_session = FileSession.from_attachment(
                             self.client.target, self._record.execution, self._record.files,
                         )
-                if (not self._record.state.is_terminal
-                        or self._record.file_state in (RunFileState.NEW, RunFileState.WAITING)):
+                if self._needs_native_observation(self._record):
                     self._job.configure_observation(**self._file_session.observation())
                 await self._finish_async()
             except BaseException:
@@ -769,14 +773,13 @@ class Run:
         def persist(source):
             try:
                 status = source.result()
-                if status is not None and status.publication_observed and self.backend_id is not None:
+                if status is not None and self.backend_id is not None:
                     with self._lock:
                         record = self._record
                         if record.store is not None:
-                            with self.manager._observation_scope(record, status) as owned:
-                                if owned:
-                                    current = resolve_record(record, record.store)
-                                    self._record = self.manager._apply_file_observation(current, status)
+                            with self.manager._observation_scope(record) as owned:
+                                if owned is not None:
+                                    self._record = self.manager._apply_file_observation(owned)
                 published.set_result(status)
             except BaseException as exc:
                 published.set_exception(exc)

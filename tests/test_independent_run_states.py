@@ -115,7 +115,8 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
             assert entered.wait(5)
             cancelled = second.cancel(run.id)
             assert cancelled.state is RunState.CANCELLED
-            assert cancelled.file_state is RunFileState.WAITING
+            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.COLLECTING)
+            assert cancelled.is_active
             assert second.store.get(run.id).state is RunState.CANCELLED
             assert second.store.runs(active=True) == (cancelled,)
             conflict = second.new_record(directory=tmp_path, files=run.files)
@@ -208,7 +209,8 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
 def test_confirmed_failed_exit_is_not_overwritten_by_late_cancellation(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    record = save_snapshot(record, state=RunState.FAILED, return_code=7)
+    record = save_snapshot(record, state=RunState.FAILED, return_code=7,
+                           file_state=RunFileState.COLLECTING)
     assert record.update_native(ExecutionStatus(RunState.CANCELLED)) == record
 
 
@@ -812,8 +814,9 @@ def test_file_publication_decision_controls_ownership(tmp_path, state, pending, 
     record = manager.store.save(manager.new_record(directory=tmp_path))
     status = ExecutionStatus(state, output_pending=pending, file_error=error)
     assert status.publication_observed is observed
-    with manager._observation_scope(record, status) as owned:
-        assert owned is observed
+    record = record.update_native(status)
+    with manager._observation_scope(record) as owned:
+        assert (owned is not None) is (observed and state.is_terminal)
     lock = manager.store.observation_lock(record)
     assert lock.acquire(blocking=False)
     lock.release()

@@ -53,6 +53,8 @@ class RunFileState(str, Enum):
     NEW = "new"
     PREPROCESSING = "preprocessing"
     WAITING = "waiting"
+    # The producer's final publication decision is known; client finalization
+    # (including failure classification) still owns the file reservation.
     COLLECTING = "collecting"
     READY = "ready"
     POSTPROCESSING = "postprocessing"

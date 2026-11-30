@@ -186,11 +186,42 @@ class RunRecord:
         return updated
 
     def update_native(self, status, *, before=None, backend_id=None):
-        """Merge native facts against the snapshot used for observation."""
+        """Merge native outcome and producer evidence without taking file ownership."""
         observed = self if before is None else before
-        return self.update(lambda latest: _changed_record(
-            latest, **_native_changes(observed, latest, status, backend_id=backend_id),
-        ))
+
+        def update(latest):
+            changes = _native_changes(observed, latest, status, backend_id=backend_id)
+            native = changes.get("state", latest.state)
+            if latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
+                # COLLECTING means the producer supplied its final decision,
+                # not that a client has claimed or finished file collection.
+                # This transition never releases the file reservation.
+                if native.is_terminal:
+                    if status.publication_observed:
+                        changes.update(
+                            file_state=RunFileState.COLLECTING,
+                            file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
+                            file_message=status.file_error,
+                        )
+                    elif status.output_pending:
+                        changes.update(file_state=RunFileState.WAITING,
+                                       file_failure_phase=None, file_message=None)
+                elif "state" in changes and (status.file_error is not None
+                                             or latest.file_failure_phase == FailurePhase.OUTPUT):
+                    # An error before a confirmed exit is diagnostic only.
+                    changes.update(file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
+                                   file_message=status.file_error)
+            return _changed_record(latest, **changes)
+
+        return self.update(update)
+
+    def observed_status(self):
+        """Project the committed native outcome and producer publication evidence."""
+        return ExecutionStatus.from_record(
+            self,
+            output_pending=self.state.is_terminal and self.file_state == RunFileState.WAITING,
+            file_error=self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None,
+        )
 
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None):

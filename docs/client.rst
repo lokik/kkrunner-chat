@@ -93,7 +93,7 @@ the Run is tracked. Use ``run.record`` for its record (stored only if tracked) a
 Each Job is constructed by its owning Run and drives one native operation
 through its internal asynchronous ``execute()`` method. Only Run caches
 client completion and exceptions. Native execution facts are held in the
-RunRecord; Job retains observer-specific publication information.
+RunRecord; The committed record also contains producer publication evidence; Job does not cache it separately.
 ``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed
 record, not a second live snapshot. FileSession uses a working manifest while
 staging or collecting and publishes it at the existing operation boundaries.

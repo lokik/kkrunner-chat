@@ -326,8 +326,11 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
                 peer.forget(record, force=True)
             ended = peer.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
             assert ended.state == RunState.FINISHED
-            assert ended.file_state == RunFileState.WAITING
-        assert peer.collect_files(peer.update(ended, ExecutionStatus(RunState.FINISHED, return_code=0))).file_state == RunFileState.DONE
+            assert ended.file_state == RunFileState.COLLECTING
+            assert ended.is_active
+            assert ended.files == record.files
+            assert ended.finished_at is None
+        assert peer.collect_files(ended).file_state == RunFileState.DONE
 
 
 def test_historical_retrieval_cannot_change_active_collection(tmp_path):
@@ -640,6 +643,41 @@ def test_record_transition_validation_is_independent_of_storage(tmp_path, storag
     assert seen == [record, record]
     if storage != "local":
         assert store.get(record.id) == record
+
+
+@pytest.mark.parametrize("storage", ["memory", "disk"])
+@pytest.mark.parametrize("error", [None, "publisher disconnected"])
+def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage, error, monkeypatch):
+    from kkrunner import MemoryRunStore
+    from kkrunner.execution import FailurePhase
+
+    store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+    first, second = RunManager(store), RunManager(store)
+    record = first.reserve(first.new_record(directory=tmp_path))
+    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    with store.observation_lock(running):
+        pending = second.update(running, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+        assert pending.file_state == RunFileState.WAITING
+        decided = second.update(pending, ExecutionStatus(RunState.FINISHED, return_code=0, file_error=error))
+        assert decided.file_state == RunFileState.COLLECTING
+        assert decided.is_active and decided.finished_at is None
+        assert decided.files == running.files
+        assert decided.observed_status().file_error == error
+        assert not decided.observed_status().output_pending
+        assert second.update(pending, ExecutionStatus(RunState.FINISHED, output_pending=True)) == decided
+        # A late contrary publication decision must not replace the first final decision.
+        assert second.update(pending, ExecutionStatus(RunState.FINISHED, file_error=None if error else "late error")) == decided
+
+    def no_native_query(*args, **kwargs):
+        pytest.fail("Recorded producer decision needs no backend query")
+
+    monkeypatch.setattr(second, "client_for", no_native_query)
+    final = second.collect_files(decided)
+    assert final.state == RunState.FINISHED and final.return_code == 0
+    assert final.file_state == (RunFileState.DONE if error is None else RunFileState.FAILED)
+    assert final.file_failure_phase == (None if error is None else FailurePhase.OUTPUT)
+    assert final.file_message == error
+    assert final.finished_at is not None
 
 
 @pytest.mark.parametrize("memory", [False, True])
