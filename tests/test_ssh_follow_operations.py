@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets import SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.support.decorators import portable
 
 
@@ -111,11 +111,12 @@ asyncio.run(check())
     assert result.stdout.strip() == "notified"
 
 
-def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path):
+@pytest.mark.parametrize("local", [False, True])
+def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path, local):
     from kkrunner.support.growing_file_tail import controlled_named_files
 
     monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
-    target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
+    target = LocalTarget() if local else SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
     path = tmp_path / "out"
     path.write_bytes(b"saved output")
 
