@@ -206,12 +206,16 @@ def _status(handle) -> StatusReply:
         except FileNotFoundError:
             facts = None
         running = ProcessIdentity.from_dict(handle["identity"]).is_running()
-        if facts is not None and running:
+        if facts is not None and running is True:
             return facts
         # Completion may have been published while checking liveness.
         outcome = mailbox.read_outcome(handle["receipt_id"])
         if outcome is None:
-            if running:
+            if running is not False:
+                # Already published native termination is still authoritative;
+                # an unavailable liveness probe cannot settle pending output.
+                if facts is not None and RunState(facts["state"]).is_terminal:
+                    return facts
                 return status_reply(RunState.UNKNOWN)
             error = "Supervisor exited without an available output receipt"
             if facts is not None and facts.get("output_pending"):

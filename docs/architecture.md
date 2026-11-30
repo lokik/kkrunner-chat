@@ -157,27 +157,26 @@ Managed local execution and the direct-process remote service use POSIX process
 groups and Unix sockets. Linux and macOS are covered by CI; Windows-specific
 locking/durability code alone does not provide a managed supervisor on Windows.
 
-`support.process_identity.ProcessIdentity` owns process identity and uses
-public psutil API for process facts in native supervisor handles. Such a handle stores the PID, creation time,
-time basis and, on Linux, the kernel boot ID. On Linux the creation time is normalized as
-`Process(pid).create_time() - psutil.boot_time()`. Each observation creates a
-fresh `Process` because its creation time is cached. Boot-time reads before and
-after the observation detect a clock adjustment; an inconsistent observation is
-retried at most three times. A 1 microsecond absolute tolerance, with no relative
-tolerance, covers floating-point subtraction without accepting a neighboring
-Linux clock tick. No old tick-based handle is interpreted as the new format.
+A native supervisor handle records the PID and start identity. On Linux,
+`support.process_identity.ProcessIdentity` reads the integer start ticks and
+kernel boot UUID directly from procfs, as Direct does for process groups.
+Ticks are compared exactly; no conversion through wall-clock time is needed.
+Linux handles must contain a canonical boot UUID and the `linux-ticks` time
+basis. Older seconds-based Linux handles are rejected, not reinterpreted.
 
-Elsewhere the identity uses the absolute `create_time()`. Its precision and
-behavior under clock adjustments depend on the platform. PID plus creation time
-is not a cryptographic or globally unique identity. Linux also requires an
-identical boot ID, so an identity from another boot cannot establish a match.
-A Linux identity without boot information is unverifiable. Other platforms
-retain their public psutil timestamp guarantees. psutil's public `is_running()` checks for PID reuse during observation;
-zombies, vanished processes, access errors and persistently unstable reads never
-confirm identity. Without a terminal receipt an unverifiable identity produces
-`UNKNOWN`, preserving the run for later recovery. These are non-atomic
-observations: a process can exit immediately after a successful check, and a
-clock change that reverses entirely between sampled reads can evade detection.
+On other platforms the identity uses psutil's public `create_time()` and
+`is_running()` with an absolute timestamp tolerance of one microsecond.
+Timestamp precision and behavior under clock adjustment depend on the platform.
+
+A liveness query distinguishes the original live process, confirmed absence
+(including a changed identity or a dead/zombie process), and an unavailable
+observation. A missing procfs entry is checked against PID existence, since
+procfs visibility may be restricted. An unavailable observation does not
+prove that the supervisor exited or that output publication failed. Confirmed
+native termination and pending output remain valid; without confirmed native
+facts, the status is UNKNOWN. A published terminal receipt is authoritative.
+These observations do not guarantee that the process remains alive after
+the check, and process identities are not cryptographically unique.
 
 ## Package ownership
 

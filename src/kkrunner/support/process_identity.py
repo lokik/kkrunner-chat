@@ -72,19 +72,24 @@ class ProcessIdentity:
 
     @classmethod
     def read(cls, pid):
-        """Read a live process identity, or return None when it cannot be verified."""
+        """Read a live identity, return None for an absent/dead process, or raise on probe failure."""
         if type(pid) is not int or pid <= 0:
             return None
         if sys.platform.startswith("linux"):
+            boot_id = read_boot_id()
             try:
-                boot_id = read_boot_id()
                 fields = read_proc_stat(f"/proc/{pid}/stat")
-                if fields[0] in ("Z", "X", "x"):
+            except FileNotFoundError:
+                # A hidden or unmounted procfs can also report ENOENT.
+                import os
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
                     return None
-                ticks = int(fields[19])
-                return cls(pid, ticks, "linux-ticks", boot_id)
-            except (OSError, ValueError, IndexError, OverflowError):
+                raise
+            if fields[0] in ("Z", "X", "x"):
                 return None
+            return cls(pid, int(fields[19]), "linux-ticks", boot_id)
 
         import psutil
 
@@ -94,14 +99,21 @@ class ProcessIdentity:
             if process.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD) or not process.is_running():
                 return None
             return cls(pid, created, "epoch")
-        except (psutil.Error, OSError, ValueError, OverflowError, RuntimeError):
+        except psutil.NoSuchProcess:
             return None
+        except psutil.Error as exc:
+            raise OSError(str(exc)) from exc
 
-    def is_running(self):
-        current = self.read(self.pid)
+    def is_running(self) -> bool | None:
+        """True for the original live process, False for confirmed absence, None if unverified."""
+        if (self.time_basis == "linux-ticks") != sys.platform.startswith("linux"):
+            return None
+        try:
+            current = self.read(self.pid)
+        except (OSError, ValueError, IndexError, OverflowError, RuntimeError):
+            return None
         return (
             current is not None
-            and current.time_basis == self.time_basis
             and current.boot_id == self.boot_id
             and (
                 current.start_time == self.start_time if self.time_basis == "linux-ticks"
