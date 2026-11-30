@@ -188,3 +188,56 @@ def test_sync_history_adapters_share_client_loop(monkeypatch):
     )
     assert manager.cancel("record") == (("record",), {})
     assert loops == [shared] * 6
+
+
+def test_async_native_client_operations_share_run_loop_and_forward_cancellation(monkeypatch):
+    from types import SimpleNamespace
+
+    from kkrunner.backends import DirectBackend
+    from kkrunner.client import ExecutionClient
+    from kkrunner.execution import RunState
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    client = ExecutionClient(DirectBackend)
+    execution = SimpleNamespace(target=client.target, backend=client.backend, backend_id="job")
+    blocked = SimpleNamespace(target=client.target, backend=client.backend, backend_id="blocked")
+    loops = []
+    entered, cleaned = Event(), Event()
+
+    async def call(target, operation, *args):
+        loops.append(asyncio.get_running_loop())
+        if operation.method == "status":
+            if args[0] == ["blocked"]:
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cleaned.set()
+            return [{"state": "finished"} for _ in args[0]]
+        assert operation.method == "cancel"
+        return {"state": "cancelled"}
+
+    monkeypatch.setattr(type(client.target), "call", call)
+
+    async def get_loop():
+        return asyncio.get_running_loop()
+
+    shared = run_on_client_loop_sync(get_loop)
+
+    async def scenario():
+        assert asyncio.get_running_loop() is not shared
+        pending = asyncio.create_task(client.status_async(blocked))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            status, = await asyncio.wait_for(client.status_async(execution), 5)
+            assert status.state is RunState.FINISHED
+            status = await asyncio.wait_for(client.cancel_async(execution), 5)
+            assert status.state is RunState.CANCELLED
+        finally:
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(pending, 5)
+        assert cleaned.is_set()
+
+    asyncio.run(scenario())
+    assert loops == [shared] * 3
