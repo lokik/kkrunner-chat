@@ -21,7 +21,7 @@ MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER, Back
 def test_capabilities_are_immutable_and_backend_specific():
     assert BackendConfig("direct").supports == frozenset({BackendCapability.STATUS, BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
     assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.SUBMIT_AND_FOLLOW, BackendCapability.ACKNOWLEDGE, BackendCapability.FLEXIBLE_DETACHMENT}
-    assert BackendConfig("slurm").supports == MANAGED | {BackendCapability.BATCH_STATUS}
+    assert BackendConfig("slurm").supports == MANAGED
     assert BackendConfig("psij").supports == MANAGED - {BackendCapability.RECOVER}
     assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED - {BackendCapability.RECOVER}
     for name in ("pbs", "local", "flux"):

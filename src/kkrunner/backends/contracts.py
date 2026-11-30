@@ -21,7 +21,6 @@ class BackendCapability(str, Enum):
     REATTACH = "reattach"
     RECOVER = "recover"
     STATUS = "status"
-    BATCH_STATUS = "batch_status"
     # Native terminal outcome is independent of the original live observer.
     INDEPENDENT_OUTCOME = "independent_outcome"
     CANCEL = "cancel"
@@ -95,6 +94,7 @@ class Backend:
     standalone output observation instead of a native follow operation.
     Only backends with ACKNOWLEDGE expose receipt
     acknowledgement operations.
+    All supported backends implement status_many(refs) with replies in input order.
     Short operations are synchronous and exchange JSON-compatible values.
     ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its
     sinks; cancelling it releases observation without cancelling execution.
