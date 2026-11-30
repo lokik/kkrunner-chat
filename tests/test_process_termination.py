@@ -1,4 +1,4 @@
-"""Supervisor process-group SIGTERM/SIGKILL escalation."""
+"""Shared process-group SIGTERM/SIGKILL escalation."""
 
 import asyncio
 import os
@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from kkrunner.backends.implementations.supervised.worker import _stop_process_group
+from kkrunner.backends.support.process import stop_process_group
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
@@ -28,7 +28,7 @@ def test_stop_ignoring_sigterm_escalates_without_cancelling_wait():
         try:
             assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
             await asyncio.wait_for(
-                _stop_process_group(process.pid, waiting, timeout=0.05), 5
+                stop_process_group(process.pid, waiting, timeout=0.05), 5
             )
             assert process.returncode == -signal.SIGKILL
             assert waiting.done()
@@ -43,7 +43,8 @@ def test_stop_ignoring_sigterm_escalates_without_cancelling_wait():
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
-def test_stop_process_group_signals_surviving_descendants():
+@pytest.mark.parametrize("observe_exit", [False, True])
+def test_stop_process_group_signals_surviving_descendants(observe_exit):
     descendant = (
         "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)"
     )
@@ -57,9 +58,11 @@ def test_stop_process_group_signals_surviving_descendants():
         assert leader.wait(timeout=5) == 0
 
         async def stop():
-            exited = asyncio.get_running_loop().create_future()
-            exited.set_result(None)
-            await _stop_process_group(leader.pid, exited, timeout=0.05)
+            exited = None
+            if observe_exit:
+                exited = asyncio.get_running_loop().create_future()
+                exited.set_result(None)
+            await stop_process_group(leader.pid, exited, timeout=0.05)
 
         asyncio.run(stop())
         assert select.select([leader.stdout], [], [], 5)[0], "descendant survived SIGTERM"
@@ -71,3 +74,18 @@ def test_stop_process_group_signals_surviving_descendants():
             pass
         leader.stdout.close()
         leader.wait(timeout=5)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_stop_without_exit_observer_uses_one_escalation(monkeypatch, missing):
+    signals = []
+
+    def killpg(pid, sig):
+        assert pid == 123
+        signals.append(sig)
+        if missing:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    asyncio.run(stop_process_group(123, timeout=0))
+    assert signals == ([signal.SIGTERM] if missing else [signal.SIGTERM, signal.SIGKILL])

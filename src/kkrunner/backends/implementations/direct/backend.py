@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
-from kkrunner.backends.support.process import prepare_mpi
+from kkrunner.backends.support.process import prepare_mpi, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -141,7 +141,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, stop_process_group)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -167,7 +167,6 @@ class DirectBackend(Backend):
         import asyncio
         import inspect
         import os
-        import signal
         import subprocess
         import sys
         from uuid import uuid4
@@ -217,23 +216,10 @@ class DirectBackend(Backend):
                             opened[path] = resources.enter_context(open_new_output(path, buffering=0))
                         outputs[kind] = opened[path]
 
-                async def terminate_group():
-                    try:
-                        os.killpg(child.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        return
-                    # Descendants can outlive their leader. Finish the grace period
-                    # even when child.wait() has already returned.
-                    await asyncio.sleep(1)
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-
                 def stop():
                     nonlocal stopping
                     if stopping is None:
-                        stopping = asyncio.create_task(terminate_group())
+                        stopping = asyncio.create_task(stop_process_group(child.pid))
 
                 def cancel():
                     nonlocal cancelled

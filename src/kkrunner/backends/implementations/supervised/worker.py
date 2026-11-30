@@ -18,6 +18,7 @@ from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
+from kkrunner.backends.support.process import stop_process_group
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
 _LAUNCH_FAILURE_RETURN_CODE = 127
@@ -50,32 +51,6 @@ async def _start_process(spec, stdin, streams, exited):
         start_new_session=True,
     )
     return asyncio.subprocess.Process(transport, protocol, loop)
-
-
-async def _stop_process_group(pid, exited, *, timeout=1.0):
-    """Stop the producer's group without cancelling its existing exit observer."""
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        await exited
-        return
-
-    deadline = asyncio.get_running_loop().time() + timeout
-    done, _ = await asyncio.wait((exited,), timeout=timeout)
-    if done:
-        # The group may outlive its leader. Give surviving children the
-        # remaining grace period before sending SIGKILL.
-        try:
-            os.killpg(pid, 0)
-        except ProcessLookupError:
-            return
-        await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
-
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    await exited
 
 
 def _set_active_state(active, facts):
@@ -187,7 +162,7 @@ async def _run(spec, remote_id):
                 # Attached live-only output can finish draining afterwards.
                 if not exited.done() and output_error is None:
                     cancelled = True
-                await _stop_process_group(process.pid, exited)
+                await stop_process_group(process.pid, exited)
             outcome = await completion
         finally:
             tasks = [completion, *pumps]
@@ -197,7 +172,7 @@ async def _run(spec, remote_id):
             await asyncio.gather(*tasks, return_exceptions=True)
     except Exception as exc:
         if process is not None and process.returncode is None:
-            await _stop_process_group(process.pid, exited)
+            await stop_process_group(process.pid, exited)
         outcome = status_reply(
             RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,
             failure_phase=FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION,
