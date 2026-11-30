@@ -181,6 +181,38 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     assert manager.store.get(record.id) == recovered
 
 
+@pytest.mark.parametrize("reply, error", [
+    ({"state": "invalid"}, ValueError),
+    ({"state": "queued", "error": 123}, TypeError),
+])
+def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkeypatch, reply, error):
+    client = _RecoveringExecutor("late-job")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    record = manager.reserve(_record(manager, client, tmp_path))
+    acknowledged = []
+
+    async def recover(*args, **kwargs):
+        return {"remote_id": "late-job", "status": reply}
+
+    async def acknowledge(execution):
+        assert manager.store.get(record.id).execution.backend_id == "late-job"
+        acknowledged.append(execution.backend_id)
+
+    async def unexpected(*args):
+        pytest.fail("A malformed status must not trigger another backend query")
+
+    monkeypatch.setattr(client, "recover_submission_async", recover)
+    monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
+    monkeypatch.setattr(client, "status_async", unexpected)
+    with pytest.raises(error):
+        manager.refresh((record,))
+    saved = manager.store.get(record.id)
+    assert saved.execution.backend_id == "late-job"
+    assert saved.state == RunState.SUBMITTING
+    assert acknowledged == ["late-job"]
+
+
 @pytest.mark.parametrize("with_status", [False, True])
 def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, monkeypatch, with_status):
     from kkrunner.backends import SlurmBackend
@@ -203,6 +235,14 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         submission_key="submission-key",
     ))
     calls = []
+    writes = []
+    write = manager.store._write_unlocked
+
+    def counted(record, **kwargs):
+        writes.append((record.execution.backend_id, record.state))
+        return write(record, **kwargs)
+
+    monkeypatch.setattr(manager.store, "_write_unlocked", counted)
 
     async def invoke(name, key, backend_options, **kwargs):
         assert name == "recover"
@@ -229,3 +269,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     assert recovered.files == record.files
     assert manager.store.get(record.id).files == record.files
     assert len(calls) == (0 if with_status else 1)
+    assert writes == (
+        [("native-job", RunState.QUEUED)] if with_status
+        else [("native-job", RunState.SUBMITTING), ("native-job", RunState.QUEUED)]
+    )
