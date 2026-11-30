@@ -107,6 +107,48 @@ def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypat
     assert manager.store.get(run.id).files == run.files
 
 
+@pytest.mark.parametrize("retry", [False, True])
+def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path, monkeypatch, retry):
+    from kkrunner.runs.records import RunRecord
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    processed = []
+    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    ready = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.READY,
+                          files=capture_result_files(record.files))
+    update_files = RunRecord.update_files
+
+    def publish(record, **fields):
+        if fields.get("file_state") == RunFileState.POSTPROCESSING:
+            record = record.update_native(ExecutionStatus(RunState.CANCELLED))
+        return update_files(record, **fields)
+
+    monkeypatch.setattr(RunRecord, "update_files", publish)
+    if retry:
+        outcome = manager.retry_postprocessing(ready, processed.append)
+    else:
+        from kkrunner.runs.run import Run
+
+        client = ExecutionClient(DirectBackend)
+        run = Run(None, client=client, manager=manager, record=ready,
+                  process_result=processed.append)
+        run._claim_observation()
+        try:
+            receipt, pending = run._complete_processing()
+            assert pending is None
+            assert receipt is run.record
+            outcome = run.result
+        finally:
+            run._release_observation()
+
+    assert processed == []
+    assert outcome.state == RunState.CANCELLED
+    saved = manager.store.get(ready.id)
+    assert saved.state == RunState.CANCELLED
+    assert saved.file_state == RunFileState.DONE
+    assert saved.files.captured_at is not None
+
+
 @pytest.mark.parametrize("processing", [False, True])
 def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypatch, processing):
     from kkrunner import ExecutionSpec
