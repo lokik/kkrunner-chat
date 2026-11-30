@@ -306,20 +306,20 @@ def local_manifest(files, status):
 
 
 def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
-    """Synchronize and capture a selected mapping of concrete paths to kinds."""
+    """Synchronize and capture concrete regular-file paths."""
     versions = []
     directories = set()
-    for path, kind in sorted(paths.items()):
-        if sync and kind == "file":
+    for path in sorted(set(paths)):
+        if sync:
             sync_file_data(path)
             directories.add(os.path.dirname(path))
         version = None if previous is None else previous.get(path)
-        if version is not None and version.kind == kind:
+        if version is not None:
             current = version.current(require_digest=True)
             if current.digest != version.digest:
                 raise FileVersionCaptureError(f"Published output changed before capture: {path}")
             versions.append(current)
-        elif kind == "file" and not digest_regular_files:
+        elif not digest_regular_files:
             # A live, untracked consumer needs only a cheap local observation.
             # Do not silently accept a disappeared or wrongly typed file.
             version = FileVersion.capture(path, digest=False)
@@ -327,7 +327,7 @@ def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
                 raise FileVersionCaptureError(f"Expected regular file at {path}")
             versions.append(version)
         else:
-            versions.append(FileVersion.capture(path, require_digest=True, kind=kind))
+            versions.append(FileVersion.capture(path, require_digest=True))
     for directory in sorted(directories):
         fsync_directory(directory)
     return tuple(versions)
@@ -349,7 +349,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
     paths = {
-        os.path.abspath(entry.local_path): entry.kind
+        os.path.abspath(entry.local_path)
         for entry in result_files.collected_output_entries
         if entry.local_path is not None
         and entry.collect and entry.availability_state == "available"

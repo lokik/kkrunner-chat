@@ -86,7 +86,7 @@ class FileOperations:
         return self._directories[directory]
 
     def capture_version(self, path: str | os.PathLike, *, digest: bool = True,
-                        require_digest: bool = False, kind: str = "file",
+                        require_digest: bool = False,
                         refresh: bool = False) -> FileVersion:
         """Reuse cached metadata, but always read fresh content for a digest."""
         if require_digest and not digest:
@@ -97,10 +97,10 @@ class FileOperations:
                 fingerprint = self.fingerprint(path, refresh=refresh)
             except OSError:
                 fingerprint = None
-            return FileVersion(path, fingerprint, kind=kind)
+            return FileVersion(path, fingerprint)
 
         try:
-            version = FileVersion.capture(path, require_digest=require_digest, kind=kind)
+            version = FileVersion.capture(path, require_digest=require_digest)
         except OSError:
             self._stats.pop(path, None)
             raise

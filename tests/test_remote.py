@@ -776,7 +776,6 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
     version = runner.files.input_version(local / "value")
     assert version.digest == file_digest(remote / "value")
     primary = runner.files.input_version(local.parent / "input.txt")
-    assert primary.kind == "file"
     assert primary.digest is not None
     assert not transport.directory_uploads
     assert ((local / "value", remote / "value") in transport.uploads) == upload

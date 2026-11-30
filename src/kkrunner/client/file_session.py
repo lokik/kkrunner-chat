@@ -691,7 +691,7 @@ class FileSession:
             # Both local and shared staging have already selected the exact
             # members. The capture owns durability and strict validation.
             return manifest.caches, snapshot_paths(
-                {os.path.abspath(item.entry.local_path): item.entry.kind
+                {os.path.abspath(item.entry.local_path)
                  for item in inputs.values()
                  if item.entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
@@ -721,7 +721,7 @@ class FileSession:
             )
 
         versions = tuple(
-            FileVersion(item.entry.local_path, fingerprint=None, digest=item.digest, kind=item.entry.kind)
+            FileVersion(item.entry.local_path, fingerprint=None, digest=item.digest)
             for item in inputs.values() if item.entry.kind == "file" and item.digest is not None
         )
         return caches, versions

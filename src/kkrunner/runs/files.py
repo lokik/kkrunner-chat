@@ -54,8 +54,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
     # contents of files actually being restored.
     # Versions require existence; unresolved declarations also require
     # a regular file. A pathname appearing in both roles is observed once.
-    paths = dict.fromkeys((os.fspath(version.path) for version in versions
-                          if version.kind == "file"), False)
+    paths = dict.fromkeys((os.fspath(version.path) for version in versions), False)
     paths.update((entry.local_path, True) for entry in entries
                  if entry.kind == "file" and entry.local_path is not None
                  and not result_files.is_pattern(entry))

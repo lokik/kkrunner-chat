@@ -72,19 +72,14 @@ def test_version_capture_refresh_invalidates_inconsistent_stat(tmp_path):
     assert ops.stat(path).st_size == len(b"changed-contents")
 
 
-def test_directory_capture_reads_changed_descendants(tmp_path):
+def test_directory_observation_does_not_capture_tree_contents(tmp_path):
     ops = FileOperations()
     directory = tmp_path / "results"
     directory.mkdir()
-    entry = directory / "file.dat"
-    entry.write_bytes(b"old")
-    old = ops.capture_version(directory, kind="directory")
-    assert old.available
-
-    # Changing a child need not change the directory's metadata.
-    entry.write_bytes(b"new")
-    new = ops.capture_version(directory, kind="directory")
-    assert new.digest != old.digest
+    (directory / "file.dat").write_bytes(b"old")
+    assert ops.exists(directory)
+    assert not ops.capture_version(directory).available
+    assert ops.listdir(directory) == ("file.dat",)
 
 
 def test_refresh_listdir_invalidates_directory_stat(tmp_path):
