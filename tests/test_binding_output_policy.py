@@ -38,6 +38,8 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
         class Target:
             async def open_call(self, operation, request, on_output, **options):
                 assert options["output"] is attached_pipe
+                assert options["observe_only"] is (backend != "direct")
+                assert operation.method == ("stream" if backend == "direct" else "submit_and_follow")
                 return Call()
 
             async def follow(self, *args, **kwargs):

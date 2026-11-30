@@ -91,3 +91,37 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
             assert str(error.value) == "cannot launch"
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
+@pytest.mark.parametrize("stage", ["open", "acceptance"])
+def test_live_submission_error_distinguishes_open_and_acceptance(backend, stage):
+    failure = OSError("connection lost")
+
+    class Call:
+        async def submission(self):
+            raise failure
+
+    call = Call()
+
+    class Target:
+        async def open_call(self, operation, request, on_output, **options):
+            if stage == "open":
+                raise failure
+            return call
+
+    async def exercise():
+        binding = ExecutionBinding(configured_backend(backend), Target())
+        options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
+        if backend == "direct" and stage == "open":
+            with pytest.raises(SubmissionNotStarted) as error:
+                await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+            assert error.value.__cause__ is failure
+            assert error.value.status.failure_phase.value == "launch"
+        else:
+            with pytest.raises(OSError) as error:
+                await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+            assert error.value is failure
+        assert binding._call is (call if stage == "acceptance" else None)
+
+    asyncio.run(exercise())

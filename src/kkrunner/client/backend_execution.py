@@ -78,16 +78,28 @@ class ExecutionBinding:
             "backend_options": dict(self.backend.options), "detached": detached,
         }
         direct = self.backend.implementation.execution_mode == "direct"
-        if direct:
-            facts = await self._submit_direct(
-                request, on_output, detached=detached, follow_options=follow_options,
-                output_requested=output_requested, submit_only=submit_only, local_io=local_io,
-            )
-        elif not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
-            facts = await self._open_call(
-                "submit_and_follow", request, on_output, follow_options, observe_only=True,
-                output=output_requested is None or output_requested.enabled,
-            )
+        if direct or (not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports):
+            try:
+                if direct and any(follow_options[key] not in (None, 0)
+                                  for key in ("stdout_offset", "stderr_offset")):
+                    raise ValueError("Session-bound execution requires empty output streams")
+                # Attached Direct delivers native pipes even without listeners.
+                output = (direct and not detached) or (
+                    not submit_only and (output_requested is None or output_requested.enabled)
+                )
+                self._call = await self.target.open_call(
+                    self._operation("stream" if direct else "submit_and_follow"),
+                    request, self._output_receiver(on_output, follow_options),
+                    observe_only=not direct, output=output,
+                    local_io=partial(local_io, detached) if direct and local_io is not None else None,
+                )
+            except Exception as exc:
+                if not direct:
+                    raise
+                status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
+                raise SubmissionNotStarted(str(exc), status=status) from exc
+            # A lost acceptance reply does not establish that launch failed.
+            facts = await self._call.submission()
         else:
             facts = await self.target.call(self._operation("submit"), request)
         # An identity confirms acceptance even if execution has already failed.
@@ -124,12 +136,6 @@ class ExecutionBinding:
                 follow_options[key] = offset + len(data)
             on_output(data, kind)
         return receive
-
-    async def _open_call(self, operation, request, on_output, follow_options, **options):
-        self._call = await self.target.open_call(
-            self._operation(operation), request, self._output_receiver(on_output, follow_options), **options,
-        )
-        return await self._call.submission()
 
     async def observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
         """Return native facts and a separate, operation-local delivery error."""
@@ -174,29 +180,6 @@ class ExecutionBinding:
         call, self._call = self._call, None
         if call is not None:
             await call.close()
-
-    async def _submit_direct(self, request, on_output, *, detached, follow_options, output_requested, submit_only, local_io):
-        """Open the process-owning native call; distinguish prelaunch errors."""
-        try:
-            if any(follow_options[key] not in (None, 0) for key in ("stdout_offset", "stderr_offset")):
-                raise ValueError("Session-bound execution requires empty output streams")
-            # Attached Direct streams retain their native session semantics.
-            # Detached processes write files; tail only on explicit request.
-            output = (
-                not detached or (
-                    not submit_only and (output_requested is None or output_requested.enabled)
-                )
-            )
-            facts = await self._open_call(
-                "stream", request, on_output, follow_options, output=output,
-                local_io=None if local_io is None else partial(local_io, detached),
-            )
-        except BaseException as exc:
-            if self._call is None and isinstance(exc, Exception):
-                status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
-                raise SubmissionNotStarted(str(exc), status=status) from exc
-            raise
-        return facts
 
     async def cancel(self, backend_id, *, detached):
         """Use the process-owning Direct call, otherwise the native identity."""
