@@ -47,7 +47,7 @@ def _record(runner):
     )
 
 
-def _processed(raw, client, *, record, output_listener=None):
+def _processed(status, client, *, record, output_listener=None):
 
     def process(outcome):
         return SimpleNamespace(
@@ -56,8 +56,9 @@ def _processed(raw, client, *, record, output_listener=None):
             error=b"" if outcome.error_file is None else Path(outcome.error_file).read_bytes(),
         )
 
-    binding, status = raw
-    return native_run(binding, client=client, record=record, process_result=process,
+    from kkrunner.client.backend_execution import ExecutionBinding
+
+    return native_run(ExecutionBinding(client.backend, client.target), client=client, record=record, process_result=process,
                       initial_status=status, output_listener=output_listener)
 
 
@@ -114,10 +115,8 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
             run = _record(original)
             assert run.execution.backend_id is not None
             executor = _executor()
-            attached_parts = asyncio.run(executor.open_execution_async(
-                run.execution,
-            ))
-            attached = _processed(attached_parts, executor, record=run,
+            status, = executor.status(run.execution)
+            attached = _processed(status, executor, record=run,
                                   output_listener=lambda text, kind: attached_ready.set() if "ready" in text else None)
             attached_result = pool.submit(attached.wait)
             assert attached_ready.wait(5)
@@ -137,8 +136,8 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     assert (workdir / "generated.dat").read_text() == "generated"
     assert (workdir / "cache.dat").read_text() == "after"
     executor = _executor()
-    finished_parts = asyncio.run(executor.open_execution_async(run.execution))
-    finished_attached = _processed(finished_parts, executor, record=run)
+    status, = executor.status(run.execution)
+    finished_attached = _processed(status, executor, record=run)
     finished_result = finished_attached.wait()
     assert finished_attached.state == RunState.FINISHED
     assert finished_attached.backend_id == run.execution.backend_id
@@ -172,8 +171,8 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     run = _record(original)
     assert run.execution.backend_id is not None
     executor = _executor()
-    attached_parts = asyncio.run(executor.open_execution_async(run.execution))
-    attached = _processed(attached_parts, executor, record=run)
+    status, = executor.status(run.execution)
+    attached = _processed(status, executor, record=run)
     result = attached.wait()
     assert attached.state == RunState.FINISHED
     assert result.return_code == 0
@@ -199,7 +198,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
         processing_required=True,
     )
     with pytest.raises(ValueError, match="different transport or backend"):
-        asyncio.run(executor.open_execution_async(run.execution))
+        executor.status(run.execution)
 
 
 def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ from functools import partial
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, decode_job_status
-from kkrunner.client.backend_execution import ExecutionBinding, cancel_native, query_status_replies
+from kkrunner.client.backend_execution import cancel_native, query_status_replies
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
@@ -225,8 +225,3 @@ class ExecutionClient:
         """Create a standalone file session for explicit file operations."""
         directory, files = self._submission_files(spec)
         return FileSession(FileContext(self.target, spec.staging), files, directory)
-
-    async def open_execution_async(self, execution):
-        """Open an existing native execution without opening its filesystem."""
-        status, = await self.status_async(execution)
-        return ExecutionBinding(self.backend, self.target), status
