@@ -95,7 +95,9 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
                 paths[pattern] = None
 
     results = {}
-    for path in dict.fromkeys(paths):
+    for path in paths:
+        if path in results:
+            continue
         try:
             info = os.stat(path)
             if real_root is not None:
