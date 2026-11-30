@@ -53,7 +53,7 @@ def _direct(args):
         decode_job_status(reply)
         return reply
     if args.action == "cancel":
-        return run_on_client_loop_sync(target.call, Operation.for_backend(backend, "cancel"), args.remote_id)
+        return target.call_sync(Operation.for_backend(backend, "cancel"), args.remote_id)
     offset = 0 if args.from_start else None
     from kkrunner.client.backend_execution import follow_native
     return run_on_client_loop_sync(
