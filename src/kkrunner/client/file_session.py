@@ -681,7 +681,7 @@ class FileSession:
         for directory in sorted(directories):
             fsync_directory(directory)
 
-    async def _capture_staged_files(self, manifest, plan, *, sync):
+    async def _capture_staged_files(self, manifest, plan, *, sync, digest_regular_files=True):
         """Complete the receipts of selected inputs and capture cache baselines."""
         inputs = {target: item for target, item in plan.items() if item.selected and item.is_input}
         if not self.context.transfers_files:
@@ -691,7 +691,7 @@ class FileSession:
             # members. The capture owns durability and strict validation.
             return manifest.caches, snapshot_paths(
                 {os.path.abspath(item.entry.local_path): item.entry.kind for item in inputs.values()},
-                sync=sync,
+                sync=sync, digest_regular_files=digest_regular_files,
             )
 
         capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
@@ -776,7 +776,7 @@ class FileSession:
             )
         return self.working_directory, self._files
 
-    async def prepare_submission_async(self, *, sync=True):
+    async def prepare_submission_async(self, *, sync=True, digest_regular_files=True):
         """Stage files and return the request to the caller; retain only file state."""
         if self.spec is None:
             raise SubmissionNotStarted("An observation-only file session cannot submit")
@@ -807,7 +807,9 @@ class FileSession:
                 self._sync_upload_sources(plan)
             remote_root = None if self.is_local else manifest.mapping.remote_root
             await self._stage_inputs(plan, remote_root)
-            caches, versions = await self._capture_staged_files(manifest, plan, sync=sync)
+            caches, versions = await self._capture_staged_files(
+                manifest, plan, sync=sync, digest_regular_files=digest_regular_files,
+            )
             if not self.is_local:
                 request = target_request(
                     self.spec, directory, manifest,
@@ -856,7 +858,7 @@ class FileSession:
             "stream_paths": paths,
         }
 
-    async def finalize_async(self, status, *, on_resolved=None, sync=True):
+    async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
         """Finalize owned files on the existing event loop, if any."""
         if not status.state.is_terminal or status.output_pending:
             raise RuntimeError("Cannot finalize files before backend output is ready")
@@ -897,7 +899,9 @@ class FileSession:
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = snapshot_result_files(self._files, sync=sync)
+            self._files = snapshot_result_files(
+                self._files, sync=sync, digest_regular_files=digest_regular_files or not local,
+            )
             return self._files
         except Exception as exc:
             self._files = self._files.fail_pending_files(str(exc))
