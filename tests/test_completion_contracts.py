@@ -103,38 +103,38 @@ def test_postprocessing_completion_does_not_merge_session_manifest(tmp_path, mon
     assert manager.store.get(run.id).files == run.files
 
 
-def test_completion_close_failure_keeps_collected_manifest(tmp_path, monkeypatch):
-    from kkrunner.runs import run as run_module
+def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(tmp_path, monkeypatch):
+    from kkrunner.client.file_session import FileSession
 
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = capture_result_files(FileManifest(
-        stdout=FileEntry(str(path), availability_state="available"),
-    ))
+    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=path)
 
     async def submit(*args, **kwargs):
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
-
     def fail_close():
         raise OSError("close failed")
 
-    async def collect(record, **kwargs):
+    async def observe(*args, **kwargs):
         monkeypatch.setattr(run._file_session, "close", fail_close)
-        return dict(files=manifest, file_state=RunFileState.DONE), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    async def unexpected_collection(*args, **kwargs):
+        pytest.fail("Collection requires successful stream closure")
 
     monkeypatch.setattr(run._binding, "submit", submit)
     monkeypatch.setattr(run._binding, "observe", observe)
-    monkeypatch.setattr(run_module, "collect_result_files", collect)
+    monkeypatch.setattr(FileSession, "finalize_async", unexpected_collection)
     with pytest.raises(OSError, match="close failed"):
         run.run()
     saved = manager.store.get(run.id)
     assert saved.file_state == RunFileState.FAILED
-    assert saved.files == manifest
+    assert saved.files.captured_at is None
+    assert saved.files.stdout.availability_state == "failed"
+    assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
+    assert run._file_session is None
 
 
 def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monkeypatch):
@@ -198,11 +198,11 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
 
     failure = OSError("observation setup failed")
 
-    def fail(self, **kwargs):
+    def fail(**kwargs):
         raise failure
 
-    from kkrunner.client.file_session import FileSession
-    monkeypatch.setattr(FileSession, "observation", fail)
+    assert run._file_session is None
+    monkeypatch.setattr(run, "_configure_observation", fail)
     with pytest.raises(OSError) as first:
         run.wait()
     assert first.value is failure
@@ -358,14 +358,14 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
     assert manager.store.get(completed.id).state == RunState.FINISHED
 
 
-def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None):
+def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file=None):
     """Use real Run/FileSession, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
     monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: None))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = client.create_run(ExecutionSpec(("instant",), directory=tmp_path), tracked=manager,
+    run = client.create_run(ExecutionSpec(("instant",), directory=tmp_path, output_file=output_file), tracked=manager,
         process_result=process_result,
     )
     return run, manager
