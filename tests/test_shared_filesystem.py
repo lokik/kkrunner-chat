@@ -66,8 +66,8 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     ),
     )
     assert spec.file_plan.input_sync == spec.file_plan.output_sync == "never"
-    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
-    request = session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
+    request = session.prepare_submission(staging_directory, spec=spec)
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
@@ -120,7 +120,7 @@ def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypa
         ),
     )
     client = ExecutionClient(target=SharedMount() if shared else LocalTarget())
-    session = client.file_session(spec.file_plan)
+    staging_directory, session = client.file_session(spec.file_plan)
     manifest = session.files
     original_discovery = file_session.discover_members
     discovered = False
@@ -160,9 +160,9 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
+    staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
-        session.prepare_submission(spec=spec)
+        session.prepare_submission(staging_directory, spec=spec)
 
 
 def test_shared_missing_required_output_is_not_skipped(tmp_path):
@@ -174,8 +174,8 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
-    session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec)
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
         discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
 
@@ -290,8 +290,8 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
         mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True),
     ),
     )
-    session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
-    session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec)
     assert tuple(version.path for version in session.files.input_versions) == (original,)
     assert session.files.input_versions[0].is_current()
     assert synced == [str(original)]

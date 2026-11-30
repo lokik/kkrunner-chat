@@ -248,15 +248,17 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
     from kkrunner.client import ExecutionClient
 
     client = ExecutionClient(target="cluster" if isinstance(files, _Files) else None)
-    if files is None:
-        files = client.file_session(ExecutionSpec(("true",)).file_plan)
+    if isinstance(files, _Files):
+        directory = files.working_directory
+    else:
+        directory, files = files or client.file_session(ExecutionSpec(("true",)).file_plan)
     initial_status = None
     backend_id = None
     if job.state != RunState.NEW:
         backend_id = "existing"
         initial_status = ExecutionStatus(job.state, return_code=job.return_code,
                                          failure_phase=job.failure_phase, message=job.failure_message)
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=files.working_directory.local)) if backend_id is None else None
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=directory.local)) if backend_id is None else None
     if isinstance(files, _Files):
         from dataclasses import replace
         from types import SimpleNamespace
@@ -265,11 +267,11 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
         handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
         spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
 
-        def prepare(session, **kwargs):
+        def prepare(session, directory, **kwargs):
             return files.prepare_submission(**kwargs)
 
         monkeypatch.setattr(FileSession, "prepare_submission", prepare)
-    return native_run(job, files, client=client, initial_status=initial_status,
+    return native_run(job, (directory, files), client=client, initial_status=initial_status,
                backend_id=backend_id, spec=spec, **options)
 
 
@@ -483,8 +485,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     # The original producer may have been attached; this historical observer
     # never owns that process lifetime.
     execution = ExecutionBinding(BackendConfig("kkrunner"), target)
-    files = FileSession(target, FileManifest(),
-                        WorkingDirectory(str(tmp_path)))
+    files = WorkingDirectory(str(tmp_path)), FileSession(target, FileManifest())
     job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)

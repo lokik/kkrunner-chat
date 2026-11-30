@@ -28,10 +28,11 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
         from kkrunner.client.file_session import FileSession
 
         directory, manifest = client._submission_files(spec.file_plan)
-        files = FileSession(client.target, manifest, directory)
+        files = directory, FileSession(client.target, manifest)
     if record is None:
+        directory, files = files
         record = RunRecord.new(
-            directory=files.working_directory,
+            directory=directory,
             target=client.target, backend=client.backend, files=files.files,
             detached=detached, processing_required=options.get("process_result") is not None,
             submission_key=submission_key,
@@ -52,8 +53,8 @@ def create_native_run_parts(client, spec, *, submission_key=None):
 
     directory, manifest = client._submission_files(spec.file_plan)
     execution = ExecutionBinding(client.backend, client.target)
-    files = FileSession(client.target, manifest, directory)
-    return native_run(execution, client=client, files=files, spec=spec, submission_key=submission_key,
+    files = FileSession(client.target, manifest)
+    return native_run(execution, client=client, files=(directory, files), spec=spec, submission_key=submission_key,
                       detached=client.default_detached), files
 
 

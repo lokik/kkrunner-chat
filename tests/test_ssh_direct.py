@@ -269,8 +269,8 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         mapping=FileMapping(local_root=local, remote_root=remote),
     ),
     )
-    session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
-    request = session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
+    request = session.prepare_submission(staging_directory, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
     cache = session.files.caches[0]
@@ -318,8 +318,8 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
         mapping=FileMapping(local_root=local, remote_root=remote),
     ),
     )
-    session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
-    request = session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
+    request = session.prepare_submission(staging_directory, spec=spec)
     assert not missing.exists()
     assert str(missing) in request["protected_files"]
     assert not request["protected_patterns"]

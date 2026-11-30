@@ -77,7 +77,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         return {"state": "running"}
 
     runner = FileSession.from_attachment(endpoint.target, run.files)
-    assert runner.working_directory is None
+    assert not hasattr(runner, "working_directory")
     assert runner.files is files
     assert runner.files.caches[0].remote_baseline is None
     assert runner.files.initial_caches[0].remote_baseline == (2, 3)
@@ -196,7 +196,7 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
-    session = FileSession(target, files, WorkingDirectory(directory))
+    session = FileSession(target, files)
     original = FileMapping.map_local
     calls = []
 
@@ -207,12 +207,12 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     monkeypatch.setattr(FileMapping, "map_local", map_path)
     monkeypatch.setattr("kkrunner.support.client_loop.run_on_client_loop_sync",
                         lambda *a, **k: pytest.fail("Absolute mapping must not enter the event loop"))
-    footprint, mapped = session.map_submission(mapping)
+    footprint, mapped = session.map_submission(WorkingDirectory(directory), mapping)
     assert footprint.target == "/remote/work"
     assert mapped.inputs[0].remote_path == footprint.target
     with pytest.raises(ValueError, match="already committed"):
-        session.map_submission(mapping)
-    assert footprint is session.working_directory
+        session.map_submission(footprint, mapping)
+    assert not hasattr(session, "_directory")
     assert mapped is session.files
     assert calls == [str(directory)]
 
@@ -232,15 +232,15 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         mapping=FileMapping(local_root=tmp_path / "unrelated", remote_root="/remote"),
     ),
     )
-    session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    request = session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    request = session.prepare_submission(staging_directory, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
     assert session.files.mapping is None
     assert not hasattr(session, "_mapping")
-    assert session.working_directory.remote is None
-    assert session.working_directory.target == str(directory)
+    assert staging_directory.remote is None
+    assert staging_directory.target == str(directory)
 
 
 def test_file_mapping_does_not_reresolve_mapping_root_per_path(tmp_path, monkeypatch):
@@ -320,7 +320,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
 
     files = replace(files, mapping=FileMapping(tmp_path, "/remote"))
     session = FileSession.from_attachment(target, files)
-    assert session.working_directory is None
+    assert not hasattr(session, "working_directory")
     # An exact declaration needs no pattern discovery or working directory.
     assert session.discover(ExecutionStatus(RunState.FINISHED, return_code=0)) is files
 
@@ -370,7 +370,7 @@ def test_one_mapping_has_independent_run_policies(tmp_path):
 def test_submission_commits_mapping_and_policies_together(tmp_path):
     client = ExecutionClient(target=SshTarget("cluster"))
     mapping = FileMapping(tmp_path, "/remote")
-    first, second = (
+    (_, first), (_, second) = (
         client.file_session(FilePlan(
             directory=tmp_path, mapping=mapping,
             input_sync=policy, output_sync=policy,
@@ -394,8 +394,8 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
         cache_files="cache", input_sync="missing", output_sync="always",
     )
     client = ExecutionClient(target=SshTarget("cluster"))
-    session = client.file_session(plan)
-    directory, files = session.working_directory, session.files
+    directory, session = client.file_session(plan)
+    files = session.files
     assert directory.target == "/remote"
     assert files.mapping == mapping
     assert (files.input_sync, files.output_sync) == ("missing", "always")

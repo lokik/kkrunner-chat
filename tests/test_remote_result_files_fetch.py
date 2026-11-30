@@ -2360,8 +2360,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
                            availability_state="pending"),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
-    session = FileSession(_OperationLoopbackTransport(), files,
-                          WorkingDirectory(local, remote))
+    session = FileSession(_OperationLoopbackTransport(), files)
     frozen = session.discover(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert len(frozen.outputs) == 2
     assert all(entry.availability_state == "pending" for entry in frozen.outputs)

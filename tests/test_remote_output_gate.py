@@ -68,9 +68,8 @@ class _Transport(LoopbackFileTransfer):
 
 def _session(tmp_path, transport, spec, *, files=None):
     client = ExecutionClient(SupervisedBackend, target=transport)
-    return client, FileSession(
-        client.target, files, WorkingDirectory(spec.file_plan.directory, tmp_path),
-    )
+    return client, (WorkingDirectory(spec.file_plan.directory, tmp_path),
+                    FileSession(client.target, files))
 
 
 def _run(tmp_path, state=RunState.FINISHED):
@@ -226,9 +225,8 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ).canonicalized(client.target)
     directory = WorkingDirectory(spec.file_plan.directory)
-    session = FileSession(client.target, FileManifest.from_plan(spec.file_plan, directory=directory.local),
-                          directory)
-    session.map_submission(mapping)
+    session = FileSession(client.target, FileManifest.from_plan(spec.file_plan, directory=directory.local))
+    directory, _ = session.map_submission(directory, mapping)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
@@ -238,7 +236,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     from kkrunner.runs import RunRecord
     from kkrunner.runs.processing import collect_result_files
 
-    record = replace(RunRecord.new(directory=session.working_directory, target=client.target,
+    record = replace(RunRecord.new(directory=directory, target=client.target,
                                    files=session.files),
                      state=RunState.FAILED, return_code=127, failure_phase=phase,
                      file_state=RunFileState.COLLECTING)
@@ -268,7 +266,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
     client = ExecutionClient(SupervisedBackend)
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination), availability_state="pending")))
-    session = FileSession(client.target, files, WorkingDirectory(spec.file_plan.directory))
+    session = WorkingDirectory(spec.file_plan.directory), FileSession(client.target, files)
     execution = ExecutionBinding(
         client.backend, client.target,
     )

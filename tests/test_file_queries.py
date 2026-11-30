@@ -447,11 +447,11 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         input_sync="never",
     ),
     )
-    files = client.file_session(spec.file_plan)
+    staging_directory, files = client.file_session(spec.file_plan)
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
-    files.prepare_submission(spec=spec)
+    files.prepare_submission(staging_directory, spec=spec)
     caches = {entry.remote_path: entry.remote_baseline for entry in files.files.caches
               if entry.remote_baseline is not None}
     assert calls == [
@@ -504,8 +504,8 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         output_sync="never",
     ),
     )
-    session = client.file_session(spec.file_plan)
-    session.prepare_submission(spec=spec)
+    staging_directory, session = client.file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec)
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert set(names) <= {Path(cache.remote_path).name
@@ -560,8 +560,8 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         output_sync="missing",
     ),
     )
-    session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
-    session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec)
     if replace_remote_tree:
         # A wrong-type remote directory declaration is now rejected during discovery.
         (remote / "tree" / "data").unlink()
@@ -696,7 +696,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
-    session = client.file_session(ExecutionSpec(
+    staging_directory, session = client.file_session(ExecutionSpec(
         ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote)),
     ).file_plan)
     paths = {

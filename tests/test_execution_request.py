@@ -406,8 +406,8 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         ("true",),
         file_plan=FilePlan(directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,)),
     )
-    session = ExecutionClient().file_session(spec.file_plan)
-    request = session.prepare_submission(spec=spec, allow_live_streams=True)
+    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    request = session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -596,8 +596,8 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     directory = WorkingDirectory(spec.file_plan.directory)
-    session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local), directory)
-    directory, files = session.map_submission(mapping)
+    session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local))
+    directory, files = session.map_submission(directory, mapping)
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
         FileEntry(work / "input.dat", "/remote/work/input.dat"),
@@ -636,16 +636,16 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     manifest = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    session = FileSession(target, manifest, directory)
+    session = FileSession(target, manifest)
     assert session.files is manifest
-    assert session.working_directory is directory
+    assert not hasattr(session, "_directory")
     assert {entry.local_path for entry in session.files.namespace_entries()} == {
         str(first / "work" / name) for name in (
             "input.dat", "extra.dat", "stdout.log", "stderr.log",
             "result-*.dat", "cache.dat",
         )
     }
-    mapped_directory, files = session.map_submission(mapping)
+    mapped_directory, files = session.map_submission(directory, mapping)
     request = target_request(spec, mapped_directory, files, selected_entries=(
         FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     ))
@@ -680,7 +680,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
                      FileSpec("missing.dat", optional=True)),
     ),
     )
-    session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
     calls = []
     original = os.stat
 
@@ -708,9 +708,9 @@ def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
     directory = WorkingDirectory(tmp_path)
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, output_file="out"))
     files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    session = FileSession(target, files, directory)
+    session = FileSession(target, files)
     assert session.files is files
-    assert session.working_directory is directory
+    assert not hasattr(session, "_directory")
     assert not hasattr(session, "spec")
     from kkrunner.client import ExecutionClient
     run = ExecutionClient(target=target).create_run(spec)
@@ -778,10 +778,10 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     if explicit_first:
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, input_files=declarations))
-    session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
     plan, input_targets = session._resolve_inputs(session.files)
     assert not plan[str(path)].optional
-    session.prepare_submission(spec=spec, sync=False)
+    session.prepare_submission(staging_directory, spec=spec, sync=False)
     assert input_targets == {str(path)}
     entry, = session.files.inputs.entries
     assert isinstance(session.files.inputs, InputFiles)
@@ -850,8 +850,8 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         ("program", first.name),
         file_plan=FilePlan(directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",)),
     )
-    session = ExecutionClient().file_session(spec.file_plan)
-    request = session.prepare_submission(spec=spec, sync=False)
+    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    request = session.prepare_submission(staging_directory, spec=spec, sync=False)
     member, = session.files.inputs.entries
     assert isinstance(session.files.inputs, InputFiles)
     assert member.local_path == str(first)
@@ -1039,11 +1039,11 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
         ("unused",),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("missing", optional=True),)),
     )
-    session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
     declared = session.files
     assert declared.inputs
     assert not isinstance(declared.inputs, InputFiles)
-    session.prepare_submission(spec=spec, sync=False)
+    session.prepare_submission(staging_directory, spec=spec, sync=False)
     assert session.files.inputs == InputFiles()
     assert session.files.input_entries == ()
     from kkrunner.files import FileManifest

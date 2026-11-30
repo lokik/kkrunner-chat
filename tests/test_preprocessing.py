@@ -168,11 +168,11 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
     from kkrunner.client.file_session import FileSession
     prepare = FileSession.prepare_submission
 
-    def observe(session, **kwargs):
+    def observe(session, directory, **kwargs):
         assert session.files == run.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
-        return prepare(session, **kwargs)
+        return prepare(session, directory, **kwargs)
 
     monkeypatch.setattr(FileSession, "prepare_submission", observe)
     run.run()
@@ -248,7 +248,7 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     run = ExecutionClient().create_run(ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
     from kkrunner.client.file_session import FileSession
 
-    def reject(session, **kwargs):
+    def reject(session, directory, **kwargs):
         assert session.files == run.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         raise OSError("staging failed")

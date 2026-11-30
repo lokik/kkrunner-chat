@@ -103,8 +103,8 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
-    files = ExecutionClient().file_session(spec.file_plan)
-    files.prepare_submission(spec=spec, allow_live_streams=True)
+    staging_directory, files = ExecutionClient().file_session(spec.file_plan)
+    files.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
     job = _managed_job()
 
     async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
@@ -291,8 +291,8 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path = tmp_path / "out"
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
-    session = ExecutionClient().file_session(spec.file_plan)
-    session.prepare_submission(spec=spec, allow_live_streams=True)
+    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -329,8 +329,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     submitted = []
 
     if remote:
-        def prepare(session, **kwargs):
-            directory, _ = session.map_submission(kwargs["mapping"])
+        def prepare(session, directory, **kwargs):
             return {"directory": directory.target}
 
         monkeypatch.setattr(FileSession, "prepare_submission", prepare)

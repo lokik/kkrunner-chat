@@ -28,7 +28,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote), output_sync=policy), None)
+                          FileManifest(mapping=FileMapping(local, remote), output_sync=policy))
     from dataclasses import replace
 
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
@@ -132,7 +132,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = dict.fromkeys(entries) if request_digests else {}
     missing = session._stage_regular_inputs(entries, remote, digests)
     assert not missing
@@ -158,7 +158,7 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
             session._stage_regular_inputs({str(remote): entry}, tmp_path, {})
@@ -200,7 +200,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = {str(remote): None}
     missing = session._stage_regular_inputs(
         {str(remote): entry}, tmp_path, digests,
@@ -235,7 +235,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote), input_sync="always"), None)
+                          FileManifest(mapping=FileMapping(local, remote), input_sync="always"))
     digests = dict.fromkeys(group)
     missing = session._stage_regular_inputs(group, remote, digests)
     retained = str(remote / "retained")
@@ -271,7 +271,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy), None)
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy))
     digests = {path: None}
     missing = session._stage_regular_inputs({path: entry}, tmp_path, digests)
     if remote_kind == "empty":
@@ -301,8 +301,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote)
     files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
-    session = FileSession(_OperationLoopbackTransport(), files,
-                          WorkingDirectory(str(local), str(remote)))
+    session = FileSession(_OperationLoopbackTransport(), files)
     plan, inputs = session._resolve_inputs(files)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
@@ -328,7 +327,7 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
         FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
     )
     files = FileManifest(inputs=declarations, mapping=FileMapping(local, remote))
-    session = FileSession(SshTarget("cluster"), files, None)
+    session = FileSession(SshTarget("cluster"), files)
     mapped = []
     original = FileMapping.map_remote
 
@@ -357,7 +356,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
     files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote))
-    session = FileSession(SshTarget("cluster"), files, None)
+    session = FileSession(SshTarget("cluster"), files)
     digests = {first: "a" * 64, second: "b" * 64, cache: "c" * 64}
     captured = session._capture_staged_files(
         files, plan, {first, second}, digests, sync=False,
@@ -379,7 +378,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     present, missing, cache = plan
     files = FileManifest(inputs=(plan[present], plan[missing]),
                          mapping=FileMapping(local, remote), input_sync="never")
-    session = FileSession(SshTarget("cluster"), files, None)
+    session = FileSession(SshTarget("cluster"), files)
 
     def observe(target, paths, *, digest=False):
         assert paths == [present, missing]

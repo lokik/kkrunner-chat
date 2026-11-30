@@ -43,8 +43,8 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
         return "/home/user"
 
     monkeypatch.setattr(SshTarget, "resolve_path", resolve)
-    session = executor.file_session(spec.file_plan)
-    working, files = session.working_directory, session.files
+    staging_directory, session = executor.file_session(spec.file_plan)
+    working, files = staging_directory, session.files
     assert working.target == expected
     assert files.mapping.remote_root == (remote_root if remote_root not in (None, "~") else "/home/user")
     assert calls == (["~"] if remote_root in (None, "~") else [])
@@ -68,8 +68,8 @@ def test_mapping_and_submission_directory_share_local_path_resolution(tmp_path, 
     )
 
     expected = "/scratch/project" + suffix
-    session = executor.file_session(spec.file_plan)
-    working, files = session.working_directory, session.files
+    staging_directory, session = executor.file_session(spec.file_plan)
+    working, files = staging_directory, session.files
     assert working.target == expected
     assert files.mapping.map_local(local_root / name) == expected
 
