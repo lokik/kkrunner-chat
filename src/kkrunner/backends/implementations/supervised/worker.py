@@ -121,7 +121,7 @@ async def _run(spec):
             # Closing the handshake FD also wakes a waiting parent when the
             # supervisor cannot create its FOLLOW socket.
             os.close(int(spec["ready_fd"]))
-        if streams.stop_requested.is_set():
+        if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
         stdin = subprocess.DEVNULL
@@ -178,11 +178,9 @@ async def _run(spec):
             return facts
 
         completion = asyncio.create_task(finish_output())
-        stop = asyncio.create_task(streams.stop_requested.wait())
-        interrupts = [output_error, stop]
         try:
             done, _ = await asyncio.wait(
-                [completion, *interrupts], return_when=asyncio.FIRST_COMPLETED,
+                [completion, output_error, streams.stop_requested], return_when=asyncio.FIRST_COMPLETED,
             )
             if completion not in done:
                 # Native termination is independent of draining the pipes.
@@ -194,7 +192,7 @@ async def _run(spec):
             if output_error.done():
                 file_error = f"Failed to write process output: {output_error.result()}"
         finally:
-            tasks = [completion, *interrupts, *pumps]
+            tasks = [completion, output_error, *pumps]
             for task in tasks:
                 if not task.done():
                     task.cancel()

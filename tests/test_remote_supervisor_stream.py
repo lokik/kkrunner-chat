@@ -281,11 +281,11 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(subscriber_task, 2)
-                assert not streams.stop_requested.is_set()
+                assert not streams.stop_requested.done()
 
                 owner_writer.close()
                 await owner_writer.wait_closed()
-                await asyncio.wait_for(streams.stop_requested.wait(), 2)
+                await asyncio.wait_for(asyncio.shield(streams.stop_requested), 2)
                 assert not subscriber.owner
             finally:
                 writer.close()
@@ -323,7 +323,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 await writer.wait_closed()
                 await asyncio.wait_for(task, 2)
                 assert not _registered(streams)
-                assert not streams.stop_requested.is_set()
+                assert not streams.stop_requested.done()
             streams.terminal({"state": "finished", "return_code": 0})
         finally:
             await streams.finish()
@@ -565,7 +565,7 @@ def test_attached_live_only_backpressure(tmp_path, disconnect):
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(producer, 5)
-                assert streams.stop_requested.is_set()
+                assert streams.stop_requested.done()
             else:
                 size = 0
                 async for kind, offset, data in receive(reader):
@@ -780,7 +780,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
             finally:
                 subscriber_writer.close()
             await streams.publish("out", b"after")
-            assert not streams.stop_requested.is_set()
+            assert not streams.stop_requested.done()
             streams.terminal({"state": "finished", "return_code": 0})
             async def collect():
                 return [kind async for kind, _, _ in receive(owner_reader)]
@@ -821,7 +821,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
             await writer.drain()
             await asyncio.wait_for(wait_for_unsubscribe(), 2)
             await streams.publish("out", b"after")
-            assert not streams.stop_requested.is_set()
+            assert not streams.stop_requested.done()
             streams.terminal({"state": "finished", "return_code": 0})
             assert await asyncio.wait_for(frames.__anext__(), 2) == (
                 "terminal", 0, {"state": "finished", "return_code": 0, "output_drained": False},
@@ -993,7 +993,7 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
             writer.write(b'{"command":"cancel"}\n')
             await writer.drain()
             assert await asyncio.wait_for(reader.read(), 2) == b""
-            assert not streams.stop_requested.is_set()
+            assert not streams.stop_requested.done()
         finally:
             writer.close()
             await writer.wait_closed()
@@ -1079,20 +1079,41 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch,
         ))
 
     # The same validation applies to untrusted requests reaching the server.
-    with pytest.raises(ValueError, match="Invalid out output offset"):
-        _streams()._register_follower(_Connection(None), {"out": offset, "err": None}, output=True)
+    async def check():
+        with pytest.raises(ValueError, match="Invalid out output offset"):
+            _streams()._register_follower(_Connection(None), {"out": offset, "err": None}, output=True)
+
+    asyncio.run(check())
 
 
 def test_supervisor_resolves_live_cursor_without_mutating_request():
-    streams = _streams()
-    asyncio.run(streams.publish("out", b"earlier"))
-    requested = {"out": None, "err": 0}
-    writer = _FakeFollowerWriter()
-    writer.transport.set_write_buffer_limits = lambda **kwargs: None
-    follower = _Connection(writer)
-    streams._register_follower(follower, requested, output=True)
-    assert requested == {"out": None, "err": 0}
-    assert follower.offsets == {"out": 7, "err": 0}
+    async def check():
+        streams = _streams()
+        await streams.publish("out", b"earlier")
+        requested = {"out": None, "err": 0}
+        writer = _FakeFollowerWriter()
+        writer.transport.set_write_buffer_limits = lambda **kwargs: None
+        follower = _Connection(writer)
+        streams._register_follower(follower, requested, output=True)
+        assert requested == {"out": None, "err": 0}
+        assert follower.offsets == {"out": 7, "err": 0}
+
+    asyncio.run(check())
+
+
+def test_supervisor_stop_request_is_directly_waitable_and_idempotent():
+    async def check():
+        streams = _streams()
+        signal = streams.stop_requested
+        assert not signal.done()
+        streams.request_stop()
+        streams.request_stop()
+        done, pending = await asyncio.wait([signal], timeout=0)
+        assert done == {signal}
+        assert not pending
+        assert signal.result() is None
+
+    asyncio.run(check())
 
 
 def test_live_only_subscription_does_not_require_replay_of_delivered_bytes(tmp_path, monkeypatch):
@@ -1181,7 +1202,7 @@ def test_failed_follower_write_does_not_interrupt_other_followers(detached, name
         assert failed.offsets["out"] == 0
         assert healthy.frames == [frame("out", 0, b"chunk")]
         assert good.offsets["out"] == len(b"chunk")
-        assert not streams.stop_requested.is_set()
+        assert not streams.stop_requested.done()
 
     asyncio.run(check())
 
