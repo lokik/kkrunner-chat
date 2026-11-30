@@ -114,5 +114,9 @@ class FileAccess:
         return self._remote_cleanup(run, paths)
 
     def delete_remote_files(self, run, expected):
-        """Delete explicitly approved files, reporting per-file failures."""
+        """Delete approved files, reporting per-file failures.
+
+        A transport timeout does not establish whether the remote deletion
+        occurred. Inspect the paths again before making another request.
+        """
         return self._remote_cleanup(run, tuple(expected), expected=expected)
