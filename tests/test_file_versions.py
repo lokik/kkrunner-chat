@@ -169,6 +169,11 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
     requested = replace(saved, outputs=(FileEntry(str(tmp_path / "output")),))
     assert saved.merge_result(requested) is requested
 
+    # Equal but independently reconstructed versions are not the owner.
+    reconstructed = replace(requested, input_versions=(replace(original),))
+    assert reconstructed.input_versions == saved.input_versions
+    assert saved.merge_result(reconstructed).input_versions is saved.input_versions
+
     # Equal contents do not imply an equal original stat observation.
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
@@ -372,3 +377,22 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
         assert files.input_version(name) is first
     assert files.input_version(alias) is None
     assert files.input_version(tmp_path / "missing.dat") is None
+
+
+def test_result_merge_never_compares_committed_input_versions(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner.files.manifest import FileManifest
+
+    path = tmp_path / "input"
+    path.write_bytes(b"input")
+    original = FileVersion.capture(path)
+    saved = FileManifest(input_versions=(original,))
+    requested = replace(saved, input_versions=(replace(original),))
+
+    def unexpected(*args):
+        pytest.fail("Result publication must not compare input provenance")
+
+    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
+    merged = saved.merge_result(requested)
+    assert merged.input_versions is saved.input_versions
+    assert FileManifest().merge_result(requested) is requested
