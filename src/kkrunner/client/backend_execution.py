@@ -109,7 +109,12 @@ class _Execution:
                 self._output_receiver(on_output, follow_options), **follow_options,
                 subscription=output_requested,
             )
-        elif output_requested is None:
+        elif output_requested is None or (
+            not detached and self.backend.implementation.execution_mode == "direct"
+        ):
+            # A live attached Direct call delivers native pipes, not optional
+            # named-file output. Do not send subscription controls or replay.
+            output_requested = None
             facts = await self._call.wait()
         else:
             facts = await self._call.wait_with_output(output_requested)
@@ -187,16 +192,6 @@ class DirectExecution(_Execution):
         return self._accept_submission(
             facts, rejected="Backend rejected execution",
             missing="Execution call ended without acceptance confirmation",
-        )
-
-    async def observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
-        # Only a live attached producer owns console streams. Independent
-        # observation always uses the named-stream subscription contract.
-        if self._call is not None and not detached:
-            output_requested = None
-        return await super().observe(
-            backend_id, on_output, detached=detached, follow_options=follow_options,
-            output_requested=output_requested,
         )
 
     async def cancel(self, backend_id, *, detached):
