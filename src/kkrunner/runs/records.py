@@ -558,11 +558,14 @@ class RunStore:
         self._ensure_layout()
         with self._locked_record(record.id) as (previous_path, latest):
             validate_record_identity(latest, record)
-            updated = latest._apply_update(updater)
-            if updated is latest:
-                self._move_record(previous_path, self._path(latest))
-                return latest
-            return self._write_unlocked(updated, previous_path=previous_path)
+            return self._commit_update(previous_path, latest, latest._apply_update(updater))
+
+    def _commit_update(self, previous_path, current, updated):
+        """Publish a change or finish an interrupted move without rewriting."""
+        if updated is current:
+            self._move_record(previous_path, self._path(current))
+            return current
+        return self._write_unlocked(updated, previous_path=previous_path)
 
     def reassign_project(
         self, run_id: str, project_id: str | None, *, expected_project_id: str | None,
@@ -579,11 +582,8 @@ class RunStore:
         with self._locked_record(run_id) as (previous_path, current):
             if current.project_id != expected_project_id:
                 raise ValueError(f"Run {run_id!r} belongs to a different project now")
-            if current.project_id == project_id:
-                self._move_record(previous_path, self._path(current))
-                return current
-            return self._write_unlocked(replace(current, project_id=project_id),
-                                        previous_path=previous_path)
+            updated = current if current.project_id == project_id else replace(current, project_id=project_id)
+            return self._commit_update(previous_path, current, updated)
 
     def forget(self, run, *, force=False):
         """Forget persisted metadata, never the running process or result files.
