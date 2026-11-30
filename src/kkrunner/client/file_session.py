@@ -143,15 +143,14 @@ class FileSession:
                             observed_path, kind, remote=on_target,
                             map_other=map_source if on_target else map_other,
                         )
-                        if syntax == "pattern" and self.is_local:
-                            member = replace(member, availability_state="available")
                         path = pathname(member)
                         first = members.setdefault(path, member)
                         if first.local_path != member.local_path or first.kind != member.kind:
                             raise ValueError(f"Conflicting input member kinds or paths: {path}")
                         paths.add(path)
             for path, member in members.items():
-                selected = member.kind == "directory" and path in remote_paths
+                selected = (self.is_local and syntax == "pattern"
+                            or member.kind == "directory" and path in remote_paths)
                 # Destination-only directory members survive ALWAYS as well.
                 member_required = required and not (
                     separate and policy == FileSyncPolicy.ALWAYS
@@ -167,11 +166,6 @@ class FileSession:
                 previous.required |= member_required
                 previous.is_input |= role == "input"
                 previous.selected |= selected
-                if first.discovered and not member.discovered:
-                    previous.entry = replace(
-                        member, availability_state=first.availability_state or member.availability_state,
-                        write=first.write or member.write,
-                    )
         return plan
 
     def _needs_input_digest(self, item, digest_inputs):
@@ -192,8 +186,7 @@ class FileSession:
                 if not self.context.transfers_files:
                     # Local named inputs retain their existing missing-file
                     # contract; shared remote inputs require local presence.
-                    if self.is_local and entry.availability_state == "available":
-                        item.selected = True
+                    if self.is_local and item.selected:
                         continue
                     exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
                     if entry.local_path is None or not exists(entry.local_path):
@@ -518,10 +511,8 @@ class FileSession:
                 # Discovery is complete: no wildcard is a transfer candidate.
                 candidates = {}
                 for entry in entries:
-                    if manifest.is_pattern(entry) or self._published_locally(entry):
-                        continue
-                    if entry.availability_state == "skipped" and (
-                            entry.discovered or entry.kind == "directory"):
+                    if (manifest.is_pattern(entry) or entry.availability_state == "skipped"
+                            or self._published_locally(entry)):
                         continue
                     if entry.remote_path in candidates:
                         continue
