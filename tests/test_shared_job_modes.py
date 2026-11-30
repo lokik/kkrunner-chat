@@ -1,5 +1,6 @@
 """Shared Run lifecycle across local and remote targets."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native
 
@@ -43,7 +44,7 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
         file_plan=FilePlan(directory=str(tmp_path)),
     )
     part_job, part_files = create_native_run_parts(ExecutionClient(DirectBackend), spec)
-    request, _ = part_files.prepare_submission(part_job.execution.directory, spec=spec)
+    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.execution.directory, spec=spec)
     prepare_native_submission(part_job, request)
     job = part_job
     with pytest.raises(SubmissionNotStarted):

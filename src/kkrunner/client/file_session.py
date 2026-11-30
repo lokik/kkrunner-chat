@@ -1,7 +1,7 @@
 """Client-side staging and terminal result-file synchronization.
 
-This session works on file declarations and materialized paths. It borrows
-application handles for staging but never owns their lifetime.
+Staging consumes declarations and materializes inputs without holding state.
+Result collection retains partial file progress until the owner publishes it.
 """
 
 from __future__ import annotations
@@ -109,22 +109,363 @@ def map_submission(target, files, directory, mapping):
     return directory, files
 
 
+def _validated_manifest(files):
+    if files.mapping is not None:
+        committed = files.mapping.validated()
+        if committed is not files.mapping:
+            return replace(files, mapping=committed)
+    return files
+
+
+def _resolve_inputs(endpoint, manifest):
+    """Freeze input and cache members once, after preprocessing.
+
+    The ordered mapping is keyed by execution pathname. Requiredness
+    is combined across overlapping declarations. Declaration syntax no
+    longer determines delivery grouping.
+    """
+    is_local = endpoint.is_local
+    separate = file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem)
+    policy = FileSyncPolicy(manifest.input_sync) if separate else FileSyncPolicy.NEVER
+    local_root = None if is_local else Path(manifest.mapping.local_root)
+
+    def pathname(entry):
+        return entry.local_path if is_local else entry.remote_path
+
+    declarations = [
+        (role, entry)
+        for role, entries in (
+            ("input", manifest.inputs),
+            ("cache", () if is_local else manifest.caches),
+        )
+        for entry in entries if entry is not None
+    ]
+    remote_root = None if is_local else manifest.mapping.remote_root
+    map_source = None if is_local else cache(manifest.mapping.map_remote)
+
+    def local_request(entry):
+        path = (os.fspath(map_source(entry.remote_path))
+                if entry.kind == "pattern" and map_source is not None else entry.local_path)
+        return path, entry.kind
+
+    local_requests, remote_requests = {}, {}
+    for _, entry in declarations:
+        if entry.kind == "pattern" or (
+                entry.kind == "tree" and (not separate or policy != FileSyncPolicy.NEVER)):
+            local_requests[local_request(entry)] = None
+        if entry.kind == "tree" and separate:
+            remote_requests[entry.remote_path, entry.kind] = None
+    local = dict(zip(local_requests, discover_members(
+        local_requests, root=local_root,
+        reject_file_aliases=not is_local,
+    ))) if local_requests else {}
+    remote = dict(zip(remote_requests, endpoint.call(
+        Operation.standalone(discover_members), list(remote_requests), root=remote_root,
+    ))) if remote_requests else {}
+
+    @cache
+    def map_target(path):
+        return str(PurePosixPath(remote_root).joinpath(
+            *Path(path).relative_to(local_root).parts,
+        ))
+
+    map_other = None if is_local else map_target
+
+    plan = {}
+    input_targets = set()
+
+    def select(member, role, required):
+        path = pathname(member)
+        if role == "input":
+            input_targets.add(path)
+        previous = plan.get(path)
+        if previous is not None:
+            if previous.local_path != member.local_path or previous.kind != member.kind:
+                raise ValueError(f"Input target collision: {path}")
+            required = required or not previous.optional
+            member = replace(previous, write=previous.write or member.write)
+        plan[path] = replace(member, optional=not required)
+
+    for role, entry in declarations:
+        syntax = entry.kind
+        required = role == "input" and (
+            not entry.optional or (not entry.is_pattern() and
+                entry.local_path in (manifest.input_path, manifest.stdin_path))
+        )
+        if syntax in ("file", "directory"):
+            select(entry, role, required)
+            continue
+        local_members = local.get(local_request(entry), ())
+        remote_members = remote.get((entry.remote_path, syntax), ())
+        if required and not is_local and (not separate or policy != FileSyncPolicy.NEVER):
+            if syntax == "tree" and (
+                    not (local_members or remote_members)
+                    or policy == FileSyncPolicy.ALWAYS and not local_members):
+                raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
+            if syntax == "pattern" and not local_members:
+                raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+
+        # Destination-only directory members survive ALWAYS as optional
+        # inputs. Local and overlapping required declarations promote them
+        # through the same selection rule.
+        for observed, on_target in ((local_members, False), (remote_members, True)):
+            member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
+            for observed_path, kind in observed:
+                select(entry.discovered_member(
+                    observed_path, kind, remote=on_target,
+                    map_other=map_source if on_target else map_other,
+                ), role, member_required)
+    if not separate:
+        # Discovery already established local member paths and kinds.
+        # Only literal declarations not covered by that observation need
+        # a separate existence check on this filesystem.
+        observed = {member for members in local.values() for member in members}
+        for target, entry in tuple(plan.items()):
+            exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
+            if (entry.local_path, entry.kind) in observed or (
+                    entry.local_path is not None and exists(entry.local_path)):
+                continue
+            if not entry.optional and not is_local:
+                raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
+            del plan[target]
+    return plan, input_targets.intersection(plan)
+
+
+def _stage_regular_inputs(endpoint, manifest, group, remote_root, digests):
+    """Compare and transfer one group of already resolved regular files."""
+    policy = FileSyncPolicy(manifest.input_sync)
+    uploads, missing = [], []
+    candidates = group
+    if policy == FileSyncPolicy.ALWAYS:
+        candidates = {}
+        for target, entry in group.items():
+            if _local_stat(entry.local_path, regular_only=True) is not None:
+                uploads.append((entry.local_path, target))
+            elif not entry.optional:
+                raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
+            else:
+                candidates[target] = entry
+
+    observed, local_info = _observe_file_pairs(
+        endpoint, candidates,
+        local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
+        digest_paths=digests,
+    )
+    for target, entry in candidates.items():
+        source = entry.local_path
+        remote = observed.get(target)
+        local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info.get(target))
+        if policy == FileSyncPolicy.MISSING and remote_value is None:
+            info = _local_stat(source, regular_only=True)
+            local_value = None if info is None else info.st_size
+        if local_value is None and remote_value is None:
+            if not entry.optional:
+                raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
+            missing.append(target)
+            digests.pop(target, None)
+            continue
+        if policy.should_transfer(local_value, remote_value):
+            uploads.append((source, target))
+        elif remote_value is not None and "digest" in remote:
+            digests[target] = remote["digest"]
+
+    if uploads:
+        # Resolve source aliases only at the transfer boundary.
+        received = file_transport.put_files(
+            endpoint,
+            [(os.path.realpath(source), target) for source, target in uploads],
+            source_directory=Path(manifest.mapping.local_root),
+            destination_directory=remote_root,
+            digest=[target for _, target in uploads if target in digests],
+        )
+        digests.update((target, digest) for target, digest in received.items()
+                       if target in group and digest is not None)
+    return missing
+
+
+def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_paths, digests):
+    """Consume input identity and cache baseline evidence in one pass."""
+    caches = manifest.caches
+    capture_caches = bool(caches) and FileSyncPolicy(manifest.output_sync) != FileSyncPolicy.NEVER
+    if capture_caches:
+        exact, patterns = [], []
+        remote_root = manifest.mapping.remote_root
+        trees = set()
+        for entry in manifest.caches:
+            (patterns if entry.is_pattern() else exact).append(entry.remote_path)
+            if entry.kind == "tree":
+                trees.add(PurePosixPath(entry.remote_path))
+
+        tree_members = {}
+        if trees:
+            for target, entry in plan.items():
+                path = PurePosixPath(target)
+                if path in trees or not trees.isdisjoint(path.parents):
+                    tree_members[target] = entry.kind
+        cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
+                                      for path in (*exact, *tree_members))))
+        sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
+                                                 for path in observation_paths)))
+        observations = endpoint.call(
+            Operation.standalone(query_files), list(sources), root=remote_root,
+            grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
+        )
+        groups = observations.items() if observation_paths else ((None, observations),)
+    elif observation_paths:
+        digest = (True if len(digest_paths) == len(observation_paths)
+                  else dict.fromkeys(digest_paths) if digest_paths else False)
+        groups = ((None, file_transport.query_target_files(
+            endpoint, observation_paths, digest=digest,
+        )),)
+    else:
+        return caches, set()
+
+    present, signatures = set(), {}
+    for source, entries in groups:
+        cache_source = capture_caches and (source is None or source in cache_sources)
+        for item in checked_files(entries):
+            if item["status"] != "ok":
+                continue
+            path, kind = item["path"], item["type"]
+            if observation_paths:
+                if kind == "file":
+                    present.add(path)
+                if "digest" in item:
+                    digests[path] = item["digest"]
+            if not cache_source or path in signatures:
+                continue
+            if kind == "file":
+                signatures[path] = tuple(item["fingerprint"])
+            elif kind == "directory" and tree_members.get(path) == "directory":
+                signatures[path] = ("directory",)
+    if capture_caches:
+        from kkrunner.files.availability import bind_cache_baselines
+
+        caches = bind_cache_baselines(caches, signatures)
+    return caches, present
+
+
+def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True):
+    """Stage concrete paths and capture the resulting input identities."""
+    local = not file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem)
+    if not local:
+        # The named main input is also part of the immediate ExecutionOutcome.
+        # None marks a requested digest until staging or observation supplies it.
+        primary = manifest.input
+        digests = dict.fromkeys(
+            target for target, entry in plan.items() if target in input_targets
+            and entry.kind == "file" and (digest_inputs or (
+                primary is not None and (primary.local_path == entry.local_path or
+                    primary.kind in ("tree", "directory")
+                    and Path(entry.local_path).is_relative_to(primary.local_path))
+            ))
+        )
+        verify = FileSyncPolicy(manifest.input_sync) == FileSyncPolicy.NEVER
+        if not verify:
+            remote_root = manifest.mapping.remote_root
+            directories = [target for target, entry in plan.items() if entry.kind == "directory"]
+            if directories:
+                endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
+            regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
+            for target in _stage_regular_inputs(endpoint, manifest, regular, remote_root, digests):
+                del plan[target]
+
+    inputs = {target: entry for target, entry in plan.items() if target in input_targets}
+    caches = manifest.caches
+    if local:
+        from kkrunner.files.availability import snapshot_paths
+
+        versions = snapshot_paths(
+            {os.path.abspath(entry.local_path) for entry in inputs.values()
+             if entry.kind == "file"},
+            sync=sync, digest_regular_files=digest_inputs,
+        )
+        selected = ((entry, versions.get(os.path.abspath(entry.local_path)))
+                    for entry in inputs.values())
+    else:
+        digest_paths = [target for target in inputs
+                        if target in digests and digests[target] is None]
+        # NEVER suppresses transfer, not observation of the materialized
+        # set. A named input may be absent without blocking execution.
+        observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
+                             if verify else digest_paths)
+        caches, present = _observe_staged_files(
+            endpoint, manifest, plan, observation_paths, digest_paths, digests,
+        )
+        if verify:
+            for target in observation_paths:
+                if target not in present:
+                    del plan[target]
+                    digests.pop(target, None)
+        selected = (
+            (entry, FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
+             if entry.kind == "file" and digests.get(target) is not None else None)
+            for target, entry in inputs.items() if target in plan
+        )
+
+    # Every member is literal, including names with glob metacharacters
+    # and directory roots. The original declarations are no longer needed
+    # after staging; native request preparation still uses its local manifest.
+    members = tuple(replace(entry, availability_state="available",
+                            availability_message=None, version=version)
+                    for entry, version in selected)
+    return replace(manifest, inputs=InputFiles(members),
+                   outputs=replace(manifest.outputs, caches=caches))
+
+
+def _flush_declared_handles(plan):
+    """Use live descriptors only after the caller has reserved their paths."""
+    seen = set()
+    for value in (plan.input_file, plan.stdin, plan.output_file,
+                  plan.error_file, *plan.input_files, *plan.output_files,
+                  *plan.cache_files):
+        if value is None or isinstance(value, (str, bytes, os.PathLike, int)) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        value.flush()
+
+
+def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
+    """Stage input files and return the native request and captured manifest."""
+    # The caller has reserved the paths and owns the output handles.
+    manifest = _validated_manifest(manifest)
+    try:
+        if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
+            raise ValueError("Submission requires a committed file mapping")
+        if endpoint.is_local:
+            require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
+        elif (manifest.stdout is not None and manifest.stderr is not None
+                and manifest.stdout.local_path == manifest.stderr.local_path):
+            raise ValueError("Remote stdout and stderr must have distinct output files")
+        _flush_declared_handles(spec.file_plan)
+        if not endpoint.is_local:
+            endpoint.run(("mkdir", "-p", "--", directory.target))
+
+        plan, input_targets = _resolve_inputs(endpoint, manifest)
+        captured = _materialize_inputs(
+            endpoint, manifest, plan, input_targets,
+            sync=sync, digest_inputs=digest_inputs,
+        )
+        request = target_request(
+            spec, directory, manifest,
+            selected_entries=plan.values(),
+            allow_live_streams=allow_live_streams,
+        )
+        return request, captured
+    except Exception as exc:
+        # Preserve local validation errors; remote preparation reports
+        # failure before a native calculation has been launched.
+        if endpoint.is_local and not isinstance(exc, OSError):
+            raise
+        raise SubmissionNotStarted(str(exc)) from exc
+
+
 class FileSession:
-    """Work with the mapped files of one staging or collection operation."""
+    """Retain concrete file progress while discovering and collecting results."""
 
     def __init__(self, target, files):
         self.target = target
-        if files.mapping is not None:
-            committed = files.mapping.validated()
-            if committed is not files.mapping:
-                files = replace(files, mapping=committed)
-        self._files = files
-
-    @property
-    def input_policy(self):
-        if self.files_are_local or self.files.mapping is None:
-            return FileSyncPolicy.NEVER
-        return FileSyncPolicy(self.files.input_sync)
+        self._files = _validated_manifest(files)
 
     @property
     def output_policy(self):
@@ -149,229 +490,6 @@ class FileSession:
         return not file_transport.requires_file_transfer(
             self.target, shared_filesystem=self.files.shared_filesystem,
         )
-
-    def _resolve_inputs(self, manifest):
-        """Freeze input and cache members once, after preprocessing.
-
-        The ordered mapping is keyed by execution pathname. Requiredness
-        is combined across overlapping declarations. Declaration syntax no
-        longer determines delivery grouping.
-        """
-        def pathname(entry):
-            return entry.local_path if self.is_local else entry.remote_path
-
-        declarations = [
-            (role, entry)
-            for role, entries in (
-                ("input", manifest.inputs),
-                ("cache", () if self.is_local else manifest.caches),
-            )
-            for entry in entries if entry is not None
-        ]
-        separate = not self.files_are_local
-        policy = self.input_policy
-        remote_root = None if self.is_local else manifest.mapping.remote_root
-        map_source = None if self.is_local else cache(manifest.mapping.map_remote)
-
-        def local_request(entry):
-            path = (os.fspath(map_source(entry.remote_path))
-                    if entry.kind == "pattern" and map_source is not None else entry.local_path)
-            return path, entry.kind
-
-        local_requests, remote_requests = {}, {}
-        for _, entry in declarations:
-            if entry.kind == "pattern" or (
-                    entry.kind == "tree" and (not separate or policy != FileSyncPolicy.NEVER)):
-                local_requests[local_request(entry)] = None
-            if entry.kind == "tree" and separate:
-                remote_requests[entry.remote_path, entry.kind] = None
-        local = dict(zip(local_requests, discover_members(
-            local_requests, root=None if self.is_local else self.local_root,
-            reject_file_aliases=not self.is_local,
-        ))) if local_requests else {}
-        remote = dict(zip(remote_requests, self.target.call(
-            Operation.standalone(discover_members), list(remote_requests), root=remote_root,
-        ))) if remote_requests else {}
-
-        @cache
-        def map_target(path):
-            return str(PurePosixPath(remote_root).joinpath(
-                *Path(path).relative_to(self.local_root).parts,
-            ))
-
-        map_other = None if self.is_local else map_target
-
-        plan = {}
-        input_targets = set()
-
-        def select(member, role, required):
-            path = pathname(member)
-            if role == "input":
-                input_targets.add(path)
-            previous = plan.get(path)
-            if previous is not None:
-                if previous.local_path != member.local_path or previous.kind != member.kind:
-                    raise ValueError(f"Input target collision: {path}")
-                required = required or not previous.optional
-                member = replace(previous, write=previous.write or member.write)
-            plan[path] = replace(member, optional=not required)
-
-        for role, entry in declarations:
-            syntax = entry.kind
-            required = role == "input" and (
-                not entry.optional or (not entry.is_pattern() and
-                    entry.local_path in (manifest.input_path, manifest.stdin_path))
-            )
-            if syntax in ("file", "directory"):
-                select(entry, role, required)
-                continue
-            local_members = local.get(local_request(entry), ())
-            remote_members = remote.get((entry.remote_path, syntax), ())
-            if required and not self.is_local and (not separate or policy != FileSyncPolicy.NEVER):
-                if syntax == "tree" and (
-                        not (local_members or remote_members)
-                        or policy == FileSyncPolicy.ALWAYS and not local_members):
-                    raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
-                if syntax == "pattern" and not local_members:
-                    raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
-
-            # Destination-only directory members survive ALWAYS as optional
-            # inputs. Local and overlapping required declarations promote them
-            # through the same selection rule.
-            for observed, on_target in ((local_members, False), (remote_members, True)):
-                member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
-                for observed_path, kind in observed:
-                    select(entry.discovered_member(
-                        observed_path, kind, remote=on_target,
-                        map_other=map_source if on_target else map_other,
-                    ), role, member_required)
-        if not separate:
-            # Discovery already established local member paths and kinds.
-            # Only literal declarations not covered by that observation need
-            # a separate existence check on this filesystem.
-            observed = {member for members in local.values() for member in members}
-            for target, entry in tuple(plan.items()):
-                exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-                if (entry.local_path, entry.kind) in observed or (
-                        entry.local_path is not None and exists(entry.local_path)):
-                    continue
-                if not entry.optional and not self.is_local:
-                    raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
-                del plan[target]
-        return plan, input_targets.intersection(plan)
-
-    def _stage_regular_inputs(self, group, remote_root, digests):
-        """Compare and transfer one group of already resolved regular files."""
-        policy = self.input_policy
-        transport = self.target
-        uploads, missing = [], []
-        candidates = group
-        if policy == FileSyncPolicy.ALWAYS:
-            candidates = {}
-            for target, entry in group.items():
-                if _local_stat(entry.local_path, regular_only=True) is not None:
-                    uploads.append((entry.local_path, target))
-                elif not entry.optional:
-                    raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-                else:
-                    candidates[target] = entry
-
-        observed, local_info = _observe_file_pairs(
-            transport, candidates,
-            local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
-            digest_paths=digests,
-        )
-        for target, entry in candidates.items():
-            source = entry.local_path
-            remote = observed.get(target)
-            local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info.get(target))
-            if policy == FileSyncPolicy.MISSING and remote_value is None:
-                info = _local_stat(source, regular_only=True)
-                local_value = None if info is None else info.st_size
-            if local_value is None and remote_value is None:
-                if not entry.optional:
-                    raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
-                missing.append(target)
-                digests.pop(target, None)
-                continue
-            if policy.should_transfer(local_value, remote_value):
-                uploads.append((source, target))
-            elif remote_value is not None and "digest" in remote:
-                digests[target] = remote["digest"]
-
-        if uploads:
-            # Resolve source aliases only at the transfer boundary.
-            received = file_transport.put_files(
-                transport,
-                [(os.path.realpath(source), target) for source, target in uploads],
-                source_directory=self.local_root,
-                destination_directory=remote_root,
-                digest=[target for _, target in uploads if target in digests],
-            )
-            digests.update((target, digest) for target, digest in received.items()
-                           if target in group and digest is not None)
-        return missing
-
-    def _observe_staged_files(self, manifest, plan, observation_paths, digest_paths, digests):
-        """Consume input identity and cache baseline evidence in one pass."""
-        caches = manifest.caches
-        capture_caches = bool(caches) and self.output_policy != FileSyncPolicy.NEVER
-        if capture_caches:
-            exact, patterns = [], []
-            remote_root = manifest.mapping.remote_root
-            trees = set()
-            for entry in manifest.caches:
-                (patterns if entry.is_pattern() else exact).append(entry.remote_path)
-                if entry.kind == "tree":
-                    trees.add(PurePosixPath(entry.remote_path))
-
-            tree_members = {}
-            if trees:
-                for target, entry in plan.items():
-                    path = PurePosixPath(target)
-                    if path in trees or not trees.isdisjoint(path.parents):
-                        tree_members[target] = entry.kind
-            cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
-                                          for path in (*exact, *tree_members))))
-            sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
-                                                     for path in observation_paths)))
-            observations = self.target.call(
-                Operation.standalone(query_files), list(sources), root=remote_root,
-                grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
-            )
-            groups = observations.items() if observation_paths else ((None, observations),)
-        elif observation_paths:
-            digest = (True if len(digest_paths) == len(observation_paths)
-                      else dict.fromkeys(digest_paths) if digest_paths else False)
-            groups = ((None, file_transport.query_target_files(
-                self.target, observation_paths, digest=digest,
-            )),)
-        else:
-            return caches, set()
-
-        present, signatures = set(), {}
-        for source, entries in groups:
-            cache_source = capture_caches and (source is None or source in cache_sources)
-            for item in checked_files(entries):
-                if item["status"] != "ok":
-                    continue
-                path, kind = item["path"], item["type"]
-                if observation_paths:
-                    if kind == "file":
-                        present.add(path)
-                    if "digest" in item:
-                        digests[path] = item["digest"]
-                if not cache_source or path in signatures:
-                    continue
-                if kind == "file":
-                    signatures[path] = tuple(item["fingerprint"])
-                elif kind == "directory" and tree_members.get(path) == "directory":
-                    signatures[path] = ("directory",)
-        if capture_caches:
-            from kkrunner.files.availability import bind_cache_baselines
-
-            caches = bind_cache_baselines(caches, signatures)
-        return caches, present
 
     @staticmethod
     def _published_locally(entry):
@@ -538,124 +656,12 @@ class FileSession:
         finally:
             self._files = manifest.publish_results(availability=availability, versions=versions)
 
-    def _materialize_inputs(self, manifest, plan, input_targets, *, sync, digest_inputs=True):
-        """Stage concrete paths and capture the resulting input identities."""
-        local = self.files_are_local
-        if not local:
-            # The named main input is also part of the immediate ExecutionOutcome.
-            # None marks a requested digest until staging or observation supplies it.
-            primary = manifest.input
-            digests = dict.fromkeys(
-                target for target, entry in plan.items() if target in input_targets
-                and entry.kind == "file" and (digest_inputs or (
-                    primary is not None and (primary.local_path == entry.local_path or
-                        primary.kind in ("tree", "directory")
-                        and Path(entry.local_path).is_relative_to(primary.local_path))
-                ))
-            )
-            verify = self.input_policy == FileSyncPolicy.NEVER
-            if not verify:
-                remote_root = manifest.mapping.remote_root
-                directories = [target for target, entry in plan.items() if entry.kind == "directory"]
-                if directories:
-                    self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
-                regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
-                for target in self._stage_regular_inputs(regular, remote_root, digests):
-                    del plan[target]
-
-        inputs = {target: entry for target, entry in plan.items() if target in input_targets}
-        caches = manifest.caches
-        if local:
-            from kkrunner.files.availability import snapshot_paths
-
-            versions = snapshot_paths(
-                {os.path.abspath(entry.local_path) for entry in inputs.values()
-                 if entry.kind == "file"},
-                sync=sync, digest_regular_files=digest_inputs,
-            )
-            selected = ((entry, versions.get(os.path.abspath(entry.local_path)))
-                        for entry in inputs.values())
-        else:
-            digest_paths = [target for target in inputs
-                            if target in digests and digests[target] is None]
-            # NEVER suppresses transfer, not observation of the materialized
-            # set. A named input may be absent without blocking execution.
-            observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
-                                 if verify else digest_paths)
-            caches, present = self._observe_staged_files(
-                manifest, plan, observation_paths, digest_paths, digests,
-            )
-            if verify:
-                for target in observation_paths:
-                    if target not in present:
-                        del plan[target]
-                        digests.pop(target, None)
-            selected = (
-                (entry, FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
-                 if entry.kind == "file" and digests.get(target) is not None else None)
-                for target, entry in inputs.items() if target in plan
-            )
-
-        # Every member is literal, including names with glob metacharacters
-        # and directory roots. The original declarations are no longer needed
-        # after staging; native request preparation still uses its local manifest.
-        members = tuple(replace(entry, availability_state="available",
-                                availability_message=None, version=version)
-                        for entry, version in selected)
-        return replace(manifest, inputs=InputFiles(members),
-                       outputs=replace(manifest.outputs, caches=caches))
-
-    def _flush_declared_handles(self, plan):
-        """Use live descriptors only after the caller has reserved their paths."""
-        seen = set()
-        for value in (plan.input_file, plan.stdin, plan.output_file,
-                      plan.error_file, *plan.input_files, *plan.output_files,
-                      *plan.cache_files):
-            if value is None or isinstance(value, (str, bytes, os.PathLike, int)) or id(value) in seen:
-                continue
-            seen.add(id(value))
-            value.flush()
-
     @classmethod
     def from_attachment(cls, target, files):
         """Collect recorded absolute file paths, without a submission directory."""
         if not target.is_local and files.mapping is None and files.result_files:
             raise ValueError("Remote result collection requires a committed file mapping")
         return cls(target, files)
-
-    def prepare_submission(self, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
-        """Return the native request and captured inputs, without mutating the session."""
-        # The caller has reserved the paths and owns the output handles.
-        try:
-            manifest = self._files
-            if not self.is_local and (directory.remote is None or manifest.mapping is None):
-                raise ValueError("Submission requires a committed file mapping")
-            if self.is_local:
-                require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
-            elif (manifest.stdout is not None and manifest.stderr is not None
-                    and manifest.stdout.local_path == manifest.stderr.local_path):
-                raise ValueError("Remote stdout and stderr must have distinct output files")
-            self._flush_declared_handles(spec.file_plan)
-            if not self.is_local:
-                self.target.run(("mkdir", "-p", "--", directory.target))
-
-            plan, input_targets = self._resolve_inputs(manifest)
-            captured = self._materialize_inputs(
-                manifest, plan, input_targets,
-                sync=sync, digest_inputs=digest_inputs,
-            )
-            request = target_request(
-                spec, directory, manifest,
-                selected_entries=plan.values(),
-                allow_live_streams=allow_live_streams,
-            )
-            return request, captured
-        except Exception as exc:
-            # Preserve local validation errors; remote preparation reports
-            # failure before a native calculation has been launched.
-            if self.is_local and not isinstance(exc, OSError):
-                raise
-            raise SubmissionNotStarted(str(exc)) from exc
 
     def _check_finalization(self, status):
         from kkrunner.execution import NO_EXECUTION_FAILURES

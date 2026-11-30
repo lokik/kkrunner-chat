@@ -1,5 +1,6 @@
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner.files import InputFiles, OutputDeclarations
 from kkrunner import FilePlan
 import asyncio
@@ -407,7 +408,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         file_plan=FilePlan(directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,)),
     )
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    request, _ = session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
+    request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -427,14 +428,12 @@ def test_file_session_uses_saved_mapping_directly(tmp_path):
     )
     assert session.files.mapping is mapping
     assert session.local_root == tmp_path.resolve()
-    assert session.input_policy is FileSyncPolicy.MISSING
     assert session.output_policy is FileSyncPolicy.ALWAYS
     assert mapping.map_local(tmp_path / "run.out") == "/remote/project/run.out"
 
     shared = FileMapping(str(tmp_path), "/shared/project", shared_filesystem=True)
     session = FileSession.from_attachment(target, FileManifest(mapping=shared))
     assert session.files_are_local
-    assert session.input_policy is FileSyncPolicy.NEVER
     assert session.output_policy is FileSyncPolicy.NEVER
 
 
@@ -696,7 +695,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    plan, input_targets = session._resolve_inputs(session.files)
+    plan, input_targets = file_session_module._resolve_inputs(session.target, session.files)
     assert list(plan) == [str(first), str(second)]
     assert calls == list(plan)
     assert input_targets == set(plan)
@@ -785,9 +784,9 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, input_files=declarations))
     staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    plan, input_targets = session._resolve_inputs(session.files)
+    plan, input_targets = file_session_module._resolve_inputs(session.target, session.files)
     assert not plan[str(path)].optional
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert input_targets == {str(path)}
     entry, = staged_files.inputs.entries
     assert isinstance(staged_files.inputs, InputFiles)
@@ -857,7 +856,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         file_plan=FilePlan(directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",)),
     )
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    request, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
+    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     member, = staged_files.inputs.entries
     assert isinstance(staged_files.inputs, InputFiles)
     assert member.local_path == str(first)
@@ -1049,7 +1048,7 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     declared = session.files
     assert declared.inputs
     assert not isinstance(declared.inputs, InputFiles)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert session.files is declared
     assert staged_files.inputs == InputFiles()
     assert tuple(staged_files.inputs) == ()
@@ -1100,7 +1099,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     declared = session.files
     assert declared.input is declared.stdin is declared.inputs[0]
     assert len(declared.inputs) == 1
-    request, files = session.prepare_submission(directory, spec=spec, sync=False)
+    request, files = file_session_module.prepare_submission(session.target, session.files, directory, spec=spec, sync=False)
     assert request["input_file"] == request["stdin"] == str(source)
     assert session.files is declared
     assert isinstance(files.inputs, InputFiles)

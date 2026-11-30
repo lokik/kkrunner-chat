@@ -1,3 +1,4 @@
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 
 import pytest
@@ -232,7 +233,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     ),
     )
     staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    request, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
@@ -342,7 +343,6 @@ def test_collector_uses_committed_mapping_without_staging(tmp_path):
     assert session.files is files
     assert session.target is target
     assert not hasattr(session, "_mapping")
-    assert session.input_policy.value == "missing"
     assert session.output_policy.value == "always"
     assert not hasattr(session, "context")
 

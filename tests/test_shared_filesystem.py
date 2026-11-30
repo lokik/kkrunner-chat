@@ -1,5 +1,6 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 from ._helpers import discover_and_collect
@@ -67,7 +68,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     )
     assert spec.file_plan.input_sync == spec.file_plan.output_sync == "never"
     staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
-    request, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
     assert request["directory"] == str(remote)
@@ -144,7 +145,7 @@ def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypa
     monkeypatch.setattr(file_session, "discover_members", discover)
     monkeypatch.setattr(os.path, "isfile", observe(os.path.isfile))
     monkeypatch.setattr(os.path, "isdir", observe(os.path.isdir))
-    plan, inputs = session._resolve_inputs(manifest)
+    plan, inputs = file_session_module._resolve_inputs(session.target, manifest)
     assert checked == [literal]
     assert set(plan) == inputs
     assert {Path(entry.local_path): entry.kind for entry in plan.values()} == {
@@ -164,7 +165,7 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     )
     staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
-        session.prepare_submission(staging_directory, spec=spec)
+        file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
 
 
 def test_shared_missing_required_output_is_not_skipped(tmp_path):
@@ -177,7 +178,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
     ),
     )
     staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
@@ -295,7 +296,7 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
     ),
     )
     staging_directory, session = ExecutionClient(target=SharedMount()).file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.input_versions) == (original,)
     assert staged_files.input_versions[0].is_current()
     assert synced == [str(original)]

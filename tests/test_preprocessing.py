@@ -1,5 +1,6 @@
 """Client preprocessing owns its reservation before generating input files."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import sys
 from pathlib import Path
@@ -170,15 +171,15 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
     from kkrunner.client.file_session import FileSession
-    prepare = FileSession.prepare_submission
+    prepare = file_session_module.prepare_submission
 
-    def observe(session, directory, **kwargs):
-        assert session.files == run.files
+    def observe(endpoint, manifest, directory, **kwargs):
+        assert manifest == run.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
-        return prepare(session, directory, **kwargs)
+        return prepare(endpoint, manifest, directory, **kwargs)
 
-    monkeypatch.setattr(FileSession, "prepare_submission", observe)
+    monkeypatch.setattr(file_session_module, "prepare_submission", observe)
     run.run()
     assert run.state == RunState.FINISHED
 
@@ -252,11 +253,11 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     run = ExecutionClient().create_run(ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
     from kkrunner.client.file_session import FileSession
 
-    def reject(session, directory, **kwargs):
-        assert session.files == run.files
+    def reject(endpoint, manifest, directory, **kwargs):
+        assert manifest == run.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         raise OSError("staging failed")
-    monkeypatch.setattr(FileSession, "prepare_submission", reject)
+    monkeypatch.setattr(file_session_module, "prepare_submission", reject)
     with pytest.raises(OSError, match="staging failed"):
         run.run()
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING

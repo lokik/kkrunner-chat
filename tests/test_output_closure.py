@@ -1,5 +1,6 @@
 """Application output streams belong to the active submission, not file sessions."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from tests._helpers import native_run, drive_native
 
@@ -104,7 +105,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
         file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
     staging_directory, files = ExecutionClient().file_session(spec.file_plan)
-    files.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
+    file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec, allow_live_streams=True)
     job = _managed_job()
 
     async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
@@ -239,10 +240,10 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
     )
     run = ExecutionClient(backend).create_run(spec)
 
-    def fail(_self, spec):
+    def fail(spec):
         raise OSError("flush failed")
 
-    monkeypatch.setattr(FileSession, "_flush_declared_handles", fail)
+    monkeypatch.setattr(file_session_module, "_flush_declared_handles", fail)
     with pytest.raises(SubmissionNotStarted, match="flush failed"):
         run.run()
     run.close()
@@ -292,7 +293,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
     path.write_text("result")
@@ -331,10 +332,10 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     submitted = []
 
     if remote:
-        def prepare(session, directory, **kwargs):
-            return {"directory": directory.target}, session.files
+        def prepare(endpoint, manifest, directory, **kwargs):
+            return {"directory": directory.target}, manifest
 
-        monkeypatch.setattr(FileSession, "prepare_submission", prepare)
+        monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
 
     def submit(*args, **kwargs):
         submitted.append(True)

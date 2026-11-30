@@ -3,6 +3,7 @@
 Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 import asyncio
@@ -268,10 +269,10 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
         handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
         spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
 
-        def prepare(session, directory, **kwargs):
+        def prepare(endpoint, manifest, directory, **kwargs):
             return files.prepare_submission(**kwargs), files.files
 
-        monkeypatch.setattr(FileSession, "prepare_submission", prepare)
+        monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
     return native_run(job, (directory, files), client=client, initial_status=initial_status,
                backend_id=backend_id, spec=spec, **options)
 

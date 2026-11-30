@@ -1,5 +1,6 @@
 """Portable file service contracts and real CLI round trips."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from ._helpers import discover_and_collect
 
@@ -451,7 +452,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
-    _, staged_files = files.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec)
     caches = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
               if entry.remote_baseline is not None}
     assert calls == [
@@ -505,7 +506,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     ),
     )
     staging_directory, session = client.file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
     calls.clear()
@@ -563,7 +564,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     ),
     )
     staging_directory, session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
     if replace_remote_tree:
@@ -711,7 +712,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     }
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
-    captured = session._materialize_inputs(
+    captured = file_session_module._materialize_inputs(session.target,
         session.files, plan, set(plan), sync=False,
     )
     assert [operation for operation, _ in calls] == [queries.query_files]
@@ -803,7 +804,7 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     for path in paths[:-1]:
         from pathlib import Path
         Path(path).write_bytes(b"data")
-    result = query_target_files(factory(), 
+    result = query_target_files(factory(),
         paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
     )
     assert [item["path"] for item in result] == paths

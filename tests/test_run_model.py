@@ -2,6 +2,7 @@ from dataclasses import asdict, replace
 
 import pytest
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import FilePlan, OutputDeclarations
 from kkrunner.backends.config import BackendConfig
@@ -518,17 +519,15 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     monkeypatch.chdir(second)
     opened = []
 
-    def prepare(session, mapped, **kwargs):
+    def prepare(endpoint, manifest, mapped, **kwargs):
         assert mapped.local == directory.local
-        assert not hasattr(session, "_directory")
-        assert not hasattr(session, "_mapping")
-        assert session.files.mapping.local_root == str(first.resolve())
+        assert manifest.mapping.local_root == str(first.resolve())
         assert mapped.remote == "/remote/work"
-        assert session.files.stdout.remote_path == "/remote/work/out"
-        opened.append(session)
+        assert manifest.stdout.remote_path == "/remote/work/out"
+        opened.append(manifest)
         raise ValueError("stop before submission")
 
-    monkeypatch.setattr(FileSession, "prepare_submission", prepare)
+    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
     with pytest.raises(ValueError, match="stop before submission"):
         run.run()
     assert len(opened) == 1

@@ -1,5 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import pytest
 from kkrunner.files import OutputFiles, OutputDeclarations
@@ -375,7 +376,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     ),
     )
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert tuple(version.path for version in staged_files.input_versions) == (literal,)
 
 
@@ -401,7 +402,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
     )
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.input_versions) == (original,)
     assert synced == [str(original)]
     assert later.exists()
@@ -487,7 +488,7 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     (tmp_path / "input1.dat").write_text("unrelated")
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.input_versions) == (source,)
 
 
