@@ -261,6 +261,11 @@ class RunRecord:
         return not self.file_state.is_terminal
 
     @property
+    def requires_file_digests(self):
+        """History and result processors require content identity, not just paths."""
+        return self.store is not None or self.processing_required
+
+    @property
     def durable(self):
         """Whether the owning history requires durable file publication."""
         return self.store is not None and self.store.durable

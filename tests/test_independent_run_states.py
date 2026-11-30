@@ -439,7 +439,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         tracked=manager, process_result=(lambda outcome: outcome) if process else None,
     )
 
-    async def finalize(status, *, on_resolved=None):
+    async def finalize(status, **kwargs):
         # A collection policy can skip an output even when a local path exists.
         session = run._file_session
         session.close()
@@ -1048,9 +1048,9 @@ def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tra
     finalize = FileSession.finalize_async
     calls = []
 
-    async def observe(session, status, *, on_resolved=None, sync=True):
+    async def observe(session, status, *, sync=True, **kwargs):
         calls.append(sync)
-        return await finalize(session, status, on_resolved=on_resolved, sync=sync)
+        return await finalize(session, status, sync=sync, **kwargs)
 
     monkeypatch.setattr(FileSession, "finalize_async", observe)
     run = ExecutionClient(DirectBackend).create_run(
@@ -1060,3 +1060,42 @@ def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tra
     assert run.run().return_code == 0
     assert calls == [tracking == "disk"]
     assert run.record.durable is (tracking == "disk")
+
+
+@pytest.mark.parametrize("mode", ["raw", "tracked", "processor", "validator"])
+def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeypatch, mode):
+    from pathlib import Path
+    from kkrunner.files import versions
+
+    source, output = tmp_path / "input.dat", tmp_path / "out"
+    source.write_text("input")
+    original = versions.file_digest
+    hashed = []
+
+    def observe(path, **kwargs):
+        hashed.append(Path(path).name)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(versions, "file_digest", observe)
+    manager = RunManager(MemoryRunStore()) if mode == "tracked" else False
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
+                      input_file=source, output_file=output),
+        tracked=manager, process_result=(lambda outcome: outcome) if mode == "processor" else None,
+    )
+
+    def validate(files):
+        assert files.input_version(source).digest is not None
+
+    result = run.run(validate_inputs=validate if mode == "validator" else None)
+    assert result.return_code == 0
+    assert result.input_file == str(source)
+    assert result.output_file == str(output)
+    assert run.files.captured_at is not None
+    assert run.files.input_version(source).is_current()
+    assert run.files.output_versions[0].is_current()
+    expected = {"raw": [], "tracked": ["input.dat", "out"],
+                "processor": ["input.dat", "out"], "validator": ["input.dat"]}[mode]
+    assert hashed == expected
+    assert (run.files.input_version(source).digest is not None) == (mode != "raw")
+    assert (run.files.output_versions[0].digest is not None) == (mode in ("tracked", "processor"))

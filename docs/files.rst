@@ -148,7 +148,14 @@ never creates or updates local copies. Under ``never``, matching existing
 local outputs remain available without copying; missing or different copies
 are skipped.
 
-Successful durable completion captures file versions and SHA-256 digests.
+Tracked runs (including memory-backed tracking) and runs with a result
+processor capture SHA-256 content identities. A plain untracked run on a
+local or shared filesystem captures regular-file fingerprints instead of
+reading file contents solely for provenance. A supplied input validator
+still receives full input digests. A metadata-only version can recognize
+unchanged regular-file metadata but cannot establish content equality
+after a metadata change. Directory and separate-filesystem transfer
+semantics are unchanged.
 Historical applications should verify captured files before interpreting them.
 :class:`~kkrunner.runs.HistoricalFileMismatchError` indicates that historical content
 was replaced. A missing required local output is an ``FILES`` failure;

@@ -7,6 +7,7 @@ producer's output streams are safe to consider published.
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import cache
@@ -272,7 +273,7 @@ def local_manifest(files, status):
     )
 
 
-def snapshot_paths(paths, *, sync, previous=None):
+def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
     """Synchronize and capture a selected mapping of concrete paths to kinds."""
     versions = []
     directories = set()
@@ -286,6 +287,13 @@ def snapshot_paths(paths, *, sync, previous=None):
             if current.digest != version.digest:
                 raise FileVersionCaptureError(f"Published output changed before capture: {path}")
             versions.append(current)
+        elif kind == "file" and not digest_regular_files:
+            # A live, untracked consumer needs only a cheap local observation.
+            # Do not silently accept a disappeared or wrongly typed file.
+            version = FileVersion.capture(path, digest=False)
+            if version.fingerprint is None or not stat.S_ISREG(version.fingerprint.mode):
+                raise FileVersionCaptureError(f"Expected regular file at {path}")
+            versions.append(version)
         else:
             versions.append(FileVersion.capture(path, require_digest=True, kind=kind))
     for directory in sorted(directories):
@@ -302,7 +310,7 @@ def capture_result_files(result_files, *, require_outputs=True):
     return snapshot_result_files(result_files)
 
 
-def snapshot_result_files(result_files, *, sync=True):
+def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):
     """Capture resolved files without discovering declarations again."""
     if result_files.captured_at is not None or result_files.failed_files:
         return result_files
@@ -318,6 +326,7 @@ def snapshot_result_files(result_files, *, sync=True):
     previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
     return replace(
         result_files,
-        output_versions=snapshot_paths(paths, sync=sync, previous=previous),
+        output_versions=snapshot_paths(paths, sync=sync, previous=previous,
+                                       digest_regular_files=digest_regular_files),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )
