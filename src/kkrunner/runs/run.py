@@ -835,98 +835,74 @@ class Run:
             self._output_observers.emit_bytes(data, kind)
 
     async def _monitor_native(self, request, on_submitted=None, *, follow_options, submit_only=False, local_io=None):
-        with self._lock:
-            # Standalone submission does not subscribe, even if listeners
-            # have been registered for a later explicit wait().
-            self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
         before = self.record
-        try:
-            if request is not None:
-                try:
-                    identity, status = await self._binding.submit(
-                        dict(request, submission_key=before.execution.submission_key),
-                        self._observed_output, detached=before.detached,
-                        output_requested=self._output_requested,
-                        submit_only=submit_only, local_io=local_io, follow_options=follow_options,
-                    )
-                except SubmissionNotStarted as exc:
-                    self._record_native(exc.status or ExecutionStatus(
-                        RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
-                    ))
-                    raise
-                except ObservationUnavailable as exc:
-                    self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
-                    raise
-                except BaseException as exc:
-                    self._observation_lost(str(exc), before=before)
-                    raise
-                self._record_native(status, before=before, backend_id=identity)
-                if on_submitted is not None:
-                    await on_submitted()
-            before = self.record
-            with self._lock:
-                # Dispatch queued cancellation and register the observer atomically.
-                # A detached or submit-only call still dispatches queued requests.
-                self._ensure_cancel_task(starting=True)
-                if submit_only:
-                    return
-                detached = self._observation_stopped.is_set() and self._can_stop_observation()
-                if not detached:
-                    self._observer = asyncio.create_task(self._binding.observe(
-                        self.backend_id, self._observed_output, output_requested=self._output_requested,
-                        follow_options=follow_options, detached=before.detached,
-                    ))
-            if detached:
-                self._observation_lost("Observation detached", before=before)
-                return
+        if request is not None:
             try:
-                status, output_error = await self._observer
-            except asyncio.CancelledError as exc:
-                if not self._observation_stopped.is_set():
-                    self._observation_lost(str(exc), before=before)
-                    raise
-                self._observation_lost("Observation detached", before=before)
-                return
-            except Exception as exc:
-                self._output_error = self._output_error or exc
-                queried = self.record
-                observed = queried.observed_status()
-                if not observed.state.is_terminal or observed.output_pending:
-                    try:
-                        status = await self._binding.status(queried.execution.backend_id)
-                    except Exception:
-                        status = None
-                    if status is not None and (status.state.is_terminal or status.file_error is not None):
-                        self._record_native(status, before=queried)
-                self._observation_lost(str(exc), before=before)
-                return
+                identity, status = await self._binding.submit(
+                    dict(request, submission_key=before.execution.submission_key),
+                    self._observed_output, detached=before.detached,
+                    output_requested=self._output_requested,
+                    submit_only=submit_only, local_io=local_io, follow_options=follow_options,
+                )
+            except SubmissionNotStarted as exc:
+                self._record_native(exc.status or ExecutionStatus(
+                    RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
+                ))
+                raise
+            except ObservationUnavailable as exc:
+                self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
+                raise
             except BaseException as exc:
                 self._observation_lost(str(exc), before=before)
                 raise
-            self._output_error = self._output_error or output_error
-            if not status.state.is_terminal and not self.state.is_terminal:
-                status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
-                                 message=status.message or "Observation ended without terminal backend status")
-            self._record_native(status, before=before)
-        finally:
-            with self._lock:
-                self._observer = None
-                self._output_requested = None
-                cancel_task = self._cancel_task
-            try:
-                if cancel_task is not None:
-                    # An idle cancellation may already have been dispatched
-                    # when this caller starts observing the same execution.
-                    # wrap_future also accepts an existing asyncio Task unchanged.
-                    await asyncio.gather(asyncio.wrap_future(cancel_task), return_exceptions=True)
+            self._record_native(status, before=before, backend_id=identity)
+            if on_submitted is not None:
+                await on_submitted()
+        before = self.record
+        with self._lock:
+            # Dispatch queued cancellation and register the observer atomically.
+            # A detached or submit-only call still dispatches queued requests.
+            self._ensure_cancel_task(starting=True)
+            if submit_only:
+                return
+            detached = self._observation_stopped.is_set() and self._can_stop_observation()
+            if not detached:
+                self._observer = asyncio.create_task(self._binding.observe(
+                    self.backend_id, self._observed_output, output_requested=self._output_requested,
+                    follow_options=follow_options, detached=before.detached,
+                ))
+        if detached:
+            self._observation_lost("Observation detached", before=before)
+            return
+        try:
+            status, output_error = await self._observer
+        except asyncio.CancelledError as exc:
+            if not self._observation_stopped.is_set():
+                self._observation_lost(str(exc), before=before)
+                raise
+            self._observation_lost("Observation detached", before=before)
+            return
+        except Exception as exc:
+            self._output_error = self._output_error or exc
+            queried = self.record
+            observed = queried.observed_status()
+            if not observed.state.is_terminal or observed.output_pending:
                 try:
-                    await self._binding.close()
-                except BaseException as exc:
-                    self._output_error = self._output_error or exc
-            finally:
-                with self._lock:
-                    if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
-                        self._cancel_task = None
+                    status = await self._binding.status(queried.execution.backend_id)
+                except Exception:
+                    status = None
+                if status is not None and (status.state.is_terminal or status.file_error is not None):
+                    self._record_native(status, before=queried)
+            self._observation_lost(str(exc), before=before)
+            return
+        except BaseException as exc:
+            self._observation_lost(str(exc), before=before)
+            raise
+        self._output_error = self._output_error or output_error
+        if not status.state.is_terminal and not self.state.is_terminal:
+            status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
+                             message=status.message or "Observation ended without terminal backend status")
+        self._record_native(status, before=before)
 
     async def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Submit or observe, committing native facts to the owning RunRecord."""
@@ -945,11 +921,35 @@ class Run:
                 # Publish SUBMITTING and register its active caller atomically.
                 # A cancelled or uncertain submission cannot be replayed.
                 self._record = self._record.begin_submission()
+            # Publish the loop before taking the listener snapshot: a foreign
+            # thread changing listeners during initialization must schedule an update.
             self._loop = asyncio.get_running_loop()
+            # Standalone submission does not subscribe.
+            self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
         completed = False
         try:
-            await self._monitor_native(request, on_submitted, submit_only=submit_only,
-                                local_io=local_io, follow_options=follow_options)
+            try:
+                await self._monitor_native(request, on_submitted, submit_only=submit_only,
+                                           local_io=local_io, follow_options=follow_options)
+            finally:
+                with self._lock:
+                    self._observer = None
+                    self._output_requested = None
+                    cancel_task = self._cancel_task
+                try:
+                    if cancel_task is not None:
+                        # An idle cancellation may already have been dispatched
+                        # when this caller starts observing the same execution.
+                        # wrap_future also accepts an existing asyncio Task unchanged.
+                        await asyncio.gather(asyncio.wrap_future(cancel_task), return_exceptions=True)
+                    try:
+                        await self._binding.close()
+                    except BaseException as exc:
+                        self._output_error = self._output_error or exc
+                finally:
+                    with self._lock:
+                        if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
+                            self._cancel_task = None
             completed = True
         finally:
             if not submit_only or not completed:
