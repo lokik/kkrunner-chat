@@ -1,5 +1,4 @@
 """The concrete result observation is selected once, independently of discovery."""
-import asyncio
 
 import pytest
 
@@ -34,9 +33,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     def mark(path, state, message=None):
         changes[path] = (state, message)
 
-    observed, local_info = asyncio.run(session._observe_regular_results(
-        entries, kind=role, mark=mark,
-    ))
+    observed, local_info = session._observe_regular_results(entries, kind=role, mark=mark)
 
     paths = ([present] if policy == FileSyncPolicy.NEVER else
              [absent] if role == "cache" and policy == FileSyncPolicy.MISSING else
@@ -121,6 +118,8 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
+    monkeypatch.setattr("kkrunner.client.file_session.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Matching inputs need no transfer loop"))
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
     missing, digests = session._stage_regular_inputs(entries, remote, set(entries))

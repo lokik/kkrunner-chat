@@ -243,17 +243,14 @@ class FileSession:
             # for a filesystem shared with the execution target.
             observed = {path for (_, syntax), members in local.items()
                         if self.is_local and syntax == "pattern" for path, _ in members}
-            def select_existing():
-                for target, entry in tuple(plan.items()):
-                    exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-                    if entry.local_path in observed or (
-                            entry.local_path is not None and exists(entry.local_path)):
-                        continue
-                    if not entry.optional and not self.is_local:
-                        raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
-                    del plan[target]
-
-            select_existing()
+            for target, entry in tuple(plan.items()):
+                exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
+                if entry.local_path in observed or (
+                        entry.local_path is not None and exists(entry.local_path)):
+                    continue
+                if not entry.optional and not self.is_local:
+                    raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
+                del plan[target]
         return plan, input_targets.intersection(plan)
 
     def _input_digest_targets(self, plan, input_targets, digest_inputs):
@@ -287,50 +284,43 @@ class FileSession:
         policy = self.input_policy
         transport = self.target
         uploads, missing, digests = [], [], {}
-        def select_candidates():
-            candidates = group
-            if policy == FileSyncPolicy.ALWAYS:
-                candidates = {}
-                for target, entry in group.items():
-                    if local_file_signature(entry.local_path) is not None:
-                        uploads.append((entry.local_path, target))
-                    elif not entry.optional:
-                        raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-                    else:
-                        candidates[target] = entry
-            return candidates
-
-        candidates = select_candidates() if policy == FileSyncPolicy.ALWAYS else group
+        candidates = group
+        if policy == FileSyncPolicy.ALWAYS:
+            candidates = {}
+            for target, entry in group.items():
+                if local_file_signature(entry.local_path) is not None:
+                    uploads.append((entry.local_path, target))
+                elif not entry.optional:
+                    raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
+                else:
+                    candidates[target] = entry
 
         observed, local_info = _observe_file_pairs(
             transport, candidates,
             local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
             digest_paths=digest_targets,
         )
-        def compare_inputs():
-            for target, entry in candidates.items():
-                source = entry.local_path
-                remote = observed.get(target)
-                if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
-                    remote = None
-                if policy == FileSyncPolicy.CHANGED:
-                    local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
-                else:
-                    remote_value = None if remote is None else remote["size"]
-                    signature = (local_file_signature(source)
-                                 if policy == FileSyncPolicy.MISSING and remote is None else None)
-                    local_value = None if signature is None else signature[0]
-                if local_value is None and remote_value is None:
-                    if not entry.optional:
-                        raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
-                    missing.append(target)
-                    continue
-                if policy.should_transfer(local_value, remote_value):
-                    uploads.append((source, target))
-                elif remote is not None and "digest" in remote:
-                    digests[target] = remote["digest"]
-
-        compare_inputs()
+        for target, entry in candidates.items():
+            source = entry.local_path
+            remote = observed.get(target)
+            if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
+                remote = None
+            if policy == FileSyncPolicy.CHANGED:
+                local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
+            else:
+                remote_value = None if remote is None else remote["size"]
+                signature = (local_file_signature(source)
+                             if policy == FileSyncPolicy.MISSING and remote is None else None)
+                local_value = None if signature is None else signature[0]
+            if local_value is None and remote_value is None:
+                if not entry.optional:
+                    raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
+                missing.append(target)
+                continue
+            if policy.should_transfer(local_value, remote_value):
+                uploads.append((source, target))
+            elif remote is not None and "digest" in remote:
+                digests[target] = remote["digest"]
 
         if uploads:
             # Resolve source aliases only at the transfer boundary.
