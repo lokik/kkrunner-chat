@@ -492,11 +492,10 @@ class FileSession:
 
         try:
             for kind, entries in self._remote_result_entries():
-                # Discovery is complete: no wildcard is a transfer candidate.
+                # The committed result set contains only concrete paths.
                 candidates = {}
                 for entry in entries:
-                    if (manifest.is_pattern(entry) or entry.availability_state == "skipped"
-                            or self._published_locally(entry)):
+                    if entry.availability_state == "skipped" or self._published_locally(entry):
                         continue
                     if entry.remote_path in candidates:
                         continue
@@ -795,6 +794,10 @@ class FileSession:
     async def finalize_async(self, status, *, sync=True, digest_regular_files=True):
         """Collect the previously selected files; never expand declarations."""
         self._check_finalization(status)
+        if not self.files_are_local and any(
+                self._files.discovery_kind(entry) in ("pattern", "directory")
+                for _, entries in self._remote_result_entries() for entry in entries):
+            raise ValueError("File collection requires a concrete result manifest")
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
             if not self.files_are_local:

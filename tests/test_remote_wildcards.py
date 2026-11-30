@@ -431,7 +431,6 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    pattern = local / "result-*.dat"
     stale = local / "result-old.dat"
     stale.write_text("unrelated old local data")
     (remote / "result-new.dat").write_text("current result")
@@ -440,7 +439,6 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
         outputs=(
-            FileEntry(str(pattern), str(remote / pattern.name), optional=True, availability_state="available"),
             FileEntry(str(stale), str(remote / stale.name), discovered=True, optional=True,
                       availability_state="pending"),
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
@@ -849,3 +847,38 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
             assert member.remote_path == str(tmp_path / "remote" / source.name)
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("tree", [False, True])
+def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    name = "tree" if tree else "part-*.dat"
+    parent = remote / "tree" if tree else remote
+    parent.mkdir(exist_ok=True)
+    (parent / "part-first.dat").write_text("first")
+    files = FileManifest(outputs=(FileEntry(local / name, remote / name,
+                                            kind="directory" if tree else "file"),),
+                         mapping=FileMapping(local, remote, output_sync="always"))
+    session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping),
+                          files, WorkingDirectory(local, remote))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    with pytest.raises(ValueError, match="concrete result manifest"):
+        asyncio.run(session.finalize_async(status, sync=False))
+    asyncio.run(session.discover_async(status))
+    assert all(session.files.discovery_kind(entry) in ("file", "directory_entry")
+               for entry in session.files.outputs)
+    (parent / "part-later.dat").write_text("later")
+    captured = asyncio.run(session.finalize_async(status, sync=False))
+    destination = local / "tree" if tree else local
+    assert (destination / "part-first.dat").read_text() == "first"
+    assert not (destination / "part-later.dat").exists()
+    assert {version.path for version in captured.output_versions} == {destination / "part-first.dat"}
