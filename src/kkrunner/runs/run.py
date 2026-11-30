@@ -384,6 +384,9 @@ class Run:
                 fields, error = run_on_client_loop_sync(
                     collect_result_files, record, close_error=close_error, publish_progress=self._set_file_state,
                 )
+                if fields is None:
+                    self._exception = error
+                    return
                 receipt = self._complete_collection(fields, error)
                 if receipt is None or receipt.file_state != RunFileState.READY:
                     return
