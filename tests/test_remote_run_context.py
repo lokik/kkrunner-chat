@@ -247,7 +247,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         request = asyncio.run(session.prepare_submission_async(spec=spec))
         assert request["directory"] == str(directory)
         assert request["output_file"] == str(directory / "stdout.txt")
-        assert request["output_files"] == [str(directory / "result-*.dat")]
+        assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
         assert session.files.mapping is None
         assert session.working_directory.remote is None
         assert session.working_directory.target == str(directory)

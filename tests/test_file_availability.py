@@ -5,12 +5,12 @@ import pytest
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
 
 
-def _prepare_outputs(outputs=(), *, protected_paths=(), protected_patterns=(), stdout=None):
+def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), stdout=None):
     """Invoke the single target-side operation used by every backend."""
     return prepare_target_outputs({
         "output_file": None if stdout is None else str(stdout),
         "error_file": None,
-        "output_files": [str(p) for p in outputs],
+        "output_declarations": [[str(p), "file"] for p in outputs] + [[str(p), "pattern"] for p in patterns],
         "protected_files": [str(p) for p in protected_paths],
         "protected_patterns": [str(p) for p in protected_patterns],
         "stdin": None, "input_file": None,
@@ -119,7 +119,7 @@ def test_clear_outputs_preserves_inputs_and_cache(tmp_path):
     other = tmp_path / "result-2.dat"
     for path in (input_file, cache_file, output_file, other):
         path.write_text("old")
-    _prepare_outputs((tmp_path / "*.dat",), protected_paths=(input_file, cache_file))
+    _prepare_outputs(patterns=(tmp_path / "*.dat",), protected_paths=(input_file, cache_file))
     assert input_file.read_text() == "old"
     assert cache_file.read_text() == "old"
     assert not output_file.exists()
@@ -132,7 +132,7 @@ def test_clear_outputs_preserves_wildcard_cache_matches(tmp_path):
     output = tmp_path / "result-1.pot"
     cache.write_bytes(b"restart state")
     output.write_bytes(b"stale result")
-    _prepare_outputs((tmp_path / "*.pot",), protected_patterns=(tmp_path / "restart-*.pot",))
+    _prepare_outputs(patterns=(tmp_path / "*.pot",), protected_patterns=(tmp_path / "restart-*.pot",))
     assert cache.read_bytes() == b"restart state"
     assert not output.exists()
 
@@ -163,7 +163,7 @@ def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
     working.mkdir()
     link = working / "result.dat"
     link.symlink_to(original)
-    _prepare_outputs((working / "*.dat",))
+    _prepare_outputs(patterns=(working / "*.dat",))
     assert not link.is_symlink()
     assert original.read_text() == "important"
 
@@ -195,8 +195,8 @@ def test_output_pattern_can_skip_protected_files(tmp_path):
     drop = tmp_path / "old.pot"
     keep.write_text("restart")
     drop.write_text("old")
-    _prepare_outputs((tmp_path / "*.pot",), protected_paths=(keep,))
-    _prepare_outputs((tmp_path / "*.pot",), protected_paths=(keep,))
+    _prepare_outputs(patterns=(tmp_path / "*.pot",), protected_paths=(keep,))
+    _prepare_outputs(patterns=(tmp_path / "*.pot",), protected_paths=(keep,))
     assert keep.read_text() == "restart"
     assert not drop.exists()
 
@@ -271,7 +271,7 @@ def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
         _prepare_outputs((unrelated, protected), protected_paths=(directory,))
     assert protected.read_text() == "input"
     assert unrelated.read_text() == "old"
-    _prepare_outputs((tmp_path / "**" / "*.txt",), protected_paths=(directory,))
+    _prepare_outputs(patterns=(tmp_path / "**" / "*.txt",), protected_paths=(directory,))
     assert protected.read_text() == "input"
     assert not unrelated.exists()
 
@@ -290,8 +290,7 @@ def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
         prepare_target_outputs({
             "directory": str(tmp_path),
             "protected_files": [str(alias)],
-            "output_files": [str(output)],
-            "output_directories": [str(output)],
+            "output_declarations": [[str(output), "tree"]],
         })
     assert alias.is_symlink()
     assert alias.read_text() == "source"
@@ -422,7 +421,7 @@ def test_primary_input_and_stdin_are_literal_during_output_cleanup(tmp_path):
         prepare_target_outputs({
             "directory": str(tmp_path),
             field: str(source),
-            "output_files": [str(tmp_path / "*.dat")],
+            "output_declarations": [[str(tmp_path / "*.dat"), "pattern"]],
         })
         assert source.read_text() == "input"
         assert not stale.exists()
@@ -463,7 +462,7 @@ def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatc
         prepare_target_outputs({
             "directory": str(tmp_path),
             "protected_files": [str(source)],
-            "output_files": [str(output)],
+            "output_declarations": [[str(output), "file"]],
         })
     assert output.read_text() == "old"
 
@@ -826,14 +825,15 @@ def test_overlapping_cleanup_patterns_preserve_explicit_collision_preflight(tmp_
     request = {
         "directory": str(tmp_path),
         "protected_files": [str(protected)],
-        "output_files": [str(tmp_path / "*.dat"), str(tmp_path / "result.*"), str(protected)],
+        "output_declarations": [[str(tmp_path / "*.dat"), "pattern"],
+                                [str(tmp_path / "result.*"), "pattern"], [str(protected), "file"]],
     }
     with pytest.raises(ValueError, match="Explicit output conflicts"):
         prepare_target_outputs(request)
     assert protected.read_text() == "input"
     assert stale.read_text() == "old output"
 
-    request["output_files"].pop()
+    request["output_declarations"].pop()
     prepare_target_outputs(request)
     assert protected.read_text() == "input"
     assert not stale.exists()

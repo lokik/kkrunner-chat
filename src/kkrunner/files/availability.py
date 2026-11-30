@@ -36,8 +36,10 @@ def prepare_target_outputs(request):
     if "input_files" in request or "cache_files" in request:
         raise ValueError("Target cleanup requires protected_files and protected_patterns")
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
-    patterns = request.get("output_files", ())
-    if not streams and not patterns:
+    if "output_files" in request or "output_directories" in request:
+        raise ValueError("Target cleanup requires typed output_declarations")
+    declarations = request.get("output_declarations", ())
+    if not streams and not declarations:
         return
     protected_candidates = [path for path in (request.get("stdin"), request.get("input_file")) if path]
     protected_candidates.extend(request.get("protected_files", ()))
@@ -79,7 +81,6 @@ def prepare_target_outputs(request):
             return False
         return (info.st_dev, info.st_ino) in protected_inodes
 
-    directory_outputs = set(request.get("output_directories", ()))
     execution_dir = os.path.normpath(request.get("directory") or os.getcwd())
     for path in streams:
         if is_protected(path):
@@ -87,8 +88,12 @@ def prepare_target_outputs(request):
     # Validate every declaration before deleting anything: a later collision
     # must not leave a partially cleared directory after a preflight failure.
     removable = {}
-    for declaration in dict.fromkeys(patterns):
-        if declaration in directory_outputs:
+    for declaration, kind in dict.fromkeys(map(tuple, declarations)):
+        if kind not in ("file", "directory", "pattern", "tree"):
+            raise ValueError("Invalid output declaration kind")
+        directory = kind in ("directory", "tree")
+        wildcard = kind == "pattern"
+        if directory:
             normalized = os.path.normpath(declaration)
             if (not os.path.isabs(normalized) or normalized == os.sep
                     or os.path.commonpath((normalized, execution_dir)) == normalized):
@@ -103,9 +108,6 @@ def prepare_target_outputs(request):
             root = os.path.realpath(normalized)
             if any(contains(root, candidate) for candidate in protected):
                 raise ValueError("Directory output contains input/cache: " + declaration)
-        # The explicit directory declaration determines the pathname kind.
-        # Its spelling may contain literal glob metacharacters.
-        wildcard = declaration not in directory_outputs and glob.has_magic(declaration)
         matches = glob.glob(declaration, recursive=True) if wildcard else [declaration]
         for path in matches:
             if path in streams or (wildcard and path in removable):
@@ -114,14 +116,14 @@ def prepare_target_outputs(request):
                 if wildcard:
                     continue
                 raise ValueError("Explicit output conflicts with input/cache: " + path)
-            if path not in directory_outputs and os.path.exists(path) and not wildcard and not (
+            if not directory and os.path.exists(path) and not wildcard and not (
                 os.path.islink(path) or os.path.isfile(path)
             ):
                 raise IsADirectoryError(path)
-            removable[path] = None
+            removable[path] = directory
 
-    for path in removable:
-        if path in directory_outputs and os.path.isdir(path):
+    for path, directory in removable.items():
+        if directory and os.path.isdir(path):
             shutil.rmtree(path)
         elif os.path.islink(path) or os.path.isfile(path):
             os.unlink(path)

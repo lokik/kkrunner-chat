@@ -188,7 +188,7 @@ def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
     request = {
         "directory": str(root),
         "argv": [sys.executable, "-c", "print('done')"],
-        "output_files": [str(root / "*.pot")],
+        "output_declarations": [[str(root / "*.pot"), "pattern"]],
         "protected_patterns": [str(root / "restart*.pot")],
     }
     async def run_worker():

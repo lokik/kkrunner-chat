@@ -44,8 +44,7 @@ class ExecutionRequest(_CommandRequest, total=False):
     error_file: Optional[str]
     protected_files: List[str]
     protected_patterns: List[str]
-    output_files: List[str]
-    output_directories: List[str]
+    output_declarations: List[List[str]]
 
 
 class _StatusFacts(TypedDict):
@@ -127,11 +126,23 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
 
     for name in ("input_file", "stdin", "output_file", "error_file"):
         result[name] = path(request.get(name))
-    for name in ("protected_files", "protected_patterns", "output_files", "output_directories"):
+    for name in ("protected_files", "protected_patterns"):
         values = request.get(name, ())
         if not isinstance(values, (list, tuple)):
             raise TypeError(f"{name} must be a list of target paths")
         result[name] = list(dict.fromkeys(path(value, required=True) for value in values))
+    if "output_files" in request or "output_directories" in request:
+        raise ValueError("Target requests require typed output_declarations")
+    declarations = request.get("output_declarations", ())
+    if not isinstance(declarations, (list, tuple)):
+        raise TypeError("output_declarations must be a list of path/kind pairs")
+    outputs = {}
+    for item in declarations:
+        if (not isinstance(item, (list, tuple)) or len(item) != 2
+                or item[1] not in ("file", "directory", "pattern", "tree")):
+            raise ValueError("Invalid output declaration kind or pair")
+        outputs[path(item[0], required=True), item[1]] = None
+    result["output_declarations"] = [list(item) for item in outputs]
     return result
 
 

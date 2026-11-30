@@ -53,13 +53,6 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
             return list(argv)
         return [staged.get(file_path(arg, directory.local), arg) for arg in argv]
 
-    outputs, directories = [], []
-    for entry in files.outputs:
-        target = path(entry)
-        outputs.append(target)
-        if entry.kind in ("tree", "directory"):
-            directories.append(target)
-
     request = {
         "argv": arguments(spec.argv),
         "mpi_argv": None if spec.mpi_argv is None else arguments(spec.mpi_argv),
@@ -72,8 +65,7 @@ def target_request(spec, directory, files, *, staged_paths=None, allow_live_stre
         "error_file": None if files.stderr is None else path(files.stderr),
         "protected_files": list(protected),
         "protected_patterns": list(patterns),
-        "output_files": outputs,
-        "output_directories": directories,
+        "output_declarations": [[path(entry), entry.kind] for entry in files.outputs],
     }
     # Validate before contacting a target, without decoding the request again.
     json.dumps(request, allow_nan=False)
