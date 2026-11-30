@@ -934,3 +934,44 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
     assert str(error) == fields["file_message"] == "publisher lost"
     assert fields["file_failure_phase"] == FailurePhase.OUTPUT
     assert fields["files"].stdout.availability_state == "failed"
+
+
+def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
+    from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
+
+    client = ExecutionClient(DirectBackend)
+    manager = RunManager(MemoryRunStore())
+    records = tuple(
+        manager.reserve(manager.new_record(
+            directory=tmp_path, target=client.target, backend=client.backend,
+        )).update_native(ExecutionStatus(RunState.RUNNING), backend_id=identity)
+        for identity in ("first", "second")
+    )
+    monkeypatch.setattr(DirectBackend, "_supports", DirectBackend._supports - {BackendCapability.STATUS})
+    monkeypatch.setattr(manager, "client_for", lambda _: client)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Unsupported status query reached the target")
+
+    monkeypatch.setattr(client, "_invoke", unexpected)
+    with pytest.raises(UnsupportedCapability, match="no independent status query"):
+        client.status(records[0].execution)
+
+    query = client.status_async
+    calls = []
+
+    async def observe(*executions):
+        calls.append(executions)
+        return await query(*executions)
+
+    monkeypatch.setattr(client, "status_async", observe)
+    refreshed = manager.refresh(records)
+    assert calls == [tuple(record.execution for record in records)]
+    for before, after in zip(records, refreshed):
+        assert after.state == RunState.UNKNOWN
+        assert after.message == "This backend has no independent status query"
+        assert after.execution == before.execution
+        assert after.files == before.files
+        assert after.file_state == before.file_state
+        assert after.is_active
+        assert manager.store.get(before.id) == after

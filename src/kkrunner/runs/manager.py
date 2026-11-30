@@ -673,16 +673,15 @@ class RunManager:
 
         for group in groups.values():
             client = self.client_for(current[group[0]])
-            if BackendCapability.STATUS not in client.backend.supports:
+            try:
+                statuses = await client.status_async(
+                    *(current[key].execution for key in group)
+                )
+            except UnsupportedCapability as exc:
+                status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
                 for key in group:
-                    current[key] = current[key].update_native(ExecutionStatus(
-                            RunState.UNKNOWN, message="This execution backend has no independent status query",
-                        ),
-                    )
+                    current[key] = current[key].update_native(status)
                 continue
-            statuses = await client.status_async(
-                *(current[key].execution for key in group)
-            )
             if len(statuses) != len(group):
                 raise RuntimeError("Target returned wrong number of run statuses")
             for key, status in zip(group, statuses):
