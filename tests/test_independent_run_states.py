@@ -242,6 +242,28 @@ def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
         run.wait()
 
 
+def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
+    )
+    job = run._job
+    run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
+    before = run.record
+
+    def unexpected(_):
+        pytest.fail("Native identity must come from the observed record")
+
+    async def status(backend_id):
+        assert backend_id == before.execution.backend_id
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        return ExecutionStatus(RunState.RUNNING)
+
+    monkeypatch.setattr(type(job), "backend_id", property(unexpected))
+    monkeypatch.setattr(job.execution, "status", status)
+    assert job.refresh_status().state is RunState.FINISHED
+    assert run.record.return_code == 0
+
+
 def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
