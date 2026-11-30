@@ -369,20 +369,23 @@ class RunManager:
             attempted_refresh.update(conflict.key for conflict in refreshable)
             await self.refresh_async(refreshable)
 
-    def _acquire_file_ownership(self, record):
-        """Select the store and return its acquired lock, or None on contention."""
+    def _claim_client_files(self, record, *, required=True, busy_error=None):
+        """Claim the store's file ownership without waiting for another client."""
         store = self._store_for(record)
         if store is None:
             raise RuntimeError("No run store is configured")
         owner = store.observation_lock(record)
-        return store, owner if owner.acquire(blocking=False) else None
+        if owner.acquire(blocking=False):
+            return store, owner
+        if not required:
+            return store, None
+        if busy_error is not None:
+            raise busy_error
+        raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
 
     def _read_file_ownership(self, record, *, read_busy=True, required=False):
         """Acquire ownership and read history in one blocking operation."""
-        if required:
-            store, owner = self._claim_client_files(record)
-        else:
-            store, owner = self._acquire_file_ownership(record)
+        store, owner = self._claim_client_files(record, required=required)
         try:
             latest = resolve_record(record, store) if owner is not None or read_busy else None
             return latest, owner
@@ -417,19 +420,12 @@ class RunManager:
             if owner is not None:
                 await run_blocking(owner.release)
 
-    @contextmanager
-    def _observation_scope(self, record):
-        """Claim file finalization only after the recorded producer decision."""
-        if not record.file_state.is_finalizing:
-            yield None
-            return
-        with self._try_file_ownership(record, read_busy=False) as (latest, _):
-            yield latest
-
     def _apply_file_observation(self, record):
         """Publish available file progress without collecting files."""
-        with self._observation_scope(record) as current:
-            if current is None:
+        if not record.file_state.is_finalizing:
+            return record
+        with self._try_file_ownership(record, read_busy=False) as (current, owned):
+            if not owned:
                 return record
             if not self._collection_pending(current):
                 return current
@@ -673,15 +669,6 @@ class RunManager:
                     retrieve_ended=retrieve_ended, read_busy=False,
                 )
         return tuple(current[key] for key in keys if key in current)
-
-    def _claim_client_files(self, record, *, busy_error=None):
-        """Select the history store and acquire its file ownership lock."""
-        store, owner = self._acquire_file_ownership(record)
-        if owner is None:
-            if busy_error is not None:
-                raise busy_error
-            raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
-        return store, owner
 
     @contextmanager
     def _history_lock(self, run, *, busy_error=None):
