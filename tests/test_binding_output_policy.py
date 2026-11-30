@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from kkrunner.backends import configured_backend
-from kkrunner.client.backend_execution import bind_execution
+from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.client.contracts import OutputSubscription
 from kkrunner.execution import RunState
 
@@ -43,7 +43,7 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
             async def follow(self, *args, **kwargs):
                 pytest.fail("A live attached pipe must not replay named files")
 
-        binding = bind_execution(configured_backend(backend), Target())
+        binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
         identity, _ = await binding.submit(
             {}, lambda *_: None, detached=detached, follow_options=options,
@@ -84,7 +84,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
                 calls.append((operation.method, identity))
                 return {"state": "cancelled", "return_code": -15}
 
-        binding = bind_execution(configured_backend("kkrunner"), Target())
+        binding = ExecutionBinding(configured_backend("kkrunner"), Target())
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
         identity, _ = await binding.submit(
             {}, lambda *_: None, detached=detached, follow_options=options,

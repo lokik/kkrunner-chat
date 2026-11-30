@@ -65,10 +65,10 @@ def test_file_session_close_releases_owned_handles_after_error(tmp_path, other):
 
 
 def _managed_job():
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
     client = ExecutionClient(SupervisedBackend)
-    binding = bind_execution(
+    binding = ExecutionBinding(
         client.backend, client.target,
     )
     return native_run(binding, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
@@ -160,8 +160,8 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     client = ExecutionClient(SupervisedBackend)
     files = client.file_session(spec)
     asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
-    from kkrunner.client.backend_execution import bind_execution
-    binding = bind_execution(client.backend, client.target)
+    from kkrunner.client.backend_execution import ExecutionBinding
+    binding = ExecutionBinding(client.backend, client.target)
     run = native_run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
     job = run
 

@@ -260,13 +260,13 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
         "opaque-handle", backend=endpoint.backend,
     )
     files = FileManifest(**{role: FileEntry(remote_path=path)})
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
     from dataclasses import replace
 
     record = RunRecord.new(directory=execution.directory, target=endpoint.target,
                            backend=endpoint.backend, files=files, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
-    run = native_run(bind_execution(endpoint.backend, endpoint.target),
+    run = native_run(ExecutionBinding(endpoint.backend, endpoint.target),
                      client=endpoint, record=record, initial_status=None)
     expected_paths = (path, None) if role == "stdout" else (None, path)
     assert run._file_session is None

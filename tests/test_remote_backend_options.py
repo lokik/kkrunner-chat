@@ -8,13 +8,40 @@ from dataclasses import asdict
 from kkrunner import ExecutionSpec
 from kkrunner.execution import MpiSpec
 from kkrunner.client import ExecutionClient, StagingSpec
-from kkrunner.client.backend_execution import bind_execution
+from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.backends import PsijBackend, DirectBackend, SupervisedBackend
 
 import pytest
 from kkrunner.files import FileManifest
 
 from .test_transport import _LoopbackSshTransport
+
+
+def submitted_request(backend, request, *, detached):
+    captured = []
+    facts = {"remote_id": "accepted", "state": "running"}
+
+    class CaptureTarget:
+        async def call(self, operation, request):
+            assert operation.method == "submit"
+            captured.append(request)
+            return facts
+
+        async def open_call(self, operation, request, on_output, **options):
+            assert operation.method == "stream"
+            captured.append(request)
+            return self
+
+        async def submission(self):
+            return facts
+
+    binding = ExecutionBinding(backend, CaptureTarget())
+    asyncio.run(binding.submit(
+        request, lambda *_: None, detached=detached, submit_only=True,
+        follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
+    ))
+    result, = captured
+    return result
 
 
 def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
@@ -42,10 +69,10 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
         stdin=input_file,
         input_files=(input_file, potential),
     )
-    binding, part_files = bind_execution(client.backend, client.target), client.file_session(spec)
+    part_files = client.file_session(spec)
     request = asyncio.run(part_files.prepare_submission_async(spec=spec))
     manifest = part_files.files
-    request = binding._submission_request(dict(request, submission_key="test-run"), detached=True)
+    request = submitted_request(client.backend, dict(request, submission_key="test-run"), detached=True)
     remote_directory = remote_root / "calculation"
     assert request["backend_options"] == {"executor_name": "slurm", "url": None}
     assert request["submission_key"] == "test-run"
@@ -83,9 +110,9 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
         argv=("program",), directory=directory,
         staging=StagingSpec(local_root=root, remote_root=remote_root),
     )
-    binding, part_files = bind_execution(client.backend, client.target), client.file_session(spec)
+    part_files = client.file_session(spec)
     request = asyncio.run(part_files.prepare_submission_async(spec=spec))
-    complete = binding._submission_request(request, detached=True)
+    complete = submitted_request(client.backend, request, detached=True)
     assert complete["submission_key"] is None
 
 
@@ -104,10 +131,10 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
         cache_files=(cache,),
         staging=StagingSpec(local_root=root, remote_root=remote_root),
     )
-    binding, part_files = bind_execution(client.backend, client.target), client.file_session(spec)
+    part_files = client.file_session(spec)
     request = asyncio.run(part_files.prepare_submission_async(spec=spec))
     manifest = part_files.files
-    complete = binding._submission_request(request, detached=False)
+    complete = submitted_request(client.backend, request, detached=False)
     remote_dir = remote_root / "work"
     assert complete["output_files"] == [str(remote_dir / "plot-*.dat")]
     assert complete["protected_files"] == [str(remote_dir / "restart.dat")]
@@ -123,10 +150,10 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
 def test_submission_binding_owns_effective_detachment(tmp_path, backend, detached):
     client = ExecutionClient(backend)
     spec = ExecutionSpec(("true",), directory=tmp_path)
-    binding, part_files = bind_execution(client.backend, client.target), client.file_session(spec)
+    part_files = client.file_session(spec)
     prepared = asyncio.run(part_files.prepare_submission_async(spec=spec))
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
-    request = binding._submission_request(dict(prepared, submission_key="native-submission"), detached=detached)
+    request = submitted_request(client.backend, dict(prepared, submission_key="native-submission"), detached=detached)
     assert request["backend_options"] == dict(client.backend.options)
     assert request["submission_key"] == "native-submission"
     assert request["detached"] is detached

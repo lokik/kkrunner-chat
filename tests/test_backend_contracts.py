@@ -121,9 +121,9 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
 def test_client_execution_binding_provides_backend_identity(tmp_path):
     from kkrunner.backends import PsijBackend
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
     endpoint = ExecutionClient(PsijBackend)
-    execution = bind_execution(
+    execution = ExecutionBinding(
         endpoint.backend, endpoint.target,
     )
     job = native_run(execution, client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
@@ -300,7 +300,7 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 def test_status_query_contract_is_shared_by_client_binding_and_attach(monkeypatch, tmp_path, kind, failure):
     import asyncio
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import LocalTarget
 
@@ -322,7 +322,7 @@ def test_status_query_contract_is_shared_by_client_binding_and_attach(monkeypatc
         return []
 
     monkeypatch.setattr(LocalTarget, "call", call)
-    binding = bind_execution(client.backend, client.target)
+    binding = ExecutionBinding(client.backend, client.target)
 
     async def check():
         if failure == "transport":
@@ -346,3 +346,27 @@ def test_status_query_contract_is_shared_by_client_binding_and_attach(monkeypatc
                 await client.open_execution_async(execution)
 
     asyncio.run(check())
+
+
+def test_attach_uses_client_status_without_a_live_binding(monkeypatch, tmp_path):
+    import asyncio
+    from kkrunner.client import ExecutionClient
+    from kkrunner.client.backend_execution import ExecutionBinding
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+
+    client = ExecutionClient("direct")
+    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
+                                  backend_id="opaque", backend=client.backend)
+
+    async def query(*executions):
+        assert executions == (execution,)
+        return (ExecutionStatus(RunState.RUNNING),)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Attaching must use the client's independent status query")
+
+    monkeypatch.setattr(client, "status_async", query)
+    monkeypatch.setattr(ExecutionBinding, "status", unexpected)
+    binding, status = asyncio.run(client.open_execution_async(execution))
+    assert binding._call is None
+    assert status.state == RunState.RUNNING

@@ -165,12 +165,12 @@ class Run:
             raise ValueError("A result callback requires processing_required=True")
 
         submission_key = uuid4().hex if manager is not None else None
-        from kkrunner.client.backend_execution import bind_execution
+        from kkrunner.client.backend_execution import ExecutionBinding
         from kkrunner.client.file_context import FileContext
 
         directory, files = client._submission_files(spec)
         context = FileContext(client.target, spec.staging)
-        execution = bind_execution(client.backend, client.target)
+        execution = ExecutionBinding(client.backend, client.target)
         record = RunRecord.new(
             files=files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,

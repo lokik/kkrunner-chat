@@ -6,7 +6,7 @@ import pytest
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotStarted, decode_job_status
-from kkrunner.client.backend_execution import bind_execution
+from kkrunner.client.backend_execution import ExecutionBinding
 
 
 @pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
@@ -31,7 +31,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
             return facts
 
     async def exercise():
-        binding = bind_execution(configured_backend(backend), Target())
+        binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         if "remote_id" in facts:
             identity, status = await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
