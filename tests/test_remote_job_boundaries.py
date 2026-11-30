@@ -880,7 +880,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
 
     execution.cancel = cancel
     job = native_run(execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    assert job.cancel().result().return_code == 0
+    assert job.cancel().return_code == 0
     assert job.record.observed_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
 
 

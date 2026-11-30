@@ -1178,7 +1178,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
         return ExecutionStatus(RunState.CANCELLED)
 
     monkeypatch.setattr(run._binding, "cancel", cancel)
-    run.cancel().result()
+    run.cancel()
     assert observed == ["recovered"]
 
 
@@ -1196,7 +1196,7 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
     async def observe(*args, **kwargs):
-        status = await asyncio.wait_for(asyncio.wrap_future(run.cancel()), 5)
+        status = await asyncio.wait_for(asyncio.to_thread(run.cancel), 5)
         assert status.state == RunState.CANCELLED
         saved = manager.store.get(run.id)
         assert saved.state == RunState.CANCELLED
@@ -1218,58 +1218,57 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("fail_publication", [False, True])
-def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_path, monkeypatch, fail_publication):
+def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_path, monkeypatch, fail_publication):
     import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from tests.test_cancellation import _join_cancel
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    job = run
 
     async def submit(*args, **kwargs):
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
-    monkeypatch.setattr(job._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "submit", submit)
     run.submit()
 
     calls = []
     original = manager._apply_file_observation
+    entered, release = Event(), Event()
 
     def publish(record):
         assert record.state == manager.store.get(run.id).state == RunState.CANCELLED
-        assert not job._cancel_future.done()
+        assert not run._cancel_future.done()
         calls.append(record.id)
+        entered.set()
+        assert release.wait(5)
         if fail_publication:
             raise OSError("file publication failed")
         return original(record)
 
+    async def cancel(identity, *, detached):
+        assert identity == "native-1"
+        return ExecutionStatus(RunState.CANCELLED, return_code=-15)
+
     monkeypatch.setattr(manager, "_apply_file_observation", publish)
-
-    async def scenario():
-        entered, release = asyncio.Event(), asyncio.Event()
-
-        async def cancel(identity, *, detached):
-            assert identity == "native-1"
-            entered.set()
-            await release.wait()
-            return ExecutionStatus(RunState.CANCELLED, return_code=-15)
-
-        monkeypatch.setattr(job._binding, "cancel", cancel)
-        first = run.cancel()
+    monkeypatch.setattr(run._binding, "cancel", cancel)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(run.cancel)
         try:
-            await asyncio.wait_for(entered.wait(), 5)
-            assert run.cancel() is first is job._cancel_future
+            assert entered.wait(5)
+            second = _join_cancel(pool, run, monkeypatch)
             assert not first.done()
+            assert not second.done()
         finally:
             release.set()
-        if fail_publication:
-            with pytest.raises(OSError, match="file publication failed"):
-                await asyncio.wrap_future(first)
-        else:
-            assert (await asyncio.wrap_future(first)).state == RunState.CANCELLED
-            assert run.record == manager.store.get(run.id)
-
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    run_on_client_loop_sync(scenario)
+        for request in (first, second):
+            if fail_publication:
+                with pytest.raises(OSError, match="file publication failed"):
+                    request.result(timeout=5)
+            else:
+                assert request.result(timeout=5).state == RunState.CANCELLED
+    if not fail_publication:
+        assert run.record == manager.store.get(run.id)
     assert calls == [run.id]
     assert run.state == RunState.CANCELLED
 

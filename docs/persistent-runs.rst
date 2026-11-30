@@ -128,7 +128,11 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
 ``on_error`` handler may report and skip them in history viewers.
 
 * ``run.stop_observation()`` detaches this observer without cancelling execution.
-* ``run.cancel()`` requests backend cancellation.
+* ``run.cancel()`` waits for backend cancellation and publishes the reply in
+  the requesting thread. It returns the native status (or ``None`` if there
+  is no reply), and raises cancellation errors directly. Call it from a
+  worker thread when the UI or an application event loop must remain responsive.
+  Do not call it synchronously from a shared client-loop output callback.
   ``manager.cancel(id)`` records the native reply without downloading result
   files. Use the existing observer or ``manager.collect_files(id)`` once
   output publication is confirmed.

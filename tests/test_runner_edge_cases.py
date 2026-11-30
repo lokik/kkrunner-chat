@@ -19,7 +19,7 @@ def test_managed_cancel_before_submit_never_contacts_backend(tmp_path, monkeypat
         pytest.fail("Cancellation of an unsubmitted Job must not reach the backend")
 
     monkeypatch.setattr(SupervisedBackend, "cancel", staticmethod(unexpected_cancel))
-    assert job.cancel().result() is None
+    assert job.cancel() is None
     assert job.state is RunState.CANCELLED
     assert job.record.observed_status().return_code is None
     with pytest.raises(SubmissionNotStarted, match="cancelled before submission"):

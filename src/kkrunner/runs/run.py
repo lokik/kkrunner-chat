@@ -12,7 +12,7 @@ import os
 from concurrent.futures import Future, wait
 from dataclasses import replace
 from functools import partial
-from threading import Event, RLock
+from threading import Condition, Event, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable
 from kkrunner.client.contracts import OutputSubscription
@@ -34,9 +34,8 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
-from kkrunner.support.async_utils import run_blocking
 from kkrunner.support.client_loop import (
-    wait_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
+    require_sync_caller, wait_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
 )
 
 
@@ -87,12 +86,11 @@ class Run:
         # Record transactions may block on the store; observer control must
         # not wait for the submission or observation commits.
         self._lock = RLock()
-        self._control_lock = RLock()
+        self._control_lock = Condition()
         self._observation_lock = observation_lock
         self._binding = execution
         self._native_scope = None
         self._cancel_future = None
-        self._cancel_task = None
         self._observer = None
         self._observation_stopped = Event()
         self._output_observers = OutputObservers(
@@ -785,7 +783,6 @@ class Run:
 
     async def _observe_native(self, before, *, follow_options):
         with self._control_lock:
-            self._ensure_cancel_task()
             if self._observation_stopped.is_set() and self._can_stop_observation():
                 return None
             self._observer = asyncio.current_task()
@@ -822,8 +819,8 @@ class Run:
             publication_interrupt = self._record_received(status, before=before, backend_id=identity)
             # Requests queued before the accepted identity was known must be
             # dispatched before a submission callback can wait for them.
-            if self._cancel_future is not None:
-                schedule_on_client_loop(self._ensure_cancel_task)
+            with self._control_lock:
+                self._control_lock.notify_all()
             if on_submitted is not None:
                 on_submitted()
             if interrupted is not None or publication_interrupt is not None:
@@ -888,34 +885,33 @@ class Run:
         if interrupted is not None:
             raise interrupted
 
-    async def _close_native(self):
+    def _close_native(self):
         with self._control_lock:
-            # Accept any pending request before retiring the live binding.
-            # A request made by a submission callback can already dispatch:
-            # observation is not a prerequisite for native cancellation.
-            self._ensure_cancel_task()
             self._native_scope = "closing"
             self._observer = None
             self._output_requested = None
-            cancellation = self._cancel_future if self._cancel_task is not None else None
+            cancellation = self._cancel_future
+            self._control_lock.notify_all()
+        interrupted = None
         try:
-            if cancellation is not None and not cancellation.done():
-                # Wait for committed cancellation before closing the binding.
-                completion = asyncio.wrap_future(cancellation)
-                interrupted = None
-                while not completion.done():
+            if cancellation is not None:
+                # The requesting caller owns publication. Keep the binding
+                # alive until that caller has settled the shared result.
+                while not cancellation.done():
                     try:
-                        await asyncio.wait((completion,))
-                    except asyncio.CancelledError as exc:
+                        wait((cancellation,))
+                    except KeyboardInterrupt as exc:
                         interrupted = exc
-                completion.exception()
-                if interrupted is not None:
-                    raise interrupted
         finally:
+            completed, close_interrupt = wait_on_client_loop(
+                self._binding.close, cancel_on_interrupt=False,
+            )
             try:
-                await self._binding.close()
+                completed.result()
             except BaseException as exc:
                 _logger.warning("Backend observation cleanup failed: %s", exc)
+        if interrupted is not None or close_interrupt is not None:
+            raise interrupted or close_interrupt
 
     def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Own the native lifecycle on the synchronous calling thread."""
@@ -954,7 +950,7 @@ class Run:
                     self._monitor_native(request, on_submitted, submit_only=submit_only,
                                          local_io=local_io, follow_options=follow_options)
                 finally:
-                    run_on_client_loop_sync(self._close_native, cancel_on_interrupt=False)
+                    self._close_native()
                 completed = True
             finally:
                 if not submit_only or not completed:
@@ -966,19 +962,7 @@ class Run:
         finally:
             with self._control_lock:
                 self._native_scope = None
-                future = self._cancel_future if self._cancel_task is None else None
-                if future is not None and not future.done():
-                    # Retire an undispatched request before another thread or
-                    # an already scheduled dispatcher can claim it.
-                    self._cancel_future = None
-                terminal = self.state.is_terminal
-            if future is not None and not future.done():
-                if terminal:
-                    future.set_result(None)
-                else:
-                    future.set_exception(RuntimeError(
-                        "Observation ended before cancellation was dispatched"
-                    ))
+                self._control_lock.notify_all()
 
     def _begin_native_submission(self, prelaunch=None):
         # A request registered before the native scope owns the local
@@ -993,49 +977,6 @@ class Run:
                 raise SubmissionNotStarted("Run was cancelled before submission")
             self._record = self._record.begin_submission()
 
-    def _ensure_cancel_task(self):
-        with self._control_lock:
-            future = self._cancel_future
-            record = self.record
-            if (future is None or future.done() or self._cancel_task is not None
-                    or record.execution.backend_id is None
-                    or self._native_scope == "closing"):
-                return
-            if not record.state.is_terminal:
-                task = asyncio.create_task(self._cancel_and_publish())
-                self._cancel_task = task
-                task.add_done_callback(lambda task: self._cancel_completed(task, future))
-                return
-        future.set_result(None)
-
-    def _cancel_completed(self, task, future):
-        try:
-            result, error = task.result()
-        except BaseException as exc:
-            result, error = None, exc
-        # The task no longer owns dispatch when its completion is published.
-        with self._control_lock:
-            if self._cancel_future is future:
-                self._cancel_task = None
-        if error is None:
-            future.set_result(result)
-        else:
-            future.set_exception(error)
-
-    async def _cancel_and_publish(self):
-        try:
-            before = self.record
-            if before.state.is_terminal:
-                return None, None
-            status = await self._binding.cancel(before.execution.backend_id, detached=before.detached)
-            if status is not None:
-                await run_blocking(self._publish_cancellation, status, before)
-            return status, None
-        except BaseException as exc:
-            # Even SystemExit and KeyboardInterrupt belong to this request,
-            # never to the process-wide loop.
-            return None, exc
-
     def _publish_cancellation(self, status, before):
         with self._lock:
             record = self._record_native(status, before=before)
@@ -1047,37 +988,63 @@ class Run:
                 self._record = self.manager._apply_file_observation(record)
 
     def cancel(self):
-        """Request cancellation and return a future for the committed result."""
+        """Cancel synchronously, sharing the result of a concurrent request."""
+        require_sync_caller()
         with self._control_lock:
             future = self._cancel_future
             if future is not None and not future.done():
-                return future
-            future = Future()
-            future.set_running_or_notify_cancel()
-            if self.state.is_terminal:
-                future.set_result(None)
-                return future
-            self._cancel_future = future
-            if self._native_scope is not None or self.state != RunState.NEW:
-                if self.record.execution.backend_id is not None:
-                    schedule_on_client_loop(self._ensure_cancel_task)
-                elif self._native_scope is None:
-                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
-                # An active submission without an identity owns dispatch when
-                # acceptance arrives, or settles the undispatched request on exit.
-                return future
-        # The request is already visible to the native scope. Publish its
-        # local decision without holding the observer control lock.
-        # Submission (or the caller's close()) owns resource cleanup.
+                owner = False
+            else:
+                if self.state.is_terminal:
+                    return None
+                if self._native_scope == "closing":
+                    raise RuntimeError("Observation ended before cancellation was dispatched")
+                local = self._native_scope is None and self.state == RunState.NEW
+                future = Future()
+                future.set_running_or_notify_cancel()
+                self._cancel_future = future
+                owner = True
+        if not owner:
+            return future.result()
+
+        interrupted = None
         try:
-            with self._lock:
-                if not self.file_state.is_terminal:
-                    self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
+            status = None
+            if local:
+                # Submission waits for this local transaction before launch.
+                with self._lock:
+                    if not self.file_state.is_terminal:
+                        self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
+            else:
+                with self._control_lock:
+                    self._control_lock.wait_for(
+                        lambda: self.record.execution.backend_id is not None
+                        or self.state.is_terminal or self._native_scope != "open"
+                    )
+                    before = self.record
+                if not before.state.is_terminal:
+                    if before.execution.backend_id is None:
+                        raise RuntimeError("No execution reference available for cancellation")
+                    completed, interrupted = wait_on_client_loop(
+                        self._binding.cancel, before.execution.backend_id,
+                        detached=before.detached, cancel_on_interrupt=False,
+                    )
+                    status = completed.result()
+                    if status is not None:
+                        try:
+                            self._publish_cancellation(status, before)
+                        except KeyboardInterrupt as exc:
+                            self._publish_cancellation(status, before)
+                            interrupted = interrupted or exc
         except BaseException as exc:
             future.set_exception(exc)
-        else:
-            future.set_result(None)
-        return future
+            if interrupted is not None:
+                raise interrupted from exc
+            raise
+        future.set_result(status)
+        if interrupted is not None:
+            raise interrupted
+        return status
 
     def _can_stop_observation(self):
         # A reattached observer does not own the original process lifetime,

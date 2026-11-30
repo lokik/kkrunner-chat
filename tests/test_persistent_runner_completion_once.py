@@ -166,7 +166,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
         pytest.fail("Native execution already finished")
 
     monkeypatch.setattr(job._binding, "cancel", unexpected_cancel)
-    assert run.cancel().result(timeout=1) is None
+    assert run.cancel() is None
 
 
 def test_new_observer_can_complete_after_unknown_observation(tmp_path):

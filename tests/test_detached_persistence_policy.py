@@ -500,7 +500,7 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
             else:
                 result = await asyncio.wait_for(asyncio.to_thread(run.run, on_submitted=accepted), 5)
             assert len(requests) == 1
-            reply = await asyncio.wait_for(asyncio.wrap_future(requests[0]), 5)
+            reply = requests[0]
             assert reply.state == RunState.CANCELLED
             assert run.state == RunState.CANCELLED
             assert result.return_code == reply.return_code

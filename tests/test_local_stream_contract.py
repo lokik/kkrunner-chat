@@ -48,7 +48,7 @@ def test_local_stream_targets_are_independent(tmp_path, store_stdout, store_stde
         assert stderr.closed
 
 
-def test_repeated_cancel_schedules_a_single_stop(tmp_path, monkeypatch):
+def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
     calls = []
     killpg = os.killpg
 
@@ -62,15 +62,32 @@ def test_repeated_cancel_schedules_a_single_stop(tmp_path, monkeypatch):
         argv=(sys.executable, "-c", "import time; time.sleep(30)"),
         file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=None),
     ))
+    import asyncio
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    accepted = Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
+    from tests.test_cancellation import _join_cancel
+
+    accepted, cancelling, release = Event(), Event(), Event()
+    original = run._binding.cancel
+
+    async def cancel(*args, **kwargs):
+        cancelling.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(run._binding, "cancel", cancel)
+    with ThreadPoolExecutor(max_workers=3) as pool:
         future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
         assert accepted.wait(5)
-        run.cancel()
-        run.cancel()
+        first = pool.submit(run.cancel)
+        try:
+            assert cancelling.wait(5)
+            second = _join_cancel(pool, run, monkeypatch)
+        finally:
+            release.set()
+        assert first.result(timeout=5) is second.result(timeout=5) is None
         future.result(timeout=5)
+        assert run.cancel() is None
     assert run.state is RunState.CANCELLED
     assert len(calls) == 1
     assert calls[0] > 0
