@@ -27,15 +27,17 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
     )
     files = FileManifest(stdout=FileEntry(local_path=str(tmp_path / "run.out")))
 
-    async def status(name, *args, **kwargs):
-        if name == "status":
-            assert args == ([backend_id],)
-            return [{"state": "running", "return_code": None}]
+    def status(identities):
+        assert identities == [backend_id]
+        return [{"state": "running", "return_code": None}]
+
+    async def acknowledge(name, *args, **kwargs):
         if name in ("acknowledge", "acknowledge_submission"):
             return {"acknowledged": True}
         raise AssertionError(f"Unexpected backend operation: {name}")
 
-    monkeypatch.setattr(client, "_invoke", status)
+    monkeypatch.setattr(backend_type, "status", staticmethod(status))
+    monkeypatch.setattr(client, "_invoke", acknowledge)
     return client, execution, files
 
 
@@ -49,8 +51,7 @@ def replay_observer(monkeypatch):
     monkeypatch.setattr(ExecutionBinding, "observe", observe)
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer, asynchronous):
+def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -64,23 +65,15 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
     ))
     output = []
     options = dict(client=client, output_listener=lambda text, kind: output.append((text, kind)))
-    if asynchronous:
-        original = client._invoke
+    def unexpected_loop(*args, **kwargs):
+        pytest.fail("Local attachment must not start a client loop")
 
-        async def exercise():
-            async def invoke(*args, **kwargs):
-                return await original(*args, **kwargs)
-
-            monkeypatch.setattr(client, "_invoke", invoke)
-            runner = await manager.attach_async(record, **options)
-            assert output == []
-            return await runner.wait_async()
-
-        result = asyncio.run(exercise())
-    else:
+    with monkeypatch.context() as patch:
+        patch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
+        patch.setattr("kkrunner.runs.manager.run_on_client_loop_sync", unexpected_loop)
         runner = manager.attach(record, **options)
-        assert output == []
-        result = runner.wait()
+    assert output == []
+    result = runner.wait()
     assert result.return_code == 0
     assert output == [("replayed output\n", "out")]
 
@@ -127,10 +120,15 @@ def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch,
         record, state=RunState.RUNNING,
         execution=record.execution.submitted(execution.backend_id),
     ))
-    with pytest.raises(TypeError, match="owned_resources"):
-        manager.attach(record, client=client, owned_resources=object())
+    def failed_status(*args):
+        raise KeyboardInterrupt("attachment interrupted")
 
-    # A rejected Run constructor must not prevent another attachment.
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "status", failed_status)
+        with pytest.raises(KeyboardInterrupt, match="attachment interrupted"):
+            manager.attach(record, client=client)
+
+    # A failed status request after claiming ownership must not block a retry.
     runner = manager.attach(record, client=client)
     assert runner.wait().return_code == 0
     assert (tmp_path / "run.out").read_bytes() == b"replayed output\n"

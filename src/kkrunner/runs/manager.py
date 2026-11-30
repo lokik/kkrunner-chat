@@ -21,7 +21,7 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes, validate_record_identity
 from kkrunner.runs.stores import resolve_record, store_for
-from kkrunner.support.async_utils import finish_blocking, run_blocking, run_coro_sync
+from kkrunner.support.async_utils import finish_blocking, run_blocking
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
 # Internal, process-wide reservations are not application run history.
@@ -733,21 +733,11 @@ class RunManager:
         self, run, *, process_result=None, client=None,
         callback=None, output_listener=None,
     ):
-        return run_coro_sync(self.attach_async(
-            run, process_result=process_result, client=client, callback=callback,
-            output_listener=output_listener,
-        ))
-
-    async def attach_async(
-        self, run, *, process_result=None, client=None,
-        callback=None, output_listener=None,
-    ):
-        """Open a tracked Run without resubmitting or observing its backend job."""
+        """Open a tracked Run without starting execution or output observation."""
         from kkrunner.client.backend_execution import ExecutionBinding
         from kkrunner.runs.run import Run
-        store, owner = self._claim_client_files(run)
+        record, owner = self._read_file_ownership(run, required=True)
         try:
-            record = resolve_record(run, store)
             if not record.is_active:
                 raise RuntimeError("Run files are already finalized; use explicit retry")
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
@@ -759,7 +749,7 @@ class RunManager:
             if record.execution.backend_id is None:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
-            status, = await client.status_async(record.execution)
+            status, = client.status(record.execution)
             attached = Run(
                 ExecutionBinding(client.backend, client.target), client=client, manager=self, record=record,
                 process_result=process_result, callback=callback,
