@@ -137,12 +137,10 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
     (RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure"),
     (RunState.CANCELLED, -15, None, None),
 ])
-def test_native_status_projection_preserves_facts_without_file_diagnostics(state, code, phase, message):
-    from kkrunner.backends.support.messages import native_status_reply
+def test_native_status_reply_roundtrip(state, code, phase, message):
+    from kkrunner.backends.support.messages import status_reply
 
-    status = ExecutionStatus(state, code, phase, message,
-                             output_pending=state.is_terminal, file_error="output unavailable")
-    reply = native_status_reply(status)
+    reply = status_reply(state, code, failure_phase=phase, error=message)
     assert reply == {
         "state": state.value, "return_code": code,
         "failure_phase": None if phase is None else phase.value, "error": message,

@@ -14,7 +14,8 @@ import pytest
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import PsijBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
-from kkrunner.execution import FailurePhase, ExecutionStatus
+from kkrunner.execution import FailurePhase
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.support.scheduler import prepare_outputs
 from kkrunner.backends.implementations.psij.backend import psij_status
@@ -127,15 +128,21 @@ def handle(native_id="123", executor_name="slurm", url=None):
 )
 def test_native_status_normalization(native, code, attached, expected):
     native_status = None if native is None else NativeStatus(native, code, "native message")
-    assert psij_status(native_status, attached=attached) == ExecutionStatus(
+    assert psij_status(native_status, attached=attached) == status_reply(
         expected, return_code=code,
         failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
-        message=None if native is None else "native message",
+        error=None if native is None else "native message",
     )
 
 
+@pytest.mark.parametrize("code", [True, 1.5, "7"])
+def test_native_status_rejects_non_integer_exit_code(code):
+    with pytest.raises(TypeError, match="return_code must be an integer"):
+        psij_status(NativeStatus("COMPLETED", code))
+
+
 def test_native_status_unknown_state_preserves_exit_code():
-    assert psij_status(NativeStatus("FUTURE_STATE", 7)) == ExecutionStatus(
+    assert psij_status(NativeStatus("FUTURE_STATE", 7)) == status_reply(
         RunState.UNKNOWN, return_code=7,
     )
 
@@ -602,8 +609,8 @@ def test_schedulers_share_terminal_outcome_policy(psij_state, slurm_state, code,
     from kkrunner.backends.implementations.slurm import scheduler
 
     raw = None if code is None else f"{max(code, 0)}:{max(-code, 0)}"
-    facts = ExecutionStatus(
-        expected, code, FailurePhase.EXECUTION if expected == RunState.FAILED else None,
+    facts = status_reply(
+        expected, code, failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
     )
     assert psij_status(NativeStatus(psij_state, code)) == facts
     assert scheduler._facts(slurm_state, raw) == facts

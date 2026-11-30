@@ -8,7 +8,8 @@ import subprocess
 from datetime import datetime
 
 from kkrunner.backends.support.scheduler import scheduler_status
-from kkrunner.execution import ExecutionStatus, RunState
+from kkrunner.backends.support.messages import status_reply
+from kkrunner.execution import RunState
 
 
 _SLURM_STATE_MAP = {
@@ -131,7 +132,7 @@ def _facts(state, code=None, message=None):
 def _unambiguous_facts(previous, facts, message):
     if previous is None or previous == facts:
         return facts
-    return ExecutionStatus(RunState.UNKNOWN, message=message)
+    return status_reply(RunState.UNKNOWN, error=message)
 
 
 def _queue_statuses(cluster, accepts):
@@ -163,9 +164,9 @@ def statuses(identities, cluster=None):
     try:
         results = _queue_statuses(cluster, identities.__contains__)
     except (OSError, subprocess.SubprocessError) as exc:
-        return {key: ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for key in identities}
+        return {key: status_reply(RunState.UNKNOWN, error=str(exc)) for key in identities}
     # Retain terminal queue facts as fallback, but seek their exit codes.
-    missing = identities - {key for key, facts in results.items() if not facts.state.is_terminal}
+    missing = identities - {key for key, facts in results.items() if not RunState(facts["state"]).is_terminal}
     if not missing:
         return results
     try:
@@ -200,8 +201,8 @@ def statuses(identities, cluster=None):
                 results[key], _facts(state, code), "Ambiguous Slurm accounting attempts",
             )
     for key in identities - results.keys():
-        results[key] = ExecutionStatus(
-            RunState.UNKNOWN, message=f"No matching retained Slurm state for job {key[0]}",
+        results[key] = status_reply(
+            RunState.UNKNOWN, error=f"No matching retained Slurm state for job {key[0]}",
         )
     return results
 
@@ -210,7 +211,7 @@ def recover(run_id, *, submitted_at=None, cluster=None):
     """Recover the full native identity and any unambiguous active controller state."""
     marker = submission_marker(run_id)
     matches = {
-        identity: facts if facts.state in (RunState.QUEUED, RunState.RUNNING) else None
+        identity: facts if facts["state"] in (RunState.QUEUED, RunState.RUNNING) else None
         for identity, facts in _queue_statuses(cluster, lambda identity: identity[1] == marker).items()
     }
     if not matches and submitted_at is not None:

@@ -16,13 +16,13 @@ from kkrunner.backends.support.messages import (
     StatusReply,
     SubmissionReply,
     normalize_request,
-    native_status_reply,
+    status_reply,
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
 
 from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload, scheduler_status
-from kkrunner.execution import ExecutionStatus, RunState
+from kkrunner.execution import RunState
 from kkrunner.support.growing_file_tail import controlled_named_files
 
 
@@ -45,7 +45,7 @@ def psij_status(status, *, attached=False):
     A completed job with a nonzero exit code is an execution failure.
     """
     if status is None:
-        return ExecutionStatus(RunState.UNKNOWN)
+        return status_reply(RunState.UNKNOWN)
     state = _STATE_MAP.get(status.state.name, RunState.UNKNOWN)
     if attached and state == RunState.NEW:
         state = RunState.UNKNOWN
@@ -137,13 +137,12 @@ class PsijBackend(Backend):
         facts = psij_status(job.status)
         return {
             "remote_id": remote_id,
-            **native_status_reply(facts),
+            **facts,
         }
 
     @staticmethod
     def status(remote_id: str) -> StatusReply:
-        facts = psij_status(_attach_job(remote_id).status, attached=True)
-        return native_status_reply(facts)
+        return psij_status(_attach_job(remote_id).status, attached=True)
 
     @staticmethod
     def status_many(remote_ids):
@@ -153,8 +152,7 @@ class PsijBackend(Backend):
     def cancel(remote_id: str) -> StatusReply:
         job = _attach_job(remote_id)
         job.cancel()
-        facts = psij_status(job.status, attached=True)
-        return native_status_reply(facts)
+        return psij_status(job.status, attached=True)
 
     @staticmethod
     async def follow(
@@ -169,11 +167,11 @@ class PsijBackend(Backend):
 
         def deliver(status):
             if not finished.done():
-                finished.set_result(native_status_reply(status))
+                finished.set_result(status)
 
         def status_changed(_job, status):
             facts = psij_status(status, attached=True)
-            if not facts.state.is_terminal:
+            if not RunState(facts["state"]).is_terminal:
                 return
             try:
                 loop.call_soon_threadsafe(deliver, facts)
