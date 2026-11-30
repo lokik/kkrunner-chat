@@ -179,79 +179,57 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-@depends_on(wait_for_output_change, read_output_chunks, output_sizes)
-async def follow_file_output(paths, emit, completion, *, offsets, sources, poll_interval,
-                             stop=None, changed=None):
-    """Wait for native completion and optionally drain a frozen output range."""
+@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes)
+async def follow_growing_files(paths, emit, completion, *, offsets, sources, poll_interval,
+                               stop=None):
+    """Drain output using borrowed sources and optional filesystem notifications."""
     import asyncio
     import inspect
+
+    if poll_interval <= 0:
+        raise ValueError("poll_interval must be positive")
 
     def active():
         return stop is None or not stop.done()
 
-    limits = None
-    if active() and completion.done():
-        completion.result()  # Propagate native failure without copying its result.
-        limits = output_sizes(paths, sources)
-    while active():
-        copied = False
-        for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
-            if not active():
-                break
-            pending = emit(kind, data)
-            if inspect.isawaitable(pending):
-                await pending
-            copied = True
-        just_completed = limits is None and completion.done()
-        if just_completed:
-            completion.result()
-            if active():
-                limits = output_sizes(paths, sources)
-        if limits is not None or just_completed:
-            if not active() or limits is None:
-                return False
-            if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
-                   for kind, size in limits.items()):
-                return True
-            if not copied:
-                # Bytes may have appeared since the preceding read. Try the
-                # newly frozen range once before declaring it undeliverable.
-                if just_completed:
-                    continue
-                return False
-        if copied:
-            await asyncio.sleep(0)
-        else:
-            await wait_for_output_change(poll_interval, wakeup=completion, stop=stop, changed=changed)
-    return False
-
-
-@portable
-@depends_on(output_notifications, follow_file_output, close_output_sources)
-async def follow_growing_files(paths, on_chunk, completion, *, offsets=None, poll_interval=1.0,
-                               stop=None, sources=None):
-    """Observe growing files with filesystem notifications when available.
-
-    Return whether the requested output was drained; native facts stay in completion.
-    Stop cooperatively between complete read batches.
-    """
-    if poll_interval <= 0:
-        raise ValueError("poll_interval must be positive")
-    paths = dict(paths)
-    if offsets is None:
-        offsets = dict.fromkeys(paths, 0)
-    owned = sources is None
-    if owned:
-        sources = {}
-    try:
-        with output_notifications(paths) as changed:
-            return await follow_file_output(
-                paths, on_chunk, completion, offsets=offsets, sources=sources,
-                poll_interval=poll_interval, stop=stop, changed=changed,
-            )
-    finally:
-        if owned:
-            close_output_sources(sources)
+    if not active():
+        return False
+    with output_notifications(paths) as changed:
+        limits = None
+        if active() and completion.done():
+            completion.result()  # Propagate native failure without copying its result.
+            limits = output_sizes(paths, sources)
+        while active():
+            copied = False
+            for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
+                if not active():
+                    break
+                pending = emit(kind, data)
+                if inspect.isawaitable(pending):
+                    await pending
+                copied = True
+            just_completed = limits is None and completion.done()
+            if just_completed:
+                completion.result()
+                if active():
+                    limits = output_sizes(paths, sources)
+            if limits is not None or just_completed:
+                if not active() or limits is None:
+                    return False
+                if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
+                       for kind, size in limits.items()):
+                    return True
+                if not copied:
+                    # Bytes may have appeared since the preceding read. Try the
+                    # newly frozen range once before declaring it undeliverable.
+                    if just_completed:
+                        continue
+                    return False
+            if copied:
+                await asyncio.sleep(0)
+            else:
+                await wait_for_output_change(poll_interval, wakeup=completion, stop=stop, changed=changed)
+        return False
 
 
 @portable
