@@ -106,24 +106,22 @@ class GrowingFileTail:
     async def wait_for_change(self, *, wakeup=None, stop=None):
         """Wake on file changes, completion, unsubscribe, or a filesystem timeout."""
         pending = [future for future in (wakeup, stop) if future is not None]
-        if self._fd is None:
-            if pending:
-                await asyncio.wait(pending, timeout=self.poll_interval,
-                                   return_when=asyncio.FIRST_COMPLETED)
-            else:
-                await asyncio.sleep(self.poll_interval)
+        file_change = None
+        if self._fd is not None:
+            file_change = asyncio.create_task(self._changed.wait())
+            pending.append(file_change)
+        if not pending:
+            await asyncio.sleep(self.poll_interval)
             return
-        file_change = asyncio.create_task(self._changed.wait())
         try:
-            await asyncio.wait(
-                [file_change, *pending],
-                timeout=self.poll_interval,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+            await asyncio.wait(pending, timeout=self.poll_interval,
+                               return_when=asyncio.FIRST_COMPLETED)
         finally:
-            file_change.cancel()
-            await asyncio.gather(file_change, return_exceptions=True)
-        self._changed.clear()
+            if file_change is not None:
+                file_change.cancel()
+                await asyncio.gather(file_change, return_exceptions=True)
+        if file_change is not None:
+            self._changed.clear()
 
 
 @portable
