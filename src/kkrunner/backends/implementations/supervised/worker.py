@@ -18,7 +18,7 @@ from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
-from kkrunner.backends.support.process import stop_process_group
+from kkrunner.backends.support.process import start_piped_process, stop_process_group
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
 _LAUNCH_FAILURE_RETURN_CODE = 127
@@ -30,27 +30,6 @@ def _exception_message(exc):
     if exc.__cause__ is not None:
         message += f"; secondary error: {exc.__cause__}"
     return message
-
-
-async def _start_process(spec, stdin, streams, exited):
-    """Observe process exit independently of subprocess pipe closure."""
-    loop = asyncio.get_running_loop()
-
-    class ExitProtocol(asyncio.subprocess.SubprocessStreamProtocol):
-        def process_exited(self):
-            super().process_exited()
-            exited.set_result(None)
-
-    transport, protocol = await loop.subprocess_exec(
-        lambda: ExitProtocol(limit=_CHUNK, loop=loop),
-        *spec["argv"],
-        cwd=spec["directory"],
-        stdin=stdin,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=(asyncio.subprocess.PIPE if "err" in streams.channels else asyncio.subprocess.STDOUT),
-        start_new_session=True,
-    )
-    return asyncio.subprocess.Process(transport, protocol, loop)
 
 
 def _set_active_state(active, facts):
@@ -103,7 +82,10 @@ async def _run(spec, remote_id):
         if spec.get("stdin"):
             stdin = open(spec["stdin"], "rb")
         try:
-            process = await _start_process(spec, stdin, streams, exited)
+            process = await start_piped_process(
+                spec["argv"], cwd=spec["directory"], stdin=stdin, exited=exited,
+                merge_stderr="err" not in streams.channels, limit=_CHUNK,
+            )
         finally:
             # The child has its own stdin descriptor after spawn. The
             # supervisor no longer needs its copy, even on launch failure.

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
-from kkrunner.backends.support.process import prepare_mpi, stop_process_group
+from kkrunner.backends.support.process import prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -141,7 +141,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, stop_process_group)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, start_piped_process, stop_process_group)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -187,7 +187,7 @@ class DirectBackend(Backend):
 
         async def execute():
             nonlocal identity, cancelled, observation_error, output_drained
-            child = stopping = None
+            child = stopping = exited = None
             completed = False
             tasks = []
             with ExitStack() as resources:
@@ -219,7 +219,7 @@ class DirectBackend(Backend):
                 def stop():
                     nonlocal stopping
                     if stopping is None:
-                        stopping = asyncio.create_task(stop_process_group(child.pid))
+                        stopping = asyncio.create_task(stop_process_group(child.pid, exited))
 
                 def cancel():
                     nonlocal cancelled
@@ -239,10 +239,13 @@ class DirectBackend(Backend):
 
                 async def wait_native():
                     nonlocal completed
-                    code = (await wait_detached_process(child) if detached
-                            else await child.wait())
+                    if detached:
+                        code = await wait_detached_process(child)
+                    else:
+                        await asyncio.shield(exited)
+                        code = child.returncode
                     if stopping is not None:
-                        await stopping
+                        await asyncio.shield(stopping)
                     completed = True
                     return code
 
@@ -285,10 +288,10 @@ class DirectBackend(Backend):
                             start_new_session=True,
                         )
                     else:
-                        launch = asyncio.create_task(asyncio.create_subprocess_exec(
-                            *request["argv"], cwd=request["directory"], stdin=input_stream,
-                            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                            start_new_session=True,
+                        exited = asyncio.get_running_loop().create_future()
+                        launch = asyncio.create_task(start_piped_process(
+                            request["argv"], cwd=request["directory"], stdin=input_stream,
+                            exited=exited,
                         ))
                         try:
                             child = await asyncio.shield(launch)
@@ -350,9 +353,10 @@ class DirectBackend(Backend):
                             asyncio.create_task(pump(child.stdout, stdout, "out")),
                             asyncio.create_task(pump(child.stderr, stderr, "err")),
                         ]
-                        tasks.extend((control_task, *output_tasks))
+                        native_wait = asyncio.create_task(wait_native())
+                        tasks.extend((control_task, native_wait, *output_tasks))
                         # Native attached pipes must be drained before returning.
-                        code, *_ = await asyncio.gather(wait_native(), *output_tasks)
+                        code, *_ = await asyncio.gather(native_wait, *output_tasks)
                         if stopping is not None:
                             await stopping
                         if control_task.done():

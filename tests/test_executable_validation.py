@@ -97,7 +97,8 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     async def unexpected_launch(*args, **kwargs):
         pytest.fail("A missing MPI program must not be launched")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_launch)
+    from kkrunner.backends.implementations.direct import backend as direct_backend
+    monkeypatch.setattr(direct_backend, "start_piped_process", unexpected_launch)
     def unexpected_rpc(*args, **kwargs):
         pytest.fail("Direct MPI preparation must not issue another RPC")
 

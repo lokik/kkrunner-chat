@@ -254,7 +254,7 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
 
     read_attempts = []
     if failure == "read":
-        start_process = remote_process_worker._start_process
+        start_process = remote_process_worker.start_piped_process
 
         async def fail_read(*args):
             read_attempts.append(args)
@@ -265,7 +265,7 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
             monkeypatch.setattr(process.stdout, "read", fail_read)
             return process
 
-        monkeypatch.setattr(remote_process_worker, "_start_process", start_with_failed_reader)
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", start_with_failed_reader)
     else:
         monkeypatch.setattr(SupervisorStreams, "publish" if failure == "cancel" else failure, raise_failure)
 
@@ -448,11 +448,11 @@ def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monke
         entered = asyncio.Event()
         observed = []
 
-        async def wait_before_spawn(*args):
+        async def wait_before_spawn(*args, **kwargs):
             entered.set()
             await asyncio.Future()
 
-        monkeypatch.setattr(remote_process_worker, "_start_process", wait_before_spawn)
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", wait_before_spawn)
         monkeypatch.setattr(remote_process_worker, "publish_outcome",
                             lambda *args: observed.append(args))
         rd, wr = os.pipe()
@@ -483,7 +483,7 @@ def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkey
     async def broken_spawn(*_args, **_kwargs):
         raise RuntimeError("failed to prepare child subprocess")
 
-    monkeypatch.setattr(remote_process_worker, "_start_process", broken_spawn)
+    monkeypatch.setattr(remote_process_worker, "start_piped_process", broken_spawn)
     monkeypatch.setattr(
         remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
     )
