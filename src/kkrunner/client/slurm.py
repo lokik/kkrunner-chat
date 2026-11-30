@@ -18,7 +18,6 @@ from kkrunner.client.contracts import OutputSubscription
 from kkrunner.client.backend_execution import query_status_replies
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle
-from kkrunner.support.client_loop import run_on_client_loop
 from kkrunner.support.growing_file_tail import controlled_named_files
 from kkrunner.targets.contracts import Operation
 
@@ -165,11 +164,11 @@ async def status_slurm(target, identities):
     # shared batch containing unrelated live executions.
     for identity in identities:
         decode_handle(identity, expected_kind="slurm")
-    return await run_on_client_loop(_observe_slurm, target, identities, None)
+    return await _observe_slurm(target, identities, None)
 
 
 async def wait_slurm(target, identity, *, recent_output=None):
-    facts, = await run_on_client_loop(_observe_slurm, target, [identity], 0, recent_output)
+    facts, = await _observe_slurm(target, [identity], 0, recent_output)
     return facts
 
 
