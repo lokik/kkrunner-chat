@@ -462,7 +462,6 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
             pytest.fail("Stopping observation must not invoke a native operation")
 
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileManifest
     from kkrunner.runs.model import WorkingDirectory
@@ -471,7 +470,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     # The original producer may have been attached; this historical observer
     # never owns that process lifetime.
     execution = ExecutionBinding(BackendConfig("kkrunner"), target)
-    files = FileSession(FileContext(target, None), FileManifest(),
+    files = FileSession(target, FileManifest(),
                         WorkingDirectory(str(tmp_path)))
     job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,

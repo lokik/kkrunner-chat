@@ -57,13 +57,13 @@ def running_run(tmp_path, remote=False, output="result.dat"):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path, remote, monkeypatch):
-    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.staging import StagingSpec
 
-    def unexpected_context(*args, **kwargs):
-        pytest.fail("A snapshot must use the recorded mapping without a file context")
+    async def unexpected_resolution(*args, **kwargs):
+        pytest.fail("A snapshot must use the recorded mapping without staging resolution")
 
     manager, run, local, source_root = running_run(tmp_path, remote)
-    monkeypatch.setattr(FileContext, "__init__", unexpected_context)
+    monkeypatch.setattr(StagingSpec, "resolve_mapping", unexpected_resolution)
     source = source_root / "result.dat"
     source.write_bytes(b"partial\x00")
     assert FileAccess(run.execution.target).snapshot_file(manager.store.get(run.id), "result.dat") == b"partial\x00"

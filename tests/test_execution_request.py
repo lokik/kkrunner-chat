@@ -16,23 +16,14 @@ from kkrunner.runs.model import WorkingDirectory
 
 def mapped_request(spec, *, selected_entries=None):
     """Exercise the actual remote manifest mapping without staging or SSH I/O."""
-    from kkrunner.client.file_context import FileContext
-    from kkrunner.client.staging import StagingSpec
-    from kkrunner.files.manifest import FileManifest
-    from kkrunner.targets import SshTarget
+    from kkrunner.files.manifest import FileManifest, FileMapping
 
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=spec.directory, remote_root="/remote/job",
-    ))
-
-    async def resolve():
-        directory = WorkingDirectory(spec.directory)
-        files, directory = await context.map_footprint(
-            FileManifest.from_spec(spec, directory=directory.local), directory,
-        )
-        return target_request(spec, directory, files, selected_entries=selected_entries)
-
-    return asyncio.run(resolve())
+    directory = WorkingDirectory(spec.directory)
+    mapping = FileMapping(Path(directory.local).resolve(), "/remote/job")
+    files, directory = mapping.map_footprint(
+        FileManifest.from_spec(spec, directory=directory.local), directory,
+    )
+    return target_request(spec, directory, files, selected_entries=selected_entries)
 
 
 def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
@@ -393,28 +384,26 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     assert not stale.exists()
 
 
-def test_file_context_uses_saved_mapping_directly(tmp_path):
-    from kkrunner.client.file_context import FileContext
-    from kkrunner.files.manifest import FileMapping, FileSyncPolicy
+def test_file_session_uses_saved_mapping_directly(tmp_path):
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import FileManifest, FileMapping, FileSyncPolicy
     from kkrunner.targets import SshTarget
 
     target = SshTarget("cluster")
     mapping = FileMapping(str(tmp_path), "/remote/project", input_sync="missing",
                           output_sync="always", filesystem_id="project-fs")
-    context = FileContext(target, mapping)
-    assert context.local_root == tmp_path.resolve()
-    assert context.remote_root == "/remote/project"
-    assert context.filesystem_id == "project-fs"
-    assert context.input_files is FileSyncPolicy.MISSING
-    assert context.output_files is FileSyncPolicy.ALWAYS
-    assert asyncio.run(context._resolved_remote_root()) == "/remote/project"
-    assert context._map_path(tmp_path / "run.out", context.remote_root) == "/remote/project/run.out"
+    session = FileSession.from_attachment(target, FileManifest(mapping=mapping))
+    assert session.files.mapping is mapping
+    assert session.local_root == tmp_path.resolve()
+    assert session.input_policy is FileSyncPolicy.MISSING
+    assert session.output_policy is FileSyncPolicy.ALWAYS
+    assert mapping.map_local(tmp_path / "run.out") == "/remote/project/run.out"
 
     shared = FileMapping(str(tmp_path), "/shared/project", shared_filesystem=True)
-    context = FileContext(target, shared)
-    assert not context.transfers_files
-    assert context.input_files is FileSyncPolicy.NEVER
-    assert context.output_files is FileSyncPolicy.NEVER
+    session = FileSession.from_attachment(target, FileManifest(mapping=shared))
+    assert session.files_are_local
+    assert session.input_policy is FileSyncPolicy.NEVER
+    assert session.output_policy is FileSyncPolicy.NEVER
 
 
 @pytest.mark.parametrize("build", [local_execution_request, mapped_request])
@@ -530,7 +519,6 @@ def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
 
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
-    from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileManifest
     from kkrunner.targets import SshTarget
@@ -552,7 +540,6 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
 
 
 def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):
-    from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.client.staging import StagingSpec
     from kkrunner.targets import SshTarget
@@ -566,12 +553,11 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
         ("program", "input.dat", "unmapped.dat"), directory="work",
         mpi_argv=("parallel", "input.dat"), input_file="input.dat",
     )
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=tmp_path, remote_root="/remote",
-    ))
+    target = SshTarget("cluster")
+    staging = StagingSpec(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     directory = WorkingDirectory(spec.directory)
-    session = FileSession(context, FileManifest.from_spec(spec, directory=directory.local), directory)
+    session = FileSession(target, FileManifest.from_spec(spec, directory=directory.local), directory, staging=staging)
     directory, files = asyncio.run(session.submission_footprint_async())
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
@@ -584,7 +570,6 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
 
 
 def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
-    from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.client.staging import StagingSpec
     from kkrunner.targets import SshTarget
@@ -601,12 +586,11 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     )
     directory = WorkingDirectory(spec.directory)
     monkeypatch.chdir(second)
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=tmp_path, remote_root="/remote",
-    ))
+    target = SshTarget("cluster")
+    staging = StagingSpec(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     manifest = FileManifest.from_spec(spec, directory=directory.local)
-    session = FileSession(context, manifest, directory)
+    session = FileSession(target, manifest, directory, staging=staging)
     assert session.files is manifest
     assert session.working_directory is directory
     assert {entry.local_path for entry in session.files.entries} == {
@@ -667,7 +651,6 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
 
 
 def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
-    from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileManifest
     from kkrunner.targets import LocalTarget
@@ -676,7 +659,7 @@ def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
     directory = WorkingDirectory(tmp_path)
     spec = ExecutionSpec(("program",), directory=tmp_path, output_file="out")
     files = FileManifest.from_spec(spec, directory=directory.local)
-    session = FileSession(FileContext(target, None), files, directory)
+    session = FileSession(target, files, directory)
     assert session.files is files
     assert session.working_directory is directory
     assert not hasattr(session, "spec")

@@ -6,7 +6,6 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState, RunStore, FileSpec
 from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
-from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.files import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
@@ -30,9 +29,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager, metadata={"example": {"task": "DOS"}})
-    expected, directory = asyncio.run(FileContext(client.target, spec.staging).map_footprint(
-        FileManifest.from_spec(spec), WorkingDirectory(str(local)),
-    ))
+    directory, expected = asyncio.run(client.file_session(spec).submission_footprint_async())
     target = str(remote / "local")
     assert directory.target == target
 
@@ -76,9 +73,7 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     )
     local = FileManifest.from_spec(spec)
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    manifest, working = asyncio.run(FileContext(client.target, spec.staging).map_footprint(
-        local, WorkingDirectory(str(directory)),
-    ))
+    working, manifest = asyncio.run(client.file_session(spec).submission_footprint_async())
     assert working.target == str(remote / "local")
 
     assert manifest.input.local_path == str(directory / "main.inp")
@@ -234,14 +229,15 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     run = client.create_run(spec, tracked=manager)
     calls = []
     reserved_directories = []
-    original = FileContext.map_footprint
+    from kkrunner.files.manifest import FileMapping
+    original = FileMapping.map_footprint
 
-    async def mapped(self, manifest, directory):
-        result = await original(self, manifest, directory)
+    def mapped(self, manifest, directory):
+        result = original(self, manifest, directory)
         calls.append(result)
         return result
 
-    monkeypatch.setattr(FileContext, "map_footprint", mapped)
+    monkeypatch.setattr(FileMapping, "map_footprint", mapped)
 
     def preprocess():
         reserved_directories.append(manager.store.get(run.id).execution.directory)
@@ -297,25 +293,24 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     alias.symlink_to(first)
     primary = FileEntry(local_path=str(alias))
     local = FileManifest(input=primary, stdin=primary)
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=tmp_path, remote_root="/remote",
-    ))
-    original = context._map_path
+    from kkrunner.files.manifest import FileMapping
+    mapping = FileMapping(tmp_path.resolve(), "/remote")
+    original = FileMapping.map_local
     calls = []
 
-    def observed(path, root):
+    def observed(self, path):
         calls.append(path)
-        return original(path, root)
+        return original(self, path)
 
-    monkeypatch.setattr(context, "_map_path", observed)
+    monkeypatch.setattr(FileMapping, "map_local", observed)
     directory = WorkingDirectory(str(tmp_path))
-    mapped, _ = asyncio.run(context.map_footprint(local, directory))
+    mapped, _ = mapping.map_footprint(local, directory)
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/first"
     assert calls == [str(alias), str(tmp_path)]
 
     alias.unlink()
     alias.symlink_to(second)
-    mapped, _ = asyncio.run(context.map_footprint(local, directory))
+    mapped, _ = mapping.map_footprint(local, directory)
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
     assert calls == [str(alias), str(tmp_path), str(alias), str(tmp_path)]
 
@@ -366,7 +361,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
 
     async def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")
-        assert run._staging_context is None
+        assert run._submission_staging is None
         assert run.files.shared_filesystem is shared
         raise SubmissionNotStarted("native rejection")
 
@@ -403,15 +398,15 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
     assert run.spec is spec
-    assert run._staging_context is None
+    assert run._submission_staging is None
 
 
-def test_close_discards_only_unused_submission_context(tmp_path):
+def test_close_discards_only_unused_submission_declaration(tmp_path):
     run = ExecutionClient().create_run(ExecutionSpec(("true",), directory=tmp_path))
     spec = run.spec
     run.close()
     run.close()
     assert run.spec is spec
     assert run.state is RunState.NEW
-    with pytest.raises(RuntimeError, match="no submission context"):
+    with pytest.raises(RuntimeError, match="no submission declaration"):
         run.run()

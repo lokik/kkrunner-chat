@@ -36,11 +36,9 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    from kkrunner.client.file_context import FileContext
-
-    context = None if spec is None else FileContext(client.target, spec.staging)
+    staging = None if spec is None else spec.staging.canonicalized(client.target)
     return Run(execution, client=client, record=record, spec=spec,
-               staging_context=context, initial_status=initial_status, **options)
+               submission_staging=staging, initial_status=initial_status, **options)
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):

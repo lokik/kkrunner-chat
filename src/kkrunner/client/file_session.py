@@ -99,10 +99,33 @@ def _file_pair_evidence(local, remote, info):
 class FileSession:
     """Work with the mapped files of one staging or collection operation."""
 
-    def __init__(self, context, files, directory):
-        self.context = context
+    def __init__(self, target, files, directory, *, staging=None):
+        self.target = target
+        if files.mapping is not None:
+            if staging is not None:
+                raise ValueError("A committed mapping cannot have a new staging declaration")
+            mapping = files.mapping.validated()
+            if mapping is not files.mapping:
+                files = replace(files, mapping=mapping)
         self._files = files
         self._directory = directory
+        self._staging = staging
+
+    @property
+    def input_policy(self):
+        if self.files_are_local or self.files.mapping is None:
+            return FileSyncPolicy.NEVER
+        return FileSyncPolicy(self.files.mapping.input_sync)
+
+    @property
+    def output_policy(self):
+        if self.files_are_local or self.files.mapping is None:
+            return FileSyncPolicy.NEVER
+        return FileSyncPolicy(self.files.mapping.output_sync)
+
+    @property
+    def local_root(self):
+        return Path(self.files.mapping.local_root)
 
     @property
     def files(self):
@@ -110,11 +133,13 @@ class FileSession:
 
     @property
     def is_local(self):
-        return self.context.target.is_local
+        return self.target.is_local
 
     @property
     def files_are_local(self):
-        return not self.context.transfers_files
+        return not file_transport.requires_file_transfer(
+            self.target, shared_filesystem=self.files.shared_filesystem,
+        )
 
     async def _resolve_inputs(self, manifest):
         """Freeze input and cache members once, after preprocessing.
@@ -134,8 +159,8 @@ class FileSession:
             )
             for entry in entries if entry is not None
         ]
-        separate = self.context.transfers_files
-        policy = self.context.input_files
+        separate = not self.files_are_local
+        policy = self.input_policy
         remote_root = None if self.is_local else manifest.mapping.remote_root
         patterns = {}
         local_requests, remote_requests = {}, {}
@@ -152,17 +177,17 @@ class FileSession:
                 if separate:
                     remote_requests[entry.remote_path, syntax] = None
         local = dict(zip(local_requests, await run_blocking(
-            discover_members, local_requests, root=None if self.is_local else self.context.local_root,
+            discover_members, local_requests, root=None if self.is_local else self.local_root,
             reject_file_aliases=not self.is_local,
         ))) if local_requests else {}
-        remote = dict(zip(remote_requests, await self.context.target.call(
+        remote = dict(zip(remote_requests, await self.target.call(
             Operation.standalone(discover_members), list(remote_requests), root=remote_root,
         ))) if remote_requests else {}
 
         @cache
         def map_target(path):
             return str(PurePosixPath(remote_root).joinpath(
-                *Path(path).relative_to(self.context.local_root).parts,
+                *Path(path).relative_to(self.local_root).parts,
             ))
 
         map_other = None if self.is_local else map_target
@@ -242,12 +267,12 @@ class FileSession:
 
     async def _stage_inputs(self, plan, remote_root, digest_targets):
         """Materialize concrete paths in place and return observed digests."""
-        if self.context.input_files == FileSyncPolicy.NEVER:
+        if self.input_policy == FileSyncPolicy.NEVER:
             return {}
 
         directories = [target for target, entry in plan.items() if entry.kind == "directory"]
         if directories:
-            await self.context.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
+            await self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
         regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
         if not regular:
             return {}
@@ -258,8 +283,8 @@ class FileSession:
 
     async def _stage_regular_inputs(self, group, remote_root, digest_targets):
         """Compare and transfer one group of already resolved regular files."""
-        policy = self.context.input_files
-        transport = self.context.target
+        policy = self.input_policy
+        transport = self.target
         uploads, missing, digests = [], [], {}
         def select_candidates():
             candidates = group
@@ -312,7 +337,7 @@ class FileSession:
                 transport, await run_blocking(
                     lambda: [(os.path.realpath(source), target) for source, target in uploads],
                 ),
-                source_directory=self.context.local_root,
+                source_directory=self.local_root,
                 destination_directory=remote_root,
                 digest=[target for _, target in uploads if target in digest_targets],
             )
@@ -338,7 +363,7 @@ class FileSession:
                                       for path in (*exact, *tree_members))))
         sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
                                                  for path in observation_paths)))
-        observations = await self.context.target.call(
+        observations = await self.target.call(
             Operation.standalone(query_files), list(sources), root=remote_root,
             grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
@@ -384,8 +409,8 @@ class FileSession:
 
     async def _observe_regular_results(self, entries, *, kind, mark):
         """Observe selected concrete paths, hashing only possible local matches."""
-        policy = self.context.output_files
-        transport = self.context.target
+        policy = self.output_policy
+        transport = self.target
         def select_candidates():
             candidates = {}
             for entry in entries:
@@ -408,8 +433,8 @@ class FileSession:
     async def _collect_regular_files(self, candidates, observed, local_info, *,
                                      kind, mark, progress, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
-        transport = self.context.target
-        compare = kind == "output" or self.context.output_files == FileSyncPolicy.NEVER
+        transport = self.target
+        compare = kind == "output" or self.output_policy == FileSyncPolicy.NEVER
 
         def compare_outputs():
             downloads = []
@@ -421,7 +446,7 @@ class FileSession:
                 version = None
                 if compare:
                     local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
-                    transfer = self.context.output_files.should_transfer(remote_value, local_value)
+                    transfer = self.output_policy.should_transfer(remote_value, local_value)
                     # Retaining a different local copy does not publish this result.
                     if transfer or local_value != remote_value:
                         version = None
@@ -459,7 +484,7 @@ class FileSession:
         try:
             await file_transport.get_files(
                 transport, [(remote, destination) for remote, _, destination in downloads],
-                source_directory=root, destination_directory=self.context.local_root,
+                source_directory=root, destination_directory=self.local_root,
                 **options,
             )
         finally:
@@ -481,7 +506,7 @@ class FileSession:
 
     async def _collect_remote_results(self, required, *, digest_regular_files=True):
         """Observe and transfer concrete results once per role."""
-        required = required and self.context.output_files != FileSyncPolicy.NEVER
+        required = required and self.output_policy != FileSyncPolicy.NEVER
         manifest = self._files
         progress = {path: {"version": version}
                     for path, version in manifest.normalized_output_versions().items()}
@@ -533,18 +558,18 @@ class FileSession:
 
                 paths = [member.local_path for member in directories]
                 if paths:
-                    create = self.context.output_files != FileSyncPolicy.NEVER
+                    create = self.output_policy != FileSyncPolicy.NEVER
                     if create and kind == "cache":
                         create = [member.local_path for member in directories
                                   if member.remote_baseline != ("directory",)]
-                    await run_blocking(ensure_directories, paths, root=self.context.local_root, create=create)
+                    await run_blocking(ensure_directories, paths, root=self.local_root, create=create)
                 await self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
                     mark=mark, progress=progress, digest_regular_files=digest_regular_files,
                 )
                 if paths:
                     existing = await run_blocking(
-                        ensure_directories, paths, root=self.context.local_root, create=False,
+                        ensure_directories, paths, root=self.local_root, create=False,
                     )
                     for path, present in existing.items():
                         mark(path, "available" if present else "skipped")
@@ -577,7 +602,7 @@ class FileSession:
                            availability_message=None, version=version)
 
         initial_caches = ()
-        if not self.context.transfers_files:
+        if self.files_are_local:
             from kkrunner.files.availability import snapshot_paths
 
             versions = await run_blocking(
@@ -589,12 +614,12 @@ class FileSession:
             members = tuple(publish(entry, captured.get(os.path.abspath(entry.local_path)))
                             for _, entry in selected_inputs())
         else:
-            capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
+            capture_caches = bool(manifest.caches) and self.output_policy != FileSyncPolicy.NEVER
             digest_paths = [target for target, _ in selected_inputs()
                             if target in digest_targets and target not in digests]
             # NEVER suppresses transfer, not observation of the materialized
             # set. A named input may be absent without blocking execution.
-            verify = self.context.input_files == FileSyncPolicy.NEVER
+            verify = self.input_policy == FileSyncPolicy.NEVER
             observation_paths = ([target for target, entry in selected_inputs() if entry.kind == "file"]
                                  if verify else digest_paths)
             if capture_caches:
@@ -610,7 +635,7 @@ class FileSession:
                 digest = (True if len(digest_paths) == len(observation_paths)
                           else dict.fromkeys(digest_paths) if digest_paths else False)
                 observed = await file_transport.query_target_files(
-                    self.context.target, observation_paths, digest=digest,
+                    self.target, observation_paths, digest=digest,
                 )
                 present = {item["path"] for item in observed
                            if item["status"] == "ok" and item["type"] == "file"}
@@ -646,10 +671,9 @@ class FileSession:
     @classmethod
     def from_attachment(cls, target, files):
         """Collect recorded absolute file paths, without a submission directory."""
-        from kkrunner.client.file_context import FileContext
         if not target.is_local and files.mapping is None and files.result_files:
             raise ValueError("Remote result collection requires a committed file mapping")
-        return cls(FileContext(target, files.mapping), files, None)
+        return cls(target, files, None)
 
     @property
     def working_directory(self):
@@ -660,9 +684,13 @@ class FileSession:
         if self._directory is None:
             raise RuntimeError("Result collection cannot prepare a submission")
         if not self.is_local and self._directory.remote is None:
-            self._files, self._directory = await self.context.map_footprint(
-                self._files, self._directory,
+            if self._staging is None:
+                raise RuntimeError("Submission requires a file mapping declaration")
+            mapping = await self._staging.resolve_mapping(self.target)
+            self._files, self._directory = await run_blocking(
+                mapping.map_footprint, self._files, self._directory,
             )
+        self._staging = None
         return self.working_directory, self._files
 
     async def prepare_submission_async(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
@@ -677,7 +705,7 @@ class FileSession:
                 raise ValueError("Remote stdout and stderr must have distinct output files")
             await run_blocking(self._flush_declared_handles, spec)
             if not self.is_local:
-                await self.context.target.run(("mkdir", "-p", "--", directory.target))
+                await self.target.run(("mkdir", "-p", "--", directory.target))
 
             plan, input_targets = await self._resolve_inputs(manifest)
             remote_root = None if self.is_local else manifest.mapping.remote_root
@@ -723,14 +751,14 @@ class FileSession:
                 _, patterns, requests = result_discovery_plan(manifest, remote=True)
                 if requests or manifest.initial_caches:
                     root = manifest.mapping.remote_root
-                    discovered = dict(zip(requests, await self.context.target.call(
+                    discovered = dict(zip(requests, await self.target.call(
                         Operation.standalone(discover_members), requests, root=root,
                     ))) if requests else {}
                     self._files = record_result_patterns(
                         manifest, ((role, entry, discovered[request])
                                    for role, entry, request in patterns),
                         remote_to_local=manifest.mapping.map_remote,
-                        require_outputs=required and self.context.output_files != FileSyncPolicy.NEVER,
+                        require_outputs=required and self.output_policy != FileSyncPolicy.NEVER,
                     )
             if failures := self._files.failed_files:
                 raise FileNotFoundError(failures[0].availability_message or "File discovery failed")

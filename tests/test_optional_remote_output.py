@@ -4,10 +4,8 @@ import asyncio
 
 import pytest
 
-from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.client.file_session import FileSession
-from kkrunner.client.file_context import FileContext
-from kkrunner.client import StagingSpec
 from .test_remote import _OperationLoopbackTransport
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.execution import ExecutionStatus, RunState
@@ -16,12 +14,12 @@ from kkrunner.execution import ExecutionStatus, RunState
 def _runner(tmp_path):
     local = str(tmp_path / "local-optional.out")
     remote = str(tmp_path / "remote-optional.out")
-    manifest = FileManifest(outputs=(FileEntry(local_path=local, remote_path=remote, availability_state="pending"),))
-    staging = StagingSpec(local_root=tmp_path, remote_root=tmp_path)
-    context = FileContext(_OperationLoopbackTransport(), staging)
+    manifest = FileManifest(
+        outputs=(FileEntry(local_path=local, remote_path=remote, availability_state="pending"),),
+        mapping=FileMapping(tmp_path, tmp_path),
+    )
     runner = FileSession(
-        context,
-        manifest, WorkingDirectory(tmp_path, tmp_path),
+        _OperationLoopbackTransport(), manifest, WorkingDirectory(tmp_path, tmp_path),
     )
     return (runner, local)
 

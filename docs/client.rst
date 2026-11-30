@@ -135,10 +135,11 @@ When process termination is verified, Direct can report FINISHED with
 ``return_code=None``. File reservations follow the file lifecycle. Code that
 requires a successful native execution must check for return code zero.
 
-FileContext owns the shared projection of paths and manifests. A symbolic
-directory preview performs no target I/O; reservation resolves the same mapping
-without staging or opening output files. FileSession adds transfer results and
-cache baselines after staging. Run applies the resolved directory and manifest
+FileMapping owns the projection of paths and manifests. The staging
+declaration freezes the local root and resolves the target root before
+reservation, without transferring files or opening output files.
+FileSession uses the committed mapping and transfer policies directly and adds
+transfer results and cache baselines after staging. Run applies the resolved directory and manifest
 to its record before RunManager reserves it; ExecutionClient never rewrites a
 RunRecord. Native status replies use one decoder and return shared ExecutionStatus values in request order. Backend identity remains in ExecutionMetadata.
 
