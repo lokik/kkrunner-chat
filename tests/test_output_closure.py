@@ -104,7 +104,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
         file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
     files = ExecutionClient().file_session(spec.file_plan)
-    asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
+    files.prepare_submission(spec=spec, allow_live_streams=True)
     job = _managed_job()
 
     async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
@@ -272,7 +272,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
     session = ExecutionClient().file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
+    session.prepare_submission(spec=spec, allow_live_streams=True)
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -309,11 +309,11 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     submitted = []
 
     if remote:
-        async def prepare(session, **kwargs):
-            directory, _ = await session.submission_footprint_async()
+        def prepare(session, **kwargs):
+            directory, _ = session.submission_footprint()
             return {"directory": directory.target}
 
-        monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+        monkeypatch.setattr(FileSession, "prepare_submission", prepare)
 
     async def submit(*args, **kwargs):
         submitted.append(True)

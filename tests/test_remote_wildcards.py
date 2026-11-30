@@ -480,7 +480,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         declared_output_files=("*.dat",),
     )
     session = client.file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    request = session.prepare_submission(spec=spec)
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
     assert not stale.exists()
@@ -726,13 +726,13 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     )
     session = executor.file_session(spec.file_plan)
     if present:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+        session.prepare_submission(spec=spec, sync=False)
         member = local / "part-one.dat"
         assert session.files.input_version(member) is not None
         assert (remote_root / "calculation" / member.name).read_text() == "input"
     else:
         with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
-            asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+            session.prepare_submission(spec=spec, sync=False)
     assert calls == [((str(local / "part-*.dat"), "pattern"),
                       (str(local / "part-o*.dat"), "pattern"))]
 
@@ -781,7 +781,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     ),
     )
     session = ExecutionClient(target=target).file_session(spec.file_plan)
-    asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
+    session.prepare_submission(spec=spec, sync=False, digest_inputs=False)
     files = session.files
     member, = files.inputs.entries
     assert member.local_path == str(source)

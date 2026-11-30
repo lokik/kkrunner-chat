@@ -388,7 +388,13 @@ def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, 
     assert output.read_text() == "keep"
 
 
-def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path):
+def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path, monkeypatch):
+    from kkrunner.client import file_session
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local staging must not enter the event loop")
+
+    monkeypatch.setattr(file_session, "run_on_client_loop_sync", unexpected)
     from kkrunner import ExecutionClient, FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
@@ -401,7 +407,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         file_plan=FilePlan(directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,)),
     )
     session = ExecutionClient().file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
+    request = session.prepare_submission(spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -591,7 +597,7 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     from kkrunner.files.manifest import FileManifest
     directory = WorkingDirectory(spec.file_plan.directory)
     session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local), directory, mapping=mapping)
-    directory, files = asyncio.run(session.submission_footprint_async())
+    directory, files = session.submission_footprint()
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
         FileEntry(work / "input.dat", "/remote/work/input.dat"),
@@ -639,7 +645,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
             "result-*.dat", "cache.dat",
         )
     }
-    mapped_directory, files = asyncio.run(session.submission_footprint_async())
+    mapped_directory, files = session.submission_footprint()
     request = target_request(spec, mapped_directory, files, selected_entries=(
         FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     ))
@@ -684,7 +690,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    plan, input_targets = asyncio.run(session._resolve_inputs(session.files))
+    plan, input_targets = session._resolve_inputs(session.files)
     assert list(plan) == [str(first), str(second)]
     assert calls == list(plan)
     assert input_targets == set(plan)
@@ -773,9 +779,9 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, input_files=declarations))
     session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    plan, input_targets = asyncio.run(session._resolve_inputs(session.files))
+    plan, input_targets = session._resolve_inputs(session.files)
     assert not plan[str(path)].optional
-    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    session.prepare_submission(spec=spec, sync=False)
     assert input_targets == {str(path)}
     entry, = session.files.inputs.entries
     assert isinstance(session.files.inputs, InputFiles)
@@ -840,7 +846,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         file_plan=FilePlan(directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",)),
     )
     session = ExecutionClient().file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    request = session.prepare_submission(spec=spec, sync=False)
     member, = session.files.inputs.entries
     assert isinstance(session.files.inputs, InputFiles)
     assert member.local_path == str(first)
@@ -1032,7 +1038,7 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     declared = session.files
     assert declared.inputs
     assert not isinstance(declared.inputs, InputFiles)
-    asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    session.prepare_submission(spec=spec, sync=False)
     assert session.files.inputs == InputFiles()
     assert session.files.input_entries == ()
     from kkrunner.files import FileManifest

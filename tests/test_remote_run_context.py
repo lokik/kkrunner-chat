@@ -209,10 +209,10 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
         return original(self, path)
 
     monkeypatch.setattr(FileMapping, "map_local", map_path)
-    footprint, mapped = asyncio.run(session.submission_footprint_async())
+    footprint, mapped = session.submission_footprint()
     assert footprint.target == "/remote/work"
     assert mapped.inputs[0].remote_path == footprint.target
-    again, again_files = asyncio.run(session.submission_footprint_async())
+    again, again_files = session.submission_footprint()
     assert again is footprint is session.working_directory
     assert again_files is mapped
     assert calls == [str(directory)]
@@ -234,7 +234,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     ),
     )
     session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    request = session.prepare_submission(spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
@@ -242,7 +242,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     assert session._mapping is None
     assert session.working_directory.remote is None
     assert session.working_directory.target == str(directory)
-    footprint, _ = asyncio.run(session.submission_footprint_async())
+    footprint, _ = session.submission_footprint()
     assert footprint is session.working_directory
 
 
@@ -379,8 +379,8 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
             input_sync=policy, output_sync=policy,
         )) for policy in ("missing", "never")
     )
-    _, a = asyncio.run(first.submission_footprint_async())
-    _, b = asyncio.run(second.submission_footprint_async())
+    _, a = first.submission_footprint()
+    _, b = second.submission_footprint()
     assert a.mapping == b.mapping
     assert a.input_sync == a.output_sync == "missing"
     assert b.input_sync == b.output_sync == "never"
@@ -398,7 +398,7 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
     )
     client = ExecutionClient(target=SshTarget("cluster"))
     session = client.file_session(plan)
-    directory, files = asyncio.run(session.submission_footprint_async())
+    directory, files = session.submission_footprint()
     assert directory.target == "/remote"
     assert files.mapping == mapping
     assert (files.input_sync, files.output_sync) == ("missing", "always")
