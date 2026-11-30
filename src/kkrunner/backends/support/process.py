@@ -210,7 +210,13 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
         if stopping is None and (not exited.done() or any(not task.done() for task in pumps)):
             stopping = asyncio.create_task(stop_process_group(process.pid, exited))
         if stopping is not None:
-            await asyncio.shield(stopping)
+            while not stopping.done():
+                try:
+                    await asyncio.wait((stopping,))
+                except asyncio.CancelledError:
+                    # Repeated interruption must not abandon the owned group.
+                    pass
+            stopping.result()
         raise
     finally:
         for task in pumps:
