@@ -693,14 +693,15 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
                                  True, True)
             for remote, (local, kind) in paths.items()}
     try:
-        _, _, versions = asyncio.run(session._capture_staged_files(
+        captured = asyncio.run(session._capture_staged_files(
             session.files, plan, sync=False,
         ))
     finally:
         session.close()
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
-    assert {version.path: version.digest for version in versions} == {
+    assert {entry.local_path for entry in captured.inputs} == {local for local, _ in paths.values()}
+    assert {version.path: version.digest for version in captured.input_versions} == {
         tmp_path / name: queries.file_digest(remote / name)
         for name in ("first/data", "input.dat", "second/data")
     }
