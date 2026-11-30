@@ -197,14 +197,6 @@ def referenced_paths(record, *, remote=None):
     return references
 
 
-def _compare_target_filesystems(left, right):
-    """Compare target paths only when they add a namespace beyond local paths."""
-    if _location(left).directory.remote is None and _location(right).directory.remote is None:
-        return False
-    first, second = filesystem_namespace(left), filesystem_namespace(right)
-    return first == second or ("unknown",) in (first, second)
-
-
 def file_reference_overlaps(path, reference, *, directory=False):
     """Whether removing an exact file or directory would affect a reference."""
     return FileReference(path, directory=directory).overlaps(reference)
@@ -221,7 +213,7 @@ class FileConflict:
     second_access: str
 
 
-def _conflicting_accesses(left, right, left_accesses):
+def _conflicting_accesses(left_remote, left_namespace, right, left_accesses):
     """Yield conflicting accesses lazily; both decisions and reports use this rule."""
     def matches(first, second, namespace):
         reads1, writes1 = first
@@ -249,13 +241,12 @@ def _conflicting_accesses(left, right, left_accesses):
 
     right_local = _reservation_accesses(right, remote=False)
     yield from matches(left_accesses(False), right_local, "local")
-    if _compare_target_filesystems(left, right):
-        right_target = (_reservation_accesses(right, remote=True)
-                        if _location(right).directory.remote is not None else right_local)
-        yield from matches(
-            left_accesses(_location(left).directory.remote is not None),
-            right_target, "target",
-        )
+    right_remote = _location(right).directory.remote is not None
+    if left_remote or right_remote:
+        right_namespace = filesystem_namespace(right)
+        if left_namespace == right_namespace or ("unknown",) in (left_namespace, right_namespace):
+            right_target = _reservation_accesses(right, remote=True) if right_remote else right_local
+            yield from matches(left_accesses(left_remote), right_target, "target")
 
 
 def conflicting_runs(left, candidates, *, all_details=False):
@@ -270,13 +261,13 @@ def conflicting_runs(left, candidates, *, all_details=False):
 
     # No record can conflict with an operation that accesses no files.
     # Do not consume the lazy candidate iterable (which can load history).
-    if not any(left_accesses(False)) and not (
-        _location(left).directory.remote is not None and any(left_accesses(True))
-    ):
+    left_remote = _location(left).directory.remote is not None
+    if not any(left_accesses(False)) and not (left_remote and any(left_accesses(True))):
         return
 
+    left_namespace = filesystem_namespace(left)
     for right in candidates:
-        matches = _conflicting_accesses(left, right, left_accesses)
+        matches = _conflicting_accesses(left_remote, left_namespace, right, left_accesses)
         if all_details:
             details = tuple(sorted(set(matches), key=lambda item: (
                 item.namespace, item.first_access != "write", item.second_access != "write",

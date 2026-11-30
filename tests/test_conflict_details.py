@@ -356,6 +356,41 @@ def test_conflict_scan_reuses_candidate_projection_but_refreshes_between_scans(t
     assert projected == [False, False]
 
 
+def test_conflict_scan_resolves_candidate_namespace_once(tmp_path, monkeypatch):
+    from kkrunner.files import FileMapping
+    from kkrunner.runs import conflicts
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def record(name, host):
+        local = tmp_path / name
+        return manager.new_record(
+            directory=local, remote_directory="/work", target=SshTarget(host),
+            files=FileManifest(
+                stdout=FileEntry(str(local / "result"), "/work/result"),
+                mapping=FileMapping(str(local), "/work"),
+            ),
+        )
+
+    candidate = record("candidate", "cluster")
+    first = record("first", "cluster")
+    second = record("second", "other")
+    third = record("third", "user@CLUSTER")
+    original = conflicts.filesystem_namespace
+    calls = []
+
+    def namespace(record):
+        calls.append(record.id)
+        return original(record)
+
+    monkeypatch.setattr(conflicts, "filesystem_namespace", namespace)
+    assert [other for other, _ in conflicts.conflicting_runs(
+        candidate, (first, second, third),
+    )] == [first, third]
+    assert calls == [candidate.id, first.id, second.id, third.id]
+
+
 def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
 
