@@ -285,10 +285,9 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     captured = asyncio.run(session._capture_staged_files(
         files, plan, {first, second}, {first, second}, digests, sync=False,
     ))
-    assert not captured.inputs
-    assert [entry.remote_path for entry in captured.input_members] == [first, second]
-    assert [entry.version.digest for entry in captured.input_members] == [digests[first], digests[second]]
-    assert all(entry.availability_state == "available" for entry in captured.input_members)
+    assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
+    assert [entry.version.digest for entry in captured.inputs.entries] == [digests[first], digests[second]]
+    assert all(entry.availability_state == "available" for entry in captured.inputs.entries)
     assert list(plan) == [first, second, cache]
 
 
@@ -315,6 +314,6 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
         files, plan, {present, missing}, set(), {}, sync=False,
     ))
     assert list(plan) == [present, cache]
-    member, = captured.input_members
+    member, = captured.inputs.entries
     assert member.remote_path == present
     assert member.version is None

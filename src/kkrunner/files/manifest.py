@@ -257,11 +257,41 @@ class FileMapping:
 
 
 @dataclass(frozen=True)
+class InputFiles:
+    """The concrete input set selected once during preprocessing."""
+
+    entries: tuple[FileEntry, ...] = ()
+
+    def __post_init__(self):
+        if type(self.entries) is not tuple or any(not isinstance(entry, FileEntry) for entry in self.entries):
+            object.__setattr__(self, "entries", tuple(
+                entry if isinstance(entry, FileEntry) else FileEntry(**entry)
+                for entry in self.entries
+            ))
+        if any(entry.kind not in ("file", "directory") for entry in self.entries):
+            raise ValueError("Materialized inputs require literal file or directory entries")
+
+    @property
+    def versions(self):
+        versions = {}
+        for entry in self.entries:
+            if entry.version is not None:
+                versions.setdefault(entry.version.path, entry.version)
+        return tuple(versions.values())
+
+    def version(self, path):
+        normalized = os.path.abspath(os.path.expanduser(path))
+        return next((entry.version for entry in self.entries
+                     if entry.version is not None and os.path.abspath(entry.version.path) == normalized), None)
+
+
+@dataclass(frozen=True)
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
-    # Auxiliary input declarations exist only until input materialization.
-    inputs: tuple[FileEntry, ...] = ()
+    # One active input representation. The pre-launch auxiliary declarations
+    # are replaced by InputFiles, including when no input member exists.
+    inputs: tuple[FileEntry, ...] | InputFiles = ()
     outputs: tuple[FileEntry, ...] = ()
     caches: tuple[FileEntry, ...] = ()
     stdout: Optional[FileEntry] = None
@@ -269,8 +299,6 @@ class FileManifest:
     mapping: Optional[FileMapping] = None
     input_sync: str = FileSyncPolicy.CHANGED.value
     output_sync: str = FileSyncPolicy.CHANGED.value
-    # None before input materialization; () is a resolved empty set.
-    input_members: Optional[tuple[FileEntry, ...]] = None
     # Concrete target cache observations made before the producer starts.
     # Consumed when result discovery commits its concrete cache members.
     initial_caches: tuple[FileEntry, ...] = ()
@@ -389,8 +417,16 @@ class FileManifest:
         )
 
     def __post_init__(self):
+        if isinstance(self.inputs, dict):
+            object.__setattr__(self, "inputs", InputFiles(**self.inputs))
+        elif not isinstance(self.inputs, InputFiles):
+            if type(self.inputs) is not tuple or any(not isinstance(entry, FileEntry) for entry in self.inputs):
+                object.__setattr__(self, "inputs", tuple(
+                    entry if isinstance(entry, FileEntry) else FileEntry(**entry)
+                    for entry in self.inputs
+                ))
         for name, cls in (
-            ("inputs", FileEntry), ("outputs", FileEntry), ("caches", FileEntry),
+            ("outputs", FileEntry), ("caches", FileEntry),
             ("initial_caches", FileEntry), ("failed_declarations", FileEntry),
         ):
             items = getattr(self, name)
@@ -400,18 +436,6 @@ class FileManifest:
                 self, name,
                 tuple(item if isinstance(item, cls) else cls(**item) for item in items),
             )
-        if self.input_members is not None and (
-                type(self.input_members) is not tuple
-                or any(not isinstance(entry, FileEntry) for entry in self.input_members)):
-            object.__setattr__(self, "input_members", tuple(
-                entry if isinstance(entry, FileEntry) else FileEntry(**entry)
-                for entry in self.input_members
-            ))
-        if self.input_members is not None:
-            if self.inputs:
-                raise ValueError("Materialized inputs cannot retain auxiliary input declarations")
-            if any(entry.kind not in ("file", "directory") for entry in self.input_members):
-                raise ValueError("Materialized inputs require literal file or directory entries")
         if any(entry.local_path is not None or entry.remote_path is None
                or entry.kind not in ("file", "directory") or entry.remote_baseline is None
                for entry in self.initial_caches):
@@ -587,10 +611,13 @@ class FileManifest:
             caches=tuple(mapped(x, "cache") for x in self.caches),
         )
         if not results_only:
+            inputs = self.inputs
+            entries = inputs.entries if isinstance(inputs, InputFiles) else inputs
+            transformed = tuple(mapped(x, "input") for x in entries)
+            if isinstance(inputs, InputFiles):
+                transformed = inputs if all(a is b for a, b in zip(entries, transformed)) else InputFiles(transformed)
             changes.update(input=mapped(self.input, "input"), stdin=mapped(self.stdin, "input"),
-                           inputs=tuple(mapped(x, "input") for x in self.inputs),
-                           input_members=None if self.input_members is None else
-                           tuple(mapped(x, "input") for x in self.input_members),
+                           inputs=transformed,
                            failed_declarations=tuple(mapped(x, "diagnostic") for x in self.failed_declarations))
         if mapping is not None:
             changes["mapping"] = mapping
@@ -629,8 +656,8 @@ class FileManifest:
     @property
     def input_entries(self):
         """Effective input paths: declarations before staging, literal members after it."""
-        if self.input_members is not None:
-            return self.input_members
+        if isinstance(self.inputs, InputFiles):
+            return self.inputs.entries
         return (*((self.input,) if self.input is not None else ()), *self.inputs,
                 *((self.stdin,) if self.stdin is not None else ()))
 
@@ -660,19 +687,11 @@ class FileManifest:
     @property
     def input_versions(self):
         """Read-only view of the captured identities owned by the input entries."""
-        versions = {}
-        for entry in self.input_members or ():
-            if entry.version is not None:
-                versions.setdefault(entry.version.path, entry.version)
-        return tuple(versions.values())
+        return self.inputs.versions if isinstance(self.inputs, InputFiles) else ()
 
     def input_version(self, path):
         """Return the first pre-launch version matching a normalized local pathname."""
-        import os
-
-        normalized = os.path.abspath(os.path.expanduser(path))
-        return next((entry.version for entry in self.input_members or ()
-                     if entry.version is not None and os.path.abspath(entry.version.path) == normalized), None)
+        return self.inputs.version(path) if isinstance(self.inputs, InputFiles) else None
 
     @property
     def output_files(self):
@@ -729,9 +748,8 @@ class FileManifest:
     def versions_by_path(self):
         """Final captured version per literal path, without sorting."""
         versions = {}
-        for entry in self.input_members or ():
-            if entry.version is not None:
-                versions.setdefault(str(entry.version.path), entry.version)
+        for version in self.input_versions:
+            versions.setdefault(str(version.path), version)
         versions.update((str(entry.version.path), entry.version)
                         for entry in self.collected_output_entries if entry.version is not None)
         return versions

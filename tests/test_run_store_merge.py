@@ -1,3 +1,4 @@
+from kkrunner.files import InputFiles
 from dataclasses import replace
 
 import pytest
@@ -83,7 +84,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     output = tmp_path / "out"
     output.write_text("result")
     manifest = FileManifest(
-        input=FileEntry(source), input_members=(FileEntry(source, version=baseline),),
+        input=FileEntry(source), inputs=InputFiles((FileEntry(source, version=baseline),)),
         outputs=(FileEntry(output),),
     )
     record = store.save(manager.new_record(directory=tmp_path, files=manifest))

@@ -10,7 +10,7 @@ from uuid import uuid4
 from kkrunner.targets import LocalTarget, Target
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
-from kkrunner.files.manifest import FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileManifest, FileSyncPolicy, InputFiles
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.model import WorkingDirectory
 
@@ -128,8 +128,9 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 
 def _add_version_references(files, references):
     """Add captured paths not already projected from the owning entries."""
+    inputs = files.inputs.entries if isinstance(files.inputs, InputFiles) else ()
     paths = {os.path.normpath(entry.version.path)
-             for entry in (*(files.input_members or ()), *files.collected_output_entries)
+             for entry in (*inputs, *files.collected_output_entries)
              if entry.version is not None}
     for path in paths:
         if FileReference(path) not in references:

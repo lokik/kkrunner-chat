@@ -1,4 +1,5 @@
 """Collision reporting exposes exact (or conservatively overlapping) file paths."""
+from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 import pytest
 
@@ -461,7 +462,7 @@ def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, 
     alias = tmp_path / "data[1]"
     alias.symlink_to(actual)
     record = RunManager().new_record(directory=tmp_path, files=FileManifest(
-        input_members=(FileEntry(alias, version=FileVersion(alias, None)),),
+        inputs=InputFiles((FileEntry(alias, version=FileVersion(alias, None)),)),
     ))
     original = conflicts.local_path_identities
     calls = []
@@ -488,7 +489,7 @@ def test_history_retains_distinct_captured_path_of_relative_entry(tmp_path, monk
     directory = tmp_path / "other"
     record = replace(
         RunManager().new_record(directory=directory, files=FileManifest(
-            input_members=(FileEntry("data[1]", version=FileVersion(captured, None)),),
+            inputs=InputFiles((FileEntry("data[1]", version=FileVersion(captured, None)),)),
             captured_at="2026-11-29T12:00:00+00:00",
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
@@ -520,7 +521,7 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
-            input_members=(FileEntry(literal, version=FileVersion(literal, None)),),
+            inputs=InputFiles((FileEntry(literal, version=FileVersion(literal, None)),)),
             outputs=(FileEntry(alias, kind="directory", availability_state="available"),),
             captured_at="2026-11-29T12:00:00+00:00",
         )),

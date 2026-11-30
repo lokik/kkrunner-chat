@@ -1,3 +1,4 @@
+from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 from ._helpers import use_test_client
 
@@ -1233,8 +1234,8 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
         source.write_bytes(b"changed input")
     elif evidence == "uncaptured_missing":
         source.unlink()
-    members = None if captured is None else tuple(FileEntry(v.path, version=v) for v in versions)
-    files = FileManifest(input=FileEntry(source), input_members=members, captured_at=captured)
+    inputs = () if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
+    files = FileManifest(input=FileEntry(source), inputs=inputs, captured_at=captured)
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.input_file == (str(source) if expected else None)
 
@@ -1252,11 +1253,11 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
     source.write_text("original")
     files = FileManifest(
         input=FileEntry(root, kind="tree"),
-        input_members=(
+        inputs=InputFiles((
             FileEntry(root, kind="directory", availability_state="available"),
             FileEntry(child, kind="directory", availability_state="available"),
             FileEntry(source, version=FileVersion.capture(source)),
-        ),
+        )),
     )
     if change == "root_missing":
         root.rename(tmp_path / "moved")

@@ -240,7 +240,12 @@ Shared execution vocabulary lives in kkrunner.execution without client
 imports. FilePlan declares files and synchronization policy. ExecutionSpec contains that FilePlan together with the command and MPI options; backends consume
 only the target ExecutionRequest with MPI options and target paths. File reservations
 use generic path matching and the persisted transport/mapping namespace.
-The manifest and execution identity are separate models.
+The manifest and execution identity are separate models. A pre-launch manifest
+holds auxiliary input declarations; preprocessing replaces that collection
+with an immutable InputFiles containing only the selected literal members.
+An empty InputFiles is a materialized empty set, not an unresolved declaration.
+Named primary input and stdin roles remain available for outcome interpretation
+and native request preparation.
 `runs` owns persistence and end-to-end completion; backend implementations report
 execution facts. `projects` adds project membership to that existing lifecycle.
 A scheduler job is the backend part of a run, while a run also includes staging,

@@ -1,5 +1,6 @@
 """Staging and persistence contracts at the backend submission boundary."""
 
+from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 import asyncio
 
@@ -275,7 +276,11 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         assert record.execution.directory.remote == str(target)
         mapped_manifest, mapped_directory = calls[0]
         assert record.execution.directory == mapped_directory
-        assert record.files.inputs == mapped_manifest.inputs == run.files.inputs
+        assert record.files.inputs == run.files.inputs
+        assert isinstance(record.files.inputs, InputFiles)
+        entry, = record.files.inputs.entries
+        assert entry.remote_path == mapped_manifest.input.remote_path
+        assert entry.local_path == mapped_manifest.input.local_path
         assert record.files.stdout == mapped_manifest.stdout == run.files.stdout
         assert len(calls) == 1
         assert (target / "input").read_text() == "data"

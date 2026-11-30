@@ -705,13 +705,13 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     ))
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
-    assert {entry.local_path for entry in captured.input_members} == {local for local, _ in paths.values()}
-    assert {entry.version.path: entry.version.digest for entry in captured.input_members
+    assert {entry.local_path for entry in captured.inputs.entries} == {local for local, _ in paths.values()}
+    assert {entry.version.path: entry.version.digest for entry in captured.inputs.entries
             if entry.version is not None} == {
         tmp_path / name: queries.file_digest(remote / name)
         for name in ("first/data", "input.dat", "second/data")
     }
-    assert all(entry.version is None for entry in captured.input_members if entry.kind == "directory")
+    assert all(entry.version is None for entry in captured.inputs.entries if entry.kind == "directory")
 
 
 @pytest.mark.parametrize("directory_alias", [False, True])
