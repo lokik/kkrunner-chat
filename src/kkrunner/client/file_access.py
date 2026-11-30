@@ -1,7 +1,6 @@
 """Backend-independent snapshots, retrieval and cleanup on a filesystem target."""
 
 import asyncio
-import glob
 import os
 import posixpath
 from subprocess import SubprocessError
@@ -59,7 +58,7 @@ class FileAccess:
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 
     async def resolve_result_groups_async(self, run, files):
-        """Read-only discovery of exact pairs or an I/O failure per declaration."""
+        """Resolve concrete path pairs or an I/O failure per requested path."""
         self._validate_target(run)
         groups = {}
         context = FileContext(self.target, run.files.mapping)
@@ -70,11 +69,6 @@ class FileAccess:
             entry.local_path: entry for entry in run.files.entries
             if entry.local_path is not None
         }
-        captured_paths = {
-            os.path.abspath(version.path)
-            for versions in (run.files.input_versions, run.files.output_versions)
-            for version in versions
-        }
         plans = {}
         exact = {}
         for value in files:
@@ -84,12 +78,9 @@ class FileAccess:
                 entry = declared.get(local)
                 remote = entry.remote_path if entry is not None else None
                 remote = context._map_path(local, remote_root, recorded=remote)
-                concrete = local in captured_paths or (entry is not None and not run.files.is_pattern(entry))
-                wildcard = not concrete and glob.has_magic(remote)
-                source = rooted_literal_pattern(remote, remote_root) if concrete else remote
-                exclude_outputs = wildcard and entry is not None and entry in run.files.outputs
-                plans[value] = (local, source, wildcard, exclude_outputs)
-                if not wildcard and posixpath.isabs(remote):
+                source = rooted_literal_pattern(remote, remote_root)
+                plans[value] = (local, source)
+                if posixpath.isabs(remote):
                     exact[source] = posixpath.normpath(remote)
             except (OSError, SubprocessError) as exc:
                 groups[value] = exc
@@ -107,7 +98,7 @@ class FileAccess:
                            if item["status"] == "ok" and item["type"] == "file"}
                 observations = {source: (path,) if path in regular else ()
                                 for source, path in exact.items()}
-        for value, (local, source, wildcard, exclude_outputs) in plans.items():
+        for value, (local, source) in plans.items():
             if source not in observations:
                 try:
                     observed = await self.target.query_files(source, root=remote_root)
@@ -124,14 +115,9 @@ class FileAccess:
             pairs = {}
             try:
                 for matched in observed:
-                    destination = os.fspath(context._unmap_path(matched, remote_root)) if wildcard else local
-                    if exclude_outputs and run.files.output_excluded(matched, remote=True):
-                        continue
-                    # Retain exact historical file identities. A wildcard is
-                    # expanded in the persisted mapped namespace, not today's alias.
                     # Resolve the parent, but never follow or replace a final
                     # symlink at the destination (including a dangling one).
-                    target = directory_entry_path(destination)
+                    target = directory_entry_path(local)
                     pair = FileEntry(local_path=target, remote_path=matched)
                     previous = pairs.setdefault(target, pair)
                     if previous.remote_path != matched:

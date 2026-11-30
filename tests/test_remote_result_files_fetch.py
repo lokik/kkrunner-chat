@@ -103,7 +103,7 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     assert local_second.stat().st_mtime_ns == remote_second.stat().st_mtime_ns
 
 
-def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
+def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     import os
 
     expanded, downloaded = [], []
@@ -111,7 +111,7 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
     native_get = LoopbackFileTransfer.get_file
 
     async def observed_expand(self, sources, *, root=None, digest=False):
-        expanded.append(os.fspath(sources))
+        expanded.append(sources)
         return await native_expand(self, sources, root=root, digest=digest)
 
     async def observed_get(self, source, destination, **kwargs):
@@ -127,6 +127,7 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
     (remote_dir / "exact.dat").write_text("exact")
     (remote_dir / "part-a.dat").write_text("a")
     (remote_dir / "part-b.dat").write_text("b")
+    (remote_dir / "part-*.dat").write_text("literal")
     (remote_dir / ".hidden.dat").write_text("hidden")
     existing = local_root / "calc" / "part-a.dat"
     existing.write_text("keep")
@@ -147,11 +148,12 @@ def test_remote_fetch_uses_transport_expansion_for_exact_and_wildcard(tmp_path):
     )
     with patch.object(SshTarget, "query_files", observed_expand), patch.object(SshTarget, "get_file", observed_get):
         _download_discovered(executor, run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
-    assert expanded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
-    assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-b.dat")]
+    assert expanded == [(str(remote_dir / "exact.dat"), str(remote_dir / "part-[*].dat"))]
+    assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
     assert existing.read_text() == "keep"
-    assert (local_root / "calc" / "part-b.dat").read_text() == "b"
+    assert (local_root / "calc" / "part-*.dat").read_text() == "literal"
+    assert not (local_root / "calc" / "part-b.dat").exists()
     assert not (local_root / "calc" / ".hidden.dat").exists()
 
 
@@ -893,7 +895,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
     assert restored.files.stdout.availability_state == "available"
 
 
-def test_historical_output_glob_excludes_input_and_cache_namespaces(tmp_path):
+def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
     from kkrunner.files.manifest import CacheEntry
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -918,9 +920,10 @@ def test_historical_output_glob_excludes_input_and_cache_namespaces(tmp_path):
             outputs=(entry("**/*.dat"),),
         ),
     )
-    pattern = str(local / "**/*.dat")
-    pairs = asyncio.run(FileAccess(client.target).resolve_result_groups_async(run, (pattern,)))[pattern]
-    assert {pair.local_path for pair in pairs} == {str(local / "result.dat")}
+    frozen = _freeze_historical_outputs(run)
+    assert frozen.result_pattern_members == (
+        ("output", str(local / "**/*.dat"), (str(local / "result.dat"),)),
+    )
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -2022,16 +2025,17 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
 
 
 @pytest.mark.parametrize("query_error", [False, True])
-def test_historical_aliases_share_one_remote_pattern_observation(tmp_path, monkeypatch, query_error):
+def test_historical_aliases_share_one_literal_magic_name_observation(tmp_path, monkeypatch, query_error):
     from kkrunner.runs.manager import RunManager
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    member = remote / "part-one.dat"
+    member = remote / "part-*.dat"
+    (remote / "part-one.dat").write_text("not requested")
     member.write_text("result")
     pattern = str(remote / "part-*.dat")
-    aliases = tuple(str(local / name) for name in ("first-*.dat", "second-*.dat"))
+    aliases = tuple(str(local / name) for name in ("first.dat", "second.dat"))
     target = SshTarget("loopback")
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
@@ -2050,13 +2054,13 @@ def test_historical_aliases_share_one_remote_pattern_observation(tmp_path, monke
 
     monkeypatch.setattr(SshTarget, "query_files", query)
     groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, aliases))
-    assert calls == [pattern]
+    assert calls == [str(remote / "part-[*].dat")]
     if query_error:
         assert all(isinstance(groups[path], PermissionError) for path in aliases)
     else:
         for path in aliases:
             entry, = groups[path]
-            assert entry.local_path == str(local / member.name)
+            assert entry.local_path == path
             assert entry.remote_path == str(member)
 
 
