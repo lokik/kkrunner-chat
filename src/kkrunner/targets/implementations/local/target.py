@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Literal
 
-from kkrunner.targets.contracts import Operation
+from kkrunner.targets.contracts import Operation, invoke_sync
 from ...base import Target
 
 
@@ -48,16 +48,10 @@ class LocalTarget(Target):
         return await call.observe(subscription, completion)
 
     def call(self, operation: Operation, *args, **kwargs):
-        return operation.resolve()(*args, **kwargs)
+        return invoke_sync(operation.resolve(), *args, **kwargs)
 
     async def call_async(self, operation: Operation, *args, **kwargs):
-        import inspect
-
-        function = operation.resolve()
-        if inspect.iscoroutinefunction(function):
-            return await function(*args, **kwargs)
-        result = await asyncio.to_thread(function, *args, **kwargs)
-        return await result if inspect.isawaitable(result) else result
+        return await asyncio.to_thread(self.call, operation, *args, **kwargs)
 
     async def start(self, argv, *, cwd=None, stdin=None):
         return await asyncio.create_subprocess_exec(

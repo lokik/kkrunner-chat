@@ -81,14 +81,14 @@ class Target:
         raise NotImplementedError
 
     async def call_async(self, operation: Operation, *args, **kwargs):
-        """Run one context-independent operation and return its JSON result."""
+        """Await transport of one synchronous native operation without blocking the loop."""
         raise NotImplementedError
 
     async def start(self, argv, *, cwd=None, stdin=None) -> Process:
         raise NotImplementedError
 
     async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
-        """Invoke a remote operation with one binary stream."""
+        """Invoke a synchronous remote operation with one binary stream."""
         raise NotImplementedError
 
 
