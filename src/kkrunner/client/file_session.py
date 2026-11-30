@@ -362,7 +362,7 @@ class FileSession:
         )
 
     async def _collect_regular_files(self, entries, *, kind, required, before, changes,
-                                     declaration=None, all_members=True, versions):
+                                     declaration, member_count, versions):
         """Observe, decide and transfer concrete files, independent of declaration syntax.
 
         A wildcard group permits individual missing members and batches its
@@ -392,8 +392,8 @@ class FileSession:
                 [entry.remote_path for entry in candidates],
             ) if candidates else ()
         by_path = {item["path"]: item for item in observed}
-        if (declaration is not None and required and candidates and all_members
-                and len(candidates) == len(entries)
+        if (declaration is not None and required and candidates
+                and len(candidates) == member_count
                 and all(item["status"] == "missing" for item in observed)):
             raise FileNotFoundError(
                 f"Declared remote output pattern no longer has any files: {declaration.remote_path}"
@@ -564,7 +564,7 @@ class FileSession:
                             await self._collect_regular_files(
                                 candidates, kind=kind, before=before, changes=progress,
                                 required=mandatory, declaration=declaration,
-                                all_members=len(candidates) == len(members), versions=versions,
+                                member_count=len(members), versions=versions,
                             )
                         if declaration is not None:
                             progress[entry.local_path] = (

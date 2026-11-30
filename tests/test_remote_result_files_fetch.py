@@ -2175,3 +2175,45 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
         asyncio.run(access.download_result_file(resolved[destination], source_directory=root))
     assert not destination.exists()
     assert outside.read_text() == "unrelated"
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_required_frozen_pattern_disappearance_respects_published_members(tmp_path, published):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.execution import ExecutionStatus
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    pattern = local / "result-*.dat"
+    first, second = local / "result-1.dat", local / "result-2.dat"
+    versions = ()
+    if published:
+        first.write_text("published result")
+        versions = (FileVersion.capture(first, require_digest=True),)
+    files = FileManifest(
+        outputs=(
+            FileEntry(pattern, remote / pattern.name, availability_state="pending"),
+            FileEntry(first, remote / first.name, source_pattern=pattern,
+                      availability_state="available" if published else "pending"),
+            FileEntry(second, remote / second.name, source_pattern=pattern, availability_state="pending"),
+        ),
+        mapping=FileMapping(local, remote, output_sync="always"),
+        remote_patterns_resolved=True,
+        result_pattern_members=(("output", str(pattern), (str(first), str(second))),),
+        output_versions=versions,
+    )
+    session = FileSession(FileContext(SshTarget("loopback"), files.mapping), None,
+                          files=files, local_directory=str(local), remote_directory=str(remote))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if published:
+        result = asyncio.run(session.finalize_async(status, sync=False))
+        assert result.captured_at is not None
+        assert result.outputs[0].availability_state == "available"
+        assert result.outputs[2].availability_state == "skipped"
+        assert result.output_versions == versions
+    else:
+        with pytest.raises(FileNotFoundError, match="no longer has any files"):
+            asyncio.run(session.finalize_async(status, sync=False))
+        assert session.files.captured_at is None
+        assert session.files.outputs[0].availability_state == "failed"
