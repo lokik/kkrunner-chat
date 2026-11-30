@@ -188,7 +188,8 @@ class Job:
                 try:
                     identity, status = await self.execution.submit(
                         dict(request, submission_key=before.execution.submission_key),
-                        self._observed_output, output_requested=self._output_requested,
+                        self._observed_output, detached=before.detached,
+                        output_requested=self._output_requested,
                         submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                     )
                 except SubmissionNotStarted as exc:
@@ -212,11 +213,11 @@ class Job:
                 self._ensure_cancel_task(starting=True)
                 if submit_only:
                     return
-                detached = self._observation_stopped.is_set() and self.execution.can_stop_observation
+                detached = self._observation_stopped.is_set() and self._can_stop_observation()
                 if not detached:
                     self._observer = asyncio.create_task(self.execution.observe(
                         self._run.backend_id, self._observed_output, output_requested=self._output_requested,
-                        follow_options=follow_options,
+                        follow_options=follow_options, detached=before.detached,
                     ))
             if detached:
                 self._observation_lost("Observation detached", before=before)
@@ -272,7 +273,7 @@ class Job:
 
     async def execute(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Submit or observe, committing native facts to the owning RunRecord."""
-        if submit_only and not self.execution.can_stop_observation:
+        if submit_only and not self._run.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
         with self._lock:
@@ -337,7 +338,7 @@ class Job:
 
     async def _cancel_and_publish(self, backend_id):
         before = self._run.record
-        status = await self.execution.cancel(backend_id)
+        status = await self.execution.cancel(backend_id, detached=before.detached)
         self._run._record_cancellation(status, before=before)
         return status
 
@@ -401,6 +402,11 @@ class Job:
             except RuntimeError:
                 pass  # Observation has already closed its loop.
 
+    def _can_stop_observation(self):
+        # A reattached observer does not own the original process lifetime,
+        # even if that producer was launched in attached mode.
+        return self._run.detached or self._run.spec is None
+
     def stop_observation(self):
         """Stop listeners; interrupt observation only if the execution survives."""
         with self._lock:
@@ -409,5 +415,5 @@ class Job:
             self._observation_stopped.set()
             observer = self._observer
         self._output_listeners_changed()
-        if observer is not None and self.execution.can_stop_observation:
+        if observer is not None and self._can_stop_observation():
             self._schedule(observer.cancel)

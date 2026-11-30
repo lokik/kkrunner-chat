@@ -378,10 +378,10 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     job = run._job
     observed = []
 
-    async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None):
+    async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         return "native-1", ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         observed.append(manager.store.get(run.id))
         assert run.state == run.record.state == RunState.FINISHED
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -432,7 +432,7 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None):
+    async def submit(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         raise ObservationUnavailable("Backend accepted no execution identity")
 
     async def observe(*args, **kwargs):
@@ -901,7 +901,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     assert run.files is run.record.files
     observed = []
 
-    async def cancel(identity):
+    async def cancel(identity, *, detached):
         observed.append(identity)
         return ExecutionStatus(RunState.CANCELLED)
 
@@ -939,7 +939,7 @@ def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_p
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def cancel(identity):
+        async def cancel(identity, *, detached):
             assert identity == "native-1"
             entered.set()
             await release.wait()

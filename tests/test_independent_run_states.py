@@ -642,7 +642,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     )
     binding = run._job.execution
 
-    async def accept(request, on_output, *, output_requested=None, submit_only=False, local_io=None):
+    async def accept(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         assert run.state == RunState.SUBMITTING
         return "accepted-job", ExecutionStatus(RunState.QUEUED)
 

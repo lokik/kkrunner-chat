@@ -31,14 +31,15 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
     return Run(execution, files, client=client, record=record, initial_status=initial_status, **options)
 
 
-def native_job(execution, **options):
+def native_job(execution, *, detached=True, **options):
     """Exercise native operations on a real Run without performing file orchestration."""
-    return native_run(execution, **options)._job
+    return native_run(execution, detached=detached, **options)._job
 
 
 def create_job_parts(client, spec, *, submission_key=None):
     execution, files = client.create_run_parts(spec)
-    return native_job(execution, client=client, files=files, submission_key=submission_key), files
+    return native_job(execution, client=client, files=files, submission_key=submission_key,
+                      detached=client.default_detached), files
 
 
 def prepare_native_submission(job, request):

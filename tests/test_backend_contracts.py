@@ -112,12 +112,11 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.runs.base import ExecutionSpec
 
-    part_job, part_files = create_job_parts(ExecutionClient(PsijBackend),
-        ExecutionSpec(("true",), directory=str(tmp_path))
-    )
-    part_job.execution.configure_detached(True)
+    client = ExecutionClient(PsijBackend)
+    spec = ExecutionSpec(("true",), directory=str(tmp_path))
+    assert client.create_run(spec, detached=True).detached
     with pytest.raises(ValueError, match="fixed by the selected backend"):
-        part_job.execution.configure_detached(False)
+        client.create_run(spec, detached=False)
 
 
 def test_client_execution_binding_provides_backend_identity(tmp_path):

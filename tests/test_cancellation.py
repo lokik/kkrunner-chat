@@ -35,15 +35,11 @@ class _ControlledExecution:
         self.cancelled = Event()
         self.cancel_calls = 0
         self.observation_calls = 0
-        self.can_stop_observation = True
-
-    def configure_detached(self, detached):
-        self.can_stop_observation = detached
 
     def configure_observation(self, *, stream_offsets, stream_paths):
         pass
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         self.entered.set()
         if not await asyncio.to_thread(self.release.wait, 5):
             raise TimeoutError("test did not release submit")
@@ -53,7 +49,7 @@ class _ControlledExecution:
             raise SubmissionNotStarted("submission rejected")
         return "job-1", ExecutionStatus(RunState.QUEUED)
 
-    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
@@ -62,7 +58,7 @@ class _ControlledExecution:
     async def status(self, backend_id):
         return self.native_status
 
-    async def cancel(self, backend_id):
+    async def cancel(self, backend_id, *, detached):
         self.cancel_calls += 1
         self.cancelled.set()
 
@@ -225,7 +221,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
     job, execution, _ = _controlled_job(already_running=True)
     entered, release = Event(), Event()
 
-    async def cancel(backend_id):
+    async def cancel(backend_id, *, detached):
         execution.cancel_calls += 1
         if execution.cancel_calls == 1:
             entered.set()
@@ -277,7 +273,7 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
     original = run._record_native
     attempts = []
 
-    async def cancel(backend_id):
+    async def cancel(backend_id, *, detached):
         assert backend_id == "job-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=1)
 
@@ -310,7 +306,7 @@ def test_cancel_reply_uses_native_observation_merge(newer_observation):
     run = job._run
     run._record_native(ExecutionStatus(RunState.UNKNOWN))
 
-    async def cancel(backend_id):
+    async def cancel(backend_id, *, detached):
         if newer_observation:
             run._record_native(ExecutionStatus(RunState.RUNNING))
         return ExecutionStatus(RunState.QUEUED)
@@ -324,7 +320,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     job, execution, _ = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         return ExecutionStatus(RunState.UNKNOWN), None
 
     async def close():
@@ -416,12 +412,12 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
         closed = []
 
-        async def cancel(backend_id):
+        async def cancel(backend_id, *, detached):
             entered.set()
             await release.wait()
             return ExecutionStatus(RunState.CANCELLED)
 
-        async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
+        async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
             observed.set()
             return ExecutionStatus(RunState.CANCELLED), None
 

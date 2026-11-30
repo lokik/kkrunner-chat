@@ -34,7 +34,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         binding = bind_execution(configured_backend(backend), Target())
         options = binding.configure_observation(stream_offsets={}, stream_paths=(None, None))
         if "remote_id" in facts:
-            identity, status = await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options)
+            identity, status = await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert identity == "accepted"
             assert status == decode_job_status(facts)
             assert not hasattr(binding, "backend_id")
@@ -44,12 +44,12 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         )
         if rejected:
             with pytest.raises(SubmissionNotStarted) as exc:
-                await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options)
+                await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert exc.value.status == decode_job_status(facts)
             assert str(exc.value) == facts.get("error", "Backend rejected execution" if backend == "direct" else "Backend rejected submission")
         else:
             with pytest.raises(ObservationUnavailable):
-                await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options)
+                await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
         assert not hasattr(binding, "backend_id")
 
     asyncio.run(exercise())

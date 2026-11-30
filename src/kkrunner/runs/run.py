@@ -133,6 +133,10 @@ class Run:
             detached = client.default_detached
         if type(detached) is not bool:
             raise TypeError("detached must be None or bool")
+        from kkrunner.backends.contracts import BackendCapability
+        if (detached != client.default_detached
+                and BackendCapability.FLEXIBLE_DETACHMENT not in client.backend.supports):
+            raise ValueError("Detached policy is fixed by the selected backend")
 
         if manager is not None:
             if manager.store is None:
@@ -152,7 +156,6 @@ class Run:
             run_id=run_id, project_id=project_id, submission_key=submission_key,
             detached=detached,
         )
-        execution.configure_detached(detached)
         return cls(
             execution, file_session, client=client, manager=manager, record=record,
             process_result=process_result, callback=callback,
@@ -466,7 +469,7 @@ class Run:
             if self._record.state != RunState.NEW or self._record.file_state != RunFileState.NEW:
                 raise RuntimeError(f"Run is already {self._record.state.value}")
             self._phase = _ClientPhase.ACTIVE
- 
+
     async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         manager = self.manager
         try:

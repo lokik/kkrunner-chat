@@ -448,7 +448,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
 
     runner = _attached_job(tmp_path)
 
-    async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None):
+    async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
         raise StreamProtocolError("Unknown supervisor stream protocol")
 
     async def status(backend_id):
@@ -502,7 +502,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
 
     job = _attached_job(tmp_path)
 
-    async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None):
+    async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def never_poll(backend_id):
@@ -539,7 +539,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
 
     job.add_output_listener(listener)
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         assert output_requested.enabled
         on_output(b"first", "out")
         await asyncio.wait_for(output_requested.wait_for_change(True), 1)
