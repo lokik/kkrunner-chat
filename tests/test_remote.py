@@ -1144,7 +1144,8 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
 
 
 @pytest.mark.parametrize("sync", [False, True])
-def test_remote_staging_synchronizes_input_parent_once_before_upload(tmp_path, monkeypatch, sync):
+@pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
+def test_remote_staging_does_not_fsync_local_sources(tmp_path, monkeypatch, sync, policy):
     from kkrunner.support import durability
 
     events = []
@@ -1156,25 +1157,34 @@ def test_remote_staging_synchronizes_input_parent_once_before_upload(tmp_path, m
 
     client, spec, workdir, remote_root = _text_run(
         tmp_path, Observed(), declared_input_files=("extra.dat",),
-        input_files=FileSyncPolicy.ALWAYS,
+        input_files=policy,
     )
     extra = workdir / "extra.dat"
     extra.write_text("extra")
     primary = workdir / "input.txt"
-    monkeypatch.setattr(durability, "sync_file_data",
-                        lambda path: events.append(("file", Path(path))))
-    monkeypatch.setattr(durability, "fsync_directory",
-                        lambda path: events.append(("directory", Path(path))))
+    if policy != FileSyncPolicy.ALWAYS:
+        _expose_shared_input(remote_root, primary.name, b"hello")
+    if policy == FileSyncPolicy.NEVER:
+        _expose_shared_input(remote_root, extra.name, b"remote extra")
+
+    def unexpected_sync(path):
+        pytest.fail(f"Remote staging must not fsync the local source: {path}")
+
+    monkeypatch.setattr(durability, "sync_file_data", unexpected_sync)
+    monkeypatch.setattr(durability, "fsync_directory", unexpected_sync)
     session = client.file_session(spec)
     try:
         asyncio.run(session.prepare_submission_async(sync=sync))
-        uploads = [("upload", primary), ("upload", extra)]
-        if sync:
-            assert set(events[:2]) == {("file", primary), ("file", extra)}
-            assert events[2:] == [("directory", workdir), *uploads]
-        else:
-            assert events == uploads
-        assert (remote_root / "calculation" / "extra.dat").read_text() == "extra"
+        sources = {
+            FileSyncPolicy.ALWAYS: [primary, extra],
+            FileSyncPolicy.MISSING: [extra],
+            FileSyncPolicy.CHANGED: [extra],
+            FileSyncPolicy.NEVER: [],
+        }[policy]
+        assert events == [("upload", path) for path in sources]
+        expected = "remote extra" if policy == FileSyncPolicy.NEVER else "extra"
+        assert (remote_root / "calculation" / "extra.dat").read_text() == expected
+        assert (remote_root / "calculation" / "input.txt").read_bytes() == b"hello"
     finally:
         session.close()
         spec.input_file.close()

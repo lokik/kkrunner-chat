@@ -144,7 +144,10 @@ policies. ``changed`` transfers differing contents; ``always`` transfers every
 existing source; ``missing`` fills only missing destinations; ``never`` disables
 that transfer direction. Missing required inputs remain errors. STDOUT and STDERR
 are synchronized as ordinary result files after completion; live observation
-never creates or updates local copies. Under ``never``, matching existing
+never creates or updates local copies. Local input handles are flushed before
+staging, but uploading to a separate filesystem does not force local input
+copies or their parent directories to disk. This does not change the durability
+of recorded execution state or local/shared file capture. Under ``never``, matching existing
 local outputs remain available without copying; missing or different copies
 are skipped.
 
