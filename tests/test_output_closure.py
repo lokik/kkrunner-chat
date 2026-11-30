@@ -70,7 +70,6 @@ def _managed_job():
     client = ExecutionClient(SupervisedBackend)
     binding = bind_execution(
         client.backend, client.target,
-        attachment=True,
     )
     return native_run(binding, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
@@ -162,7 +161,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     files = client.file_session(spec)
     asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
     from kkrunner.client.backend_execution import bind_execution
-    binding = bind_execution(client.backend, client.target, attachment=True)
+    binding = bind_execution(client.backend, client.target)
     run = native_run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
     job = run
 

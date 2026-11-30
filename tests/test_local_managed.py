@@ -281,7 +281,6 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
 
     binding = bind_execution(
         BackendConfig("kkrunner"), LocalTarget(),
-        attachment=True,
     )
     return native_run(binding, backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
 
