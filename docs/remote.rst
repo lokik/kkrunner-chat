@@ -98,7 +98,7 @@ stdout/stderr use nonblocking descriptor writes so output backpressure cannot
 stall its cancellation reader. Pending output may continue draining after
 calculation termination.
 
-Target operations are asynchronous and transfer exact files. Wildcards are
+File-layer operations are asynchronous and transfer exact files. Wildcards are
 expanded on the source side and paths remain relative to the selected root.
 Durable run completion, synchronization and receipt acknowledgements remain
 client responsibilities. See :doc:`persistent-runs` for recovery requirements.
@@ -106,11 +106,13 @@ client responsibilities. See :doc:`persistent-runs` for recovery requirements.
 Exact batch transfers
 ---------------------
 
-Low-level transport batch methods take exact relative paths, or explicit
+File-layer batch functions take exact relative paths, or explicit
 source/destination pairs, with one directory per filesystem. For example::
 
-    await transport.put_files(
-        ["TAU/a.dat", "TAU/b.dat", ("input.pot", "start.pot")],
+    from kkrunner.files.transport import put_files
+
+    await put_files(
+        target, ["TAU/a.dat", "TAU/b.dat", ("input.pot", "start.pot")],
         source_directory="/home/user/project",
         destination_directory="/scratch/project",
     )

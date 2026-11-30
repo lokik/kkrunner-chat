@@ -184,11 +184,11 @@ def test_ssh_batch_tar_upload_and_download_share_pipeline(tmp_path):
     transport = _LoopbackSshTransport()
 
     async def check():
-        sent = await transport.put_files(("nested/one.dat", "nested/two.dat"), source, remote)
+        sent = await file_transport.put_files(transport, ("nested/one.dat", "nested/two.dat"), source, remote)
         assert len(sent) == 2
         assert sent == {str(remote / "nested" / name): file_digest(source / "nested" / name)
                         for name in ("one.dat", "two.dat")}
-        received = await transport.get_files(("nested/one.dat", "nested/two.dat"), remote, downloaded)
+        received = await file_transport.get_files(transport, ("nested/one.dat", "nested/two.dat"), remote, downloaded)
         assert len(received) == 2
         assert {path: version.digest for path, version in received.items()} == {
             str(downloaded / "nested" / name): file_digest(source / "nested" / name)
@@ -512,8 +512,8 @@ def test_ssh_batch_exact_pairs_and_compression(tmp_path, compression):
     transport = _LoopbackSshTransport(compression=compression)
 
     async def check():
-        await transport.put_files([("one.dat", "nested/renamed.dat")], source, remote)
-        await transport.get_files([("nested/renamed.dat", "back.dat")], remote, returned)
+        await file_transport.put_files(transport, [("one.dat", "nested/renamed.dat")], source, remote)
+        await file_transport.get_files(transport, [("nested/renamed.dat", "back.dat")], remote, returned)
 
     asyncio.run(check())
     assert (remote / "nested/renamed.dat").read_bytes() == b"content"
@@ -528,7 +528,7 @@ def test_ssh_batch_incomplete_archive_does_not_publish(tmp_path):
     (source / "first").write_text("new")
     (remote / "first").write_text("old")
     with pytest.raises(OSError, match="missing|stream operation failed"):
-        asyncio.run(_LoopbackSshTransport().put_files(
+        asyncio.run(file_transport.put_files(_LoopbackSshTransport(),
             ["first", "missing"], source, remote,
         ))
     assert (remote / "first").read_text() == "old"
@@ -735,7 +735,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
         return dict.fromkeys((*names, renamed[1]), "0" * 64)
 
     transport.call_stream = transfer
-    result = asyncio.run(transport.put_files(
+    result = asyncio.run(file_transport.put_files(transport,
         [*names, renamed], source_directory=source, destination_directory=remote,
     ))
     assert len(calls) == 1
@@ -749,7 +749,7 @@ def test_exact_batch_does_not_expand_wildcards_and_allows_rename(tmp_path, facto
     source.mkdir()
     (source / "literal[1].dat").write_text("literal")
     (source / "literal1.dat").write_text("other")
-    asyncio.run(factory().put_files(
+    asyncio.run(file_transport.put_files(factory(),
         ["literal[1].dat", ("literal[1].dat", "renamed")], source, remote,
     ))
     assert (remote / "literal[1].dat").read_text() == "literal"
@@ -1106,7 +1106,7 @@ def test_exact_batch_upload_can_follow_in_root_symlink(tmp_path):
     source.mkdir()
     (source / "actual").write_bytes(b"contents")
     (source / "alias").symlink_to(source / "actual")
-    asyncio.run(_LoopbackSshTransport().put_files(["alias"], source, remote))
+    asyncio.run(file_transport.put_files(_LoopbackSshTransport(), ["alias"], source, remote))
     assert (remote / "alias").read_bytes() == b"contents"
     assert not (remote / "alias").is_symlink()
 
@@ -1226,7 +1226,7 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     asyncio.run(file_transport.get_file(transport, source, result))
     assert result.read_bytes() == b"payload"
     with pytest.raises(OSError):
-        asyncio.run(transport.get_files(("alias",), source_dir, tmp_path / "batch"))
+        asyncio.run(file_transport.get_files(transport, ("alias",), source_dir, tmp_path / "batch"))
     assert not (tmp_path / "batch" / "alias").exists()
     confined = tmp_path / "confined"
     with pytest.raises(OSError):
@@ -1305,7 +1305,7 @@ def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
 
     async def download(target):
         if batch:
-            return await target.get_files(names, source, destination)
+            return await file_transport.get_files(target, names, source, destination)
         return {str(destination / names[0]): await file_transport.get_file(target,
             source / names[0], destination / names[0],
         )}
@@ -1340,6 +1340,8 @@ def test_ssh_archive_only_compiles_remote_function(tmp_path, upload):
     target = Target(compression=None)
     assert not hasattr(target, "put_file")
     assert not hasattr(target, "get_file")
+    assert not hasattr(target, "put_files")
+    assert not hasattr(target, "get_files")
     operation = file_transport.put_file if upload else file_transport.get_file
     asyncio.run(operation(target, source / "file", destination / "file"))
     assert compiled == [receive_archive if upload else send_archive]
@@ -1381,7 +1383,7 @@ def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
             return reply
 
     with pytest.raises(OSError, match="file transfer"):
-        asyncio.run(Target(compression=None).put_files(("file",), source, destination))
+        asyncio.run(file_transport.put_files(Target(compression=None), ("file",), source, destination))
 
 
 def test_stream_rpc_is_not_an_archive_protocol():
@@ -1426,7 +1428,7 @@ def test_ssh_download_maps_one_source_to_multiple_destinations(tmp_path):
             assert kwargs["files"] == [(receipt.source, name) for name, receipt in receipts.items()]
             return await super().call_stream(operation, *args, stream_to=stream_to, **kwargs)
 
-    versions = asyncio.run(Target(compression=None).get_files(
+    versions = asyncio.run(file_transport.get_files(Target(compression=None),
         (("file", "first"), ("file", "nested/second")), source, destination,
     ))
     assert list(versions) == [str(destination / "first"), str(destination / "nested/second")]
@@ -1458,7 +1460,7 @@ def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch,
         monkeypatch.setattr(os, "replace", fail_second)
     published = {}
     with pytest.raises(OSError):
-        asyncio.run(_LoopbackSshTransport(compression=None).get_files(
+        asyncio.run(file_transport.get_files(_LoopbackSshTransport(compression=None),
             names, source, destination, published=published,
         ))
     # The complete archive is checked before any stage is published.
@@ -1484,7 +1486,7 @@ def test_ssh_metadata_only_download_does_not_hash_contents(tmp_path, monkeypatch
     monkeypatch.setattr(hashlib, "sha256", unexpected_hash)
     transport = _LoopbackSshTransport(compression=None)
     if batch:
-        versions = asyncio.run(transport.get_files(
+        versions = asyncio.run(file_transport.get_files(transport,
             (("file", "first"), ("file", "second")), source, destination, digest=False,
         ))
     else:
@@ -1521,7 +1523,7 @@ def test_upload_hashes_only_requested_destinations(tmp_path, selection):
             return await super().call_stream(operation, *args, **kwargs)
 
     requested = [destination / "second"] if selection == "subset" else selection
-    result = asyncio.run(Target(compression=None).put_files(
+    result = asyncio.run(file_transport.put_files(Target(compression=None),
         (("file", "first"), ("file", "second")), source, destination, digest=requested,
     ))
     expected = hashlib.sha256(b"payload").hexdigest()

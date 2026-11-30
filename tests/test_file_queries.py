@@ -401,7 +401,8 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
     async def check():
         transport = _LoopbackSshTransport()
         assert await _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
-        transfers = await transport.get_files("file.dat", alias, destination)
+        from kkrunner.files.transport import get_files
+        transfers = await get_files(transport, "file.dat", alias, destination)
         version = transfers[str(destination / "file.dat")]
         assert version.digest == hashlib.sha256(b"payload").hexdigest()
         assert version.is_current()

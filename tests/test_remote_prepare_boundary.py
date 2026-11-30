@@ -222,7 +222,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     async def local_upload(self, *args, **kwargs):
         return await LoopbackFileTransfer().put_files(*args, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "put_files", local_upload)
+    monkeypatch.setattr(file_transport, "put_files", local_upload)
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     client = ExecutionClient(target=SshTarget("loopback"))
     spec = ExecutionSpec(

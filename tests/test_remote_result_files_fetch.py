@@ -47,7 +47,7 @@ def loopback_file_transport(monkeypatch):
             partial(file_transport.get_file, self, digest=digest), published=published,
         )
 
-    monkeypatch.setattr(SshTarget, "get_files", get_files)
+    monkeypatch.setattr(file_transport, "get_files", get_files)
 
 
 def _freeze_historical_outputs(record):
@@ -1279,7 +1279,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_io)
     monkeypatch.setattr(file_transport, "get_file", unexpected_io)
-    monkeypatch.setattr(SshTarget, "get_files", unexpected_io)
+    monkeypatch.setattr(file_transport, "get_files", unexpected_io)
 
     if via_client:
         fields, error = asyncio.run(collect_result_files(record, status))
@@ -1389,7 +1389,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
             received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
         return received
 
-    monkeypatch.setattr(SshTarget, "get_files", download)
+    monkeypatch.setattr(file_transport, "get_files", download)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     fields, error = asyncio.run(collect_result_files(record, status))
     partial = fields["files"]
@@ -1510,7 +1510,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
 
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_file", unexpected_transfer)
-    monkeypatch.setattr(SshTarget, "get_files", unexpected_transfer)
+    monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     client = ExecutionClient(target=target)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     fields, error = asyncio.run(collect_result_files(record, status))
@@ -1591,7 +1591,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     monkeypatch.setattr(file_transport, "get_file", LoopbackFileTransfer.get_file)
-    monkeypatch.setattr(SshTarget, "get_files", download)
+    monkeypatch.setattr(file_transport, "get_files", download)
     finished = manager.collect_files(pending)
     assert finished.state == RunState.FINISHED
     assert {version.path.name for version in finished.files.output_versions} == {
@@ -1671,7 +1671,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
         pytest.fail("NEVER must not transfer output")
 
     monkeypatch.setattr(file_transport, "query_target_files", query)
-    monkeypatch.setattr(SshTarget, "get_files", unexpected_transfer)
+    monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     monkeypatch.setattr(file_transport, "get_file", unexpected_transfer)
 
     fields, error = asyncio.run(collect_result_files(
@@ -2163,7 +2163,7 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries)
     monkeypatch.setattr(file_transport, "get_file", download)
-    monkeypatch.setattr(SshTarget, "get_files", download_batch)
+    monkeypatch.setattr(file_transport, "get_files", download_batch)
     fields, error = asyncio.run(collect_result_files(
         record, ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
