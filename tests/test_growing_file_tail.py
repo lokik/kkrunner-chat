@@ -763,10 +763,14 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
     asyncio.run(check())
 
 
-def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path):
+def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path, monkeypatch):
     import io
     from kkrunner.support.growing_file_tail import controlled_named_files
 
+    def unexpected_watch(paths):
+        pytest.fail("A completed replay must not watch for new output")
+
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected_watch)
     path = tmp_path / "out"
     original = b"x" * (65536 * 2)
     path.write_bytes(original)

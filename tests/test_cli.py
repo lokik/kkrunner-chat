@@ -283,7 +283,7 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason)
     assert facts["file_state"] == "waiting"
 
 
-@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only"])
+@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay"])
 def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
     import asyncio
     from kkrunner import RunState, RunFileState
@@ -313,8 +313,18 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
     )
     seen = []
+
+    def receive(data, kind):
+        seen.append((data, kind))
+        if streams == "replace-during-replay" and len(seen) == 1:
+            with out.open("ab") as stream:
+                stream.write(b"later output")
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"other execution")
+            replacement.replace(err)
+
     def replay():
-        return asyncio.run(follow_record(record, lambda data, kind: seen.append((data, kind)), from_start=True))
+        return asyncio.run(follow_record(record, receive, from_start=True))
     if streams == "stale":
         with pytest.raises(ValueError, match="Captured output has changed"):
             replay()
@@ -326,6 +336,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
             "stderr-only": [(b"stderr", "err")],
             "shared": [(b"stdout", "out")],
             "separate": [(b"stdout", "out"), (b"stderr", "err")],
+            "replace-during-replay": [(b"stdout", "out"), (b"stderr", "err")],
             "uncaptured": [(b"stdout", "out")],
         }[streams]
 

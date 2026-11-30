@@ -1,10 +1,12 @@
 """Read-only observation of a recorded execution, without lifecycle ownership."""
 
+import asyncio
 import os
 from functools import partial
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.streams import select_stream_paths
+from kkrunner.support.growing_file_tail import close_output_sources, follow_growing_files
 from kkrunner.targets.contracts import Operation
 
 
@@ -58,10 +60,21 @@ async def follow_record(record, on_output, *, from_start=False):
             for kind, path in paths.items():
                 if not entries[kind].version.is_current():
                     raise ValueError(f"Captured output has changed or is unavailable: {path}")
-            for kind, path in paths.items():
-                with open(path, "rb") as source:
-                    while data := source.read(65536):
-                        on_output(data, kind)
+            sources = {}
+            try:
+                # Pin all validated paths before the first callback. A replay
+                # must not follow a replacement path or a later append.
+                for kind, path in paths.items():
+                    sources[kind] = open(path, "rb", buffering=0)
+                completion = asyncio.get_running_loop().create_future()
+                completion.set_result(None)
+                if not await follow_growing_files(
+                    paths, lambda kind, data: on_output(data, kind), completion,
+                    offsets=dict.fromkeys(paths, 0), sources=sources, poll_interval=.2,
+                ):
+                    raise OSError("Captured output could not be fully replayed")
+            finally:
+                close_output_sources(sources)
         return record_facts(record)
 
     execution = record.execution
