@@ -513,7 +513,6 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked):
     session = weakref.ref(run._file_session)
     run.submit()
     assert run._file_session is None
-    assert run._job.execution._local_io is None
     assert session() is None
     assert run.spec is spec
     assert run.wait().return_code == 0
@@ -640,7 +639,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     )
     binding = run._job.execution
 
-    async def accept(request, on_output, *, output_requested=None, submit_only=False):
+    async def accept(request, on_output, *, output_requested=None, submit_only=False, local_io=None):
         assert run.state == RunState.SUBMITTING
         return "accepted-job", ExecutionStatus(RunState.QUEUED)
 

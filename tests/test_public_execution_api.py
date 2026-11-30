@@ -292,14 +292,14 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     calls = []
     run = None
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
         assert run.state == kkrunner.RunState.SUBMITTING
         assert run.return_code is None
         assert run.failure_phase is None
         assert run.failure_message is None
         calls.append((self, None if output_requested is None else output_requested.enabled))
         return await launch(self, request, on_output, output_requested=output_requested,
-                            submit_only=submit_only)
+                            submit_only=submit_only, local_io=local_io)
 
     monkeypatch.setattr(binding, "submit", submit)
     client = ExecutionClient(backend)

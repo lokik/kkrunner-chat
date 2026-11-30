@@ -43,7 +43,7 @@ class _ControlledExecution:
     def configure_observation(self, *, stream_offsets, stream_paths):
         pass
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
         self.entered.set()
         if not await asyncio.to_thread(self.release.wait, 5):
             raise TimeoutError("test did not release submit")

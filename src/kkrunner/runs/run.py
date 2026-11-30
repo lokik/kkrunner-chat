@@ -270,7 +270,7 @@ class Run:
                 and self._job.has_output_listeners and record.execution.available
                 and record.execution.backend_id is not None)
 
-    async def _finish_async(self, *, request=None, on_submitted=None):
+    async def _finish_async(self, *, request=None, on_submitted=None, local_io=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
         pending = None
@@ -302,6 +302,7 @@ class Run:
                 try:
                     await self._job.execute(
                         request=request, on_submitted=mark_accepted if request is not None else None,
+                        local_io=local_io,
                     )
                 except BaseException as exc:
                     if not accepted:
@@ -535,10 +536,13 @@ class Run:
                         import logging
                         logging.getLogger(__name__).exception("Submission observer failed")
 
+            local_io = self._file_session.local_call_io if self._file_session.is_local else None
             if observe:
-                await self._finish_async(request=request, on_submitted=accepted)
+                await self._finish_async(request=request, on_submitted=accepted, local_io=local_io)
             else:
-                await self._job.execute(request=request, on_submitted=accepted, submit_only=True)
+                await self._job.execute(
+                    request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
+                )
                 self._file_session.close()
                 self._file_session = None
                 self._release_observation()
@@ -623,6 +627,9 @@ class Run:
                 close_error = None
             yield close_error
         finally:
+            # File progress has been published; the working session is no
+            # longer owned by this handle, even if resource cleanup fails.
+            self._file_session = None
             try:
                 self._release_resources(preserve=preserve, suppress_errors=suppress_errors)
             finally:

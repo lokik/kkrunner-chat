@@ -249,9 +249,7 @@ class ExecutionClient:
 
     def create_run_parts(self, spec):
         files = self.file_session(spec)
-        execution = bind_execution(
-            self.backend, self.target, local_io=files.local_call_io,
-        )
+        execution = bind_execution(self.backend, self.target)
         return execution, files
 
     async def open_run_parts_async(self, execution, manifest):

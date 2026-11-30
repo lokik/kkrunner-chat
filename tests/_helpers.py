@@ -100,5 +100,7 @@ def save_snapshot(record, **fields):
 
 def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
-    asyncio.run(job.execute(request=request, submit_only=submit_only))
+    session = job._run._file_session
+    local_io = session.local_call_io if request is not None and session is not None and session.is_local else None
+    asyncio.run(job.execute(request=request, submit_only=submit_only, local_io=local_io))
     return job._run.record
