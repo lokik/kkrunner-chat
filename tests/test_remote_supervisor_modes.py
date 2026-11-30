@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from kkrunner.remote.stream import STREAM_MAGIC
+
 from kkrunner.backends.implementations.supervised import worker as remote_process_worker
 
 
@@ -84,7 +86,7 @@ def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, 
         with os.fdopen(rd, "rb") as pipe:
             assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
         reader, writer = await asyncio.open_unix_connection(sock=connection)
-        assert await reader.readexactly(8) == b"A2SFOLL1"
+        assert await reader.readexactly(8) == STREAM_MAGIC
         writer.close()
         await writer.wait_closed()
         assert await asyncio.wait_for(task, timeout=5) != 0
@@ -122,7 +124,7 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
         with os.fdopen(rd, "rb") as pipe:
             assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
         reader, writer = await asyncio.open_unix_connection(sock=connection)
-        assert await reader.readexactly(8) == b"A2SFOLL1"
+        assert await reader.readexactly(8) == STREAM_MAGIC
         writer.close()
         await writer.wait_closed()
         assert await asyncio.wait_for(task, timeout=5) == 0

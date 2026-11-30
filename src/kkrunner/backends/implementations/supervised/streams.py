@@ -3,27 +3,21 @@
 import asyncio
 import json
 import os
-import struct
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
 from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output, validate_offsets
 from kkrunner.support.durability import fsync_directory
+from kkrunner.remote.stream import (
+    MAX_CHUNK as _CHUNK, STREAM_MAGIC, StreamProtocolError, encode_frame, read_frames,
+)
 
-MAGIC = b"A2SFOLL1"
 CANCEL_ACK = b'{"accepted":true}\n'
-_HEADER = struct.Struct("!cQQ")
-_CODES = {"out": b"O", "err": b"E"}
-_BACK = {code: kind for kind, code in _CODES.items()}
-_CHUNK = 65536
 _HIGH = 512 * 1024
 _LOW = 128 * 1024
 _MAX_REQUEST = 4096
-
-
-def frame(kind, offset, data):
-    return _HEADER.pack(_CODES[kind], offset, len(data)) + data
 
 
 class SupervisorConnectionError(ConnectionError):
@@ -31,27 +25,18 @@ class SupervisorConnectionError(ConnectionError):
 
 
 async def receive(reader):
-    """Yield offset-bearing stream frames followed by terminal facts."""
+    """Receive supervisor frames, distinguishing a lost socket from invalid data."""
     try:
-        try:
-            magic = await reader.readexactly(len(MAGIC))
-        except asyncio.IncompleteReadError as exc:
-            if not MAGIC.startswith(exc.partial):
-                raise ValueError("Unknown supervisor stream protocol") from exc
-            raise
-        if magic != MAGIC:
-            raise ValueError("Unknown supervisor stream protocol")
-        while True:
-            code, offset, length = _HEADER.unpack(await reader.readexactly(_HEADER.size))
-            if code != b"T" and code not in _BACK:
-                raise ValueError("Invalid supervisor channel")
-            if length > (_MAX_REQUEST if code == b"T" else _CHUNK):
-                raise ValueError("Oversized supervisor frame")
-            payload = await reader.readexactly(length)
-            if code == b"T":
-                yield "terminal", 0, json.loads(payload)
-                return
-            yield _BACK[code], offset, payload
+        async with aclosing(read_frames(reader)) as frames:
+            async for kind, offset, payload in frames:
+                if kind == "started":
+                    raise StreamProtocolError("Unexpected supervisor start frame")
+                yield kind, offset, payload
+                if kind == "terminal":
+                    return
+        raise SupervisorConnectionError("Supervisor stream ended without terminal frame")
+    except StreamProtocolError as exc:
+        raise ValueError(str(exc)) from exc
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
 
@@ -135,7 +120,7 @@ class SupervisorStreams:
                         writer.transport.abort()
                     continue
                 if wire is None:
-                    wire = frame(kind, offset, data)
+                    wire = encode_frame(kind, data, offset=offset)
                 writer.write(wire)
                 follower.offsets[kind] += len(data)
                 # Named output is now current; only live-only output needs
@@ -182,7 +167,7 @@ class SupervisorStreams:
                 raise ValueError("Requested live-only output is no longer available")
             cursors[kind] = offset
         connection.writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
-        connection.writer.write(MAGIC)
+        connection.writer.write(STREAM_MAGIC)
         connection.offsets = cursors
         connection.enabled = output
 
@@ -297,17 +282,15 @@ class SupervisorStreams:
                     data = os.pread(channel.spool.fileno(), min(_CHUNK, channel.size - offset), offset)
                     if not data:
                         raise RuntimeError("Supervisor spool truncated")
-                    writer.write(frame(kind, offset, data))
+                    writer.write(encode_frame(kind, data, offset=offset))
                     follower.offsets[kind] += len(data)
                     continue
                 if self._terminal is not None:
                     # Observation facts belong to this connection, not the
                     # durable native outcome shared by all clients.
-                    payload = json.dumps(
-                        dict(self._terminal, output_drained=follower.enabled),
-                        separators=(",", ":"),
-                    ).encode()
-                    writer.write(_HEADER.pack(b"T", 0, len(payload)) + payload)
+                    writer.write(encode_frame(
+                        "terminal", dict(self._terminal, output_drained=follower.enabled),
+                    ))
                     await writer.drain()
                     return
                 await follower.wake.wait()

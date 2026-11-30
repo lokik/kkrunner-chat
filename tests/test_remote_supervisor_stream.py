@@ -9,9 +9,10 @@ import tempfile
 import pytest
 
 from kkrunner.backends.implementations.supervised.streams import (
-    _HIGH, SupervisorStreams, _Connection, follow_socket, frame,
+    _HIGH, SupervisorStreams, _Connection, follow_socket,
 )
 from kkrunner.files.streams import select_stream_paths
+from kkrunner.remote.stream import STREAM_MAGIC, _HEADER, encode_frame
 
 
 def _streams(stdout=None, stderr=None):
@@ -258,7 +259,7 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
 @pytest.mark.parametrize("offsets", [None, {}, {"out": 0}])
 def test_supervisor_requires_complete_cursors_for_observation(tmp_path, output, offsets, _socket_path):
     import json
-    from kkrunner.backends.implementations.supervised.streams import MAGIC
+
 
     async def check():
         streams = _streams(tmp_path / "out", tmp_path / "err")
@@ -281,7 +282,7 @@ def test_supervisor_requires_complete_cursors_for_observation(tmp_path, output, 
                     "command": "observe", "output": output, "offsets": {"out": 0, "err": 0},
                 }).encode() + b"\n")
                 await writer.drain()
-                assert await asyncio.wait_for(reader.readexactly(len(MAGIC)), 2) == MAGIC
+                assert await asyncio.wait_for(reader.readexactly(len(STREAM_MAGIC)), 2) == STREAM_MAGIC
                 follower, = _registered(streams)
                 assert follower.enabled is output
             finally:
@@ -350,13 +351,13 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
             try:
                 writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
-                assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
+                assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
                 subscriber = next(iter(_registered(streams)))
                 assert not subscriber.owner
 
                 await streams.attach_initial(supervisor, owner=True)
                 owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
-                assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
+                assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == STREAM_MAGIC
                 assert {c for c in _registered(streams) if c.owner} == set(_registered(streams)) - {subscriber}
 
                 subscriber_task = streams._connections[subscriber]
@@ -408,7 +409,7 @@ def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeyp
         monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
         finishing = None
         try:
-            assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
             finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
             await asyncio.wait_for(draining.wait(), 2)
             writer.close()
@@ -450,7 +451,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 reader, writer = await asyncio.open_unix_connection(streams.socket_path)
                 writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
-                assert await reader.readexactly(8) == b"A2SFOLL1"
+                assert await reader.readexactly(8) == STREAM_MAGIC
                 assert len(_registered(streams)) == 1
                 follower = next(iter(_registered(streams)))
                 task = streams._connections[follower]
@@ -626,7 +627,7 @@ def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
         follower = _Connection(writer, {"out": 0, "err": 0})
         streams._connections[follower] = None
         await streams.publish("err", b"live stderr")
-        assert writer.frames == [frame("err", 0, b"live stderr")]
+        assert writer.frames == [encode_frame("err", b"live stderr", offset=0)]
         assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
         assert not writer.transport.aborted
 
@@ -641,7 +642,7 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
         streams = _streams("saved-stdout" if spooled or replaying else None, None)
         kind = "err" if replaying else "out"
         data = b"payload"
-        wire = frame(kind, 0, data)
+        wire = encode_frame(kind, data, offset=0)
         buffered = _HIGH if already_full else _HIGH - len(wire) + 1
         writer = _FakeFollowerWriter(buffered=buffered)
         if replaying:
@@ -888,7 +889,7 @@ def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initia
 @pytest.mark.parametrize("payload", [b"", b"bad"])
 def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, monkeypatch, payload):
     from kkrunner.backends.implementations.supervised import backend
-    from kkrunner.backends.implementations.supervised.streams import MAGIC, _HEADER
+
 
     async def check():
         path = str(tmp_path / "socket")
@@ -902,14 +903,14 @@ def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, mo
         async def send(reader, writer):
             try:
                 await reader.readline()
-                writer.write(MAGIC + _HEADER.pack(b"X", 0, 3) + payload)
+                writer.write(STREAM_MAGIC + _HEADER.pack(b"X", 0, 3) + payload)
                 await writer.drain()
             finally:
                 writer.close()
                 await writer.wait_closed()
 
         async with await asyncio.start_unix_server(send, path):
-            with pytest.raises(ValueError, match="Invalid supervisor channel"):
+            with pytest.raises(ValueError, match="unknown channel code"):
                 await asyncio.wait_for(backend.SupervisedBackend.follow(
                     "unused", io.BytesIO(), io.BytesIO(),
                 ), 2)
@@ -927,7 +928,7 @@ def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, mo
 def test_follow_socket_allows_only_controlled_forward_live_cursor_gaps(
     _socket_path, controlled, named, offset, allowed,
 ):
-    from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
+    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
 
     async def check():
         path = _socket_path()
@@ -937,7 +938,7 @@ def test_follow_socket_allows_only_controlled_forward_live_cursor_gaps(
         async def send(reader, writer):
             try:
                 await reader.readline()
-                writer.write(MAGIC + frame("out", offset, b"data"))
+                writer.write(STREAM_MAGIC + encode_frame("out", b"data", offset=offset))
                 await writer.drain()
             finally:
                 writer.close()
@@ -964,7 +965,7 @@ def test_follow_socket_allows_only_controlled_forward_live_cursor_gaps(
 
 @pytest.mark.parametrize("failure", ["write", "flush", "offset", None])
 def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
-    from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
+    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
 
     offsets = {"out": 3}
 
@@ -987,7 +988,7 @@ def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
         async def send(reader, writer):
             try:
                 await reader.readline()
-                writer.write(MAGIC + frame("out", 4 if failure == "offset" else 3, b"data"))
+                writer.write(STREAM_MAGIC + encode_frame("out", b"data", offset=4 if failure == "offset" else 3))
                 await writer.drain()
             finally:
                 writer.close()
@@ -1163,7 +1164,7 @@ def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path,
 def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path, monkeypatch, partial_frame, finished):
     import io
     from kkrunner.backends.implementations.supervised import backend
-    from kkrunner.backends.implementations.supervised.streams import MAGIC, SupervisorConnectionError
+    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
 
     output = tmp_path / "out"
     output.write_bytes(b"firstsecond")
@@ -1177,9 +1178,9 @@ def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path,
         async def interrupted(reader, writer):
             try:
                 await reader.readline()
-                writer.write(MAGIC + frame("out", 0, b"first"))
+                writer.write(STREAM_MAGIC + encode_frame("out", b"first", offset=0))
                 if partial_frame:
-                    writer.write(frame("out", 5, b"second")[:-2])
+                    writer.write(encode_frame("out", b"second", offset=5)[:-2])
                 await writer.drain()
             finally:
                 writer.close()
@@ -1221,7 +1222,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             if not initial:
                 writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
-            assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
 
             async def wait_for_pending():
                 while len(streams._connections) < 2:
@@ -1234,7 +1235,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             await streams.publish("out", b"result")
             assert pending.offsets is None
             assert not pending.wake.is_set()
-            from kkrunner.backends.implementations.supervised.streams import _HEADER
+
             import json
 
             async def drain():
@@ -1350,7 +1351,7 @@ def test_attached_backpressure_waits_after_distributing_to_other_followers():
 
         class Owner(_FakeFollowerWriter):
             async def drain(self):
-                assert other.frames == [frame("out", 0, b"chunk")]
+                assert other.frames == [encode_frame("out", b"chunk", offset=0)]
                 assert other_follower.offsets["out"] == len(b"chunk")
 
         owner = Owner(buffered=_HIGH)
@@ -1422,7 +1423,7 @@ def test_supervisor_stop_request_is_directly_waitable_and_idempotent():
 def test_live_only_subscription_does_not_require_replay_of_delivered_bytes(tmp_path, monkeypatch):
     import io
     from kkrunner.backends.implementations.supervised import backend
-    from kkrunner.backends.implementations.supervised.streams import MAGIC
+
 
     output = tmp_path / "out"
     output.write_bytes(b"saved")
@@ -1436,7 +1437,7 @@ def test_live_only_subscription_does_not_require_replay_of_delivered_bytes(tmp_p
         async def interrupted(reader, writer):
             try:
                 await reader.readline()
-                writer.write(MAGIC + frame("err", 10, b"live"))
+                writer.write(STREAM_MAGIC + encode_frame("err", b"live", offset=10))
                 await writer.drain()
             finally:
                 writer.close()
@@ -1455,7 +1456,7 @@ def test_live_only_subscription_does_not_require_replay_of_delivered_bytes(tmp_p
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("greeting", [b"", b"A2SFOLL1"])
+@pytest.mark.parametrize("greeting", [b"", STREAM_MAGIC])
 def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, greeting):
     import io
     from kkrunner.backends.implementations.supervised import backend
@@ -1503,7 +1504,7 @@ def test_failed_follower_write_does_not_interrupt_other_followers(detached, name
         await streams.publish("out", b"chunk")
         assert broken.transport.aborted
         assert failed.offsets["out"] == 0
-        assert healthy.frames == [frame("out", 0, b"chunk")]
+        assert healthy.frames == [encode_frame("out", b"chunk", offset=0)]
         assert good.offsets["out"] == len(b"chunk")
         assert not streams.stop_requested.done()
 
@@ -1522,9 +1523,23 @@ def test_full_named_follower_does_not_encode_unused_live_frame(monkeypatch):
         def unexpected(*args):
             pytest.fail("No observer can accept a live frame")
 
-        monkeypatch.setattr(module, "frame", unexpected)
+        monkeypatch.setattr(module, "encode_frame", unexpected)
         await streams.publish("out", b"chunk")
         assert follower.offsets["out"] == 0
         assert follower.wake.is_set()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("payload", [b"null", b"{}", b'{"state":"invalid"}', b"{invalid"])
+def test_supervisor_rejects_invalid_terminal_facts_as_protocol_error(payload):
+    from kkrunner.backends.implementations.supervised.streams import receive
+
+    async def check():
+        reader = asyncio.StreamReader()
+        reader.feed_data(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
+        reader.feed_eof()
+        with pytest.raises(ValueError, match="terminal frame|status frame JSON"):
+            await receive(reader).__anext__()
 
     asyncio.run(check())
