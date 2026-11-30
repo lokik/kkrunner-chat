@@ -10,7 +10,7 @@ from kkrunner.backends.implementations.supervised.streams import _HIGH, Supervis
 
 
 def _registered(streams):
-    return [connection for connection in streams._connections.values()
+    return [connection for connection in streams._connections
             if connection.offsets is not None]
 
 
@@ -163,14 +163,14 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 await writer.drain()
                 assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
                 subscriber = next(iter(_registered(streams)))
-                assert streams._session_follower is None
+                assert not subscriber.owner
 
                 await streams.attach_initial(supervisor)
                 owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
                 assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
-                assert streams._session_follower is not subscriber
+                assert {c for c in _registered(streams) if c.owner} == set(_registered(streams)) - {subscriber}
 
-                subscriber_task = streams._connections[subscriber.writer].task
+                subscriber_task = subscriber.task
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(subscriber_task, 2)
@@ -179,6 +179,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 owner_writer.close()
                 await owner_writer.wait_closed()
                 await asyncio.wait_for(streams.stop_requested.wait(), 2)
+                assert not subscriber.owner
             finally:
                 writer.close()
                 await writer.wait_closed()
@@ -210,7 +211,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 assert await reader.readexactly(8) == b"A2SFOLL1"
                 assert len(_registered(streams)) == 1
                 follower = next(iter(_registered(streams)))
-                task = streams._connections[follower.writer].task
+                task = follower.task
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(task, 2)
@@ -376,7 +377,7 @@ def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower.writer] = follower
+        streams._connections.add(follower)
         await streams.publish("err", b"live stderr")
         assert writer.frames == [frame("err", 0, b"live stderr")]
         assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
@@ -399,7 +400,7 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
         if replaying:
             await streams.publish("out", b"previous stdout")
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower.writer] = follower
+        streams._connections.add(follower)
         await streams.publish(kind, data)
         assert writer.frames == ([] if already_full else [wire])
         assert follower.offsets[kind] == (0 if already_full else len(data))
@@ -419,7 +420,7 @@ def test_replaying_saved_channel_does_not_send_live_duplicates():
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower.writer] = follower
+        streams._connections.add(follower)
         await streams.publish("out", b"to be replayed")
         assert writer.frames == []
         assert follower.offsets["out"] == 0
@@ -800,7 +801,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             await asyncio.wait_for(wait_for_pending(), 2)
             assert len(streams._connections) == 2
             assert len(_registered(streams)) == 1
-            pending = next(c for c in streams._connections.values() if c.offsets is None)
+            pending = next(c for c in streams._connections if c.offsets is None)
             await streams.publish("out", b"result")
             assert pending.offsets is None
             assert not pending.wake.is_set()
@@ -833,7 +834,7 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
         reading = asyncio.Event()
         original = streams._connect
 
-        async def connect(reader, writer, **kwargs):
+        async def connect(reader, connection):
             readline = reader.readline
 
             async def observed_read():
@@ -841,7 +842,7 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
                 return await readline()
 
             reader.readline = observed_read
-            await original(reader, writer, **kwargs)
+            await original(reader, connection)
 
         monkeypatch.setattr(streams, "_connect", connect)
         await streams.start()
@@ -910,11 +911,10 @@ def test_attached_backpressure_waits_after_distributing_to_other_followers():
                 assert other_follower.offsets["out"] == len(b"chunk")
 
         owner = Owner(buffered=_HIGH)
-        owner_follower = _Connection(owner, {"out": 0, "err": 0})
+        owner_follower = _Connection(owner, {"out": 0, "err": 0}, owner=True)
         other_follower = _Connection(other, {"out": 0, "err": 0})
-        streams._session_follower = owner_follower
-        # Force the owner to be visited first.
-        streams._connections = {f.writer: f for f in (owner_follower, other_follower)}
+        # Force owner-first traversal in this isolated publication test.
+        streams._connections = dict.fromkeys((owner_follower, other_follower))
         await streams.publish("out", b"chunk")
         assert owner.frames == other.frames
         assert not other.transport.aborted
@@ -998,10 +998,8 @@ def test_failed_follower_write_does_not_interrupt_other_followers(detached, name
         broken = Broken()
         healthy = _FakeFollowerWriter()
         failed = _Connection(broken, {"out": 0, "err": 0})
-        good = _Connection(healthy, {"out": 0, "err": 0})
-        streams._connections = {f.writer: f for f in (failed, good)}
-        if not detached:
-            streams._session_follower = good
+        good = _Connection(healthy, {"out": 0, "err": 0}, owner=not detached)
+        streams._connections = dict.fromkeys((failed, good))
         await streams.publish("out", b"chunk")
         assert broken.transport.aborted
         assert failed.offsets["out"] == 0
@@ -1019,7 +1017,7 @@ def test_full_named_follower_does_not_encode_unused_live_frame(monkeypatch):
         streams = SupervisorStreams("saved-stdout", None)
         writer = _FakeFollowerWriter(buffered=_HIGH)
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower.writer] = follower
+        streams._connections.add(follower)
 
         def unexpected(*args):
             pytest.fail("No observer can accept a live frame")
