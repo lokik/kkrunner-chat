@@ -2642,3 +2642,73 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         assert files.stdout.version.digest == original.digest
         assert files.stdout.version.is_current()
         assert files.captured_at is not None
+
+
+def test_cancelled_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
+    from threading import Event
+
+    from kkrunner import RunStore
+    from kkrunner.runs.manager import RunManager
+    from kkrunner.support.client_loop import run_on_client_loop
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    work, remote = tmp_path / "work", tmp_path / "remote"
+    work.mkdir()
+    remote.mkdir()
+    path, source = work / "result.out", remote / "result.out"
+    path.write_text("historical")
+    version = FileVersion.capture(path, require_digest=True)
+    path.unlink()
+    source.write_text("historical")
+    client = ExecutionClient(target=SshTarget("loopback"))
+    record = manager.store.save(manager.new_record(
+        directory=work, remote_directory=remote, target=client.target, backend=client.backend,
+        files=FileManifest(
+            stdout=FileEntry(str(path), str(source), version=version),
+            mapping=FileMapping(str(work), str(remote)),
+            captured_at="2026-10-13T08:00:00+00:00",
+        ),
+    ))
+    record = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0,
+        execution=record.execution.submitted("historical"), file_state=RunFileState.DONE,
+    )
+    proposed = manager.new_record(directory=work, files=FileManifest(stdout=FileEntry(str(path))))
+    entered, release = Event(), Event()
+    check = manager._check_conflicts
+
+    def slow_check(*args):
+        entered.set()
+        assert release.wait(10)
+        return check(*args)
+
+    async def no_transfer(*args, **kwargs):
+        pytest.fail("A cancelled reservation must not start a transfer")
+
+    async def ping():
+        return True
+
+    monkeypatch.setattr(manager, "_check_conflicts", slow_check)
+    monkeypatch.setattr(file_transport, "get_files", no_transfer)
+
+    async def scenario():
+        task = asyncio.create_task(run_on_client_loop(manager.retrieve_result_files_async, record))
+        owner = manager.store.observation_lock(record)
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert not owner.acquire(blocking=False)
+            assert await asyncio.wait_for(run_on_client_loop(ping), 3)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        assert manager.store.get(record.id) == record
+        assert not path.exists()
+        assert not manager.conflicts(proposed)
+
+    asyncio.run(scenario())

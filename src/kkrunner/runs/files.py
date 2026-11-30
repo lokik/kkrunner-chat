@@ -129,8 +129,8 @@ async def retrieve_result_files(record, *, reserve):
         return record
     if record.execution.backend_id is None and record.files.captured_at is None:
         return record
-    missing = _missing_result_files(
-        record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
+    missing = await run_blocking(
+        _missing_result_files, record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
                                        and record.file_failure_phase != FailurePhase.DISCOVERY),
     )
     if not missing:
@@ -182,7 +182,7 @@ async def retrieve_result_files(record, *, reserve):
 
     from contextlib import nullcontext
     scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
-    with scope:
+    async with scope:
         results = {}
         if transfers:
             pairs = [(entry.remote_path, entry.local_path)
@@ -211,4 +211,4 @@ async def retrieve_result_files(record, *, reserve):
             for path in aliases:
                 if path in result_paths:
                     updates[path] = outcome
-        return _update_file_availabilities(record, updates)
+        return await run_blocking(_update_file_availabilities, record, updates)
