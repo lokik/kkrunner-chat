@@ -102,9 +102,9 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
             if publish_progress is not None:
                 try:
                     await run_blocking(publish_progress, files=session.files, file_state=RunFileState.COLLECTING)
-                except Exception as exc:
+                except BaseException as exc:
                     # Do not publish a second, classified outcome over an
-                    # unconfirmed discovery checkpoint.
+                    # unconfirmed discovery checkpoint, including interruption.
                     return None, exc
             elif record.store is not None:
                 raise RuntimeError("Tracked discovery requires a file progress owner")
