@@ -7,6 +7,7 @@ history lookup and lifecycle transitions.
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import replace
 from subprocess import SubprocessError
 
@@ -51,19 +52,26 @@ def _missing_result_files(result_files, *, include_outputs=True):
 
     # Retrieval needs existence, not content identity. Only verify the
     # contents of files actually being restored.
+    # Versions require existence; unresolved declarations also require
+    # a regular file. A pathname appearing in both roles is observed once.
+    paths = dict.fromkeys((os.fspath(version.path) for version in versions
+                          if version.kind == "file"), False)
+    paths.update((entry.local_path, True) for entry in entries
+                 if entry.kind == "file" and entry.local_path is not None
+                 and not result_files.is_pattern(entry))
     missing = []
-    for path in dict.fromkeys(version.path for version in versions if version.kind == "file"):
+    for path, declared in paths.items():
         try:
-            path.stat()
+            info = os.stat(path)
         except FileNotFoundError:
-            missing.append(os.fspath(path))
+            missing.append(path)
         except OSError:
-            continue
-    paths = dict.fromkeys(entry.local_path for entry in entries
-                          if entry.kind == "file" and entry.local_path is not None
-                          and not result_files.is_pattern(entry))
-    missing.extend(path for path in paths if not os.path.isfile(path))
-    return tuple(dict.fromkeys(missing))
+            if declared:
+                missing.append(path)
+        else:
+            if declared and not stat.S_ISREG(info.st_mode):
+                missing.append(path)
+    return tuple(missing)
 
 
 def _update_file_availabilities(record, updates):
