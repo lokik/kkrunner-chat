@@ -646,3 +646,40 @@ def test_pool_submission_releases_registration_on_failure_or_immediate_completio
             assert not pool._pending
     finally:
         pool._shutdown()
+
+
+def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
+    from dataclasses import replace
+
+    target = replace(loopback, pool_idle_seconds=30)
+    started, release = tmp_path / "started", tmp_path / "release"
+
+    async def exercise():
+        first = asyncio.create_task(target.call(
+            Operation.standalone(_wait_for_file), str(started), str(release),
+        ))
+        try:
+            await _until(started.exists)
+            oldest_pid = await target.call(Operation.standalone(_remote_pid))
+            release.touch()
+            assert await asyncio.wait_for(first, 5) == 42
+            with sessions._CHANGED:
+                pool = sessions._POOLS[target]
+                (_, oldest), (deadline, newest) = pool._idle
+                assert oldest.process.pid == oldest_pid
+                assert deadline > time.monotonic()
+                pool._idle[0] = (time.monotonic() - 1, oldest)
+                sessions._CHANGED.notify()
+            await _until(lambda: oldest.process.poll() is not None)
+            assert newest.process.poll() is None
+            with sessions._CHANGED:
+                assert list(pool._idle) == [(deadline, newest)]
+            assert await target.call(Operation.standalone(_remote_pid)) == newest.process.pid
+        finally:
+            release.touch()
+            await asyncio.gather(first, return_exceptions=True)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        target.close()
