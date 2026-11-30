@@ -497,5 +497,5 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path):
     access = FileAccess(run.execution.target)
     assert access.snapshot_file(run, "result.dat") == b"recorded"
     path = str(local / "result.dat")
-    groups = asyncio.run(access.resolve_result_groups_async(run, (path,)))
-    assert groups[path] == (FileEntry(path, str(recorded)),)
+    resolved = asyncio.run(access.resolve_result_files_async(run, (path,)))
+    assert resolved[path] == FileEntry(path, str(recorded))

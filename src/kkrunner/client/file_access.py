@@ -85,25 +85,26 @@ class FileAccess:
             except (OSError, SubprocessError) as exc:
                 results[value] = exc
 
+        async def regular_paths(sources):
+            observed = await self.target.query_files(sources, root=remote_root)
+            return {item["path"] for item in observed
+                    if item["status"] == "ok" and item["type"] == "file"}
+
         # Resolve each exact source once. If a batch fails, isolate its
         # distinct sources. Resolve remaining sources lazily and only once.
         observations = {}
         if len(exact) > 1:
             try:
-                observed = await self.target.query_files(tuple(exact), root=remote_root)
+                regular = await regular_paths(tuple(exact))
             except (OSError, SubprocessError):
                 pass
             else:
-                regular = {item["path"] for item in observed
-                           if item["status"] == "ok" and item["type"] == "file"}
                 observations = {source: path if path in regular else None
                                 for source, path in exact.items()}
         for value, (local, source) in plans.items():
             if source not in observations:
                 try:
-                    observed = await self.target.query_files(source, root=remote_root)
-                    regular = {item["path"] for item in observed
-                               if item["status"] == "ok" and item["type"] == "file"}
+                    regular = await regular_paths(source)
                     if len(regular) > 1:
                         raise ValueError(f"Ambiguous literal historical source: {source}")
                     observations[source] = next(iter(regular), None)
