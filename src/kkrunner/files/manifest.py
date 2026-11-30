@@ -171,14 +171,21 @@ class FileManifest:
     result_pattern_members: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
     @classmethod
-    def from_spec(cls, spec):
-        """Build the local file manifest for an execution specification."""
+    def from_spec(cls, spec, *, directory=None):
+        """Build file declarations relative to the selected local working directory.
+
+        A file session supplies its already established absolute directory.
+        Standalone manifest construction selects the directory from the spec.
+        """
         import os
 
         from kkrunner.files.paths import file_path
         from kkrunner.files.file_spec import FileSpec
 
-        directory = os.path.abspath(os.fspath(spec.directory))
+        if directory is None:
+            directory = os.path.abspath(spec.directory)
+        elif not os.path.isabs(directory):
+            raise ValueError("Manifest working directory must be absolute")
 
         def declared_entry(value, *, required=False, result=False, stream=False):
             path = file_path(value, directory, required=required)
