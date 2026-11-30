@@ -186,20 +186,19 @@ def statuses(identities, cluster=None):
         rows = ()
     # Duplicates include old IDs and earlier requeue attempts. Match the
     # marker first, then choose the newest submission of that identity.
-    accounting = {}
+    latest = {}
     for key, (state, code, submitted) in rows:
         if key not in missing:
             continue
         submitted = submitted.strip()
-        facts = _facts(state, code)
-        previous = accounting.get(key)
-        if previous is None or submitted > previous[0]:
-            accounting[key] = (submitted, facts)
-        elif submitted == previous[0]:
-            accounting[key] = (submitted, _unambiguous_facts(
-                previous[1], facts, "Ambiguous Slurm accounting attempts",
-            ))
-    results.update({key: facts for key, (_, facts) in accounting.items()})
+        previous = latest.get(key)
+        if previous is None or submitted > previous:
+            latest[key] = submitted
+            results[key] = _facts(state, code)
+        elif submitted == previous:
+            results[key] = _unambiguous_facts(
+                results[key], _facts(state, code), "Ambiguous Slurm accounting attempts",
+            )
     for key in identities - results.keys():
         results[key] = ExecutionStatus(
             RunState.UNKNOWN, message=f"No matching retained Slurm state for job {key[0]}",
