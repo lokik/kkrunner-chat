@@ -422,3 +422,33 @@ def test_slurm_recovery_parses_only_matching_numeric_ids(monkeypatch, accounting
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     assert slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00") == "456"
     assert calls == (["squeue", "sacct"] if accounting else ["squeue"])
+
+
+@pytest.mark.parametrize("accounting", [False, True])
+def test_status_matches_padded_native_identity_and_rejects_malformed_rows(monkeypatch, accounting):
+    marker = name()
+    calls = []
+
+    def output(argv):
+        calls.append(argv[0])
+        if argv[0] == "squeue":
+            if accounting:
+                return ""
+            return (f" 123 | {marker} | RUNNING \n"
+                    f"123|{marker}|COMPLETED|extra\n"
+                    f"123_1|{marker}|FAILED\n"
+                    "123|other-job|FAILED\n")
+        if argv[0] == "scontrol":
+            return ""
+        assert argv[0] == "sacct"
+        return (f" 123 | {marker} | COMPLETED |0:0|2026-10-13T08:00:00\n"
+                f"123|{marker}|FAILED|7:0|2026-10-14T08:00:00|extra\n"
+                f"123_1|{marker}|FAILED|7:0|2026-10-14T08:00:00\n"
+                "123|other-job|FAILED|7:0|2026-10-14T08:00:00\n")
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status(handle())
+    assert (facts["state"], facts["return_code"]) == (
+        ("finished", 0) if accounting else ("running", None)
+    )
+    assert calls == (["squeue", "scontrol", "sacct"] if accounting else ["squeue"])

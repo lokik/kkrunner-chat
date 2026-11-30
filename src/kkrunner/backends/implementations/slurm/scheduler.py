@@ -90,15 +90,18 @@ def submission_marker(run_id):
     return "kkrunner:" + hashlib.blake2s(run_id.encode("utf8"), digest_size=16).hexdigest()
 
 
-def _matching_ids(output, marker):
-    matches = set()
+def _identity_rows(output, columns):
+    """Read pipe-delimited scheduler rows for individual native jobs."""
     for line in output.splitlines():
         fields = line.split("|")
-        if len(fields) == 2:
-            native_id, name = (field.strip() for field in fields)
-            if name == marker and re.fullmatch(r"[1-9][0-9]*", native_id):
-                matches.add(native_id)
-    return matches
+        if len(fields) == columns:
+            native_id, name = (field.strip() for field in fields[:2])
+            if re.fullmatch(r"[1-9][0-9]*", native_id):
+                yield (native_id, name), fields[2:]
+
+
+def _matching_ids(output, marker):
+    return {native_id for (native_id, name), _ in _identity_rows(output, 2) if name == marker}
 
 
 def _slurm_time(value):
@@ -136,12 +139,9 @@ def statuses(identities, cluster=None):
     except (OSError, subprocess.SubprocessError) as exc:
         return {key: ExecutionStatus(RunState.UNKNOWN, message=str(exc)) for key in identities}
     queue = {}
-    for line in output.splitlines():
-        fields = line.strip().split("|")
-        if len(fields) == 3:
-            identity = (fields[0], fields[1])
-            if identity in identities:
-                queue[identity] = _facts(fields[2])
+    for identity, (state,) in _identity_rows(output, 3):
+        if identity in identities:
+            queue[identity] = _facts(state)
     results = {key: facts for key, facts in queue.items() if not facts.state.is_terminal}
     missing = identities - results.keys()
     if not missing:
@@ -168,15 +168,11 @@ def statuses(identities, cluster=None):
     # Duplicates include old IDs and earlier requeue attempts. Match the
     # marker first, then choose the newest submission of that identity.
     accounting = {}
-    for line in output.splitlines():
-        fields = line.split("|")
-        if len(fields) != 5:
-            continue
-        key = (fields[0].strip(), fields[1].strip())
+    for key, (state, code, submitted) in _identity_rows(output, 5):
         if key not in missing:
             continue
-        submitted = fields[4].strip()
-        facts = _facts(fields[2], fields[3])
+        submitted = submitted.strip()
+        facts = _facts(state, code)
         previous = accounting.get(key)
         if previous is None or submitted > previous[0]:
             accounting[key] = (submitted, facts)
