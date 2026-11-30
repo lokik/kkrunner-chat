@@ -163,7 +163,7 @@ def test_sync_history_adapters_share_client_loop(monkeypatch):
         loops.append(asyncio.get_running_loop())
         return args, kwargs
 
-    for name in ("reserve", "complete", "collect_files", "reconcile_acknowledgements",
+    for name in ("complete", "collect_files", "reconcile_acknowledgements",
                  "refresh", "cancel"):
         monkeypatch.setattr(manager, name + "_async", inspect)
 
@@ -171,9 +171,15 @@ def test_sync_history_adapters_share_client_loop(monkeypatch):
         return asyncio.get_running_loop()
 
     shared = run_on_client_loop_sync(get_loop)
-    assert manager.reserve("record", preprocessing=True, recover_conflicts=True) == (
-        ("record",), {"preprocessing": True, "recover_conflicts": True},
-    )
+    async def recover(attempt):
+        loops.append(asyncio.get_running_loop())
+        assert attempt.func == manager.reserve
+        assert attempt.args == ("record",)
+        assert attempt.keywords == {"preprocessing": True}
+        return "reserved"
+
+    monkeypatch.setattr(manager, "_reserve_recovering", recover)
+    assert manager.reserve("record", preprocessing=True, recover_conflicts=True) == "reserved"
     assert manager.complete("record", "status") == (("record", "status"), {})
     assert manager.collect_files("record") == (("record",), {})
     assert manager.reconcile_acknowledgements("record") == (("record",), {})
