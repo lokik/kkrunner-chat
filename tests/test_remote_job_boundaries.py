@@ -217,7 +217,10 @@ class _Files:
         self.events.append("stage")
         return {"directory": "."}
 
-    async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
+    async def discover_async(self, status):
+        return self.files
+
+    async def finalize_async(self, status, *, sync=True, digest_regular_files=True):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         if self.error is not None:
@@ -615,7 +618,7 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
     assert queried == ["existing"]
     assert result.state is RunState.FINISHED
     assert result.return_code == 0
-    assert result.file_state == RunFileState.COLLECTING
+    assert result.file_state == RunFileState.DISCOVERING
     assert str(job._output_error) == "follow connection lost"
 
 

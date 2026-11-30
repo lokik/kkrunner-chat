@@ -323,9 +323,7 @@ def capture_result_files(result_files, *, require_outputs=True):
     """Discover and capture existing local files for an explicit import."""
     if result_files is None or result_files.captured_at is not None:
         return result_files
-    if result_files.remote_patterns_resolved is None:
-        result_files = discover_local_files(result_files, require_outputs=require_outputs)
-    return snapshot_result_files(result_files)
+    return snapshot_result_files(discover_local_files(result_files, require_outputs=require_outputs))
 
 
 def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):

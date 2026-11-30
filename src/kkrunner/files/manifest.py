@@ -176,8 +176,6 @@ class FileManifest:
     output_versions: tuple[FileVersion, ...] = ()
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
-    # None: not attempted; True: complete membership frozen; False: discovery failed.
-    remote_patterns_resolved: Optional[bool] = None
     input: Optional[FileEntry] = None
     # Pre-launch target metadata, keyed by concrete remote pathname.
     cache_baselines: dict[str, tuple] = field(default_factory=dict, hash=False)
@@ -416,10 +414,6 @@ class FileManifest:
             # Immutable historical evidence: an old runner must not replace
             # the captured digests with its uncaptured in-memory manifest.
             return self
-        if self.remote_patterns_resolved is not None and requested.remote_patterns_resolved is None:
-            # Backend observations may carry the pre-discovery manifest.
-            # They cannot discard an already decided result file set.
-            return self
         if self.input_versions and self.input_versions is not requested.input_versions:
             # The committed pre-launch observation owns input provenance.
             # A result update cannot replace it, even with an equal version.
@@ -436,8 +430,6 @@ class FileManifest:
 
     def retry_failed_files(self):
         """Reopen failed transfers without retracting published files."""
-        if self.remote_patterns_resolved is False:
-            return self  # A failed discovery is not a retryable transfer.
         return self.map_entries(
             lambda item: replace(item, availability_state="pending", availability_message=None)
             if item.availability_state == "failed" else item,

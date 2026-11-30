@@ -1,5 +1,7 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+from ._helpers import discover_and_collect
+
 import asyncio
 from dataclasses import asdict
 from pathlib import Path
@@ -69,7 +71,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "cache").write_text("cache")
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
-    files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    files = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert files.shared_filesystem
     assert not files.failed_files
     assert {version.path.name for version in files.output_versions} == {
@@ -99,7 +101,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
     session = ExecutionClient(target=SharedMount()).file_session(spec)
     asyncio.run(session.prepare_submission_async(spec=spec))
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
-        asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
 
 
 def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monkeypatch):

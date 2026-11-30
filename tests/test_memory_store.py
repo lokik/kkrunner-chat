@@ -701,14 +701,14 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
         files=FileManifest(stdout=FileEntry(str(output))),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                           file_state=RunFileState.COLLECTING)
+                           file_state=RunFileState.DISCOVERING)
     unrelated = other.save(manager.new_record(directory=tmp_path, run_id="same"))
     finalize = FileSession.finalize_async
     calls = []
 
-    async def observe(session, status, *, on_resolved=None, sync=True):
+    async def observe(session, status, *, sync=True, **kwargs):
         calls.append(sync)
-        return await finalize(session, status, on_resolved=on_resolved, sync=sync)
+        return await finalize(session, status, sync=sync, **kwargs)
 
     monkeypatch.setattr(FileSession, "finalize_async", observe)
     completed = manager.collect_files(record)
@@ -766,7 +766,7 @@ def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_err
     manager = RunManager(store)
     record = manager.reserve(manager.new_record(directory=tmp_path))
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert record.file_state == RunFileState.COLLECTING
+    assert record.file_state == RunFileState.DISCOVERING
     lock = store.observation_lock(record)
 
     def unexpected(*args):

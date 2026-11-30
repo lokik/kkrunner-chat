@@ -7,7 +7,9 @@ Processing is coordinated by Run and durably claimed by RunManager.
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 
 
-def collection_failure_phase(transfers_files):
+def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING):
+    if file_state == RunFileState.DISCOVERING:
+        return FailurePhase.DISCOVERY
     return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.FILES
 
 
@@ -24,7 +26,7 @@ def skipped_collection_fields(files, *, transfers_files):
 
 
 def collection_fields(files, *, status, processing_required, transfers_files,
-                      collection_error=None):
+                      file_state, collection_error=None):
     """Classify confirmed publication and collection without I/O or persistence."""
     phase = message = None
     state = RunFileState.FAILED
@@ -32,20 +34,20 @@ def collection_fields(files, *, status, processing_required, transfers_files,
         phase, message = FailurePhase.OUTPUT, status.file_error
         files = files.fail_pending_files(message)
     elif collection_error is not None:
-        phase, message = collection_failure_phase(transfers_files), str(collection_error)
+        phase, message = collection_failure_phase(transfers_files, file_state), str(collection_error)
     elif status.failure_phase in NO_EXECUTION_FAILURES:
         return skipped_collection_fields(files, transfers_files=transfers_files)
     elif (failed := files.failed_files):
-        phase = collection_failure_phase(transfers_files)
+        phase = collection_failure_phase(transfers_files, file_state)
         message = failed[0].availability_message or "File collection failed"
     elif files.captured_at is None:
-        state = RunFileState.COLLECTING
+        state = file_state
     else:
         state = RunFileState.READY if processing_required else RunFileState.DONE
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-async def collect_result_files(record, *, session=None, on_resolved=None,
+async def collect_result_files(record, *, session=None, publish_progress=None,
                                retrieve_ended=True):
     """Plan and collect confirmed output under the caller's file ownership.
 
@@ -62,13 +64,14 @@ async def collect_result_files(record, *, session=None, on_resolved=None,
     if not status.state.is_terminal or status.output_pending:
         raise ValueError("File collection requires confirmed terminal output")
     files = record.files
+    phase = record.file_state
     transfers = (record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem)
                  if session is None else not session.files_are_local)
 
     def classify(files, error=None):
         return collection_fields(
             files, status=status, processing_required=record.processing_required,
-            collection_error=error, transfers_files=transfers,
+            collection_error=error, transfers_files=transfers, file_state=phase,
         )
 
     fields = classify(files)
@@ -82,7 +85,7 @@ async def collect_result_files(record, *, session=None, on_resolved=None,
                 # A stream-close error cannot replace the producer error.
                 return fields, OSError(status.file_error)
             return classify(files.fail_pending_files(str(exc)), exc), exc
-    if fields["file_state"] != RunFileState.COLLECTING or (transfers and not retrieve_ended):
+    if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
         return fields, None
 
     error = None
@@ -94,22 +97,30 @@ async def collect_result_files(record, *, session=None, on_resolved=None,
             files = files.fail_pending_files(str(exc))
     if session is not None:
         try:
+            if phase == RunFileState.DISCOVERING:
+                await session.discover_async(status)
+                # The state and the complete selected file set form one durable
+                # checkpoint. No collection I/O precedes that commit.
+                if publish_progress is not None:
+                    publish_progress(files=session.files, file_state=RunFileState.COLLECTING)
+                elif record.store is not None:
+                    raise RuntimeError("Tracked discovery requires a file progress owner")
+                phase = RunFileState.COLLECTING
             await session.finalize_async(
-                status, on_resolved=on_resolved, sync=record.durable,
-                digest_regular_files=record.requires_file_digests,
+                status, sync=record.durable, digest_regular_files=record.requires_file_digests,
             )
         except Exception as exc:
             error = exc
         except BaseException:
             # A cancelled collection may already have published concrete
             # results. Preserve that progress even for a lazy session.
-            if on_resolved is not None:
-                on_resolved(session.files)
+            if phase == RunFileState.COLLECTING and publish_progress is not None:
+                publish_progress(files=session.files, file_state=phase)
             raise
         files = session.files
 
     fields = classify(files, error)
-    if fields["file_state"] == RunFileState.COLLECTING:
+    if fields["file_state"].is_finalizing:
         raise RuntimeError("Successful file collection did not capture its artifacts")
     return fields, error
 

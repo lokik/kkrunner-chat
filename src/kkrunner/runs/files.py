@@ -27,7 +27,7 @@ def receipt_ready_to_acknowledge(run):
         and run.files.captured_at is not None
     ):
         return False
-    return run.file_failure_phase != FailurePhase.DOWNLOAD or run.files.remote_patterns_resolved is False
+    return run.file_failure_phase != FailurePhase.DOWNLOAD
 
 
 async def acknowledge_result_best_effort(client, execution):
@@ -45,7 +45,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
     captured = result_files.captured_at is not None
     versions = result_files.input_versions
     entries = () if captured or versions else result_files.input_entries
-    if include_outputs and result_files.remote_patterns_resolved is not False:
+    if include_outputs:
         if captured:
             versions += result_files.output_versions
         else:
@@ -108,7 +108,8 @@ async def retrieve_result_files(record, *, reserve):
     if record.execution.backend_id is None and record.files.captured_at is None:
         return record
     missing = _missing_result_files(
-        record.files, include_outputs=record.failure_phase not in NO_EXECUTION_FAILURES,
+        record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
+                                       and record.file_failure_phase != FailurePhase.DISCOVERY),
     )
     if not missing:
         return record

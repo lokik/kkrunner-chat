@@ -25,7 +25,7 @@ def test_cancelled_execution_keeps_its_file_reservation(tmp_path, durable):
     store = RunStore(tmp_path / "records") if durable else MemoryRunStore()
     manager = RunManager(store)
     record = manager.new_record(directory=tmp_path)
-    cancelled = replace(record, state=RunState.CANCELLED, file_state=RunFileState.COLLECTING)
+    cancelled = replace(record, state=RunState.CANCELLED, file_state=RunFileState.DISCOVERING)
     store.save(cancelled)
     assert store.get(record.id).state is RunState.CANCELLED
     assert store.runs(active=True) == (cancelled,)
@@ -116,7 +116,7 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
             assert entered.wait(5)
             cancelled = second.cancel(run.id)
             assert cancelled.state is RunState.CANCELLED
-            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.COLLECTING)
+            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.DISCOVERING)
             assert cancelled.is_active
             assert second.store.get(run.id).state is RunState.CANCELLED
             assert second.store.runs(active=True) == (cancelled,)
@@ -150,7 +150,7 @@ def test_native_exit_waits_for_backend_output_publication(tmp_path, monkeypatch)
     assert record.file_state is RunFileState.WAITING
     assert record.is_active
     record = manager.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert record.file_state is RunFileState.COLLECTING
+    assert record.file_state is RunFileState.DISCOVERING
     assert record.is_active
 
 
@@ -211,7 +211,7 @@ def test_confirmed_failed_exit_is_not_overwritten_by_late_cancellation(tmp_path)
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = save_snapshot(record, state=RunState.FAILED, return_code=7,
-                           file_state=RunFileState.COLLECTING)
+                           file_state=RunFileState.DISCOVERING)
     assert record.update_native(ExecutionStatus(RunState.CANCELLED)) == record
 
 
@@ -306,15 +306,15 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if observe == "update":
         pending = manager.update(record, status)
-        assert pending.file_state == RunFileState.COLLECTING
+        assert pending.file_state == RunFileState.DISCOVERING
         assert pending.files == record.files
         saved = manager.collect_files(pending)
     else:
         from kkrunner.support.async_utils import run_coro_sync
-        saved = run_coro_sync(manager._observe_async(record, status))
+        saved = run_coro_sync(manager._observe_async(record, status, client=manager.client_for(record)))
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.FILES
+    assert saved.file_failure_phase == FailurePhase.DISCOVERY
     assert saved.files.captured_at is None
 
 
@@ -324,7 +324,7 @@ def test_late_publication_error_cannot_undo_confirmed_collection(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path)),
                                 state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     status = ExecutionStatus(RunState.UNKNOWN, file_error="receipt missing")
     assert manager.update(record, status) == record
 
@@ -379,7 +379,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
         backend=BackendConfig("not-installed"),
         files=FileManifest(stdout=FileEntry(local_path=str(output)))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
     assert record.execution.backend_id is None
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
@@ -409,7 +409,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
         backend=BackendConfig("not-installed"),
         files=FileManifest(stdout=FileEntry(local_path=str(output)))))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
     with manager.store.observation_lock(record):
         with pytest.raises(RuntimeError, match="live client"):
@@ -498,7 +498,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     record = manager.store.save(manager.new_record(directory=tmp_path,
         files=FileManifest(stdout=FileEntry(output))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(availability, "capture_result_files",
                         lambda *a, **k: pytest.fail("collection must not import"))
     completed = manager.collect_files(record)
@@ -633,7 +633,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15
-    assert cancelled.file_state == (RunFileState.WAITING if pending else RunFileState.COLLECTING)
+    assert cancelled.file_state == (RunFileState.WAITING if pending else RunFileState.DISCOVERING)
     assert cancelled.files.captured_at is None
     assert cancelled.is_active
     assert manager.store.get(record.id) == cancelled
@@ -651,7 +651,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
         ),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     # This delayed report contradicts the already confirmed native outcome.
     # It cannot establish that the collection should skip the output.
     current = manager.update(record, ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
@@ -659,7 +659,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     assert current.return_code == 0
     assert current.failure_phase is None
     assert current.files == record.files
-    assert current.file_state == RunFileState.COLLECTING
+    assert current.file_state == RunFileState.DISCOVERING
 
     output.write_text("confirmed output")
     completed = manager.collect_files(current)
@@ -729,9 +729,9 @@ def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tr
     assert run.state == RunState.FINISHED
     assert run.return_code == 0
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.FILES
+    assert run.file_failure_phase == FailurePhase.DISCOVERY
     if tracked:
-        assert manager.store.get(run.id).file_failure_phase == FailurePhase.FILES
+        assert manager.store.get(run.id).file_failure_phase == FailurePhase.DISCOVERY
 
 
 @pytest.mark.parametrize("processing_required", [False, True])
@@ -748,7 +748,7 @@ def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeyp
         backend=BackendConfig("not-installed"), files=manifest,
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
     competing = manager.new_record(directory=tmp_path, files=manifest)
@@ -873,7 +873,7 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
         processing_required=processing_required,
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                           file_state=RunFileState.COLLECTING)
+                           file_state=RunFileState.DISCOVERING)
     recovered = manager.collect_files(record)
     assert recovered.file_state == live.file_state
     assert recovered.file_failure_phase == live.file_failure_phase
@@ -1050,7 +1050,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work",
     ))
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert record.file_state == RunFileState.COLLECTING
+    assert record.file_state == RunFileState.DISCOVERING
 
     def unexpected(*args, **kwargs):
         pytest.fail("Unchanged collection must not open a session or update history")
@@ -1204,7 +1204,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     files = FileManifest(stdout=FileEntry(path, availability_state="pending"))
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
-    )
+    ).update_files(file_state=RunFileState.COLLECTING)
     progress = files.with_file_availabilities({str(path): ("available", None)})
     saved = []
 
@@ -1214,8 +1214,8 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
 
     monkeypatch.setattr(FileSession, "finalize_async", interrupted)
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
-        asyncio.run(collect_result_files(record, on_resolved=saved.append))
-    assert saved == [progress]
+        asyncio.run(collect_result_files(record, publish_progress=lambda **fields: saved.append(fields)))
+    assert saved == [dict(files=progress, file_state=RunFileState.COLLECTING)]
 
 
 @pytest.mark.parametrize("detached", [False, True])

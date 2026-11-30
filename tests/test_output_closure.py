@@ -176,7 +176,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     assert job.record.observed_status().failure_phase is None
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is FailurePhase.FILES
+    assert run.file_failure_phase is FailurePhase.DISCOVERY
     assert output.close_calls == 1
     files.close()
     assert output.close_calls == 1
@@ -256,6 +256,7 @@ def test_file_collection_requires_closed_output_handles(tmp_path):
     assert output.close_calls == 0
 
     session.close()
+    asyncio.run(session.discover_async(status))
     result = asyncio.run(session.finalize_async(status))
     assert result.captured_at is not None
     assert output.close_calls == 1

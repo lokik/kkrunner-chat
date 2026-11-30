@@ -392,7 +392,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     run.run()
     assert len(observed) == 1
     assert observed[0].state == RunState.FINISHED
-    assert observed[0].file_state == RunFileState.COLLECTING
+    assert observed[0].file_state == RunFileState.DISCOVERING
     assert observed[0].execution.backend_id == "native-1"
     assert manager.store.get(run.id).state == RunState.FINISHED
 
@@ -597,7 +597,7 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
         run, manager = _tracked_test_run(tmp_path, monkeypatch)
         record = manager.reserve(run.record, preprocessing=True)
         record = save_snapshot(record, state=RunState.FINISHED,
-                               file_state=RunFileState.COLLECTING)
+                               file_state=RunFileState.DISCOVERING)
     else:
         run = ExecutionClient().create_run(
             ExecutionSpec(("true",), directory=tmp_path),
@@ -661,7 +661,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
     monkeypatch.setattr(FileManifest, "availability_message", property(unexpected))
     status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
               if launch_failed else ExecutionStatus(RunState.FINISHED, return_code=0))
-    fields = collection_fields(files, status=status, processing_required=False, transfers_files=False)
+    fields = collection_fields(files, status=status, processing_required=False, transfers_files=False, file_state=RunFileState.COLLECTING)
     if launch_failed:
         assert fields["files"].outputs[2].availability_state == "skipped"
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
@@ -682,7 +682,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="skipped"))
     files = capture_result_files(files)
     fields = collection_fields(files, status=ExecutionStatus(RunState.FINISHED, return_code=0),
-                               processing_required=False, transfers_files=False)
+                               processing_required=False, transfers_files=False, file_state=RunFileState.COLLECTING)
     assert fields["file_state"] is RunFileState.DONE
 
     def unexpected(_):

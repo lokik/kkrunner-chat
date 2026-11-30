@@ -117,3 +117,9 @@ def drive_native(job, *, request=None, submit_only=False):
     asyncio.run(job._execute_native(request=request, submit_only=submit_only, local_io=local_io,
                             follow_options=native_observation(job, starting=request is not None)))
     return job.record
+
+
+async def discover_and_collect(session, status, **kwargs):
+    """Exercise both filesystem phases in tests without a persisted RunRecord."""
+    await session.discover_async(status)
+    return await session.finalize_async(status, **kwargs)

@@ -68,7 +68,7 @@ def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expe
     assert manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0)) == refined
 
 
-def test_manifest_merge_preserves_captured_and_resolved_evidence(tmp_path):
+def test_manifest_merge_preserves_captured_evidence(tmp_path):
     from dataclasses import replace
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.versions import FileVersion
@@ -78,27 +78,26 @@ def test_manifest_merge_preserves_captured_and_resolved_evidence(tmp_path):
     baseline = FileVersion.capture(source)
     unresolved = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.out")),))
     current = replace(unresolved, input_versions=(baseline,))
-    resolved = replace(unresolved, remote_patterns_resolved=True,
+    resolved = replace(unresolved,
                        outputs=(FileEntry(local_path=str(tmp_path / "one.out")),))
 
     merged = current.merge_result(resolved)
     assert merged.outputs == resolved.outputs
     assert merged.input_versions == (baseline,)
-    assert merged.merge_result(unresolved) is merged
 
     captured = replace(merged, captured_at="2026-01-01T00:00:00+00:00")
     assert captured.merge_result(resolved) is captured
 
 
 def test_manifest_merge_preserves_original_input_fingerprints(tmp_path):
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.versions import FileVersion
 
     path = tmp_path / "input"
     path.write_text("unchanged")
     baseline = FileVersion.capture(path)
     original = FileManifest(input_versions=(baseline,))
-    same = replace(original, remote_patterns_resolved=True)
+    same = replace(original, outputs=(FileEntry(path),))
     assert original.merge_result(same) is same
 
     changed_stat = replace(baseline, fingerprint=baseline.fingerprint._replace(
@@ -111,7 +110,7 @@ def test_manifest_merge_preserves_original_input_fingerprints(tmp_path):
         merged = original.merge_result(requested)
         assert merged.input_versions is original.input_versions
         assert merged.input_versions[0].fingerprint == baseline.fingerprint
-        assert merged.remote_patterns_resolved is True
+        assert merged.outputs == same.outputs
 
     equivalent = replace(same, input_versions=(replace(baseline),))
     assert original.merge_result(equivalent) is equivalent
@@ -146,7 +145,7 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     assert finished.return_code is None
 
     progress = manager.update(running, ExecutionStatus(RunState.FINISHED))
-    assert progress.file_state == RunFileState.COLLECTING
+    assert progress.file_state == RunFileState.DISCOVERING
     assert progress.state == finished.state
     assert progress.return_code is None
 
@@ -184,7 +183,7 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
     )
     collecting = save_snapshot(
         waiting, state=RunState.FINISHED, return_code=0,
-        message="complete", file_state=RunFileState.COLLECTING,
+        message="complete", file_state=RunFileState.DISCOVERING,
     )
     failed = manager.mark_failed(collecting, message="download failed")
     assert failed.file_state == RunFileState.FAILED
@@ -272,7 +271,7 @@ def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, mo
     waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
-                                    file_state=RunFileState.COLLECTING)
+                                    file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(manager, "_record_observation_owned", lambda *a, **k: pytest.fail("stale capture"))
     with pytest.raises(ProcessingPending, match="File progress changed"):
         manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -286,7 +285,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
         outputs=(FileEntry(str(tmp_path / "missing")),),
     )))
     collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                    file_state=RunFileState.COLLECTING)
+                                    file_state=RunFileState.DISCOVERING)
     saved = manager.complete(collecting, ExecutionStatus(RunState.FAILED, return_code=7))
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
@@ -326,7 +325,7 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
                 peer.forget(record, force=True)
             ended = peer.update(record, ExecutionStatus(RunState.FINISHED, return_code=0))
             assert ended.state == RunState.FINISHED
-            assert ended.file_state == RunFileState.COLLECTING
+            assert ended.file_state == RunFileState.DISCOVERING
             assert ended.is_active
             assert ended.files == record.files
             assert ended.finished_at is None
@@ -340,7 +339,7 @@ def test_historical_retrieval_cannot_change_active_collection(tmp_path):
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(stdout=FileEntry(path))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     with pytest.raises(RuntimeError, match="not finished"):
         manager.retrieve_result_files(record)
     assert manager.store.get(record.id) == record
@@ -399,7 +398,7 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
     failed = save_snapshot(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
-                                file_state=RunFileState.COLLECTING, message="known failure")
+                                file_state=RunFileState.DISCOVERING, message="known failure")
     saved = manager.complete(failed, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert saved.state == RunState.FAILED
     assert saved.return_code is None
@@ -522,7 +521,7 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
         processing_required=False,
     ))
     collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.COLLECTING)
+                                file_state=RunFileState.DISCOVERING)
     captured = capture_result_files(collecting.files)
     assert captured.captured_at is not None
     completed = save_snapshot(collecting, files=captured, file_state=RunFileState.DONE)
@@ -659,7 +658,7 @@ def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage
         pending = second.update(running, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
         assert pending.file_state == RunFileState.WAITING
         decided = second.update(pending, ExecutionStatus(RunState.FINISHED, return_code=0, file_error=error))
-        assert decided.file_state == RunFileState.COLLECTING
+        assert decided.file_state == RunFileState.DISCOVERING
         assert decided.is_active and decided.finished_at is None
         assert decided.files == running.files
         assert decided.observed_status().file_error == error

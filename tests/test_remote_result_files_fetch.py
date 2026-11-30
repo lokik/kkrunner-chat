@@ -1150,9 +1150,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
 
 
 def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypatch):
-    from kkrunner import RunStore
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -1161,8 +1159,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     (remote / "stdout").write_text("result")
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     client = ExecutionClient(target=SshTarget("loopback"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = RunRecord.new(
         directory=local, remote_directory=remote, target=client.target,
         backend=BackendConfig("unavailable-test-backend"),
         files=FileManifest(
@@ -1171,7 +1168,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         ),
     )
     # File collection needs neither a backend reference nor an installed backend.
-    fields, error = asyncio.run(collect_result_files(record, ExecutionStatus(RunState.CANCELLED)))
+    fields, error = asyncio.run(collect_result_files(record.update_native(ExecutionStatus(RunState.CANCELLED))))
     files = fields["files"]
     assert error is None
     assert (local / "stdout").read_text() == "result"
@@ -1194,7 +1191,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path):
         ),
     )
     fields, error = asyncio.run(collect_result_files(
-        record, ExecutionStatus(RunState.CANCELLED),
+        record.update_native(ExecutionStatus(RunState.CANCELLED)),
     ))
     files = fields["files"]
     assert isinstance(error, ValueError)
@@ -1205,8 +1202,6 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path):
 
 
 def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkeypatch):
-    from kkrunner import RunStore
-    from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -1214,9 +1209,8 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     remote.mkdir()
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
-    manager = RunManager(RunStore(tmp_path / "runs"))
     pattern = local / "*.dat"
-    record = manager.new_record(
+    record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
             outputs=(
@@ -1225,13 +1219,12 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
                           discovered=True, optional=True, availability_state="failed"),
             ),
             mapping=FileMapping(local, remote),
-            remote_patterns_resolved=True,
         ),
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     from dataclasses import replace
     record = replace(record, files=record.files.retry_failed_files())
-    fields, error = asyncio.run(collect_result_files(record, ExecutionStatus(RunState.FINISHED)))
+    fields, error = asyncio.run(collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING)))
     files = fields["files"]
     assert error is None
     assert files.outputs[0].availability_state == "available"
@@ -1334,14 +1327,14 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
 
     monkeypatch.setattr(file_transport, "get_file", download)
     status = ExecutionStatus(RunState.FINISHED)
-    fields, error = asyncio.run(collect_result_files(record, status))
+    fields, error = asyncio.run(collect_result_files(record.update_native(status)))
     partial = fields["files"]
     assert isinstance(error, OSError)
     assert partial.caches[0].availability_state == "available"
     assert partial.caches[1].availability_state == "failed"
 
     fail_second = False
-    fields, error = asyncio.run(collect_result_files(replace(record, files=partial.retry_failed_files()), status))
+    fields, error = asyncio.run(collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files())))
     completed = fields["files"]
     assert error is None
     assert all(cache.availability_state == "available" for cache in completed.caches)
@@ -1394,7 +1387,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     monkeypatch.setattr(file_transport, "get_files", download)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    fields, error = asyncio.run(collect_result_files(record, status))
+    fields, error = asyncio.run(collect_result_files(record.update_native(status)))
     partial = fields["files"]
     assert isinstance(error, OSError)
     assert (local / "first-1.dat").read_text() == "first-1.dat"
@@ -1415,7 +1408,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_second = False
-    fields, error = asyncio.run(collect_result_files(replace(record, files=partial.retry_failed_files()), status))
+    fields, error = asyncio.run(collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files())))
     completed = fields["files"]
     if rewrite and kind == "output":
         assert isinstance(error, OSError)
@@ -1426,7 +1419,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         assert not first.is_current()
         # A second retry must still reject the changed bytes.
         fields, error = asyncio.run(collect_result_files(
-            replace(record, files=completed.retry_failed_files()), status,
+            replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.retry_failed_files()),
         ))
         assert isinstance(error, OSError)
         assert fields["files"].captured_at is None
@@ -1463,7 +1456,7 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     fields, error = asyncio.run(collect_result_files(
-        record, ExecutionStatus(RunState.FINISHED, return_code=0),
+        record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
     ))
     files = fields["files"]
     assert isinstance(error, FileNotFoundError)
@@ -1515,19 +1508,19 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     client = ExecutionClient(target=target)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    fields, error = asyncio.run(collect_result_files(record, status))
+    fields, error = asyncio.run(collect_result_files(record.update_native(status)))
     files = fields["files"]
     assert isinstance(error, PermissionError)
-    assert files.remote_patterns_resolved is False
+    assert fields["file_failure_phase"].value == "discovery"
     assert len(queries) == 2
     assert not tuple(local.iterdir())
     assert all(not entry.discovered for entry in files.result_files)
 
     (remote / "bad-new.dat").write_text("new")
-    fields, error = asyncio.run(collect_result_files(replace(record, files=files), status))
-    retry = fields["files"]
-    assert error is not None
-    assert retry == files
+    failed = replace(record.update_native(status), **fields)
+    with pytest.raises(ValueError, match="discovery failed"):
+        asyncio.run(RunManager()._reopen_download_owned_async(failed))
+    assert failed.files == files
     assert len(queries) == 2
     assert not tuple(local.iterdir())
 
@@ -1568,7 +1561,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
 
     async def fail_first(self, source, destination, **kwargs):
         saved = manager.store.get(record.id)
-        assert saved.files.remote_patterns_resolved is True
+        assert saved.file_state == RunFileState.COLLECTING
         assert {entry.local_path for entry in saved.files.outputs if entry.discovered} == {
             str(local / "first.dat"), str(local / "second.dat"),
         }
@@ -1628,7 +1621,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     frozen = replace(declared, outputs=(
         replace(declared.outputs[0], availability_state="available"),
         FileEntry(concrete, remote / concrete.name, "pending", discovered=True),
-    ), remote_patterns_resolved=True)
+    ))
     stale = record
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
@@ -1639,7 +1632,8 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     # historical evidence merely because it exists during capture.
     concrete.write_text("unconfirmed copy")
     (local / "later.dat").write_text("unrelated")
-    captured = capture_result_files(observed.files)
+    from kkrunner.files.availability import snapshot_result_files
+    captured = snapshot_result_files(observed.files)
     assert captured.outputs == frozen.outputs
     assert captured.output_versions == ()
 
@@ -1677,7 +1671,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     monkeypatch.setattr(file_transport, "get_file", unexpected_transfer)
 
     fields, error = asyncio.run(collect_result_files(
-        record, ExecutionStatus(RunState.FINISHED, return_code=0),
+        record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
     ))
 
     files = fields["files"]
@@ -1721,7 +1715,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
         input_versions=(version,) if role == "input" else (),
         output_versions=(version,) if role in ("output", "captured_without_identity", "captured_without_declaration") else (),
         captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity", "captured_without_declaration") else None,
-        remote_patterns_resolved=True if role != "input" else None,
+
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -1760,7 +1754,7 @@ def test_historical_retrieval_adds_multiple_missing_declarations(tmp_path):
     manifest = FileManifest(
         output_versions=tuple(versions),
         captured_at="2026-10-13T08:00:00+00:00",
-        remote_patterns_resolved=True,
+
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -2138,7 +2132,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     frozen = session.files
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
     assert {entry.local_path for entry in frozen.outputs if not frozen.is_pattern(entry)} == expected
-    record = manager.store.update(record, lambda current: replace(current, files=frozen))
+    record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
     record = manager.store.get(record.id)
     assert record.files == frozen
     (remote / "result-later.dat").write_text("not in frozen plan")
@@ -2162,7 +2156,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     monkeypatch.setattr(file_transport, "get_file", download)
     monkeypatch.setattr(file_transport, "get_files", download_batch)
     fields, error = asyncio.run(collect_result_files(
-        record, ExecutionStatus(RunState.FINISHED, return_code=0),
+        record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
     ))
     assert error is None
     assert sorted(calls) == sorted(str(remote / name) for name in
@@ -2292,7 +2286,6 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
                 FileEntry(local / pending, remote / pending, availability_state="pending"),
             ),
             mapping=FileMapping(local, remote, output_sync="always"),
-            remote_patterns_resolved=True,
         ),
     )
     attempts = []
@@ -2306,14 +2299,14 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
 
     monkeypatch.setattr(file_transport, "get_file", download)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    fields, error = asyncio.run(collect_result_files(record, status))
+    fields, error = asyncio.run(collect_result_files(record.update_native(status)))
     partial = fields["files"]
     assert isinstance(error, OSError)
     assert [entry.availability_state for entry in partial.outputs] == ["skipped", "failed"]
     (remote / skipped).write_text("later file")
     fail = False
     fields, error = asyncio.run(collect_result_files(
-        replace(record, files=partial.retry_failed_files()), status,
+        replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files()),
     ))
     assert error is None
     assert attempts == [str(remote / pending)] * 2

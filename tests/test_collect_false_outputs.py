@@ -1,4 +1,6 @@
 """Uncollected output files still reserve and clear their paths."""
+from ._helpers import discover_and_collect
+
 import asyncio
 from dataclasses import replace
 from pathlib import Path
@@ -112,7 +114,7 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
         FileContext(LoopbackFileTransfer(), mapping),
         files, WorkingDirectory(tmp_path, remote_root),
     )
-    final = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    final = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert not (tmp_path / "unused.dos").exists()
     assert (tmp_path / "result.dat").read_text() == "result.dat"
     assert final.outputs[0].availability_state is None

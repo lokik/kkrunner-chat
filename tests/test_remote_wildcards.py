@@ -157,8 +157,9 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
         mapping=FileMapping(local, remote, output_sync="always"),
     )
     session = FileSession(FileContext(Target(), files.mapping), files, WorkingDirectory(local, remote))
-    result = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0),
-                                                sync=False))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    asyncio.run(session.discover_async(status))
+    result = asyncio.run(session.finalize_async(status, sync=False))
     assert calls == [tuple(str(remote / name) for name in names)]
     assert transfers == [tuple((str(remote / name), str(local / name)) for name in names)]
     assert all((local / name).read_text() == name for name in names)
@@ -445,7 +446,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
                       discovered=True, optional=True, availability_state="pending"),
         ),
-        mapping=FileMapping(str(local), str(remote)), remote_patterns_resolved=True,
+        mapping=FileMapping(str(local), str(remote)),
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
@@ -732,7 +733,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
             with pytest.raises(FileNotFoundError, match="did not match any files"):
                 asyncio.run(session._resolve_result_patterns(True))
             assert calls == [(pattern,)]
-            assert session.files.remote_patterns_resolved is False
+            assert session.files.failed_files
             assert not any(entry.discovered for entry in session.files.outputs)
             return
         asyncio.run(session._resolve_result_patterns(True))
@@ -743,9 +744,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         assert not concrete[0].optional
         assert all(entry.availability_state == "available" for entry in session.files.outputs
                    if session.files.is_pattern(entry))
-        assert session.files.remote_patterns_resolved is True
-        asyncio.run(session._resolve_result_patterns(True))
-        assert calls == [(pattern,)]
+        assert not session.files.failed_files
     finally:
         session.close()
 
