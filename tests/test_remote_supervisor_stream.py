@@ -1008,6 +1008,39 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
 
     asyncio.run(run())
 
+@pytest.mark.parametrize("controlled", [False, True])
+def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path, monkeypatch, controlled):
+    import io
+    from kkrunner.backends.implementations.supervised import backend
+
+    output = tmp_path / "out"
+    output.write_bytes(b"firstsecond")
+    facts = {"state": "finished", "return_code": 0}
+    calls = []
+
+    def status(handle):
+        calls.append(handle)
+        return facts
+
+    handle = {"socket_path": str(tmp_path / "retired.sock")}
+    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: handle)
+    monkeypatch.setattr(backend, "_status", status)
+
+    async def check():
+        sink = io.BytesIO()
+        reply = await asyncio.wait_for(backend.SupervisedBackend.follow(
+            "unused", sink, io.BytesIO(), stdout_path=str(output),
+            stdout_offset=5, stderr_offset=None,
+            control=asyncio.StreamReader() if controlled else None,
+        ), 2)
+        assert sink.getvalue() == b"second"
+        assert reply == (dict(facts, output_drained=True) if controlled else facts)
+        assert calls == [handle]
+        assert facts == {"state": "finished", "return_code": 0}
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("partial_frame", [False, True])
 @pytest.mark.parametrize("finished", [False, True])
 def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path, monkeypatch, partial_frame, finished):
