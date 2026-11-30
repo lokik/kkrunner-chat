@@ -269,7 +269,6 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
             drained = True
             return
         stop = asyncio.get_running_loop().create_future()
-        drained = False
         tail = asyncio.create_task(follow_growing_files(
             paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
             stop=stop, sources=sources,
@@ -291,7 +290,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                 waiting.result()  # A failed native wait is not a reader error.
             if tail in done:
                 try:
-                    drained = tail.result() and output
+                    drained = tail.result() and not stop.done()
                 except Exception as exc:
                     output_error = str(exc)
                     drained = False
@@ -314,11 +313,9 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                         raise ValueError("Duplicate observation completion")
                     waiting.set_result(json.loads(command[9:]))
                 elif command == b"follow":
-                    output = True
                     if tail is None and not drained:
                         start()
                 elif command == b"unfollow":
-                    output = False
                     drained = False
                     if tail is not None:
                         stop.set_result(None)
@@ -328,7 +325,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                 else:
                     raise ValueError("Unknown observation control command")
         facts = await waiting
-        return facts, output and drained, output_error
+        return facts, drained, output_error
     finally:
         tasks = [task for task in (waiting, controls, tail) if task is not None]
         for task in tasks:
