@@ -101,7 +101,7 @@ class FileAccess:
     async def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
         self._validate_target(run)
-        if not self.target.transfers_files(shared_filesystem=run.files.shared_filesystem):
+        if not transport.requires_file_transfer(self.target, shared_filesystem=run.files.shared_filesystem):
             raise ValueError("Remote-file cleanup requires a separate target filesystem")
         paths = tuple(paths)
         if not paths:

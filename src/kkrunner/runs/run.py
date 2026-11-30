@@ -19,6 +19,7 @@ from kkrunner.client.contracts import OutputSubscription
 from kkrunner.client.output import OutputObservers
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
+from kkrunner.files.transport import requires_file_transfer
 from kkrunner.runs.base import (
     ExecutionOutcome,
     ExecutionResources,
@@ -365,7 +366,7 @@ class Run:
                 files = completion.get("files") if completion is not None else None
                 if files is None and self.file_state == RunFileState.COLLECTING and self._file_session is not None:
                     files = self._file_session.files
-                transfers = self.execution.target.transfers_files(shared_filesystem=self.files.shared_filesystem)
+                transfers = requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem)
                 completion = self._failed_files(collection_failure_phase(transfers), exc)
                 if files is not None:
                     completion["files"] = files

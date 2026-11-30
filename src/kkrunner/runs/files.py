@@ -13,6 +13,7 @@ from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry
+from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.records import _changed_record
 
@@ -100,7 +101,7 @@ async def retrieve_result_files(record, *, reserve):
     if record.is_active or not record.state.is_terminal:
         raise RuntimeError(f"Run {record.id} is not finished")
 
-    if not record.execution.target.transfers_files(shared_filesystem=record.files.shared_filesystem):
+    if not requires_file_transfer(record.execution.target, shared_filesystem=record.files.shared_filesystem):
         return record  # There is no separate target copy to restore.
     if not record.execution.target.available:
         return record

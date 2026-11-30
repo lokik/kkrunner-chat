@@ -17,6 +17,11 @@ from kkrunner.files.transfer import archive_compressions, relative_file_pairs, s
 from kkrunner.files.versions import FileVersion
 
 
+def requires_file_transfer(target, *, shared_filesystem=False):
+    """Whether the workspace requires a separate target file copy."""
+    return target.supports_file_transfer and not shared_filesystem
+
+
 async def archive_compression(target):
     """Negotiate with the configured target Python, once per transport."""
     if target.compression is None:

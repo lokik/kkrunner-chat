@@ -6,6 +6,8 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
 from kkrunner.files import FileManifest, FileState
+from kkrunner.files.transport import requires_file_transfer
+from kkrunner.targets.implementations.unavailable import UnavailableTarget
 
 
 def test_result_file_names_use_canonical_public_api():
@@ -20,9 +22,10 @@ def test_result_file_retrieval_is_target_only():
     remote = FileAccess(SshTarget("cluster"))
     assert not local.target.supports_file_transfer
     assert remote.target.supports_file_transfer
-    assert not local.target.transfers_files()
-    assert remote.target.transfers_files()
-    assert not remote.target.transfers_files(shared_filesystem=True)
+    assert not requires_file_transfer(local.target)
+    assert requires_file_transfer(remote.target)
+    assert not requires_file_transfer(remote.target, shared_filesystem=True)
+    assert not requires_file_transfer(UnavailableTarget({"kind": "unsupported"}))
 
 
 def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path):
