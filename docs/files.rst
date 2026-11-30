@@ -148,8 +148,8 @@ never creates or updates local copies. Under ``never``, matching existing
 local outputs remain available without copying; missing or different copies
 are skipped.
 
-Tracked runs (including memory-backed tracking) and runs with a result
-processor capture SHA-256 content identities. A plain untracked run on a
+Tracked runs (including memory-backed tracking) capture SHA-256 content
+identities. An untracked run, including one with a result processor, on a
 local or shared filesystem captures regular-file fingerprints instead of
 reading file contents solely for provenance. A supplied input validator
 still receives full input digests. A metadata-only version can recognize

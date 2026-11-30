@@ -604,6 +604,27 @@ def test_processing_rejects_changed_captured_output_before_callback(tmp_path, mo
         assert manager.store.get(run.id) == run.record
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+def test_processing_rejects_output_changed_by_callback(tmp_path, tracked):
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
+    output = tmp_path / "out"
+    spec = ExecutionSpec((sys.executable, "-c", "print('original')"), directory=tmp_path,
+                         output_file=output)
+
+    def process(outcome):
+        assert outcome.output_file == str(output)
+        assert output.read_text() == "original\n"
+        output.write_text("changed by processor")
+        return outcome
+
+    run = ExecutionClient().create_run(spec, tracked=manager, process_result=process)
+    with pytest.raises(RuntimeError, match="changed during postprocessing"):
+        run.run()
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert run.record.state == RunState.FINISHED
+
+
 @pytest.mark.parametrize("memory", [False, True])
 def test_scoped_reservation_conflicts_and_releases_on_exception(tmp_path, memory):
     from kkrunner import MemoryRunStore
