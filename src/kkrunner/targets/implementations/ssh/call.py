@@ -26,8 +26,8 @@ class SshCall(_Call):
         writer = self._process.stdin
         if writer is not None and not writer.is_closing():
             writer.close()
-        try:
-            await asyncio.wait_for(asyncio.shield(self._task), timeout=3)
-        except Exception:
-            pass  # Timeout or invocation error; the caller observes outcomes through wait().
+        if not self._task.done():
+            # Give control EOF a chance to release the invocation. A timeout
+            # does not itself cancel the task or interpret its native outcome.
+            await asyncio.wait((self._task,), timeout=3)
         await super().close()
