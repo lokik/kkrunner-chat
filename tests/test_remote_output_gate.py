@@ -150,7 +150,7 @@ def test_file_finalization_owns_pending_artifact_failures(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     run, _, destination = _run(tmp_path)
-    session = FileSession.from_attachment(run.execution.target, run.execution, run.files)
+    session = FileSession.from_attachment(run.execution.target, run.files)
     (tmp_path / "authoritative.out").unlink()
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     asyncio.run(session.discover_async(status))

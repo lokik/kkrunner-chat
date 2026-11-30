@@ -621,18 +621,12 @@ class FileSession:
             value.flush()
 
     @classmethod
-    def from_attachment(cls, target, execution, files):
-        """Restore file declarations and their mapping without target I/O."""
+    def from_attachment(cls, target, files):
+        """Collect recorded absolute file paths, without a submission directory."""
         from kkrunner.client.file_context import FileContext
-        if not target.is_local:
-            if execution.directory.remote is None:
-                raise ValueError("Remote run lacks working directory")
-            if files.mapping is None and files.result_files:
-                raise ValueError("Remote result collection requires a committed file mapping")
-        directory = execution.directory
-        if target.is_local and directory.remote is not None:
-            directory = replace(directory, remote=None)
-        return cls(FileContext(target, files.mapping), files, directory)
+        if not target.is_local and files.mapping is None and files.result_files:
+            raise ValueError("Remote result collection requires a committed file mapping")
+        return cls(FileContext(target, files.mapping), files, None)
 
     @property
     def working_directory(self):
@@ -640,6 +634,8 @@ class FileSession:
 
     async def submission_footprint_async(self):
         """Resolve names once, without creating or transferring files."""
+        if self._directory is None:
+            raise RuntimeError("Result collection cannot prepare a submission")
         if not self.is_local and self._directory.remote is None:
             self._files, self._directory = await self.context.map_footprint(
                 self._files, self._directory,

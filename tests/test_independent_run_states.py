@@ -577,11 +577,11 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     opened = []
     original_open = FileSession.from_attachment
 
-    def open_session(target, execution, files):
+    def open_session(target, files):
         assert files == saved.files
-        assert execution == saved.execution
+        assert target == saved.execution.target
         opened.append(files)
-        return original_open(target, execution, files)
+        return original_open(target, files)
 
     monkeypatch.setattr(FileSession, "from_attachment", staticmethod(open_session))
     with open(unrelated, "w") as stream:

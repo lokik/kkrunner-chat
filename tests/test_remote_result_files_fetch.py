@@ -93,7 +93,7 @@ async def _download_resolved(access, entry, *, source_directory, expected_digest
 def _freeze_historical_outputs(record):
     from kkrunner.execution import ExecutionStatus
 
-    session = FileSession.from_attachment(record.execution.target, record.execution, record.files)
+    session = FileSession.from_attachment(record.execution.target, record.files)
     return asyncio.run(session.discover_async(ExecutionStatus(RunState.CANCELLED)))
 
 
@@ -1331,7 +1331,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
 
     session = None
     if not via_client:
-        session = FileSession.from_attachment(target, record.execution, record.files)
+        session = FileSession.from_attachment(target, record.files)
         with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
             asyncio.run(session.finalize_async(status))
         assert session.files == files
@@ -2230,7 +2230,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
             mapping=FileMapping(local, remote, output_sync="always"),
         ),
     ))
-    session = FileSession.from_attachment(target, record.execution, record.files)
+    session = FileSession.from_attachment(target, record.files)
     frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
     assert {entry.local_path for entry in frozen.outputs if not frozen.is_pattern(entry)} == expected
