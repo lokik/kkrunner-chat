@@ -444,14 +444,6 @@ class RunManager:
             return record
         return record.update_files(**fields)
 
-    def _history_reference(self, record):
-        """Bind an unowned snapshot without replacing its observation facts."""
-        if record.store is not None:
-            return record
-        if self.store is None:
-            raise RuntimeError("No run store is configured")
-        return replace(record, store=self.store)
-
     @staticmethod
     def _collection_pending(record):
         return record.state.is_terminal and record.file_state.is_finalizing
@@ -609,19 +601,25 @@ class RunManager:
         # completed records that may have been reopened by an explicit retry.
         # Confirmed publication and recoverable submissions resolve history
         # in their ownership scopes instead.
-        return tuple(
-            resolve_record(record, self.store)
+        current = []
+        for record in records:
+            if record.store is None:
+                raise ValueError("Refresh requires store-bound RunRecords")
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                or (record.state.is_terminal and not record.is_active)
-                or (record.execution.backend_id is None and record.state != RunState.NEW
-                    and record.is_active and not self._collection_pending(record)
-                    and not (record.execution.available and self._needs_submission_recovery(record))))
-            else self._history_reference(record)
-            for record in records
-        )
+                    or (record.state.is_terminal and not record.is_active)
+                    or (record.execution.backend_id is None and record.state != RunState.NEW
+                        and record.is_active and not self._collection_pending(record)
+                        and not (record.execution.available and self._needs_submission_recovery(record)))):
+                record = resolve_record(record, record.store)
+            current.append(record)
+        return tuple(current)
 
     async def refresh_async(self, records=None, *, on_error=None, retrieve_ended=False):
-        """Refresh native facts and optionally collect ended jobs' files."""
+        """Refresh stored records, optionally collecting ended jobs' files.
+
+        Explicit records must retain their owning store; omit records to scan
+        this manager's active history.
+        """
         records = await run_blocking(self._refresh_records, records, on_error)
         keys = tuple(record.key for record in records)
         current = dict(zip(keys, records))
