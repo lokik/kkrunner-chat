@@ -599,8 +599,13 @@ class RunManager:
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
+        """Refresh stored history; enter the client loop only for pending work."""
+        keys, current = self._refresh_records(records, on_error)
+        pending = self._refresh_pending(current)
+        if not pending:
+            return tuple(current[key] for key in keys)
         return run_on_client_loop_sync(
-            self.refresh_async, records, on_error=on_error, retrieve_ended=retrieve_ended,
+            self._refresh_current_async, keys, current, pending, retrieve_ended=retrieve_ended,
         )
 
     def _refresh_records(self, records, on_error):
@@ -633,6 +638,25 @@ class RunManager:
                 current[key] = resolve_record(record, record.store)
         return keys, current
 
+    @staticmethod
+    def _refresh_pending(current):
+        """Select records requiring reconciliation, not merely a history read."""
+        return tuple(
+            key for key, record in current.items()
+            if record.file_state == RunFileState.PREPROCESSING
+            or (
+                record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                and (not record.state.is_terminal or record.is_active)
+                and (
+                    RunManager._collection_pending(record)
+                    or (record.execution.available and (
+                        record.execution.backend_id is not None
+                        or (record.is_active and RunManager._needs_submission_recovery(record))
+                    ))
+                )
+            )
+        )
+
     async def refresh_async(self, records=None, *, on_error=None, retrieve_ended=False):
         """Refresh stored records, optionally collecting ended jobs' files.
 
@@ -640,8 +664,14 @@ class RunManager:
         this manager's active history.
         """
         keys, current = await run_blocking(self._refresh_records, records, on_error)
+        return await self._refresh_current_async(
+            keys, current, self._refresh_pending(current), retrieve_ended=retrieve_ended,
+        )
+
+    async def _refresh_current_async(self, keys, current, pending, *, retrieve_ended):
         groups = {}
-        for key, record in tuple(current.items()):
+        for key in pending:
+            record = current[key]
             if record.file_state == RunFileState.PREPROCESSING:
                 try:
                     record = await run_blocking(self.recover_preprocessing, record)
