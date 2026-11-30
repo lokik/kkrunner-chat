@@ -227,8 +227,7 @@ async def _run(spec):
             # no server to notify in that case; avoid a second failing cleanup.
             if active is not None:
                 active.unlink(missing_ok=True)
-                streams.terminal(outcome)
-                await streams.finish()
+                await streams.finish(outcome)
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
 
 
