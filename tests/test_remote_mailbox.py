@@ -98,7 +98,7 @@ def test_acknowledgement_retires_transient_state_only_if_receipt_exists(tmp_path
     active.write_text("pending")
     handle = encode_handle({
         "kind": "kkrunner",
-        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-boot"},
+        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
         "receipt_id": key,
         "socket_path": str(socket_path),
     })

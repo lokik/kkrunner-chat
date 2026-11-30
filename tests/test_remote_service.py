@@ -32,7 +32,7 @@ def _process_handle(tmp_path):
     outcome = tmp_path / "remote-outcomes" / ("a" * 32 + ".json")
     handle = {
         "kind": "kkrunner",
-        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-boot"},
+        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
         "receipt_id": "a" * 32,
         "socket_path": "/tmp/test-supervisor.sock",
     }
@@ -149,13 +149,13 @@ def test_remote_id_rejects_wrong_field_types():
     for handle in (
         {
             "kind": "kkrunner",
-            "identity": {"pid": True, "start_time": 10, "time_basis": "linux-boot"},
+            "identity": {"pid": True, "start_time": 10, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
             "receipt_id": "a" * 32,
             "socket_path": "/tmp/socket",
         },
         {
             "kind": "kkrunner",
-            "identity": {"pid": 11, "start_time": 10, "time_basis": "linux-boot"},
+            "identity": {"pid": 11, "start_time": 10, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
             "receipt_id": "../bad",
             "socket_path": "/tmp/socket",
         },
@@ -415,7 +415,7 @@ def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypa
     handle = encode_handle(
         {
             "kind": "kkrunner",
-            "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-boot"},
+            "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
             "receipt_id": "a" * 32,
             "socket_path": "/tmp/fake-socket",
         }
@@ -879,11 +879,23 @@ def test_remote_submit_json_setup_failure_closes_handshake(tmp_path, monkeypatch
             os.fstat(fd)
 
 
-def test_legacy_tick_identity_is_not_reinterpreted_as_seconds():
+def test_legacy_flat_tick_identity_is_rejected():
     handle = {
         "kind": "kkrunner",
         "pid": 42,
         "start_time": "123456",
+        "receipt_id": "a" * 32,
+        "socket_path": "/missing/socket",
+    }
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        decode_handle(encode_handle(handle))
+
+
+def test_legacy_seconds_identity_is_not_reinterpreted_as_ticks():
+    handle = {
+        "kind": "kkrunner",
+        "identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot",
+                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
         "receipt_id": "a" * 32,
         "socket_path": "/missing/socket",
     }
