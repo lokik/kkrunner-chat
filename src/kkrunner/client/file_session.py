@@ -779,27 +779,15 @@ class FileSession:
         return files, stdin
 
     async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
-        """Finalize owned files on the existing event loop, if any."""
-        if not status.state.is_terminal or status.output_pending:
-            raise RuntimeError("Cannot finalize files before backend output is ready")
+        """Collect uncaptured files after the caller has accepted producer output."""
         from kkrunner.execution import NO_EXECUTION_FAILURES
 
-        if status.file_error is not None:
-            self._files = self._files.fail_pending_files(status.file_error)
-            try:
-                self.close()
-            finally:
-                raise OSError(status.file_error)
+        if (not status.state.is_terminal or status.output_pending or status.file_error is not None
+                or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
+            raise RuntimeError("File finalization requires confirmed uncaptured producer output")
 
         try:
             self.close()
-            if self._files.captured_at is not None:
-                # Finalization is not historical restoration. Never modify
-                # files whose provenance has already been captured.
-                return self._files
-            if status.failure_phase in NO_EXECUTION_FAILURES:
-                self._files = self._files.skip_pending_files()
-                return self._files
             required = status.state == RunState.FINISHED and status.return_code == 0
             local = self.files_are_local
             if local:
