@@ -37,6 +37,15 @@ def dated_id(name=None, created_at=None):
     return f"{created.date().isoformat().replace('-', '')}-{name or uuid4().hex}"
 
 
+def mapped_file_session(client, plan):
+    """Prepare a mapped manifest for direct staging and collection tests."""
+    from kkrunner.client.file_session import FileSession, map_submission
+
+    directory, files = client._submission_files(plan)
+    directory, files = map_submission(client.target, files, directory, plan.mapping.canonicalized(client.target))
+    return directory, FileSession(client.target, files)
+
+
 def native_run(execution, files=None, *, client=None, record=None, initial_status=None,
                backend_id=None, submission_key=None, detached=False, spec=None, **options):
     """Construct a test fixture around an injected native execution binding."""

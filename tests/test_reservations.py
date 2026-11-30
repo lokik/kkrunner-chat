@@ -1,5 +1,5 @@
 from kkrunner import FilePlan
-from ._helpers import save_snapshot
+from ._helpers import mapped_file_session, save_snapshot
 
 from kkrunner.execution import ExecutionStatus
 """Reservations protect files and identities before any backend side effects."""
@@ -43,7 +43,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     assert first.record.execution.directory.remote is None
     assert first.record.files.stdout.remote_path is None
     assert calls == []
-    staging_directory, with_session = client.file_session(spec.file_plan)
+    staging_directory, with_session = mapped_file_session(client, spec.file_plan)
     directory, files = staging_directory, with_session.files
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     manager.reserve(resolved)

@@ -3,6 +3,7 @@
 Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
@@ -258,7 +259,7 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
     if isinstance(files, _Files):
         directory = files.working_directory
     else:
-        directory, files = files or client.file_session(ExecutionSpec(("true",)).file_plan)
+        directory, files = files or mapped_file_session(client, ExecutionSpec(("true",)).file_plan)
     initial_status = None
     backend_id = None
     if job.state != RunState.NEW:
@@ -288,7 +289,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 
     client = ExecutionClient()
     execution = _BackendExecution()
-    files = client.file_session(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)).file_plan)
+    files = mapped_file_session(client, ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)).file_plan)
     run = _fake_run(execution, files, client=client, backend_id="existing",
                      initial_status=ExecutionStatus(RunState.RUNNING))
     if finalized:
@@ -451,7 +452,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog):
     job = _FinishedExecution([])
     job.state = RunState.FINISHED
     job.delivery_error = OSError("FOLLOW stream truncated")
-    files = ExecutionClient(DirectBackend).file_session(spec.file_plan)
+    files = mapped_file_session(ExecutionClient(DirectBackend), spec.file_plan)
     run = _run_with_job(job, files)
     run.wait()
     assert run.state is RunState.FINISHED

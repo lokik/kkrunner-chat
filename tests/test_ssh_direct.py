@@ -1,5 +1,6 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts
@@ -271,7 +272,7 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         mapping=FileMapping(local_root=local, remote_root=remote),
     ),
     )
-    staging_directory, session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(DirectBackend, target=LoopbackSshTransport()), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
@@ -293,7 +294,7 @@ def test_remote_file_session_still_rejects_anonymous_named_file_roles(tmp_path, 
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{role: BytesIO()}))
     client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
     with pytest.raises(ValueError, match="Remote execution requires named files"):
-        client.file_session(spec.file_plan)
+        mapped_file_session(client, spec.file_plan)
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
@@ -320,7 +321,7 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
         mapping=FileMapping(local_root=local, remote_root=remote),
     ),
     )
-    staging_directory, session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(DirectBackend, target=LoopbackSshTransport()), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert not missing.exists()
     assert str(missing) in request["protected_files"]

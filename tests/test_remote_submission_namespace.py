@@ -1,3 +1,4 @@
+from ._helpers import mapped_file_session
 from kkrunner import FilePlan
 
 import pytest
@@ -43,7 +44,7 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
         return "/home/user"
 
     monkeypatch.setattr(SshTarget, "resolve_path", resolve)
-    staging_directory, session = executor.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(executor, spec.file_plan)
     working, files = staging_directory, session.files
     assert working.target == expected
     assert files.mapping.remote_root == (remote_root if remote_root not in (None, "~") else "/home/user")
@@ -68,7 +69,7 @@ def test_mapping_and_submission_directory_share_local_path_resolution(tmp_path, 
     )
 
     expected = "/scratch/project" + suffix
-    staging_directory, session = executor.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(executor, spec.file_plan)
     working, files = staging_directory, session.files
     assert working.target == expected
     assert files.mapping.map_local(local_root / name) == expected
@@ -87,4 +88,4 @@ def test_mapping_and_submission_directory_reject_symlink_escaping_root(tmp_path)
         file_plan=FilePlan(directory=local_root / "escape", input_file=None, output_file=None, mapping=launch),
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        executor.file_session(spec.file_plan)
+        mapped_file_session(executor, spec.file_plan)

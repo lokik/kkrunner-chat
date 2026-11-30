@@ -1,3 +1,4 @@
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 
@@ -232,7 +233,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         mapping=FileMapping(local_root=tmp_path / "unrelated", remote_root="/remote"),
     ),
     )
-    staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(target=LocalTarget()), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
@@ -370,7 +371,7 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
     client = ExecutionClient(target=SshTarget("cluster"))
     mapping = FileMapping(tmp_path, "/remote")
     (_, first), (_, second) = (
-        client.file_session(FilePlan(
+        mapped_file_session(client, FilePlan(
             directory=tmp_path, mapping=mapping,
             input_sync=policy, output_sync=policy,
         )) for policy in ("missing", "never")
@@ -393,7 +394,7 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
         cache_files="cache", input_sync="missing", output_sync="always",
     )
     client = ExecutionClient(target=SshTarget("cluster"))
-    directory, session = client.file_session(plan)
+    directory, session = mapped_file_session(client, plan)
     files = session.files
     assert directory.target == "/remote"
     assert files.mapping == mapping

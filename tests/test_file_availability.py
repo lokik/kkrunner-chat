@@ -1,5 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import pytest
@@ -375,7 +376,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
     ),
     )
-    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert tuple(version.path for version in staged_files.input_versions) == (literal,)
 
@@ -401,7 +402,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         ("true",),
         file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
     )
-    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.input_versions) == (original,)
     assert synced == [str(original)]
@@ -487,7 +488,7 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     source.write_text("input")
     (tmp_path / "input1.dat").write_text("unrelated")
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
-    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.input_versions) == (source,)
 

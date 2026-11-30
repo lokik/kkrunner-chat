@@ -1,5 +1,6 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
+from ._helpers import mapped_file_session
 from kkrunner import FilePlan
 from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel, NativeBinding
 from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -422,7 +423,7 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
     execution = _ControlledExecution()
     client = ExecutionClient()
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
-    run = native_run(execution, client.file_session(spec.file_plan), client=client, spec=spec)
+    run = native_run(execution, mapped_file_session(client, spec.file_plan), client=client, spec=spec)
     entered, release = Event(), Event()
     original = run._execute_native
 
@@ -452,7 +453,7 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
     execution = _ControlledExecution()
     client = ExecutionClient()
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
-    run = native_run(execution, client.file_session(spec.file_plan), client=client, spec=spec)
+    run = native_run(execution, mapped_file_session(client, spec.file_plan), client=client, spec=spec)
     entered, release = Event(), Event()
     original = run._monitor_native
 

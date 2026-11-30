@@ -1,5 +1,6 @@
 """Application output streams belong to the active submission, not file sessions."""
 
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from tests._helpers import native_run, drive_native
@@ -104,7 +105,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
-    staging_directory, files = ExecutionClient().file_session(spec.file_plan)
+    staging_directory, files = mapped_file_session(ExecutionClient(), spec.file_plan)
     file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec, allow_live_streams=True)
     job = _managed_job()
 
@@ -292,7 +293,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path = tmp_path / "out"
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
-    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)

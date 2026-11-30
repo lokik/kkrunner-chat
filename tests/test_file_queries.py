@@ -2,7 +2,7 @@
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from ._helpers import discover_and_collect
+from ._helpers import mapped_file_session, discover_and_collect
 
 import asyncio
 import errno
@@ -448,7 +448,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         input_sync="never",
     ),
     )
-    staging_directory, files = client.file_session(spec.file_plan)
+    staging_directory, files = mapped_file_session(client, spec.file_plan)
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
@@ -505,7 +505,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         output_sync="never",
     ),
     )
-    staging_directory, session = client.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
@@ -563,7 +563,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         output_sync="missing",
     ),
     )
-    staging_directory, session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(target=Observed()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     from kkrunner.client.file_session import FileSession
     session = FileSession.from_attachment(session.target, staged_files)
@@ -701,7 +701,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
-    staging_directory, session = client.file_session(ExecutionSpec(
+    staging_directory, session = mapped_file_session(client, ExecutionSpec(
         ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote),
                                         input_sync="never"),
     ).file_plan)

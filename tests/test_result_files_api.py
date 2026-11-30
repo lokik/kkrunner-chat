@@ -2,7 +2,7 @@
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from ._helpers import discover_and_collect
+from ._helpers import mapped_file_session, discover_and_collect
 
 import asyncio
 from ._helpers import save_snapshot
@@ -96,7 +96,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         )
         from kkrunner.client.file_session import FileSession
 
-        directory, staging = ExecutionClient(DirectBackend).file_session(spec.file_plan)
+        directory, staging = mapped_file_session(ExecutionClient(DirectBackend), spec.file_plan)
         _, before = file_session_module.prepare_submission(staging.target, staging.files, directory, spec=spec, allow_live_streams=True)
         part_files = FileSession.from_attachment(staging.target, before)
         assert source.read_text() == "launch input"
