@@ -1,12 +1,12 @@
-from ._helpers import save_snapshot
-
-from kkrunner.execution import ExecutionStatus
 """Administrative project reassignment for completed run records."""
 from __future__ import annotations
 
 from dataclasses import replace
 
 import pytest
+
+from ._helpers import save_snapshot
+from kkrunner.execution import ExecutionStatus
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
