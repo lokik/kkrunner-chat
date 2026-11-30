@@ -29,7 +29,6 @@ class _ControlledExecution:
 
     def __init__(self, *, fail_submit=False, already_running=False):
         self.native_status = ExecutionStatus(RunState.RUNNING if already_running else RunState.NEW)
-        self.output_error = None
         self.fail_submit = fail_submit
         self.entered = Event()
         self.release = Event()
@@ -58,7 +57,7 @@ class _ControlledExecution:
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
-        return ExecutionStatus(RunState.CANCELLED)
+        return ExecutionStatus(RunState.CANCELLED), None
 
     async def status(self, backend_id):
         return self.native_status
@@ -239,7 +238,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     closing, release_close = Event(), Event()
 
     async def observe(backend_id, on_output, *, output_requested=None):
-        return ExecutionStatus(RunState.UNKNOWN)
+        return ExecutionStatus(RunState.UNKNOWN), None
 
     async def close():
         closing.set()
@@ -337,7 +336,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
 
         async def observe(backend_id, on_output, *, output_requested=None):
             observed.set()
-            return ExecutionStatus(RunState.CANCELLED)
+            return ExecutionStatus(RunState.CANCELLED), None
 
         async def close():
             closed.append(future.done())

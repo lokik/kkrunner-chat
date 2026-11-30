@@ -70,7 +70,6 @@ class Run:
         self.callback = callback
         self.result = None
         self._exception = None
-        self._result_exception = None
         self._settled = False
         # One lock for the client lifecycle and its native operations.
         self._lock = RLock()
@@ -269,6 +268,7 @@ class Run:
     async def _finish_async(self, *, request=None, on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
+        pending = None
         accepted = request is None
         record = self._record
         observe = request is not None or (record.is_active and self._needs_native_observation(record))
@@ -287,7 +287,7 @@ class Run:
                 if record.file_state == RunFileState.FAILED:
                     self._exception = RuntimeError(record.file_message or "Run file processing failed")
                 elif record.file_state == RunFileState.POSTPROCESSED:
-                    self._result_exception = ProcessingPending("Another observer processed this Run")
+                    pending = ProcessingPending("Another observer processed this Run")
                 else:
                     self.result = captured_outcome(record.files, record)
                 return
@@ -311,11 +311,11 @@ class Run:
                     self.result = None
                 return
             if status.output_pending:
-                self._result_exception = ProcessingPending("Backend output is still being published")
+                pending = ProcessingPending("Backend output is still being published")
                 self.result = None
                 return
             if self.file_state == RunFileState.POSTPROCESSING:
-                self._result_exception = ProcessingPending("Interrupted processing requires explicit retry")
+                pending = ProcessingPending("Interrupted processing requires explicit retry")
                 return
 
             if self.file_state != RunFileState.READY:
@@ -338,7 +338,7 @@ class Run:
                     return
                 self._set_file_state(RunFileState.READY, files=fields["files"])
             if self._process_result is None:
-                self._result_exception = ProcessingPending("Postprocessing requires a client callback")
+                pending = ProcessingPending("Postprocessing requires a client callback")
                 self.result = None
                 return
             try:
@@ -346,7 +346,7 @@ class Run:
                     self._record = begin_processing(self._record)
                 self.result = process_captured_outcome(self._record, self._process_result)
             except ProcessingPending as exc:
-                self._result_exception = exc
+                pending = exc
                 self.result = None
                 return
             except BaseException as exc:
@@ -362,9 +362,9 @@ class Run:
                 completion = self._failed_files(collection_failure_phase(not self._file_session.files_are_local), exc)
         finally:
             if accepted:
-                await self._settle_async(completion)
+                await self._settle_async(completion, pending=pending)
 
-    async def _settle_async(self, completion):
+    async def _settle_async(self, completion, *, pending=None):
         """Release resources, publish completion, and then release file ownership."""
         receipt = None
         try:
@@ -415,11 +415,15 @@ class Run:
                     if self._exception is None:
                         self._exception = exc
         finally:
+            # An operational failure takes precedence over an unavailable result.
+            if self._exception is None:
+                self._exception = pending
             try:
                 if self.callback is not None:
                     self.callback(self.result)
-            except BaseException as exc:
-                self._result_exception = exc
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Completion observer failed")
             finally:
                 self._settled = True
 
@@ -632,8 +636,6 @@ class Run:
     def _result_or_raise(self):
         if self._exception is not None:
             raise self._exception
-        if self._result_exception is not None:
-            raise self._result_exception
         return self.result
 
     def wait(self):

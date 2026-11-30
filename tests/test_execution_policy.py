@@ -89,7 +89,7 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
 
 
 class _UnknownExecution:
-    output_error = None
+
     can_stop_observation = True
 
     def configure_observation(self, **options):
@@ -101,7 +101,7 @@ class _UnknownExecution:
 
     async def observe(self, backend_id, on_output, **options):
         from kkrunner.execution import ExecutionStatus
-        return ExecutionStatus(RunState.UNKNOWN)
+        return ExecutionStatus(RunState.UNKNOWN), None
 
     async def close(self):
         pass

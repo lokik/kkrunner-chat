@@ -503,7 +503,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
     job = _attached_job(tmp_path)
 
     async def follow(backend_id, _on_output, *, output_requested=None):
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def never_poll(backend_id):
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
@@ -549,7 +549,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
         job.add_output_listener(listener)
         await asyncio.wait_for(output_requested.wait_for_change(False), 1)
         on_output(b"second", "out")
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job.execution, "observe", observe)
     drive_native(job)

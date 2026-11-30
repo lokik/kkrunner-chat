@@ -27,7 +27,7 @@ class _RawRunner:
         self.exception = None
         self.failure_phase = None
         self.failure_message = None
-        self.output_error = None
+
 
     @property
     def return_code(self):
@@ -47,7 +47,7 @@ class _RawRunner:
         return "job-1", await self.status("job-1")
 
     async def observe(self, backend_id, on_output, **options):
-        return await self.status(backend_id)
+        return await self.status(backend_id), None
 
     async def cancel(self, backend_id):
         self.state = RunState.CANCELLED

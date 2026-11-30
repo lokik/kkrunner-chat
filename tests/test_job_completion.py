@@ -33,7 +33,7 @@ def test_run_wait_repeats_submission_failure(tmp_path, monkeypatch):
         run.close()
 
 
-def test_result_is_not_published_before_completion_callback_finishes(tmp_path):
+def test_result_is_not_published_before_completion_callback_finishes(tmp_path, caplog):
     entered, release = Event(), Event()
     failure = ValueError("callback failed")
 
@@ -53,11 +53,10 @@ def test_result_is_not_published_before_completion_callback_finishes(tmp_path):
                     run.wait()
             finally:
                 release.set()
-            with pytest.raises(ValueError) as caught:
-                first.result(timeout=5)
-        assert caught.value is failure
-        with pytest.raises(ValueError) as repeated:
-            run.wait()
-        assert repeated.value is failure
+            outcome = first.result(timeout=5)
+        assert outcome.return_code == 0
+        assert run.wait() is outcome
+        assert run.exception is None
+        assert "Completion observer failed" in caplog.text
     finally:
         run.close()

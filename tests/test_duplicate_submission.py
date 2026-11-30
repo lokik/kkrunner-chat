@@ -20,7 +20,7 @@ class _Runner:
         self._done = Event()
         self.result = SimpleNamespace(return_code=None)
         self.exception = None
-        self.output_error = None
+
         self.failure_phase = None
         self.failure_message = None
 
@@ -43,7 +43,7 @@ class _Runner:
 
     async def observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return await self.status(backend_id)
+        return await self.status(backend_id), None
 
     async def cancel(self, backend_id):
         self.state = RunState.CANCELLED

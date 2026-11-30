@@ -73,6 +73,33 @@ def test_completion_callback_receives_finished_result(tmp_path):
     assert results == [run.result]
 
 
+def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
+    from kkrunner import ProcessingPending
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    def callback(_):
+        raise ValueError("notification failed")
+
+    run.callback = callback
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None
+
+    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._job.execution, "observe", observe)
+    with pytest.raises(ProcessingPending, match="still being published") as first:
+        run.run()
+    with pytest.raises(ProcessingPending) as second:
+        run.wait()
+    assert first.value is second.value is run.exception
+    assert run.state == manager.store.get(run.id).state == RunState.FINISHED
+    assert run.file_state == RunFileState.WAITING
+    assert "Completion observer failed" in caplog.text
+
+
 @pytest.mark.parametrize("error", [OSError("temporarily disconnected"), CalledProcessError(255, ["ssh"])])
 def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, monkeypatch, error):
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -214,7 +241,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     async def observe(backend_id, on_output, *, output_requested=None):
         observed.append(manager.store.get(run.id))
         assert job.state == run.state == run.record.state == RunState.FINISHED
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job.execution, "submit", submit)
     monkeypatch.setattr(job.execution, "observe", observe)
