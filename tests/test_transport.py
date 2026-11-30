@@ -615,7 +615,7 @@ def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, 
 
     async def check():
         with pytest.raises(FileNotFoundError) as original:
-            await transport.get_file("/remote/output", tmp_path / "result", overwrite=False)
+            await file_transport.get_file(transport, "/remote/output", tmp_path / "result", overwrite=False)
         assert "missing-kkrunner-ssh-executable" in str(original.value)
 
     asyncio.run(check())
@@ -1155,17 +1155,17 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
 
     async def check():
         expected = hashlib.sha256(b"stable result").hexdigest()
-        version = await transport.get_file(source, destination)
+        version = await file_transport.get_file(transport, source, destination)
         assert version.digest == expected
         assert version.fingerprint is not None and version.is_current()
         assert destination.read_bytes() == b"stable result"
         destination.unlink()
 
         with pytest.raises(OSError, match="overwritten"):
-            await transport.get_file(source, destination, expected_digest="wrong", overwrite=False)
+            await file_transport.get_file(transport, source, destination, expected_digest="wrong", overwrite=False)
         assert not destination.exists()
 
-        version = await transport.get_file(
+        version = await file_transport.get_file(transport,
             source, destination, expected_digest=expected, overwrite=False,
         )
         assert version.digest == expected and version.is_current()
@@ -1179,7 +1179,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
                 return command
 
         with pytest.raises(OSError, match="exit status 7"):
-            await FailedProducer(compression=None).get_file(
+            await file_transport.get_file(FailedProducer(compression=None),
                 source, destination, expected_digest=expected, overwrite=False,
             )
         assert not destination.exists()
@@ -1193,7 +1193,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
                 return receipt
 
         with pytest.raises(OSError, match="Staged file identity changed before publication"):
-            await RewritingTarget(compression=None).get_file(
+            await file_transport.get_file(RewritingTarget(compression=None),
                 source, destination, expected_digest=expected, overwrite=False,
             )
         assert not destination.exists()
@@ -1205,7 +1205,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
                 return receipt
 
         with pytest.raises(FileExistsError):
-            await RacingTarget(compression=None).get_file(
+            await file_transport.get_file(RacingTarget(compression=None),
                 source, destination, expected_digest=expected, overwrite=False,
             )
         assert destination.read_bytes() == b"another producer"
@@ -1223,14 +1223,14 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     source.symlink_to(target)
     result = tmp_path / "result"
     transport = _LoopbackSshTransport(compression=None)
-    asyncio.run(transport.get_file(source, result))
+    asyncio.run(file_transport.get_file(transport, source, result))
     assert result.read_bytes() == b"payload"
     with pytest.raises(OSError):
         asyncio.run(transport.get_files(("alias",), source_dir, tmp_path / "batch"))
     assert not (tmp_path / "batch" / "alias").exists()
     confined = tmp_path / "confined"
     with pytest.raises(OSError):
-        asyncio.run(transport.get_file(source, confined, source_directory=source_dir,
+        asyncio.run(file_transport.get_file(transport, source, confined, source_directory=source_dir,
                                        overwrite=False))
     assert not confined.exists()
 
@@ -1238,7 +1238,7 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     inside.write_bytes(b"inside")
     source.unlink()
     source.symlink_to(inside)
-    version = asyncio.run(transport.get_file(source, confined, source_directory=source_dir,
+    version = asyncio.run(file_transport.get_file(transport, source, confined, source_directory=source_dir,
                                              overwrite=False))
     assert version.is_current()
     assert confined.read_bytes() == b"inside"
@@ -1306,7 +1306,7 @@ def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
     async def download(target):
         if batch:
             return await target.get_files(names, source, destination)
-        return {str(destination / names[0]): await target.get_file(
+        return {str(destination / names[0]): await file_transport.get_file(target,
             source / names[0], destination / names[0],
         )}
 
@@ -1339,6 +1339,7 @@ def test_ssh_archive_only_compiles_remote_function(tmp_path, upload):
 
     target = Target(compression=None)
     assert not hasattr(target, "put_file")
+    assert not hasattr(target, "get_file")
     operation = file_transport.put_file if upload else file_transport.get_file
     asyncio.run(operation(target, source / "file", destination / "file"))
     assert compiled == [receive_archive if upload else send_archive]
@@ -1487,7 +1488,7 @@ def test_ssh_metadata_only_download_does_not_hash_contents(tmp_path, monkeypatch
             (("file", "first"), ("file", "second")), source, destination, digest=False,
         ))
     else:
-        version = asyncio.run(transport.get_file(source / "file", destination / "first", digest=False))
+        version = asyncio.run(file_transport.get_file(transport, source / "file", destination / "first", digest=False))
         versions = {str(version.path): version}
     assert len(versions) == (2 if batch else 1)
     for version in versions.values():
@@ -1498,7 +1499,7 @@ def test_ssh_metadata_only_download_does_not_hash_contents(tmp_path, monkeypatch
 
 def test_ssh_verified_download_cannot_disable_digest(tmp_path):
     with pytest.raises(ValueError, match="Expected digest requires"):
-        asyncio.run(_LoopbackSshTransport().get_file(
+        asyncio.run(file_transport.get_file(_LoopbackSshTransport(),
             tmp_path / "source", tmp_path / "destination",
             expected_digest="0" * 64, digest=False,
         ))

@@ -17,7 +17,6 @@ class Target:
 
     Target operations are asynchronous because remote execution is mostly
     I/O. Only targets supporting file transfer implement the transfer methods.
-    ``get_file()`` is an exact one-file download primitive.
     ``put_files()`` and ``get_files()`` accept exact relative paths or explicit
     source/destination pairs, with separate roots for the two filesystems.
     Downloads return file versions; batch uploads return destination-keyed digests.
@@ -90,13 +89,6 @@ class Target:
         raise NotImplementedError
 
     # File operations delegate to the file layer, not a transport implementation.
-    async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
-                       digest=True):
-        """Publish a regular file, optionally confined to source_directory."""
-        from kkrunner.files.transport import get_file
-        return await get_file(self, source, destination, source_directory=source_directory,
-                              expected_digest=expected_digest, overwrite=overwrite, digest=digest)
-
     async def put_files(self, files, source_directory, destination_directory, *, digest=True):
         """Upload exact files; digest selects all, none, or destination paths."""
         from kkrunner.files.transport import put_files

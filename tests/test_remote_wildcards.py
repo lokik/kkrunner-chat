@@ -861,7 +861,7 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
         pytest.fail("The complete frozen plan must be validated before filesystem I/O")
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected)
-    monkeypatch.setattr(type(target), "get_file", unexpected)
+    monkeypatch.setattr(file_transport, "get_file", unexpected)
     monkeypatch.setattr(type(target), "get_files", unexpected)
     session = FileSession(
         FileContext(target, files.mapping), files, WorkingDirectory(local, remote),

@@ -91,8 +91,8 @@ class FileAccess:
             raise FileExistsError(f"Historical file was not retrieved: {target} already exists")
 
         try:
-            await self.target.get_file(
-                entry.remote_path, target, source_directory=source_directory,
+            await transport.get_file(
+                self.target, entry.remote_path, target, source_directory=source_directory,
                 expected_digest=expected_digest, overwrite=False,
             )
         except FileNotFoundError as exc:
