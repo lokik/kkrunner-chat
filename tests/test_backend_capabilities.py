@@ -20,7 +20,7 @@ MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER,
 
 def test_capabilities_are_immutable_and_backend_specific():
     assert BackendConfig("direct").supports == frozenset({BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
-    assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.ACKNOWLEDGE, BackendCapability.FLEXIBLE_DETACHMENT}
+    assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.FLEXIBLE_DETACHMENT}
     assert BackendConfig("slurm").supports == MANAGED
     assert BackendConfig("psij").supports == MANAGED - {BackendCapability.RECOVER}
     assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED - {BackendCapability.RECOVER}
@@ -164,24 +164,24 @@ def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, PsijBackend, SlurmBackend))
-def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monkeypatch):
+def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monkeypatch, tmp_path):
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    from kkrunner.runs.files import acknowledge_receipts
+    from types import SimpleNamespace
+
     client = ExecutionClient(backend, target=SshTarget("invalid.invalid"))
+    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend,
+                                  backend_id="accepted", submission_key="submission")
 
     def unexpected(*args, **kwargs):
         pytest.fail("no receipt to acknowledge")
 
     monkeypatch.setattr(client, "_invoke", unexpected)
-    assert asyncio.run(client.acknowledge_async(None)) is False
-    assert asyncio.run(client.acknowledge_submission_async(None)) is False
-
-    # Exercise the public dispatch rather than directly invoking a private
-    # helper which is only used for receipt-owning backends.
-    from types import SimpleNamespace
-
-    runner = SimpleNamespace(manager=None, run=lambda: "result")
-    monkeypatch.setattr(client, "_command_run", lambda *args, **kwargs: runner)
-    monkeypatch.setattr(client, "_run_one_shot", unexpected)
-    assert client.run("command") == "result"
+    assert asyncio.run(client.acknowledge_async(execution)) is False
+    assert asyncio.run(client.acknowledge_submission_async(execution)) is False
+    assert asyncio.run(acknowledge_receipts(
+        SimpleNamespace(execution=execution), submission=True, result=True, client_for=unexpected,
+    )) is False
 
 
 @pytest.mark.parametrize("options", ({"executor_name": ""}, {"url": ""}))

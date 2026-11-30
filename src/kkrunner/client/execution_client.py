@@ -145,7 +145,7 @@ class ExecutionClient:
             raise ValueError("Run belongs to a different transport or backend")
 
     async def _acknowledge(self, execution, operation, identity):
-        if BackendCapability.ACKNOWLEDGE not in self.backend.supports:
+        if not hasattr(self.backend.implementation, operation):
             return False
         self._validate_execution(execution)
         if identity is None:

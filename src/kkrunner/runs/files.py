@@ -10,7 +10,6 @@ import os
 import stat
 from subprocess import SubprocessError
 
-from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState
 from kkrunner.files.versions import FileVersion
@@ -35,11 +34,13 @@ def receipt_ready_to_acknowledge(run):
 async def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
     """Best-effort receipt cleanup using one client for the requested ACKs."""
     execution = record.execution
-    if (execution.backend_id is None
-            or BackendCapability.ACKNOWLEDGE not in execution.backend.supports):
+    if execution.backend_id is None or not execution.backend.available:
         return False
-    submission = submission and execution.submission_key is not None
-    result = result and receipt_ready_to_acknowledge(record)
+    backend = execution.backend.implementation
+    submission = (submission and execution.submission_key is not None
+                  and hasattr(backend, "acknowledge_submission"))
+    result = (result and hasattr(backend, "acknowledge")
+              and receipt_ready_to_acknowledge(record))
     if not (submission or result):
         return False
     try:
