@@ -64,7 +64,7 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     if reject_file_aliases and root is None:
         raise ValueError("Rejecting file aliases requires a source root")
     if root is None:
-        paths = (os.fsdecode(path) for path in sources)
+        paths = tuple(os.fsdecode(path) for path in sources)
         real_root = None
     else:
         absolute_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
@@ -94,8 +94,8 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
             else:
                 paths[pattern] = None
 
-    results = []
-    for path in paths:
+    results = {}
+    for path in dict.fromkeys(paths):
         try:
             info = os.stat(path)
             if real_root is not None:
@@ -116,8 +116,10 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
             item = {"path": path, "status": "missing"}
         except OSError as exc:
             item = {"path": path, "status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
-        results.append(item)
-    return results
+        results[path] = item
+    # Literal queries preserve request order and multiplicity. Repeated
+    # paths share one observation, including errors and missing files.
+    return [results[path].copy() for path in paths]
 
 
 @portable
