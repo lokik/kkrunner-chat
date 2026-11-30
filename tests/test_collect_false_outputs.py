@@ -238,7 +238,7 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     assert matching_file(run.files, local / "input.dat") is None
     assert matching_file(run.files, local / "protected" / "inside.dat") is None
     assert matching_file(run.files, local / "cache.dat") is not None
-    assert not any(run.files.is_pattern(entry) for entry in run.files.outputs)
+    assert not any(entry.is_pattern() for entry in run.files.outputs)
 
 
 def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):

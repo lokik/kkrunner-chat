@@ -326,7 +326,7 @@ class FileSession:
         remote_root = manifest.mapping.remote_root
         trees = set()
         for entry in manifest.caches:
-            (patterns if manifest.is_pattern(entry) else exact).append(entry.remote_path)
+            (patterns if entry.is_pattern() else exact).append(entry.remote_path)
             if entry.kind == "tree":
                 trees.add(PurePosixPath(entry.remote_path))
 

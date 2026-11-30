@@ -46,7 +46,7 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
                 staged[entry.local_path] = target
     for entries, protect_patterns in ((files.inputs, selected_entries is None), (files.caches, True)):
         for entry in entries:
-            if not files.is_pattern(entry):
+            if not entry.is_pattern():
                 protected[path(entry)] = None
             elif protect_patterns:
                 patterns[path(entry)] = None

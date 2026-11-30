@@ -304,7 +304,7 @@ def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_pa
     files = FileManifest.from_spec(auxiliary)
     assert files.input is None
     assert files.input_file is None
-    assert files.is_pattern(files.inputs[0])
+    assert files.inputs[0].is_pattern()
     spec = replace(auxiliary, input_file=FileSpec("input[1]", write=True),
                    input_files=("*.dat", FileSpec("input[1]")))
     files = FileManifest.from_spec(spec)
@@ -313,8 +313,8 @@ def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_pa
     assert files.input.write
     assert len(files.inputs) == 1
     assert files.input_entries == (files.input, *files.inputs)
-    assert not files.is_pattern(files.input)
-    assert files.is_pattern(files.inputs[0])
+    assert not files.input.is_pattern()
+    assert files.inputs[0].is_pattern()
     assert files.output_excluded(primary)
     assert not files.output_excluded(str(tmp_path / "input1"))
     restored = FileManifest(**asdict(files))
@@ -814,7 +814,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     member, = session.files.input_members
     assert not session.files.inputs
     assert member.local_path == str(first)
-    assert not session.files.is_pattern(member)
+    assert not member.is_pattern()
     assert request["protected_files"] == [str(first)]
     assert request["protected_patterns"] == []
     assert request["argv"] == list(spec.argv)
