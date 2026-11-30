@@ -181,6 +181,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
 
     pumps = []
     stopping = None
+    stopped_before_exit = False
     try:
         for kind, source in (("out", process.stdout), ("err", process.stderr)):
             if source is not None:
@@ -191,12 +192,13 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
             if exited in done:
                 exited.result()
                 if on_exit is not None:
-                    on_exit(process.returncode, stopping is not None)
+                    on_exit(process.returncode, stopped_before_exit)
             for task in pumps:
                 if task in done:
                     task.result()
             if stop_requested in done and pending:
                 stop_requested.result()
+                stopped_before_exit = not exited.done()
                 stopping = asyncio.create_task(stop_process_group(process.pid, exited))
                 pending.add(stopping)
             if stopping in done:
