@@ -181,3 +181,45 @@ def test_cancelled_conflict_check_does_not_start_recovery(tmp_path, monkeypatch)
             manager.store.get(record.id)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_busy_history_ownership_does_not_read_unless_requested(tmp_path, monkeypatch, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    owner = store.observation_lock(record)
+    original = store.get
+    reads = []
+
+    def get(run_id):
+        reads.append(run_id)
+        return original(run_id)
+
+    monkeypatch.setattr(store, "get", get)
+    assert owner.acquire(blocking=False)
+    try:
+        assert manager._read_file_ownership(record, read_busy=False) == (None, None)
+        with pytest.raises(RuntimeError, match="A live client owns"):
+            manager._read_file_ownership(record, required=True)
+        assert reads == []
+        latest, acquired = manager._read_file_ownership(record)
+        assert latest == record
+        assert acquired is None
+        assert reads == [record.id]
+        busy = ValueError("custom ownership error")
+        with pytest.raises(ValueError) as raised:
+            manager._claim_client_files(record, busy_error=busy)
+        assert raised.value is busy
+    finally:
+        owner.release()
+
+    latest, acquired = manager._read_file_ownership(record, required=True)
+    try:
+        assert latest == record
+        assert acquired is not None
+        assert not owner.acquire(blocking=False)
+    finally:
+        acquired.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
