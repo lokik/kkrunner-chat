@@ -14,7 +14,6 @@ from time import monotonic
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend
 from kkrunner.backends.support.messages import status_reply
-from kkrunner.client.contracts import OutputSubscription
 from kkrunner.client.backend_execution import query_status_replies
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle
@@ -177,8 +176,6 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
     decode_handle(identity, expected_kind="slurm")
     if not (options.get("stdout_path") or options.get("stderr_path")):
         return await wait_slurm(target, identity)
-    if subscription is None:
-        subscription = OutputSubscription(True)
     last_output = float("-inf")
 
     def receive(data, kind):

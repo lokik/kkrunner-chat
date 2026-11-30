@@ -1394,3 +1394,34 @@ def test_file_observer_only_reads_control_while_observing(client_completion):
         assert len(reads) == int(client_completion)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("output", [False, True])
+def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypatch, output):
+    import io
+    from kkrunner.support.growing_file_tail import observe_file_subscription
+
+    path = tmp_path / "out"
+    data = b"x" * (65536 * 3)
+    path.write_bytes(data)
+    facts = {"state": "finished"}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Known replay requires no task, future, or live watch")
+
+    async def check():
+        sink = io.BytesIO()
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "create_task", unexpected)
+            patch.setattr(asyncio.get_running_loop(), "create_future", unexpected)
+            patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
+            observed, drained, error = await observe_file_subscription(
+                facts, {"out": path}, {"out": sink}, {"out": 0},
+                None, output=output, poll_interval=.2,
+            )
+        assert observed is facts
+        assert drained is output
+        assert error is None
+        assert sink.getvalue() == (data if output else b"")
+
+    asyncio.run(check())

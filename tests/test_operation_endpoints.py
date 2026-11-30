@@ -283,3 +283,31 @@ def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatc
         assert seen == [True]
 
     asyncio.run(verify())
+
+
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+@pytest.mark.parametrize("output", [False, True])
+def test_follow_accepts_completion_without_subscription(endpoint_type, tmp_path, output):
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    path = tmp_path / "out"
+    path.write_bytes(b"saved output")
+    facts = {"state": "finished", "return_code": 0}
+    seen = []
+
+    async def completion():
+        seen.append("completion")
+        return facts
+
+    async def verify():
+        chunks = []
+        reply = await asyncio.wait_for(endpoint_type().follow(
+            Operation.standalone(controlled_named_files), None,
+            lambda data, kind: chunks.append(data),
+            completion=completion, output=output, stdout_path=str(path),
+        ), 5)
+        assert reply == dict(facts, output_drained=output)
+        assert b"".join(chunks) == (b"saved output" if output else b"")
+        assert seen == ["completion"]
+
+    asyncio.run(verify())
