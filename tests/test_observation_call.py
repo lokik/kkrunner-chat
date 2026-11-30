@@ -14,7 +14,7 @@ def test_observation_releases_call(with_completion, outcome):
     async def exercise():
         call = _Call()
         subscription = object()
-        completion = object() if with_completion else None
+        completion = AsyncMock() if with_completion else None
         call.close = AsyncMock()
         wait = call.wait_with_output = AsyncMock()
         facts = {"state": "finished"}
@@ -94,7 +94,7 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
                 terminal.set_result({"state": "finished"})
 
         call._send_control = send
-        waiting = asyncio.create_task(call.wait_with_output(subscription, completion=completion))
+        waiting = asyncio.create_task(call.wait_with_output(subscription, completion=lambda: completion))
         await asyncio.wait_for(changing.wait(), 1)
         completion.set_result({"state": "finished"})
         assert await asyncio.wait_for(waiting, 1) == {"state": "finished"}
@@ -116,7 +116,7 @@ def test_completion_control_failure_does_not_cancel_invocation():
         completion.set_result({"state": "finished"})
         with pytest.raises(OSError, match="cannot send completion"):
             await asyncio.wait_for(call.wait_with_output(
-                OutputSubscription(True), completion=completion,
+                OutputSubscription(True), completion=lambda: completion,
             ), 1)
         assert not call._task.done()
         call._task.cancel()
@@ -133,7 +133,7 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
         call._task, completion = loop.create_future(), loop.create_future()
         call._send_control = AsyncMock()
         subscription = OutputSubscription(True)
-        waiting = asyncio.create_task(call.wait_with_output(subscription, completion=completion))
+        waiting = asyncio.create_task(call.wait_with_output(subscription, completion=lambda: completion))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         facts = {"state": "finished"}

@@ -63,7 +63,7 @@ class _Call:
         self._output_enabled = enabled
 
     async def wait_with_output(self, subscription, *, completion=None):
-        """Forward subscription and optional client completion on one invocation."""
+        """Forward subscription and optional completion from a client coroutine factory."""
         import json
 
         async def forward_output():
@@ -77,7 +77,7 @@ class _Call:
                     return
 
         async def notify():
-            facts = await completion
+            facts = await completion()
             await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
 
         waiting = self._task

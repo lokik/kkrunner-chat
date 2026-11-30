@@ -161,15 +161,9 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
             last_output = monotonic()
         on_output(data, kind)
 
-    completion = asyncio.create_task(wait_slurm(
-        target, identity,
-        recent_output=lambda: monotonic() - last_output < _POLL_INTERVAL,
-    ))
-    try:
-        return await target.follow(
-            Operation.standalone(controlled_named_files), None, receive, subscription=subscription,
-            completion=completion, **options,
-        )
-    finally:
-        completion.cancel()
-        await asyncio.gather(completion, return_exceptions=True)
+    return await target.follow(
+        Operation.standalone(controlled_named_files), None, receive, subscription=subscription,
+        completion=partial(wait_slurm, target, identity,
+                           recent_output=lambda: monotonic() - last_output < _POLL_INTERVAL),
+        **options,
+    )
