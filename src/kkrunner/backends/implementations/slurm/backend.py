@@ -127,8 +127,8 @@ class SlurmBackend(Backend):
         return native_status_reply(_statuses([handle])[0])
 
     @staticmethod
-    def recover(run_id, request, *, submitted_at=None):
-        options = SlurmBackend.validate_options(**dict(request.get("backend_options") or {}))
+    def recover(run_id, backend_options, *, submitted_at=None):
+        options = SlurmBackend.validate_options(**backend_options)
         cluster = options["cluster"]
         recovered = scheduler.recover(run_id, submitted_at=submitted_at, cluster=cluster)
         if recovered is None:

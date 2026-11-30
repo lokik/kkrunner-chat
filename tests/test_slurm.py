@@ -781,7 +781,7 @@ def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, accounting
     monkeypatch.setattr(slurm, "submission_marker", submission_marker)
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     receipt = SlurmBackend.recover(
-        "run-123", {"backend_options": {"cluster": "test"}},
+        "run-123", {"cluster": "test"},
         submitted_at="2026-10-13T08:00:00",
     )
     assert decode_handle(receipt["remote_id"]) == {

@@ -26,16 +26,13 @@ class MpiOptions(TypedDict, total=False):
     warning: bool
 
 
-class RecoveryRequest(TypedDict, total=False):
-    backend_options: BackendOptions
-
-
-class _CommandRequest(RecoveryRequest):
+class _CommandRequest(TypedDict):
     directory: str
     argv: List[str]
 
 
 class ExecutionRequest(_CommandRequest, total=False):
+    backend_options: BackendOptions
     submission_key: Optional[str]
     detached: bool
     mpi_argv: Optional[List[str]]

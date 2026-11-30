@@ -223,8 +223,7 @@ class ExecutionClient:
             raise UnsupportedCapability("No saved submission key")
         try:
             state = await self._invoke(
-                "recover", execution.submission_key,
-                {"backend_options": dict(self.backend.options)},
+                "recover", execution.submission_key, dict(self.backend.options),
                 submitted_at=submitted_at,
             )
         except NotImplementedError as exc:
