@@ -283,3 +283,23 @@ def test_old_marked_layout_is_rejected_without_migration(tmp_path):
     with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
         store.save(RunManager(store).new_record(directory=tmp_path))
     assert not store._layout_marker.exists()
+
+
+@pytest.mark.parametrize("newest", [False, True])
+def test_limited_history_validates_selected_day_but_skips_later_days(tmp_path, newest):
+    store = RunStore(tmp_path / "runs")
+    selected_day, skipped_day = (2, 1) if newest else (1, 2)
+    good = store.save(_record(store, tmp_path, "good", RunState.FINISHED,
+                             f"2025-01-{selected_day:02d}T12:00:00+00:00"))
+    bad = store.save(_record(store, tmp_path, "bad", RunState.FINISHED,
+                            f"2025-01-{selected_day:02d}T08:00:00+00:00"))
+    skipped = store.save(_record(store, tmp_path, "skipped", RunState.FINISHED,
+                                f"2025-01-{skipped_day:02d}T10:00:00+00:00"))
+    store._path(skipped).write_text("invalid json")
+    assert good in store.runs(active=False, newest=newest, limit=2)
+    store._path(bad).write_text("invalid json")
+    with pytest.raises(CorruptRunRecord):
+        store.runs(active=False, newest=newest, limit=1)
+    errors = []
+    assert store.runs(active=False, newest=newest, limit=1, on_error=errors.append) == (good,)
+    assert [error.path for error in errors] == [store._path(bad)]
