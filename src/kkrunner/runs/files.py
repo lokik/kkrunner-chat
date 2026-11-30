@@ -116,7 +116,8 @@ async def retrieve_result_files(record, *, reserve):
     result_paths.update(os.fspath(version.path) for version in record.files.output_versions)
 
     # Each destination has one transfer, one agreed digest and all its
-    # requested aliases. Resolution and validation precede reservation.
+    # requested aliases. Reserve all mapped requests before attempting I/O
+    # on their remote sources, including sources that may have disappeared.
     transfers = {}
     updates = {}
     try:
