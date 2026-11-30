@@ -10,7 +10,7 @@ import os
 import posixpath
 import shlex
 import subprocess
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -26,7 +26,7 @@ from kkrunner.files.snapshots import snapshot_destination
 from kkrunner.files.versions import FileVersion
 
 from kkrunner.files.staging import staged_local_file
-from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive
+from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive, transfer_path
 from ...base import Target, _completed_process
 from ...rpc import operation_payload, operation_result
 from .rpc import operation_command
@@ -216,25 +216,15 @@ class SshTarget(Target):
             if not member.parts or ".." in member.parts:
                 raise ValueError(f"File is outside transfer directory: {source}")
 
-        if expected_digest is None and overwrite:
-            receipts = await self.get_files(
-                [(member, destination.name)],
-                source_directory=root, destination_directory=destination.parent,
-            )
-            version, = receipts.values()
-            return version
-
-        receipt = SimpleNamespace(fingerprint=None)
-        with staged_local_file(destination, overwrite=overwrite, receipt=receipt) as temporary:
-            receipts = await self._transfer_files(
-                [(member, temporary.name)], root, temporary.parent,
-                upload=False, staged=True,
-            )
-            version, = receipts.values()
-            receipt.fingerprint = version.fingerprint
-            if expected_digest is not None and version.digest != expected_digest:
-                raise OSError(f"Historical result files have been overwritten: {destination}")
-        return FileVersion(destination, receipt.fingerprint, version.digest)
+        receipts = await self._transfer_files(
+            [(member, destination.name)], root, destination.parent,
+            upload=False, expected_digest=expected_digest, overwrite=overwrite,
+        )
+        version, = receipts.values()
+        if expected_digest is not None or not overwrite:
+            # Preserve the explicit historical pathname's namespace.
+            return FileVersion(destination, version.fingerprint, version.digest)
+        return version
 
     async def put_directory(self, source, destination):
         source = Path(source)
@@ -361,9 +351,9 @@ class SshTarget(Target):
                 raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
         return receipt
 
-    def _archive_command(self, function, directory, compression, *, remote, tree=False, staged_member=None):
+    def _archive_command(self, function, directory, compression, *, remote, tree=False, staged_manifest=None):
         entrypoint, definitions = portable_bundle(function)
-        staged = "" if staged_member is None else f", staged_member={staged_member!r}"
+        staged = "" if staged_manifest is None else f", staged_manifest={os.fspath(staged_manifest)!r}"
         script = "".join(source for _, source in definitions) + (
             f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1'{staged})\n"
             "if result is not None:\n    json.dump(result, sys.stdout)\n"
@@ -372,7 +362,8 @@ class SshTarget(Target):
         argv = (*python, "-c", script, os.fspath(directory), compression, str(int(tree)))
         return self._command(argv) if remote else argv
 
-    async def _transfer_files(self, files, source_directory, destination_directory, *, upload, staged=False):
+    async def _transfer_files(self, files, source_directory, destination_directory, *, upload,
+                              expected_digest=None, overwrite=True):
         local = Path(source_directory if upload else destination_directory).expanduser().resolve()
         remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
         source_root, destination_root = (local, remote) if upload else (remote, local)
@@ -381,43 +372,73 @@ class SshTarget(Target):
             files, source_root, destination_root,
             source_path=source_path, destination_path=destination_path,
         )
-        if staged and (upload or len(pairs) != 1):
-            raise ValueError("A client-owned stage requires one local destination")
+        if (expected_digest is not None or not overwrite) and (upload or len(pairs) != 1):
+            raise ValueError("Verified or exclusive publication requires one local destination")
         if not pairs:
             return {}
         compression = await self._archive_compression()
         producer = self._archive_command(send_archive, source_root, compression, remote=not upload)
-        consumer = self._archive_command(
-            receive_archive, destination_root, compression, remote=upload,
-            staged_member=pairs[0][1] if staged else None,
-        )
-        # A file descriptor supplies even very large manifests without ARG_MAX
-        # or buffering the actual archive. Identical relative paths occur once.
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
-            json.dump([source if source == target else (source, target)
-                       for source, target in pairs], manifest)
-            manifest.seek(0)
-            with _transport_errors("file transfer"):
-                receipt = await self._transfer_tar(producer, consumer, producer_input=manifest)
-        try:
-            identities = json.loads(receipt)
-        except (ValueError, TypeError) as exc:
-            raise OSError("Invalid file transfer receipt") from exc
-        if not isinstance(identities, dict) or identities.keys() != {target for _, target in pairs}:
-            raise OSError("Incomplete file transfer receipt")
+
+        # The local destination is accessible to this caller. Keep ownership
+        # of every download stage until both subprocesses and the receipt agree.
+        # Uploads must stage and publish on the remote destination machine.
+        downloads = {}
         result = {}
-        for _, target in pairs:
-            identity = identities[target]
-            if not isinstance(identity, list) or len(identity) != 2:
-                raise OSError("Invalid file transfer identity")
-            digest, fingerprint = identity
-            if (not isinstance(digest, str) or len(digest) != 64
-                    or any(ch not in "0123456789abcdef" for ch in digest)
-                    or not isinstance(fingerprint, list) or len(fingerprint) != 6
-                    or any(type(value) is not int for value in fingerprint)):
-                raise OSError("Invalid file transfer identity")
-            path = os.fspath(destination_root.joinpath(*PurePosixPath(target).parts))
-            result[path] = digest if upload else FileVersion(path, fingerprint, digest)
+        with ExitStack() as stages:
+            if not upload:
+                staged_pairs = []
+                for source, target in pairs:
+                    destination = transfer_path(destination_root, target, source=False)
+                    received = SimpleNamespace(fingerprint=None, digest=None)
+                    temporary = stages.enter_context(staged_local_file(
+                        destination, overwrite=overwrite, receipt=received,
+                    ))
+                    name = temporary.relative_to(destination_root).as_posix()
+                    downloads[name] = (destination, received)
+                    staged_pairs.append((source, name))
+                pairs = staged_pairs
+
+            # The same exact-pair manifest feeds the producer and, for local
+            # downloads, constrains the receiver. No large command arguments.
+            with tempfile.TemporaryDirectory(prefix="kkrunner-transfer-") as control:
+                manifest_path = Path(control) / "manifest.json"
+                with manifest_path.open("w+", encoding="utf-8") as manifest:
+                    json.dump([source if source == target else (source, target)
+                               for source, target in pairs], manifest)
+                    manifest.seek(0)
+                    consumer = self._archive_command(
+                        receive_archive, destination_root, compression, remote=upload,
+                        staged_manifest=None if upload else manifest_path,
+                    )
+                    with _transport_errors("file transfer"):
+                        receipt = await self._transfer_tar(producer, consumer, producer_input=manifest)
+            try:
+                identities = json.loads(receipt)
+            except (ValueError, TypeError) as exc:
+                raise OSError("Invalid file transfer receipt") from exc
+            if not isinstance(identities, dict) or identities.keys() != {target for _, target in pairs}:
+                raise OSError("Incomplete file transfer receipt")
+            for _, target in pairs:
+                identity = identities[target]
+                if not isinstance(identity, list) or len(identity) != 2:
+                    raise OSError("Invalid file transfer identity")
+                digest, fingerprint = identity
+                if (not isinstance(digest, str) or len(digest) != 64
+                        or any(ch not in "0123456789abcdef" for ch in digest)
+                        or not isinstance(fingerprint, list) or len(fingerprint) != 6
+                        or any(type(value) is not int for value in fingerprint)):
+                    raise OSError("Invalid file transfer identity")
+                if upload:
+                    path = os.fspath(destination_root.joinpath(*PurePosixPath(target).parts))
+                    result[path] = digest
+                else:
+                    destination, received = downloads[target]
+                    if expected_digest is not None and digest != expected_digest:
+                        raise OSError(f"Historical result files have been overwritten: {destination}")
+                    received.digest, received.fingerprint = digest, tuple(fingerprint)
+        if not upload:
+            result = {os.fspath(destination): FileVersion(destination, received.fingerprint, received.digest)
+                      for destination, received in downloads.values()}
         return result
 
     async def put_files(self, files, source_directory, destination_directory):
