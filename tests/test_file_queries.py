@@ -564,7 +564,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
             return
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert all(entry.availability_state == "skipped" for entry in files.result_files
-                   if entry.kind == "file")
+                   if entry.kind == "file" and not files.is_pattern(entry))
         assert not [sources for sources, root, digest in calls if root is None and not digest]
         assert not any(digest for _, _, digest in calls)
         assert all((local / name).read_text() == "local" for name in names)

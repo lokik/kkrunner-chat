@@ -358,12 +358,12 @@ class FileSession:
                               and entry.local_path is not None and entry.remote_path is not None)
 
     async def _resolve_result_patterns(self, required, on_resolved):
-        """Freeze remote result declaration membership before any download."""
+        """Freeze concrete remote results before any download."""
         state = self._files.remote_patterns_resolved
         if state is False:
             raise OSError(self._files.availability_message or "Remote pattern discovery failed")
         if state is True:
-            return  # The collection plan validates all recorded members before I/O.
+            return  # The concrete plan was already frozen.
         patterns = [(kind, entry) for kind, entries in self._remote_result_entries()
                     for entry in entries if self._files.is_pattern(entry)
                     or entry.kind == "directory" and not entry.discovered]
@@ -504,50 +504,6 @@ class FileSession:
         if received.keys() != set(destinations.values()):
             raise OSError("Incomplete result publication receipt")
 
-    def _result_collection_plan(self):
-        """Validate declarations and build the concrete transfer plan before I/O."""
-        manifest = self._files
-        membership = {(role, pattern): members
-                      for role, pattern, members in manifest.result_pattern_members}
-        if len(membership) != len(manifest.result_pattern_members):
-            raise ValueError("Duplicate frozen result pattern")
-        plan = []
-        for kind, entries in self._remote_result_entries():
-            concrete, patterns = {}, []
-            for entry in entries:
-                if manifest.is_pattern(entry):
-                    patterns.append(entry)
-                else:
-                    concrete[entry.local_path] = entry
-                    if entry.kind == "directory" and not entry.discovered:
-                        patterns.append(entry)
-            exact = tuple(entry for entry in concrete.values()
-                          if not entry.discovered and entry.kind == "file")
-            groups = [(entry, None) for entry in exact]
-            candidates = {}
-            for entry in exact:
-                candidates.setdefault(entry.remote_path, (entry, False))
-            covered = set()
-            for pattern in patterns:
-                paths = membership.pop((kind, pattern.local_path), None)
-                if paths is None:
-                    raise ValueError("Frozen result plan lacks recorded pattern membership")
-                members = tuple(concrete.get(path) for path in paths)
-                if any(member is None or (pattern.kind != "directory" and member.kind != "file")
-                       for member in members):
-                    raise ValueError(f"Invalid concrete member of frozen result pattern: {pattern.local_path}")
-                groups.append((pattern, members))
-                covered.update(paths)
-                for member in members:
-                    candidates.setdefault(member.remote_path, (member, True))
-            if any(entry.discovered and path not in covered
-                   for path, entry in concrete.items()):
-                raise ValueError("Frozen result plan has a member without a declaration")
-            plan.append((kind, groups, tuple(candidates.values())))
-        if membership:
-            raise ValueError("Frozen result plan has undeclared patterns")
-        return plan
-
     async def _collect_remote_results(self, required, *, digest_regular_files=True):
         """Observe and transfer concrete results once per role."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
@@ -558,89 +514,53 @@ class FileSession:
         versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
 
         try:
-            for kind, groups, concrete in self._result_collection_plan():
-                candidates = []
-                for member, expanded in concrete:
-                    if self._published_locally(member) or (
-                        expanded and member.availability_state == "skipped"
-                    ):
+            for kind, entries in self._remote_result_entries():
+                # Discovery is complete: no wildcard is a transfer candidate.
+                candidates = {}
+                for entry in entries:
+                    if manifest.is_pattern(entry) or self._published_locally(entry):
                         continue
-                    candidates.append(member)
-                    progress[member.local_path] = ("pending", None)
+                    if entry.availability_state == "skipped" and (
+                            entry.discovered or entry.kind == "directory"):
+                        continue
+                    if entry.remote_path in candidates:
+                        continue
+                    candidates[entry.remote_path] = entry
+                    progress[entry.local_path] = ("pending", None)
 
-                regular = [member for member in candidates if member.kind == "file"]
-                directories = [member for member in candidates if member.kind == "directory"]
-                try:
-                    observed, local_info = await self._observe_regular_results(
-                        regular, kind=kind, changes=progress,
-                    )
-                    unavailable = {
-                        path: item["status"] for path, item in observed.items()
-                        if item["status"] != "ok" or item["type"] != "file"
-                    }
-                    # Requiredness belongs to the original declaration, not
-                    # the concrete transfer plan. Validate before publication.
-                    if required and kind == "output":
-                        for entry, pattern_members in groups:
-                            if entry.optional or entry.kind == "directory":
-                                continue
-                            members = (entry,) if pattern_members is None else pattern_members
-                            error = None
-                            if pattern_members is not None and members and all(
-                                    unavailable.get(member.remote_path) == "missing"
-                                    for member in members):
-                                error = f"Declared remote output pattern no longer has any files: {entry.remote_path}"
-                            else:
-                                for member in members:
-                                    state = unavailable.get(member.remote_path)
-                                    if state is not None and (pattern_members is None or state != "missing"):
-                                        error = f"Declared remote output file was not created: {member.remote_path}"
-                                        break
-                            if error is not None:
-                                for member in members:
-                                    if member.remote_path in unavailable:
-                                        progress[member.local_path] = ("failed", error)
-                                progress[entry.local_path] = ("failed", error)
-                                raise FileNotFoundError(error)
+                regular = [member for member in candidates.values() if member.kind == "file"]
+                directories = [member for member in candidates.values() if member.kind == "directory"]
+                observed, local_info = await self._observe_regular_results(
+                    regular, kind=kind, changes=progress,
+                )
+                if required and kind == "output":
+                    failures = []
+                    for entry in regular:
+                        item = observed.get(entry.remote_path)
+                        if (not entry.optional and item is not None
+                                and (item["status"] != "ok" or item["type"] != "file")):
+                            error = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
+                            progress[entry.local_path] = ("failed", error)
+                            failures.append(error)
+                    if failures:
+                        raise FileNotFoundError(failures[0])
 
-                    paths = [member.local_path for member in directories]
-                    if paths:
-                        create = self.context.output_files != FileSyncPolicy.NEVER
-                        if create and kind == "cache":
-                            create = [member.local_path for member in directories
-                                      if before.get(member.remote_path) != ("directory",)]
-                        ensure_directories(paths, root=self.context.local_root, create=create)
-                    await self._collect_regular_files(
-                        [member for member in regular if member.remote_path in observed],
-                        observed, local_info, kind=kind, before=before,
-                        changes=progress, versions=versions, digest_regular_files=digest_regular_files,
-                    )
-                    if paths:
-                        for path, present in ensure_directories(
-                                paths, root=self.context.local_root, create=False).items():
-                            progress[path] = ("available" if present else "skipped", None)
-                finally:
-                    # Derive declaration summaries from the concrete states.
-                    # On transfer failure unresolved groups remain pending
-                    # for the outer failure handler; completed groups survive.
-                    for entry, members in groups:
-                        if members is None:
-                            continue
-                        path = entry.local_path
-                        if progress.get(path, (None, None))[0] == "failed":
-                            continue
-                        if entry.kind == "directory":
-                            if not members:
-                                progress[path] = ("skipped", None)
-                            continue
-                        states = {
-                            progress.get(member.local_path, (member.availability_state, None))[0]
-                            for member in members
-                        }
-                        if states - {"available", "skipped"}:
-                            progress[path] = ("pending", None)
-                        else:
-                            progress[path] = ("available" if "available" in states else "skipped", None)
+                paths = [member.local_path for member in directories]
+                if paths:
+                    create = self.context.output_files != FileSyncPolicy.NEVER
+                    if create and kind == "cache":
+                        create = [member.local_path for member in directories
+                                  if before.get(member.remote_path) != ("directory",)]
+                    ensure_directories(paths, root=self.context.local_root, create=create)
+                await self._collect_regular_files(
+                    [member for member in regular if member.remote_path in observed],
+                    observed, local_info, kind=kind, before=before,
+                    changes=progress, versions=versions, digest_regular_files=digest_regular_files,
+                )
+                if paths:
+                    for path, present in ensure_directories(
+                            paths, root=self.context.local_root, create=False).items():
+                        progress[path] = ("available" if present else "skipped", None)
         finally:
             self._files = replace(self._files.with_file_availabilities(progress),
                                   output_versions=tuple(versions.values()))
@@ -901,8 +821,7 @@ class FileSession:
                     required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
                 )
                 await self._collect_remote_results(required, digest_regular_files=digest_regular_files)
-                # A previously discovered wildcard child may have disappeared
-                # before a retry. Only a synchronization decision can publish it.
+                # Only a synchronization decision can publish a concrete result.
                 self._files = self._files.skip_pending_files()
             failures = self._files.failed_files
             if failures:

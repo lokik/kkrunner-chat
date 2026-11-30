@@ -942,9 +942,9 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         ),
     )
     frozen = _freeze_historical_outputs(run)
-    assert frozen.result_pattern_members == (
-        ("output", str(local / "**/*.dat"), (str(local / "result.dat"),)),
-    )
+    assert [entry.local_path for entry in frozen.outputs if entry.discovered] == [
+        str(local / "result.dat"),
+    ]
 
 
 @pytest.mark.parametrize("changed", [False, True])
@@ -1221,13 +1221,12 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
             outputs=(
-                FileEntry(pattern, remote / "*.dat", availability_state="failed"),
+                FileEntry(pattern, remote / "*.dat", optional=True, availability_state="available"),
                 FileEntry(local / "missing.dat", remote / "missing.dat",
-                          discovered=True, availability_state="failed"),
+                          discovered=True, optional=True, availability_state="failed"),
             ),
             mapping=FileMapping(local, remote),
             remote_patterns_resolved=True,
-            result_pattern_members=(("output", str(pattern), (str(local / "missing.dat"),)),),
         ),
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
@@ -1236,7 +1235,8 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     fields, error = asyncio.run(collect_result_files(record, ExecutionStatus(RunState.FINISHED)))
     files = fields["files"]
     assert error is None
-    assert all(entry.availability_state == "skipped" for entry in files.outputs)
+    assert files.outputs[0].availability_state == "available"
+    assert files.outputs[1].availability_state == "skipped"
     assert files.captured_at is not None
 
 
@@ -1624,9 +1624,9 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
                                 execution=record.execution.submitted("native-job"))
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=(
-        *declared.outputs, FileEntry(concrete, remote / concrete.name, "pending", discovered=True),
-    ), remote_patterns_resolved=True,
-        result_pattern_members=(("output", str(pattern), (str(concrete),)),))
+        replace(declared.outputs[0], availability_state="available"),
+        FileEntry(concrete, remote / concrete.name, "pending", discovered=True),
+    ), remote_patterns_resolved=True)
     stale = record
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
@@ -2110,7 +2110,7 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
     assert calls == [str(path)]
 
 
-def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tmp_path, monkeypatch):
+def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -2134,16 +2134,11 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
     session = FileSession.from_attachment(target, record.execution, record.files)
     asyncio.run(session._resolve_result_patterns(True, None))
     frozen = session.files
-    expected = (
-        ("output", str(local / "*.dat"), tuple(str(local / name) for name in
-            ("other.dat", "result-1.dat", "result.dat"))),
-        ("output", str(local / "result*.dat"), tuple(str(local / name) for name in
-            ("result-1.dat", "result.dat"))),
-    )
-    assert frozen.result_pattern_members == expected
+    expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
+    assert {entry.local_path for entry in frozen.outputs if not frozen.is_pattern(entry)} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen))
     record = manager.store.get(record.id)
-    assert record.files.result_pattern_members == expected
+    assert record.files == frozen
     (remote / "result-later.dat").write_text("not in frozen plan")
     calls = []
 
@@ -2219,56 +2214,56 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
 
 
 @pytest.mark.parametrize("published", [False, True])
-@pytest.mark.parametrize("overlap", [False, True])
-def test_required_frozen_pattern_disappearance_respects_published_members(tmp_path, published, overlap):
+@pytest.mark.parametrize("optional", [False, True])
+def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, optional):
+    from dataclasses import replace
+
     from kkrunner.client.file_context import FileContext
     from kkrunner.execution import ExecutionStatus
+    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
     pattern = local / "result-*.dat"
     first, second = local / "result-1.dat", local / "result-2.dat"
+    for path in (first, second):
+        (remote / path.name).write_text(path.name)
+    files = FileManifest(
+        outputs=(FileEntry(pattern, remote / pattern.name, optional=optional,
+                           availability_state="pending"),),
+        mapping=FileMapping(local, remote, output_sync="always"),
+    )
+    session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), files,
+                          WorkingDirectory(local, remote))
+    asyncio.run(session._resolve_result_patterns(True, None))
+    frozen = session.files
+    assert frozen.outputs[0].availability_state == "available"
+    assert all(entry.optional == optional for entry in frozen.outputs if entry.discovered)
     versions = ()
     if published:
-        first.write_text("published result")
+        first.write_text(first.name)
         versions = (FileVersion.capture(first, require_digest=True),)
-    optional = local / "*.dat"
-    preceding = (FileEntry(optional, remote / optional.name, optional=True,
-                           availability_state="pending"),) if overlap else ()
-    members = (str(first), str(second))
-    membership = (("output", str(optional), members),) if overlap else ()
-    files = FileManifest(
-        outputs=(
-            *preceding,
-            FileEntry(pattern, remote / pattern.name, availability_state="pending"),
-            FileEntry(first, remote / first.name, discovered=True,
-                      availability_state="available" if published else "pending"),
-            FileEntry(second, remote / second.name, discovered=True, availability_state="pending"),
-        ),
-        mapping=FileMapping(local, remote, output_sync="always"),
-        remote_patterns_resolved=True,
-        result_pattern_members=(*membership, ("output", str(pattern), members)),
-        output_versions=versions,
-    )
-    session = FileSession(FileContext(SshTarget("loopback"), files.mapping), files, WorkingDirectory(local, remote))
+        session._files = replace(frozen.with_file_availabilities({
+            str(first): ("available", None),
+        }), output_versions=versions)
+    else:
+        (remote / first.name).unlink()
+    (remote / second.name).unlink()
+    (remote / "result-later.dat").write_text("not selected")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if published:
+    if optional:
         result = asyncio.run(session.finalize_async(status, sync=False))
         assert result.captured_at is not None
-        states = {entry.local_path: entry.availability_state for entry in result.outputs}
-        assert states[str(pattern)] == "available"
-        assert states[str(second)] == "skipped"
-        if overlap:
-            assert states[str(optional)] == "available"
-        assert result.output_versions == versions
+        assert result.outputs[-1].availability_state == "skipped"
     else:
-        with pytest.raises(FileNotFoundError, match="no longer has any files"):
+        with pytest.raises(FileNotFoundError, match="disappeared"):
             asyncio.run(session.finalize_async(status, sync=False))
         assert session.files.captured_at is None
-        states = {entry.local_path: entry.availability_state for entry in session.files.outputs}
-        assert states[str(pattern)] == "failed"
-        assert states[str(first)] == states[str(second)] == "failed"
+        assert session.files.outputs[-1].availability_state == "failed"
         session._files = session.files.retry_failed_files()
-        with pytest.raises(FileNotFoundError, match="no longer has any files"):
+        with pytest.raises(FileNotFoundError, match="disappeared"):
             asyncio.run(session.finalize_async(status, sync=False))
+    assert session.files.outputs[0].availability_state == "available"
+    assert session.files.output_versions == versions
+    assert not (local / "result-later.dat").exists()
