@@ -716,14 +716,6 @@ class Run:
                 if self._record.store is not None:
                     with self._lock:
                         self._record = resolve_record(self._record, self._record.store)
-                record = self._record
-                session = self._file_session
-                if session is not None and (
-                    record.files != session.files
-                    or record.execution.directory != session.working_directory
-                ):
-                    session.close()
-                    self._file_session = None
                 await self._finish_async()
             except BaseException as exc:
                 if self._phase is not _ClientPhase.SETTLED:

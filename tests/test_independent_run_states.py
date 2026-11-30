@@ -537,7 +537,8 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     assert run.files.output_versions[0].is_current()
 
 
-def test_wait_resumes_latest_collection_manifest(tmp_path):
+def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
+    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileSpec
 
     first = RunManager(MemoryRunStore())
@@ -564,9 +565,21 @@ def test_wait_resumes_latest_collection_manifest(tmp_path):
         file_state=RunFileState.COLLECTING, files=manifest,
     )
     assert run._file_session is None
+    opened = []
+    original_open = FileSession.from_attachment
+
+    def open_session(target, execution, files):
+        assert files == saved.files
+        assert execution == saved.execution
+        opened.append(files)
+        return original_open(target, execution, files)
+
+    monkeypatch.setattr(FileSession, "from_attachment", staticmethod(open_session))
     with open(unrelated, "w") as stream:
         stream.write("not part of this collection")
     run.wait()
+    assert opened == [saved.files]
+    assert run._file_session is None
     completed = first.store.get(run.id)
     assert completed.file_state == RunFileState.DONE
     assert {str(version.path) for version in completed.files.output_versions} == {original}
