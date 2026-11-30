@@ -1073,3 +1073,75 @@ def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_pat
     assert not hasattr(run, "_file_session")
 
 
+
+
+@pytest.mark.parametrize("stage", ["claim", "publish", "success"])
+def test_async_attachment_transfers_or_releases_acquired_ownership(tmp_path, monkeypatch, stage):
+    import asyncio
+    from threading import Event, get_ident
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = ExecutionClient(SupervisedBackend)
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+    ))
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("native-1"))
+    entered, release = Event(), Event()
+    caller = get_ident()
+    calls = []
+
+    claim = manager._read_file_ownership
+    update = manager.store.update
+
+    def pause(name):
+        assert get_ident() != caller
+        calls.append(name)
+        if stage == name:
+            entered.set()
+            assert release.wait(5)
+
+    def read(*args, **kwargs):
+        acquired = claim(*args, **kwargs)
+        pause("claim")
+        return acquired
+
+    def publish(*args, **kwargs):
+        pause("publish")
+        return update(*args, **kwargs)
+
+    async def status(*executions):
+        assert get_ident() == caller
+        assert executions == (record.execution,)
+        return (ExecutionStatus(RunState.RUNNING),)
+
+    monkeypatch.setattr(manager, "_read_file_ownership", read)
+    monkeypatch.setattr(manager.store, "update", publish)
+    monkeypatch.setattr(client, "status_async", status)
+
+    async def exercise():
+        owner = manager.store.observation_lock(record)
+        task = asyncio.create_task(manager.attach_async(record, client=client))
+        if stage == "success":
+            attached = await asyncio.wait_for(task, 5)
+            try:
+                assert attached.backend_id == "native-1"
+                assert not owner.acquire(blocking=False)
+            finally:
+                attached.close()
+        else:
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+                assert not owner.acquire(blocking=False)
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+        assert owner.acquire(blocking=False)
+        owner.release()
+
+    asyncio.run(exercise())
+    assert calls == (["claim"] if stage == "claim" else ["claim", "publish"])

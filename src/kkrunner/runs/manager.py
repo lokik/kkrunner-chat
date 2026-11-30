@@ -737,9 +737,12 @@ class RunManager:
         """Open a tracked Run without resubmitting or observing its backend job."""
         from kkrunner.client.backend_execution import ExecutionBinding
         from kkrunner.runs.run import Run
-        store, owner = self._claim_client_files(run)
+        (record, owner), interrupted = await finish_blocking(
+            self._read_file_ownership, run, required=True,
+        )
         try:
-            record = resolve_record(run, store)
+            if interrupted is not None:
+                raise interrupted
             if not record.is_active:
                 raise RuntimeError("Run files are already finalized; use explicit retry")
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
@@ -752,13 +755,14 @@ class RunManager:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
             status, = await client.status_async(record.execution)
-            attached = Run(
-                ExecutionBinding(client.backend, client.target), client=client, manager=self, record=record,
+            attached = await run_blocking(
+                Run, ExecutionBinding(client.backend, client.target),
+                client=client, manager=self, record=record,
                 process_result=process_result, callback=callback,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )
         except BaseException:
-            owner.release()
+            await run_blocking(owner.release)
             raise
         # Ownership was transferred to Run. The caller explicitly observes
         # and finalizes it with wait()/wait_async(); no background work starts.
