@@ -59,9 +59,9 @@ def test_execution_binding_selects_native_submission_or_saved_observation(kind, 
 
     backend = BackendConfig(kind)
     target = LocalTarget()
-    binding = bind_execution(backend, target, backend_id=identity, submission_key="submission")
+    binding = bind_execution(backend, target, attachment=identity is not None, submission_key="submission")
     assert type(binding) is (DirectExecution if direct else ManagedExecution)
     assert binding.backend is backend
     assert binding.target is target
-    assert binding.backend_id == identity
+    assert not hasattr(binding, "backend_id")
     assert binding._submission_key == (None if kind == "direct" and identity is not None else "submission")

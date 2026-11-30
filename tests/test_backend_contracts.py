@@ -129,9 +129,9 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
     endpoint = ExecutionClient(PsijBackend)
     execution = bind_execution(
         endpoint.backend, endpoint.target,
-        backend_id="opaque-id",
+        attachment=True,
     )
-    job = native_job(execution, client=endpoint, initial_status=ExecutionStatus(RunState.RUNNING))
+    job = native_job(execution, client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING))
     assert job.backend_id == "opaque-id"
     assert job.status().state is RunState.RUNNING
 

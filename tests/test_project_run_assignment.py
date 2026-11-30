@@ -15,7 +15,6 @@ class _Runner:
 
     def __init__(self):
         self.state = RunState.NEW
-        self.backend_id = None
         self.result = SimpleNamespace(return_code=0)
         self.exception = None
         self.failure_phase = None
@@ -29,9 +28,8 @@ class _Runner:
         self.submit_calls += 1
         if self.on_submit:
             self.on_submit()
-        self.backend_id = "native-1"
         self.state = RunState.FINISHED
-        return await self.status()
+        return "native-1", await self.status("native-1")
 
     def configure_detached(self, detached):
         pass
@@ -39,15 +37,15 @@ class _Runner:
     def configure_observation(self, **observation):
         pass
 
-    async def status(self):
+    async def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    async def cancel(self):
+    async def cancel(self, backend_id):
         self.state = RunState.CANCELLED
-        return await self.status()
+        return await self.status(backend_id)
 
-    async def observe(self, on_output, **options):
-        return await self.status()
+    async def observe(self, backend_id, on_output, **options):
+        return await self.status(backend_id)
 
     async def close(self):
         pass

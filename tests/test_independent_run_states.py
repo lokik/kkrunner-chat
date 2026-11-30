@@ -249,10 +249,10 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     )
     job = run._job
 
-    async def pending():
+    async def pending(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
 
-    async def lost():
+    async def lost(backend_id):
         return ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost")
 
     monkeypatch.setattr(job.execution, "status", pending)
@@ -598,8 +598,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
 
     async def accept(request, on_output, *, output_requested=None, submit_only=False):
         assert run.state == RunState.SUBMITTING
-        binding.backend_id = "accepted-job"
-        return ExecutionStatus(RunState.QUEUED)
+        return "accepted-job", ExecutionStatus(RunState.QUEUED)
 
     monkeypatch.setattr(binding, "submit", accept)
     if tracked:

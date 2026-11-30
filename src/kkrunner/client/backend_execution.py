@@ -1,7 +1,7 @@
 """Bind native backend operations to a transport for one client execution.
 
 Job uses this single interface. Session-bound execution retains a live call;
-managed execution owns an opaque reference and may observe its initial
+managed execution receives an opaque reference and may observe its initial
 submission through a live call. Neither implementation owns Run persistence
 or file synchronization.
 """
@@ -53,13 +53,12 @@ async def follow_native(backend, target, backend_id, on_output, *, subscription=
 
 
 class _Execution:
-    def __init__(self, backend, transport, *, backend_id=None, submission_key=None):
+    def __init__(self, backend, transport, *, attachment=False, submission_key=None):
         self.backend = backend
         self.target = transport
-        self.backend_id = backend_id
         self._submission_key = submission_key
         # An observer of an existing job does not own its lifetime.
-        self._detached = backend_id is not None or backend.implementation.default_detached
+        self._detached = attachment or backend.implementation.default_detached
         self.output_error = None
         self._follow_options = {
             "stdout_offset": 0, "stderr_offset": 0,
@@ -80,11 +79,14 @@ class _Execution:
     def _accept_submission(self, facts, *, rejection_phase=None, rejected, missing):
         """Accept native identity, or distinguish confirmed rejection from uncertainty."""
         token = facts.get("remote_id")
+        try:
+            status = decode_job_status(facts)
+        except (TypeError, ValueError) as exc:
+            if token:
+                raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
+            raise
         if token:
-            self.backend_id = str(token)
-        status = decode_job_status(facts)
-        if self.backend_id is not None:
-            return status
+            return str(token), status
         if status.state == RunState.FAILED and (
             rejection_phase is None or status.failure_phase == rejection_phase
         ):
@@ -123,10 +125,10 @@ class _Execution:
         )
         return await self._call.submission()
 
-    async def observe(self, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None):
         if self._call is None:
             facts = await follow_native(
-                self.backend.implementation, self.target, self.backend_id,
+                self.backend.implementation, self.target, backend_id,
                 self._output_receiver(on_output), **self._follow_options,
                 subscription=output_requested,
             )
@@ -158,15 +160,15 @@ class _Execution:
                         self.output_error = OSError(replay["output_error"])
         return status
 
-    async def status(self):
+    async def status(self, backend_id):
         """Query native facts only when independently observable."""
-        if self.backend_id is None or BackendCapability.STATUS not in self.backend.supports:
+        if backend_id is None or BackendCapability.STATUS not in self.backend.supports:
             return None
-        return decode_job_status(await self.target.call(self._operation("status"), self.backend_id))
+        return decode_job_status(await self.target.call(self._operation("status"), backend_id))
 
-    async def cancel(self):
+    async def cancel(self, backend_id):
         """Cancel an independently addressable job through its native identity."""
-        return await cancel_native(self.backend, self.target, self.backend_id)
+        return await cancel_native(self.backend, self.target, backend_id)
 
     async def close(self):
         call, self._call = self._call, None
@@ -219,16 +221,16 @@ class DirectExecution(_Execution):
             missing="Execution call ended without acceptance confirmation",
         )
 
-    async def observe(self, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None):
         # Attached Direct uses native session streams, not subscriptions.
         return await super().observe(
-            on_output, output_requested=output_requested if self._detached else None,
+            backend_id, on_output, output_requested=output_requested if self._detached else None,
         )
 
-    async def cancel(self):
+    async def cancel(self, backend_id):
         call = self._call
         if call is None:
-            return await super().cancel()
+            return await super().cancel(backend_id)
         if not self._detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after
@@ -262,14 +264,14 @@ class ManagedExecution(_Execution):
         )
 
 
-def bind_execution(backend, transport, *, local_io=None, backend_id=None, submission_key=None):
+def bind_execution(backend, transport, *, local_io=None, attachment=False, submission_key=None):
     """Choose backend semantics once, outside the generic client Job."""
     mode = backend.implementation.execution_mode
     if mode == "direct":
-        if backend_id is None:
+        if not attachment:
             return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
         # A direct attachment observes saved files; it never submits a job.
         submission_key = None
     elif mode != "managed":
         raise ValueError(f"Unknown backend execution mode: {mode!r}")
-    return ManagedExecution(backend, transport, backend_id=backend_id, submission_key=submission_key)
+    return ManagedExecution(backend, transport, attachment=attachment, submission_key=submission_key)

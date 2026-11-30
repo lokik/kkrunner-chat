@@ -3,7 +3,7 @@
 import asyncio
 
 
-def native_job(execution, *, initial_status=None, client=None, files=None, **options):
+def native_job(execution, *, initial_status=None, client=None, files=None, backend_id=None, **options):
     """Exercise native operations on a real Run without performing file orchestration."""
     from kkrunner import ExecutionSpec, Run
     from kkrunner.client import ExecutionClient
@@ -11,7 +11,8 @@ def native_job(execution, *, initial_status=None, client=None, files=None, **opt
     client = ExecutionClient() if client is None else client
     if files is None:
         files = client.file_session(ExecutionSpec(("true",)))
-    return Run(execution, files, client=client, initial_status=initial_status, **options)._job
+    return Run(execution, files, client=client, initial_status=initial_status,
+               backend_id=backend_id, **options)._job
 
 
 def create_job_parts(client, spec, *, submission_key=None):
@@ -32,6 +33,7 @@ def prepare_native_submission(job, request, **observation):
 async def open_job_parts(endpoint, execution, manifest, *, output_listener=None):
     binding, files, status = await endpoint.open_run_parts_async(execution, manifest)
     return native_job(binding, initial_status=status, client=endpoint, files=files,
+                      backend_id=execution.backend_id,
                       output_listener=output_listener), files
 
 

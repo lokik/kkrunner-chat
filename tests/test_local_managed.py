@@ -281,15 +281,15 @@ def _attached_job(tmp_path, *, state="running", return_code=None):
 
     binding = bind_execution(
         BackendConfig("kkrunner"), LocalTarget(),
-        backend_id="opaque-target-id",
+        attachment=True,
     )
-    return native_job(binding, initial_status=ExecutionStatus(state, return_code=return_code))
+    return native_job(binding, backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code))
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
     runner = _attached_job(tmp_path, state="finished", return_code=0)
 
-    async def forbidden_status():
+    async def forbidden_status(backend_id):
         pytest.fail("Reading cached terminal state must not query the backend")
 
     monkeypatch.setattr(runner.execution, "status", forbidden_status)
@@ -362,7 +362,7 @@ def test_local_project_request_uses_common_command_fields(tmp_path):
 def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
     runner = _attached_job(tmp_path, state="finished", return_code=0)
 
-    async def forbidden_status():
+    async def forbidden_status(backend_id):
         pytest.fail("Terminal Job must not query the backend on state access")
 
     monkeypatch.setattr(runner.execution, "status", forbidden_status)
@@ -449,10 +449,10 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
 
     runner = _attached_job(tmp_path)
 
-    async def follow(_on_output, *, output_requested=None):
+    async def follow(backend_id, _on_output, *, output_requested=None):
         raise StreamProtocolError("Unknown supervisor stream protocol")
 
-    async def status():
+    async def status(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     monkeypatch.setattr(runner.execution, "observe", follow)
@@ -503,10 +503,10 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
 
     job = _attached_job(tmp_path)
 
-    async def follow(_on_output, *, output_requested=None):
+    async def follow(backend_id, _on_output, *, output_requested=None):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    async def never_poll():
+    async def never_poll(backend_id):
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
     monkeypatch.setattr(job.execution, "observe", follow)
@@ -540,7 +540,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
 
     job.add_output_listener(listener)
 
-    async def observe(on_output, *, output_requested=None):
+    async def observe(backend_id, on_output, *, output_requested=None):
         assert output_requested.enabled
         on_output(b"first", "out")
         await asyncio.wait_for(output_requested.wait_for_change(True), 1)
@@ -568,7 +568,7 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
     async def follow(self, operation, identity, on_output, **options):
         return {"state": "finished", "return_code": 0, "output_error": "cannot read stdout"}
 
-    async def forbidden_status():
+    async def forbidden_status(backend_id):
         pytest.fail("Native terminal reply already supplied the outcome")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)

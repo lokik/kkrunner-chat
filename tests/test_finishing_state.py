@@ -326,10 +326,10 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path), tracked=False,
     )
     job = run._job
-    job.execution.backend_id = "native"
-    job._apply_status(ExecutionStatus(RunState.UNKNOWN, message="old connection error"))
+    job._apply_status(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
+                      backend_id="native")
 
-    async def unknown():
+    async def unknown(backend_id):
         return ExecutionStatus(RunState.UNKNOWN, message="old connection error")
 
     monkeypatch.setattr(job.execution, "status", unknown)

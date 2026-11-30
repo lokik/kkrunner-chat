@@ -74,7 +74,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
         binding = bind_execution(
             client.backend, client.target,
-            backend_id=execution.backend_id,
+            attachment=True,
         )
         return binding, files, ExecutionStatus(RunState.RUNNING)
 

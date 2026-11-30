@@ -209,10 +209,9 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     observed = []
 
     async def submit(request, on_output, *, output_requested=None, submit_only=False):
-        job.execution.backend_id = "native-1"
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
+        return "native-1", ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    async def observe(on_output, *, output_requested=None):
+    async def observe(backend_id, on_output, *, output_requested=None):
         observed.append(manager.store.get(run.id))
         assert job.state == run.state == run.record.state == RunState.FINISHED
         return ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -236,8 +235,7 @@ def test_observation_interrupted_after_acceptance_is_not_submission_failure(tmp_
     run.callback = callbacks.append
 
     async def submit(*args, **kwargs):
-        run._job.execution.backend_id = "native-1"
-        return ExecutionStatus(RunState.RUNNING)
+        return "native-1", ExecutionStatus(RunState.RUNNING)
 
     async def observe(*args, **kwargs):
         assert manager.store.get(run.id).execution.backend_id == "native-1"
@@ -284,15 +282,15 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
     async def accepted_but_reply_lost(*args, **kwargs):
-        run._job.execution.backend_id = "native-1"
-        raise ConnectionError("client could not start observer")
+        from kkrunner.backends.contracts import ObservationUnavailable
+        raise ObservationUnavailable("client could not start observer", backend_id="native-1")
 
     def unexpected_config(_client):
         pytest.fail("Submission recovery must reuse the reserved execution configuration")
 
     monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
     monkeypatch.setattr(type(run.client), "backend_config", property(unexpected_config))
-    with pytest.raises(ConnectionError, match="could not start observer"):
+    with pytest.raises(OSError, match="could not start observer"):
         run.submit()
     saved = manager.store.get(run.id)
     assert run.execution == saved.execution
@@ -381,11 +379,11 @@ def test_uncertain_submission_relinquishes_application_resources(tmp_path, monke
     run._owned_resources = resources
 
     async def accepted_but_reply_lost(*args, **kwargs):
-        run._job.execution.backend_id = "native-1"
-        raise ConnectionError("lost reply")
+        from kkrunner.backends.contracts import ObservationUnavailable
+        raise ObservationUnavailable("lost reply", backend_id="native-1")
 
     monkeypatch.setattr(run._job.execution, "submit", accepted_but_reply_lost)
-    with pytest.raises(ConnectionError, match="lost reply"):
+    with pytest.raises(OSError, match="lost reply"):
         run.submit()
     assert calls == ["detached"]
     assert resources.closed
@@ -617,8 +615,7 @@ def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(t
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
     async def failed_reply(*args, **kwargs):
-        run._job.execution.backend_id = "native-1"
-        run._job._apply_status(ExecutionStatus(RunState.FINISHED, return_code=0))
+        run._job._apply_status(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id="native-1")
         raise ConnectionError("reply lost after confirmed exit")
 
     monkeypatch.setattr(run._job.execution, "submit", failed_reply)
@@ -648,5 +645,15 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
 
     monkeypatch.setattr(manager, "refresh", refresh)
     assert run.refresh() == RunState.RUNNING
-    assert run.backend_id == run._job.execution.backend_id == "recovered"
+    assert run.backend_id == "recovered"
+    assert not hasattr(run._job.execution, "backend_id")
     assert run.files is run.record.files
+    observed = []
+
+    async def cancel(identity):
+        observed.append(identity)
+        return ExecutionStatus(RunState.CANCELLED)
+
+    monkeypatch.setattr(run._job.execution, "cancel", cancel)
+    run.cancel().result()
+    assert observed == ["recovered"]
