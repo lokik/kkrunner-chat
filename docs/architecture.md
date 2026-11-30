@@ -394,7 +394,7 @@ authorizes a duplicate submission.
 | Output decoding and listener delivery | `client.output.OutputObservers` |
 | Native facts and file progress | `RunRecord` |
 | Local and SSH session composition | `ExecutionClient` |
-| Path previews and resolved manifest projection | `client.file_context.FileContext` |
+| Resolved pathname mapping and manifest projection | `files.manifest.FileMapping` |
 | Backend execution semantics bound to a transport | `client.backend_execution`, `client.contracts.BackendExecution` |
 | Live invocation/control resources and transport diagnostics | `targets.calls` |
 | Managed output delivery and SSH follower cleanup | `targets.follow` |
@@ -436,17 +436,19 @@ immutable LocalTarget or SshTarget under client/targets; these serialize
 their connection settings directly. ExecutionMetadata.backend is a separate BackendConfig. Persistent custom targets without a supported reconstruction
 are rejected before creating a Run.
 
-Every Run has one FileSession. It stages files when needed, owns client streams,
-and finalizes the FileManifest after native execution. Local finalization does
-not copy files. Transfer indexes are derived from the staged manifest; temporary
-staging data is discarded when ownership moves to that manifest.
+FileSession is scoped to one submission or result collection. It stages files
+when needed and updates the FileManifest. The active submission owns application
+stream handles. Local finalization does not copy files. Transfer indexes and
+effective policies are derived from the committed manifest; the staging
+declaration is discarded when mapping is committed.
 
 RunManager composes a RunFiles service with the same RunStore.
 The service checks captured versions, reads live snapshots, restores missing
 historical files with digest verification, and persists artifact availability.
-FileAccess and FileContext operate directly on a Target, without constructing
+FileAccess and FileSession operate directly on a Target, without constructing
 an execution backend. Target home-directory lookup belongs to the target.
-It neither changes run lifecycle state nor calls back into RunManager. Stateless
+Historical operations use the committed FileMapping, never a new staging
+declaration. Stateless
 manifest capture and file checks are module functions in runs/files.py;
 RunManager retains its public file methods as explicit delegates.
 

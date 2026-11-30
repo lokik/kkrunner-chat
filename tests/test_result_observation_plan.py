@@ -1,13 +1,13 @@
 """The concrete result observation is selected once, independently of discovery."""
 import asyncio
-from types import SimpleNamespace
 
 import pytest
 
 from kkrunner.client.file_session import FileSession, _file_pair_evidence
 from kkrunner.files import transport
-from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
+from kkrunner.targets import SshTarget
 
 
 @pytest.mark.parametrize("role", ["output", "cache"])
@@ -28,8 +28,8 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
         return query_files(paths, digest=digest)
 
     monkeypatch.setattr(transport, "query_target_files", observe)
-    session = FileSession(SimpleNamespace(target=object(), output_files=policy),
-                          FileManifest(), None)
+    session = FileSession(SshTarget("cluster"),
+                          FileManifest(mapping=FileMapping(local, remote, output_sync=policy)), None)
     changes = {entry.local_path: ("pending", None) for entry in entries}
     def mark(path, state, message=None):
         changes[path] = (state, message)
@@ -121,8 +121,8 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
-    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.CHANGED),
-                          FileManifest(), None)
+    session = FileSession(SshTarget("cluster"),
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
     missing, digests = asyncio.run(session._stage_regular_inputs(entries, remote, set(entries)))
     assert not missing
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
@@ -146,8 +146,8 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
-    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.CHANGED),
-                          FileManifest(), None)
+    session = FileSession(SshTarget("cluster"),
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
             asyncio.run(session._stage_regular_inputs({str(remote): entry}, tmp_path, ()))
@@ -187,8 +187,8 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     monkeypatch.setattr(versions, "file_digest", rewrite)
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
-    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.CHANGED,
-                                          local_root=tmp_path), FileManifest(), None)
+    session = FileSession(SshTarget("cluster"),
+                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
     missing, digests = asyncio.run(session._stage_regular_inputs(
         {str(remote): entry}, tmp_path, {str(remote)},
     ))
@@ -221,8 +221,8 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
-    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.ALWAYS,
-                                          local_root=local), FileManifest(), None)
+    session = FileSession(SshTarget("cluster"),
+                          FileManifest(mapping=FileMapping(local, remote, input_sync="always")), None)
     missing, digests = asyncio.run(session._stage_regular_inputs(group, remote, set(group)))
     retained = str(remote / "retained")
     absent = str(remote / "missing")
@@ -241,7 +241,6 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
 @pytest.mark.parametrize("explicit_required", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
-    from kkrunner.client.file_context import FileContext
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
     from .test_remote import _OperationLoopbackTransport
@@ -257,7 +256,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote, input_sync=policy)
     files = FileManifest(inputs=declarations, mapping=mapping)
-    session = FileSession(FileContext(_OperationLoopbackTransport(), mapping), files,
+    session = FileSession(_OperationLoopbackTransport(), files,
                           WorkingDirectory(str(local), str(remote)))
     plan, inputs = asyncio.run(session._resolve_inputs(files))
 
@@ -281,8 +280,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
     files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote))
-    session = FileSession(SimpleNamespace(transfers_files=True, input_files=FileSyncPolicy.CHANGED),
-                          files, None)
+    session = FileSession(SshTarget("cluster"), files, None)
     digests = {first: "a" * 64, second: "b" * 64, cache: "c" * 64}
     captured = asyncio.run(session._capture_staged_files(
         files, plan, {first, second}, {first, second}, digests, sync=False,
@@ -303,9 +301,9 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     plan = {str(remote / name): FileEntry(local / name, remote / name)
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
-    files = FileManifest(inputs=(plan[present], plan[missing]), mapping=FileMapping(local, remote))
-    session = FileSession(SimpleNamespace(target=object(), transfers_files=True,
-                                          input_files=FileSyncPolicy.NEVER), files, None)
+    files = FileManifest(inputs=(plan[present], plan[missing]),
+                         mapping=FileMapping(local, remote, input_sync="never"))
+    session = FileSession(SshTarget("cluster"), files, None)
 
     async def observe(target, paths, *, digest=False):
         assert paths == [present, missing]

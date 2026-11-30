@@ -1982,13 +1982,10 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     async def unexpected_query(*args, **kwargs):
         pytest.fail("Mapping literal paths requires no remote file observation")
 
-    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.staging import StagingSpec
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    def unexpected_context(*args, **kwargs):
-        pytest.fail("Historical pathname mapping must not construct a file context")
-
-    monkeypatch.setattr(FileContext, "__init__", unexpected_context)
+    monkeypatch.setattr(StagingSpec, "resolve_mapping", unexpected_query)
     paths = tuple(local / name for name in names)
     source_directory, resolved = FileAccess(target).resolve_result_files(record, paths)
     assert source_directory == str(remote)
@@ -2344,7 +2341,6 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
 def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, optional):
     from dataclasses import replace
 
-    from kkrunner.client.file_context import FileContext
     from kkrunner.execution import ExecutionStatus
     from .test_remote import _OperationLoopbackTransport
 
@@ -2360,7 +2356,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
                            availability_state="pending"),),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
-    session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), files,
+    session = FileSession(_OperationLoopbackTransport(), files,
                           WorkingDirectory(local, remote))
     frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert len(frozen.outputs) == 2

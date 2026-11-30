@@ -99,7 +99,6 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     for name in ("unused.dos", "result.dat"):
         (remote_root / name).write_text(name)
 
-    from kkrunner.client.file_context import FileContext
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
     from kkrunner.execution import ExecutionStatus, RunState
@@ -111,7 +110,7 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
         for entry in files.outputs
     ))
     session = FileSession(
-        FileContext(LoopbackFileTransfer(), mapping),
+        LoopbackFileTransfer(),
         files, WorkingDirectory(tmp_path, remote_root),
     )
     final = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))

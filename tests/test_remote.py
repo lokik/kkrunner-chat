@@ -14,7 +14,6 @@ from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
 from kkrunner.client import ExecutionClient, StagingSpec, SshTarget, LocalTarget
-from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.run import Run
@@ -657,22 +656,27 @@ def test_file_sync_transfer_decision_is_direction_independent(policy, source, de
 
 
 def test_remote_argv_reuses_staged_path_identity(tmp_path):
-    """Relative, absolute and Path arguments share the staging resolver."""
+    """Relative and Path-valued arguments use the selected concrete inputs."""
+    from kkrunner.client.execution_request import target_request
+    from kkrunner.files import FileEntry, FileManifest
+
     work = tmp_path / "work"
     source = work / "input.dat"
-    runner = _executor().file_session(
-        ExecutionSpec(("program",), directory=str(work))
-    )
-    assert isinstance(runner, FileSession)
     arguments = ("program", "input.dat", source, "--verbose", "./missing.dat")
-    staged = {str(source): "/remote/work/input.dat"}
-    assert runner._remote_argv(arguments, staged) == [
+    spec = ExecutionSpec(arguments, directory=work)
+    entry = FileEntry(source, "/remote/work/input.dat")
+    request = target_request(
+        spec, WorkingDirectory(work, "/remote/work"),
+        FileManifest(inputs=(entry,)), selected_entries=(entry,),
+    )
+    assert request["argv"] == [
         "program",
         "/remote/work/input.dat",
         "/remote/work/input.dat",
         "--verbose",
         "./missing.dat",
     ]
+    assert request["protected_files"] == ["/remote/work/input.dat"]
 
 
 @pytest.mark.parametrize("preflight", (False, True))
@@ -1380,7 +1384,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
     entry = FileEntry(local, remote, kind="tree")
     files = FileManifest(inputs=(entry,) if role == "input" else (),
                          outputs=(entry,) if role == "output" else (), mapping=mapping)
-    session = FileSession(FileContext(LoopbackFileTransfer(), mapping), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
+    session = FileSession(LoopbackFileTransfer(), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     with pytest.raises(ValueError, match="directory"):
         if role == "input":
             asyncio.run(session._resolve_inputs(files))
@@ -1644,7 +1648,7 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
         outputs=(FileEntry(destination, alias),),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
-    session = FileSession(FileContext(target, files.mapping), files, WorkingDirectory(str(local), str(remote)))
+    session = FileSession(target, files, WorkingDirectory(str(local), str(remote)))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
         result = asyncio.run(discover_and_collect(session, status, sync=False))
@@ -1675,7 +1679,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
         outputs=(FileEntry(destination, remote / "alias" / "tree", kind="tree"),),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
-    session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), files, WorkingDirectory(str(local), str(remote)))
+    session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(str(local), str(remote)))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
         result = asyncio.run(discover_and_collect(session, status, sync=False))
@@ -1720,7 +1724,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
         return ensure(paths, root=root, create=create)
 
     monkeypatch.setattr(file_session, "ensure_directories", observe)
-    session = FileSession(FileContext(_OperationLoopbackTransport(), mapping), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
+    session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False))
     assert calls == [
         ((str(local),), [] if baseline_exists else [str(local)]),
@@ -1754,7 +1758,7 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
     files = FileManifest(caches=caches, initial_caches=initial, mapping=mapping)
     (remote / "changed").write_text("new and longer")
     target = _OperationLoopbackTransport()
-    session = FileSession(FileContext(target, mapping), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
+    session = FileSession(target, files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False))
     assert transfer_log.downloads == [(remote / "changed", local / "changed")]
     assert not session.files.initial_caches
@@ -1830,7 +1834,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     files = FileManifest(outputs=(FileEntry(
         local / "tree", source / "tree" if remote_run else None, kind="tree",
     ),), mapping=mapping)
-    session = FileSession(FileContext(target, mapping), files, WorkingDirectory(str(local), str(remote) if remote_run else None))
+    session = FileSession(target, files, WorkingDirectory(str(local), str(remote) if remote_run else None))
     result = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0),
                                                 sync=False))
     expected = {local / "tree" / name for name in (".hidden", "changed")}

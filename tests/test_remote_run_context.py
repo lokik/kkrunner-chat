@@ -4,9 +4,8 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.client import StagingSpec, ExecutionClient, SshTarget
-from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
-from kkrunner.files.manifest import FileMapping
+from kkrunner.files.manifest import FileManifest, FileMapping
 
 
 
@@ -15,25 +14,17 @@ class _Transport:
     host = "cluster"
 
 
-def test_run_context_is_staging_policy_not_executor(tmp_path):
-    endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=tmp_path, remote_root="/scratch/a", input_sync="always", output_sync="missing")
-    )
-    assert not hasattr(context, 'create_job')
-    assert context.target is endpoint.target
-    assert context.local_root == tmp_path.resolve()
-    assert context.remote_root == "/scratch/a"
-
-
-def test_different_run_staging_policies_share_one_endpoint(tmp_path):
-    endpoint = ExecutionClient(target=SshTarget("cluster"))
-    first = FileContext(endpoint.target, StagingSpec(local_root=tmp_path, remote_root="/scratch/one"))
-    second = FileContext(endpoint.target, StagingSpec(local_root=tmp_path, remote_root="/scratch/two"))
-    assert first is not second
-    assert first.target is endpoint.target
-    assert second.target is endpoint.target
-    assert first.remote_root == "/scratch/one"
-    assert second.remote_root == "/scratch/two"
+def test_independent_staging_declarations_share_target(tmp_path):
+    target = SshTarget("cluster")
+    first = StagingSpec(local_root=tmp_path, remote_root="/scratch/one", input_sync="always").canonicalized(target)
+    second = StagingSpec(local_root=tmp_path, remote_root="/scratch/two", input_sync="missing").canonicalized(target)
+    a = asyncio.run(first.resolve_mapping(target))
+    b = asyncio.run(second.resolve_mapping(target))
+    assert a.local_root == b.local_root == str(tmp_path.resolve())
+    assert a.remote_root == "/scratch/one"
+    assert b.remote_root == "/scratch/two"
+    assert a.input_sync == "always"
+    assert b.input_sync == "missing"
 
 
 def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkeypatch):
@@ -71,7 +62,6 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         ),
     )
     endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=local, remote_root=remote))
     run = RunRecord(
         id="test-manifest",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
@@ -96,7 +86,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
 
 def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=tmp_path, remote_root="/scratch/../work"))
+    staging = StagingSpec(local_root=tmp_path, remote_root="/scratch/../work").canonicalized(endpoint.target)
     calls = []
 
     async def remote_home(self):
@@ -106,9 +96,8 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     monkeypatch.setattr(SshTarget, "home_directory", remote_home)
     directory = tmp_path / "calculation"
     directory.mkdir()
-    root = asyncio.run(context._resolved_remote_root())
-    assert root == "/work"
-    mapping = FileMapping(context.local_root, root)
+    mapping = asyncio.run(staging.resolve_mapping(endpoint.target))
+    assert mapping.remote_root == "/work"
     assert mapping.map_local(directory) == "/work/calculation"
     assert mapping.map_remote("/work/calculation") == directory
     assert calls == []
@@ -129,7 +118,7 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
 )
 def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatch, root, expected):
     endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=tmp_path, remote_root=root))
+    staging = StagingSpec(local_root=tmp_path, remote_root=root).canonicalized(endpoint.target)
     calls = []
 
     from types import SimpleNamespace
@@ -139,9 +128,8 @@ def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatc
         return SimpleNamespace(stdout=b"/home/user")
 
     monkeypatch.setattr(SshTarget, "run", run)
-    assert asyncio.run(context._resolved_remote_root()) == expected
-    second = FileContext(endpoint.target, StagingSpec(local_root=tmp_path, remote_root=root))
-    assert asyncio.run(second._resolved_remote_root()) == expected
+    assert asyncio.run(staging.resolve_mapping(endpoint.target)).remote_root == expected
+    assert asyncio.run(staging.resolve_mapping(endpoint.target)).remote_root == expected
     assert calls == [("sh", "-c", 'printf "%s" "$HOME"')]
 
 
@@ -159,7 +147,6 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
     stdout = local / "stdout.txt"
     stderr = local / "stderr.txt"
     endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=local, remote_root=remote))
     run = RunRecord(
         id="stream-open-failure",
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
@@ -207,11 +194,10 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
 
     directory = tmp_path / "work"
     directory.mkdir()
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=tmp_path, remote_root="/remote",
-    ))
+    target = SshTarget("cluster")
+    staging = StagingSpec(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
-    session = FileSession(context, files, WorkingDirectory(directory))
+    session = FileSession(target, files, WorkingDirectory(directory), staging=staging)
     original = FileMapping.map_local
     calls = []
 
@@ -246,6 +232,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
     assert session.files.mapping is None
+    assert session._staging is None
     assert session.working_directory.remote is None
     assert session.working_directory.target == str(directory)
     footprint, _ = asyncio.run(session.submission_footprint_async())
@@ -294,9 +281,10 @@ def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypat
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
     local = tmp_path.resolve()
-    context = FileContext(SshTarget("cluster"), FileMapping(local, "/remote"))
-    assert context.local_root == local
-    assert asyncio.run(context._resolved_remote_root()) == "/remote"
+    mapping = FileMapping(local, "/remote")
+    session = FileSession.from_attachment(SshTarget("cluster"), FileManifest(mapping=mapping))
+    assert session.files.mapping is mapping
+    assert session.local_root == local
 
 
 def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
@@ -306,14 +294,14 @@ def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
     root.mkdir()
     outside.mkdir()
     target = SshTarget("cluster")
-    context = FileContext(target, StagingSpec(local_root=root, remote_root="/remote"))
-    mapping = FileMapping(context.local_root, "/remote")
+    staging = StagingSpec(local_root=root, remote_root="/remote").canonicalized(target)
+    mapping = asyncio.run(staging.resolve_mapping(target))
     root.rmdir()
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
-        FileContext(target, mapping)
+        FileSession.from_attachment(target, FileManifest(mapping=mapping))
     # A new staging request may intentionally choose the same alias.
-    assert FileContext(target, StagingSpec(local_root=root)).local_root == outside.resolve()
+    assert StagingSpec(local_root=root).canonicalized(target).local_root == str(outside.resolve())
 
 
 def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_path):
@@ -341,3 +329,16 @@ def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
     assert resolved.validated() is resolved
     with pytest.raises(ValueError, match="Recorded remote root must be absolute"):
         FileMapping(tmp_path, "~/remote").validated()
+
+
+def test_collector_uses_committed_mapping_without_staging(tmp_path):
+    target = SshTarget("cluster")
+    mapping = FileMapping(tmp_path, "/remote", input_sync="missing", output_sync="always")
+    files = FileManifest(mapping=mapping)
+    session = FileSession.from_attachment(target, files)
+    assert session.files is files
+    assert session.target is target
+    assert session._staging is None
+    assert session.input_policy.value == "missing"
+    assert session.output_policy.value == "always"
+    assert not hasattr(session, "context")

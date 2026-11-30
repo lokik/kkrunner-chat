@@ -61,13 +61,13 @@ class Run:
         self, execution, *, client, record, manager=None, spec=None,
         process_result=None, callback=None,
         preprocess=None, observation_lock=None,
-        initial_status=None, output_listener=None, staging_context=None,
+        initial_status=None, output_listener=None, submission_staging=None,
     ):
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
             raise ValueError("Result processing was not declared in RunRecord")
-        self._staging_context = staging_context
+        self._submission_staging = submission_staging
         self._spec = spec
         self.client = client
         self.manager = manager
@@ -159,10 +159,9 @@ class Run:
 
         submission_key = uuid4().hex if manager is not None else None
         from kkrunner.client.backend_execution import ExecutionBinding
-        from kkrunner.client.file_context import FileContext
 
         directory, files = client._submission_files(spec)
-        context = FileContext(client.target, spec.staging)
+        staging = spec.staging.canonicalized(client.target)
         execution = ExecutionBinding(client.backend, client.target)
         record = RunRecord.new(
             files=files, metadata=metadata,
@@ -173,7 +172,7 @@ class Run:
         )
         return cls(
             execution, client=client, manager=manager, record=record, spec=spec,
-            staging_context=context,
+            submission_staging=staging,
             process_result=process_result, callback=callback,
             preprocess=preprocess,
             output_listener=output_listener,
@@ -522,10 +521,10 @@ class Run:
             if (self.state not in (RunState.NEW, RunState.CANCELLED)
                     or self.file_state != RunFileState.NEW or self.backend_id is not None):
                 raise RuntimeError(f"Run is already {self.state.value}")
-            context = self._staging_context
-            if context is None:
-                raise RuntimeError("Run has no submission context")
-            self._staging_context = None
+            staging = self._submission_staging
+            if staging is None:
+                raise RuntimeError("Run has no submission declaration")
+            self._submission_staging = None
         manager = self.manager
         session = None
         handles = ()
@@ -534,8 +533,9 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             from kkrunner.client.file_session import FileSession
 
-            session = FileSession(context, self.files, self.execution.directory)
-            del context
+            session = FileSession(self.client.target, self.files, self.execution.directory,
+                                  staging=staging)
+            del staging
             if manager is not None:
                 directory, files = await session.submission_footprint_async()
                 with self._lock:
@@ -761,7 +761,7 @@ class Run:
 
     def close(self):
         """Discard an unused submission and release any observation reservation."""
-        self._staging_context = None
+        self._submission_staging = None
         self._release_observation()
 
     @property

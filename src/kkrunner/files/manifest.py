@@ -192,6 +192,24 @@ class FileMapping:
             posixpath.normpath(self.remote_root), *relative.parts,
         )
 
+    def map_footprint(self, manifest, directory):
+        """Interpret the working directory and declarations in the same namespace."""
+        mapped_paths = {}
+
+        def mapped_path(path):
+            path = os.fspath(path)
+            if path not in mapped_paths:
+                mapped_paths[path] = self.map_local(path)
+            return mapped_paths[path]
+
+        def mapped(entry, role):
+            if entry.local_path is None:
+                return entry
+            path = mapped_path(entry.local_path)
+            return entry if path == entry.remote_path else replace(entry, remote_path=path)
+
+        return manifest.map_entries(mapped, mapping=self), replace(directory, remote=mapped_path(directory.local))
+
     def map_remote(self, path):
         """Map an absolute target name back, preserving its local spelling."""
         path = posixpath.normpath(os.fspath(path))

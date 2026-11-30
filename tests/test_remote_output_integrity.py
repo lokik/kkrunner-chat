@@ -5,9 +5,7 @@ import asyncio
 import pytest
 
 from kkrunner.client.file_session import FileSession
-from kkrunner.client.file_context import FileContext
-from kkrunner.client import StagingSpec
-from kkrunner.files.manifest import FileEntry, FileManifest
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.execution import ExecutionStatus, RunState
 
@@ -26,10 +24,10 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
     manifest = FileManifest(
         stdout=FileEntry(str(local_out), str(remote_out), availability_state="pending"),
         stderr=FileEntry(str(local_err), str(remote_err), availability_state="pending"),
+        mapping=FileMapping(tmp_path, tmp_path),
     )
-    staging = StagingSpec(local_root=tmp_path, remote_root=tmp_path)
     session = FileSession(
-        FileContext(LoopbackFileTransfer(), staging),
+        LoopbackFileTransfer(),
         manifest, WorkingDirectory(tmp_path, tmp_path),
     )
     return session, local_out, local_err, remote_out, remote_err

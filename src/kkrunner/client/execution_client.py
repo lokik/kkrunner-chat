@@ -7,7 +7,6 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import cancel_native, query_native_status
 from kkrunner.targets.contracts import Operation
-from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.staging import StagingSpec
 from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
@@ -222,4 +221,5 @@ class ExecutionClient:
     def file_session(self, spec):
         """Create a standalone file session for explicit file operations."""
         directory, files = self._submission_files(spec)
-        return FileSession(FileContext(self.target, spec.staging), files, directory)
+        return FileSession(self.target, files, directory,
+                           staging=spec.staging.canonicalized(self.target))
