@@ -512,11 +512,27 @@ class FileSession:
                             paths, root=self.context.local_root, create=False).items():
                         mark(path, "available" if present else "skipped")
         finally:
-            self._files = self._files.with_file_availabilities({
-                path: item["availability"] for path, item in progress.items()
-                if "availability" in item
-            }).with_output_versions(
-                item["version"] for item in progress.values() if "version" in item
+            def publish(entry, *, output=False):
+                if entry is None or entry.local_path is None:
+                    return entry
+                state, message = progress.get(entry.local_path, {}).get(
+                    "availability", (entry.availability_state, entry.availability_message),
+                )
+                version = entry.version
+                if output and entry.collect and entry.kind == "file":
+                    version = progress.get(os.path.abspath(entry.local_path), {}).get("version")
+                if (state, message) == (entry.availability_state, entry.availability_message) and version is entry.version:
+                    return entry
+                return replace(entry, availability_state=state, availability_message=message, version=version)
+
+            # Preserve declaration roles and exact availability paths; only
+            # collected regular outputs own the normalized content evidence.
+            self._files = replace(
+                manifest, stdout=publish(manifest.stdout, output=True),
+                stderr=publish(manifest.stderr, output=True),
+                outputs=tuple(publish(entry, output=True) if entry.collect else entry
+                              for entry in manifest.outputs),
+                caches=tuple(publish(entry) for entry in manifest.caches),
             )
 
     def _output_file_action(self, local, entry, *, info):
