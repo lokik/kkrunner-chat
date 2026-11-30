@@ -365,9 +365,11 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output)
 def test_slurm_live_recovery_needs_only_queue(monkeypatch):
     def output(argv):
         assert argv[0] == "squeue"
-        return f"123|{slurm.submission_marker('run-1')}\n"
+        return f"123|{slurm.submission_marker('run-1')}|RUNNING\n"
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    assert slurm.recover("run-1") == "123"
+    native_id, facts = slurm.recover("run-1")
+    assert native_id == "123"
+    assert facts.state is RunState.RUNNING
 
 
 def test_slurm_accounting_recovers_id_without_file_fields(monkeypatch):
@@ -380,7 +382,7 @@ def test_slurm_accounting_recovers_id_without_file_fields(monkeypatch):
         marker = slurm.submission_marker("run-2")
         return f"456|{marker}\n456|{marker}\n456|another-job\n"
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    assert slurm.recover("run-2", submitted_at="2026-10-13T08:00:00+02:00") == "456"
+    assert slurm.recover("run-2", submitted_at="2026-10-13T08:00:00+02:00") == ("456", None)
 
 
 def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch):
@@ -391,7 +393,7 @@ def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch):
 def test_slurm_recovery_rejects_ambiguous_live_jobs(monkeypatch):
     marker = slurm.submission_marker("duplicate")
     monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
-                        f"123|{marker}\n124|{marker}\n")
+                        f"123|{marker}|RUNNING\n124|{marker}|PENDING\n")
     with pytest.raises(RuntimeError, match="Multiple Slurm jobs"):
         slurm.recover("duplicate")
 
@@ -413,15 +415,61 @@ def test_slurm_recovery_parses_only_matching_numeric_ids(monkeypatch, accounting
 
     def output(argv):
         calls.append(argv[0])
-        if accounting and argv[0] == "squeue":
-            return f"123|wrong-marker\n"
+        if argv[0] == "squeue":
+            if accounting:
+                return "123|wrong-marker|RUNNING\n"
+            return (f" 456 | {marker} | PENDING\n456|{marker}|PENDING\n"
+                    f"0|{marker}|RUNNING\n789_1|{marker}|RUNNING\n"
+                    f"999|wrong-marker|RUNNING\n123|{marker}|RUNNING|extra\n")
         return (f" 456 | {marker} \n456|{marker}\n"
                 f"0|{marker}\n789_1|{marker}\n"
                 f"999|wrong-marker\n123|{marker}|extra\n")
 
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    assert slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00") == "456"
+    native_id, facts = slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00")
+    assert native_id == "456"
+    assert facts is None if accounting else facts.state is RunState.QUEUED
     assert calls == (["squeue", "sacct"] if accounting else ["squeue"])
+
+
+@pytest.mark.parametrize("queue_state, expected, commands", [
+    ("RUNNING", RunState.RUNNING, ["squeue"]),
+    ("PENDING", RunState.QUEUED, ["squeue"]),
+    ("COMPLETED", RunState.FINISHED, ["squeue", "squeue", "scontrol"]),
+])
+def test_refresh_reuses_live_slurm_recovery_status(tmp_path, monkeypatch, queue_state, expected, commands):
+    from kkrunner import RunStore
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.runs.manager import RunManager
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.reserve(manager.new_record(
+        directory=tmp_path, backend=BackendConfig("slurm"), submission_key="recover-live",
+    ))
+    marker = slurm.submission_marker("recover-live")
+    calls = []
+
+    def output(argv):
+        calls.append(argv[0])
+        if argv[0] == "squeue":
+            return f"123|{marker}|{queue_state}\n"
+        assert argv[0] == "scontrol"
+        assert manager.store.get(record.id).execution.backend_id is not None
+        return f"JobId=123 JobName={marker} JobState=COMPLETED ExitCode=0:0"
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    recovered, = manager.refresh((record,))
+    assert recovered.state == expected
+    assert decode_handle(recovered.execution.backend_id)["native_id"] == "123"
+    assert recovered.return_code == (0 if expected.is_terminal else None)
+    assert calls == commands
+
+
+def test_conflicting_live_recovery_rows_require_fresh_status(monkeypatch):
+    marker = slurm.submission_marker("run")
+    monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
+                        f"123|{marker}|RUNNING\n123|{marker}|PENDING\n")
+    assert slurm.recover("run") == ("123", None)
 
 
 @pytest.mark.parametrize("accounting", [False, True])

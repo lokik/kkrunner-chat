@@ -8,7 +8,7 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from threading import RLock
 
-from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
+from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability, decode_job_status
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
@@ -173,7 +173,10 @@ class RunManager:
                 latest, execution=execution, files=latest.files.merge_result(files),
             ))
             await self._acknowledge_receipts_async(attached, submission=True, client=client)
-            status, = await client.status_async(attached.execution)
+            if (observation := recovery.get("status")) is None:
+                status, = await client.status_async(attached.execution)
+            else:
+                status = decode_job_status(observation)
             recovered, acknowledge = await self._record_observation_owned(attached, status)
         if acknowledge:
             await self._acknowledge_receipts_async(recovered, result=True, client=client)
