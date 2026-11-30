@@ -419,6 +419,30 @@ def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_p
     assert path.read_text() == "answer"
 
 
+@pytest.mark.parametrize("message", [None, "first failure"])
+def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, message):
+    from kkrunner.execution import FailurePhase
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    record = manager.reserve(run.record, preprocessing=True)
+    files = FileManifest(outputs=(
+        FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
+        FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
+    ))
+
+    def unexpected(_):
+        pytest.fail("Completion must reuse its selected failed file")
+
+    monkeypatch.setattr(FileManifest, "availability_message", property(unexpected))
+    error = run._persist_completion(record, files=files, file_state=RunFileState.DONE,
+                                    file_message="existing diagnostic")
+    saved = manager.store.get(record.id)
+    assert saved.file_state is RunFileState.FAILED
+    assert saved.file_failure_phase is FailurePhase.FILES
+    assert saved.file_message == (message or "existing diagnostic")
+    assert str(error) == saved.file_message
+
+
 @pytest.mark.parametrize("historical_input", [False, True])
 def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch, historical_input):
     from kkrunner.runs import DuplicateSubmissionError
