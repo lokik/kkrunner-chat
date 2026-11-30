@@ -356,11 +356,11 @@ def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(t
 
     async def check():
         transport = _LoopbackSshTransport()
-        from kkrunner.files.transport import get_file, put_files
+        from kkrunner.files.transport import get_files, put_files
         await put_files(transport, [(source.name, remote.name)], source.parent, remote.parent)
         assert remote.read_bytes() == source.read_bytes()
         assert remote.stat().st_mtime_ns == source.stat().st_mtime_ns
-        await get_file(transport, remote, destination)
+        await get_files(transport, [(remote.name, destination.name)], remote.parent, destination.parent)
         assert destination.read_bytes() == source.read_bytes()
         assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
         received, = await query_target_files(transport, [remote], digest=True)

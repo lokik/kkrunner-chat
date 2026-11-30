@@ -93,9 +93,11 @@ class LoopbackFileTransfer(LocalTarget):
 
         return await self._transfer_files(files, source_directory, destination_directory, transfer)
 
-    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
+    async def get_files(self, files, source_directory, destination_directory, *, published=None,
+                        digest=True, overwrite=True, expected_digest=None):
         return await self._transfer_files(files, source_directory, destination_directory,
-                                          partial(self.get_file, digest=digest), published=published)
+                                          partial(self.get_file, digest=digest, overwrite=overwrite,
+                                                  expected_digest=expected_digest), published=published)
 
 
 async def local_query_files(target, sources, *, root=None, digest=False):

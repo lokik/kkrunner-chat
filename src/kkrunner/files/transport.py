@@ -44,39 +44,6 @@ async def archive_compression(target):
     return target._compression_mode
 
 
-async def get_file(target, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
-                   digest=True):
-    """Return the version of the published file, optionally verifying identity.
-
-    Historical retrieval verifies the received bytes before the final
-    exclusive publication. It does not reopen the file to compute a hash.
-    """
-    source = PurePosixPath(posixpath.normpath(os.fspath(source)))
-    destination = Path(destination)
-    # Exact absolute names have no caller-supplied source root. The
-    # directory of an explicit symlink is not a confinement boundary.
-    if source_directory is None:
-        root = PurePosixPath(source.anchor) if source.is_absolute() else source.parent
-        member = source.relative_to(root)
-    else:
-        root = PurePosixPath(posixpath.normpath(os.fspath(source_directory)))
-        if not root.is_absolute():
-            raise ValueError("A confined source directory must be absolute")
-        member = source.relative_to(root) if source.is_absolute() else source
-        if not member.parts or ".." in member.parts:
-            raise ValueError(f"File is outside transfer directory: {source}")
-
-    receipts = await _transfer_files(
-        target, [(member, destination.name)], root, destination.parent,
-        upload=False, expected_digest=expected_digest, overwrite=overwrite, digest=digest,
-    )
-    version, = receipts.values()
-    if expected_digest is not None or not overwrite:
-        # Preserve the explicit historical pathname's namespace.
-        return FileVersion(destination, version.fingerprint, version.digest)
-    return version
-
-
 async def _transfer_files(target, files, source_directory, destination_directory, *, upload,
                           expected_digest=None, overwrite=True, published=None, digest=True):
     if expected_digest is not None and not digest:
@@ -157,15 +124,18 @@ async def put_files(target, files, source_directory, destination_directory, *, d
                                  upload=True, digest=digest)
 
 
-async def get_files(target, files, source_directory, destination_directory, *, published=None, digest=True):
+async def get_files(target, files, source_directory, destination_directory, *, published=None, digest=True,
+                    overwrite=True, expected_digest=None):
     """Publish exact files and return destination-keyed FileVersions.
 
     If supplied, published receives each verified local publication, even
     when a later publication fails. An invalid archive publishes nothing.
-    With digest=False, receipts contain only metadata identity.
+    With digest=False, receipts contain only metadata identity. A single
+    historical file may be restored exclusively with an expected digest.
     """
     return await _transfer_files(target, files, source_directory, destination_directory,
-                                 upload=False, published=published, digest=digest)
+                                 upload=False, published=published, digest=digest,
+                                 overwrite=overwrite, expected_digest=expected_digest)
 
 
 async def query_target_files(target, sources, *, root=None, digest=False):
