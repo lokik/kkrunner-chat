@@ -121,15 +121,14 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
     )
 
-    async def fail_wait():
-        raise ValueError("original execution failure")
-
-    async def fail_run(*, on_submitted=None, **kwargs):
+    def fail_run(*, on_submitted=None, **kwargs):
         from kkrunner.execution import ExecutionStatus
+        from kkrunner.support.client_loop import run_on_client_loop_sync
+
         run._record_native(ExecutionStatus(RunState.RUNNING))
-        await on_submitted()
+        run_on_client_loop_sync(on_submitted)
         run._observation_lost("original execution failure")
-        await fail_wait()
+        raise ValueError("original execution failure")
     monkeypatch.setattr(run, "_execute_native", fail_run)
     with pytest.raises(ValueError, match="original execution failure"):
         run.run()

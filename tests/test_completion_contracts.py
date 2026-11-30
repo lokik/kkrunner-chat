@@ -156,7 +156,7 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
               process_result=processed.append if processor else None, callback=notified.append)
     run._claim_observation()
 
-    async def unexpected(**kwargs):
+    def unexpected(**kwargs):
         pytest.fail("Confirmed cancellation needs no backend observation")
 
     monkeypatch.setattr(run, "_execute_native", unexpected)
@@ -574,9 +574,11 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
             fields.update(file_failure_phase=FailurePhase.FILES, file_message="recorded failure")
         run._set_file_state(**fields)
 
-    async def observe(*, on_submitted, **kwargs):
+    def observe(*, on_submitted, **kwargs):
+        from kkrunner.support.client_loop import run_on_client_loop_sync
+
         native_calls.append(True)
-        await on_submitted()
+        run_on_client_loop_sync(on_submitted)
         finalized()
 
     def collect(*args, **kwargs):
@@ -1529,7 +1531,7 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     close_error = OSError("stream close failed")
     closed = []
 
-    async def observe(**kwargs):
+    def observe(**kwargs):
         status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
                   if terminal else ExecutionStatus(RunState.UNKNOWN))
         run._record_native(status)
