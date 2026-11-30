@@ -13,6 +13,7 @@ import subprocess
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Literal, Tuple
 
 from kkrunner.targets.contracts import Operation
@@ -226,19 +227,13 @@ class SshTarget(Target):
         if expected_digest is None and overwrite:
             return await receive(destination)
 
-        fingerprint = None
-
-        def published(identity):
-            nonlocal fingerprint
-            fingerprint = identity
-
-        with staged_local_file(destination, overwrite=overwrite,
-                               expected_identity=lambda: version.fingerprint,
-                               published=published) as temporary:
+        receipt = SimpleNamespace(fingerprint=None)
+        with staged_local_file(destination, overwrite=overwrite, receipt=receipt) as temporary:
             version = await receive(temporary)
+            receipt.fingerprint = version.fingerprint
             if expected_digest is not None and version.digest != expected_digest:
                 raise OSError(f"Historical result files have been overwritten: {destination}")
-        return FileVersion(destination, fingerprint, version.digest)
+        return FileVersion(destination, receipt.fingerprint, version.digest)
 
     async def put_directory(self, source, destination):
         source = Path(source)

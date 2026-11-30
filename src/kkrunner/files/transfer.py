@@ -180,18 +180,12 @@ def receive_archive(directory, compression="", tree=False):
     import sys
     import tarfile
     from contextlib import ExitStack, contextmanager
-    from functools import partial
     from pathlib import Path
+    from types import SimpleNamespace
 
     seen = set()
     directories = []
     receipts = {}
-
-    def expected_identity(name):
-        return receipts[name][1]
-
-    def record_publication(name, fingerprint):
-        receipts[name] = (receipts[name][0], fingerprint)
 
     with ExitStack() as staged:
         root = (staged.enter_context(contextmanager(_staged_directory)(directory))
@@ -231,9 +225,9 @@ def receive_archive(directory, compression="", tree=False):
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         temporary = destination
                     else:
+                        receipt = receipts[member.name] = SimpleNamespace(fingerprint=None, digest=None)
                         temporary = staged.enter_context(contextmanager(_staged_local_file)(
-                            destination, expected_identity=partial(expected_identity, member.name),
-                            published=partial(record_publication, member.name),
+                            destination, receipt=receipt,
                         ))
                     digest = None if tree else hashlib.sha256()
                     with archive.extractfile(member) as incoming, temporary.open("wb") as output:
@@ -245,11 +239,14 @@ def receive_archive(directory, compression="", tree=False):
                     os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
                     os.chmod(temporary, member.mode & 0o777)
                     if digest is not None:
-                        receipts[member.name] = (digest.hexdigest(), stat_identity(temporary.stat()))
+                        receipt.digest = digest.hexdigest()
+                        receipt.fingerprint = stat_identity(temporary.stat())
                 else:
                     raise RuntimeError("Incomplete file transfer")
         # Child directories first; restrictive permissions must not impede
         # extraction or traversal while restoring descendant permissions.
         for destination, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
             os.chmod(destination, mode)
-    return None if tree else receipts
+    return None if tree else {
+        name: (receipt.digest, receipt.fingerprint) for name, receipt in receipts.items()
+    }
