@@ -194,6 +194,7 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
         ),
         pytest.param("sync", "Failed to sync process output: cannot fsync output", id="final-sync"),
         pytest.param("cancel", "Failed to write process output: pump cancelled", id="pump-cancelled"),
+        pytest.param("read", "Failed to write process output: pipe read failed", id="pipe-read"),
     ],
 )
 def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
@@ -214,7 +215,22 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
             raise asyncio.CancelledError("pump cancelled")
         raise OSError("cannot fsync output")
 
-    monkeypatch.setattr(SupervisorStreams, "publish" if failure == "cancel" else failure, raise_failure)
+    read_attempts = []
+    if failure == "read":
+        start_process = remote_process_worker._start_process
+
+        async def fail_read(*args):
+            read_attempts.append(args)
+            raise OSError("pipe read failed")
+
+        async def start_with_failed_reader(*args, **kwargs):
+            process = await start_process(*args, **kwargs)
+            monkeypatch.setattr(process.stdout, "read", fail_read)
+            return process
+
+        monkeypatch.setattr(remote_process_worker, "_start_process", start_with_failed_reader)
+    else:
+        monkeypatch.setattr(SupervisorStreams, "publish" if failure == "cancel" else failure, raise_failure)
 
     async def check():
         rd, wr = os.pipe()
@@ -235,6 +251,8 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
         assert outcome["return_code"] == 0
     assert outcome["error"] is None
     assert outcome["file_error"] == expected_message
+    if failure == "read":
+        assert len(read_attempts) == 1
 
 
 def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch):
