@@ -669,8 +669,6 @@ class Run:
     def _persist_completion(self, record, *, file_state, files=None,
                             file_failure_phase=None, file_message=None):
         """Release resources and publish file completion within _end_file_ownership."""
-        if files is not None:
-            files = record.files.merge_result(files)
         preserve = record.store is not None and (
             record.durable or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING)
         )
@@ -685,13 +683,10 @@ class Run:
         with self._lock:
             if record.store is None:
                 record = self._record
-            # The file owner already reconciled the manifest before cleanup.
-            # Apply it to the latest record, retaining concurrent native and
-            # administrative changes without merging the same files again.
-            self._record = record.update(lambda latest: latest._with_file_progress(
+            self._record = record.update_files(
                 files=files, file_state=file_state,
                 file_failure_phase=file_failure_phase, file_message=file_message,
-            ))
+            )
         if cleanup_error is None and self._record.file_state == RunFileState.FAILED and self._exception is None:
             cleanup_error = OSError(self._record.file_message or "Run file processing failed")
         return cleanup_error

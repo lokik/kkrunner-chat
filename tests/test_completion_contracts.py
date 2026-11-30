@@ -615,6 +615,7 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
         return merge(self, requested)
 
     def cleanup():
+        assert not calls, "Reconcile files only against the record after cleanup"
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         if tracked:
             manager.store.reassign_project(record.id, "new-project", expected_project_id=None)
