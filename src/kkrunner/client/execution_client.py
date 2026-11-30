@@ -6,7 +6,7 @@ from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import (
-    cancel_native_async, cancel_native, query_native_status_async, query_native_status,
+    cancel_native, query_native_status_async, query_native_status,
     require_submission_recovery,
 )
 from kkrunner.targets.contracts import Operation
@@ -212,14 +212,6 @@ class ExecutionClient:
         """Cancel an accepted execution and return the native facts."""
         self._validate_execution(execution)
         return cancel_native(self.backend, self.target, execution.backend_id)
-
-    async def cancel_async(self, execution):
-        """Cancel an accepted job using its persisted native reference.
-
-        Return backend facts, not a synthetic terminal cancellation status.
-        """
-        self._validate_execution(execution)
-        return await run_on_client_loop(cancel_native_async, self.backend, self.target, execution.backend_id)
 
     def recover_submission(self, execution, *, submitted_at=None):
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""

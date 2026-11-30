@@ -164,15 +164,17 @@ def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(
     assert loops == [shared] * 2
 
 
-def test_async_native_client_operations_share_run_loop_and_forward_cancellation(monkeypatch):
+def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypatch):
     from types import SimpleNamespace
 
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
+    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.execution import RunState
-    from kkrunner.support.client_loop import run_on_client_loop_sync
+    from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
 
     client = ExecutionClient(DirectBackend)
+    binding = ExecutionBinding(client.backend, client.target)
     execution = SimpleNamespace(target=client.target, backend=client.backend, backend_id="job")
     blocked = SimpleNamespace(target=client.target, backend=client.backend, backend_id="blocked")
     loops = []
@@ -205,7 +207,9 @@ def test_async_native_client_operations_share_run_loop_and_forward_cancellation(
             assert await asyncio.to_thread(entered.wait, 5)
             status, = await asyncio.wait_for(client.status_async(execution), 5)
             assert status.state is RunState.FINISHED
-            status = await asyncio.wait_for(client.cancel_async(execution), 5)
+            status = await asyncio.wait_for(
+                run_on_client_loop(binding.cancel, execution.backend_id, detached=True), 5,
+            )
             assert status.state is RunState.CANCELLED
         finally:
             pending.cancel()
