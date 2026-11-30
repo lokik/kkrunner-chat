@@ -125,62 +125,50 @@ def test_incremental_decoder_is_created_only_for_new_stream(monkeypatch):
 
 @pytest.mark.parametrize("leave", ["remove", "fail", "stop"])
 def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monkeypatch):
-    import asyncio
     from kkrunner.client.contracts import OutputSubscription
 
-    async def exercise():
-        job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        job._native_active = True
-        loop = asyncio.get_running_loop()
-        subscription = job._output_requested = OutputSubscription(False)
-        changes = []
-        original_set = subscription.set
+    changes = []
+    original = OutputSubscription.changed
 
-        def set_enabled(enabled):
-            changes.append(enabled)
-            original_set(enabled)
+    def changed(subscription):
+        changes.append(subscription.enabled)
+        original(subscription)
 
-        monkeypatch.setattr(subscription, "set", set_enabled)
+    monkeypatch.setattr(OutputSubscription, "changed", changed)
+    job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
+    subscription = job._output_subscription
 
-        def listener(text, kind):
-            if text == "last":
-                if leave == "remove":
-                    job.remove_output_listener(listener)
-                elif leave == "fail":
-                    raise RuntimeError("listener failed")
-                else:
-                    job.stop_observation()
+    def listener(text, kind):
+        if text == "last":
+            if leave == "remove":
+                job.remove_output_listener(listener)
+            elif leave == "fail":
+                raise RuntimeError("listener failed")
+            else:
+                job.stop_observation()
 
-        job.add_output_listener(listener)
-        assert changes == [True]
-        job._observed_output(b"first", "out")
-        job._observed_output(b"second", "err")
-        assert changes == [True]
-        if leave == "fail":
-            with pytest.warns(OutputObserverWarning, match="listener failed"):
-                job._observed_output(b"last", "out")
-        else:
+    job.add_output_listener(listener)
+    assert changes == [True]
+    job._observed_output(b"first", "out")
+    job._observed_output(b"second", "err")
+    assert changes == [True]
+    if leave == "fail":
+        with pytest.warns(OutputObserverWarning, match="listener failed"):
             job._observed_output(b"last", "out")
-        assert changes == [True, False]
-        assert not subscription.enabled
-        job._observed_output(b"ignored", "out")
-        assert changes == [True, False]
-
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    run_on_client_loop_sync(exercise)
+    else:
+        job._observed_output(b"last", "out")
+    assert changes == [True, False]
+    assert not subscription.enabled
+    job._observed_output(b"ignored", "out")
+    assert changes == [True, False]
 
 
 def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
     import asyncio
-    from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        job._native_active = True
-        loop = asyncio.get_running_loop()
-        subscription = job._output_requested = OutputSubscription(False)
-        changes = []
+        subscription = job._output_subscription
 
         def listener(text, kind):
             pass
@@ -188,27 +176,33 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
         def other(text, kind):
             pass
 
-        original_set = subscription.set
+        async def start_wait(previous):
+            started = asyncio.Event()
 
-        def record(enabled):
-            assert asyncio.get_running_loop() is loop
-            changes.append(enabled)
-            original_set(enabled)
+            async def waiting():
+                started.set()
+                return await subscription.wait_for_change(previous)
 
-        subscription.set = record
-        for action, callback, expected in (
-            (job.add_output_listener, listener, [True]),
-            (job.add_output_listener, other, [True]),
-            (job.remove_output_listener, listener, [True]),
-            (job.remove_output_listener, other, [True, False]),
-        ):
-            await asyncio.to_thread(action, callback)
-            await asyncio.sleep(0)
-            assert changes == expected
+            task = asyncio.create_task(waiting())
+            await started.wait()
+            assert subscription._waiter is not None
+            return task
 
-    from kkrunner.support.client_loop import run_on_client_loop_sync
+        first = await start_wait(False)
+        await asyncio.to_thread(job.add_output_listener, listener)
+        assert await asyncio.wait_for(first, 5) is True
+        assert subscription._waiter is None
 
-    run_on_client_loop_sync(exercise)
+        last = await start_wait(True)
+        await asyncio.to_thread(job.add_output_listener, other)
+        await asyncio.to_thread(job.remove_output_listener, listener)
+        assert not last.done()
+        assert subscription.enabled
+        await asyncio.to_thread(job.remove_output_listener, other)
+        assert await asyncio.wait_for(last, 5) is False
+        assert subscription._waiter is None
+
+    asyncio.run(exercise())
 
 
 def test_output_delivery_reuses_registration_snapshot(monkeypatch):

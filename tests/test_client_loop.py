@@ -312,3 +312,38 @@ def test_interrupted_wait_retains_native_rejection(monkeypatch):
     with pytest.raises(OSError) as caught:
         completed.result()
     assert caught.value is error
+
+
+
+def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypatch, tmp_path):
+    from kkrunner.backends import configured_backend
+    from kkrunner.client.backend_execution import ExecutionBinding
+    from kkrunner.support import client_loop
+    from kkrunner.execution import RunState
+    from tests._helpers import native_run, drive_native, prepare_native_submission
+
+    class Target:
+        def call(self, operation, request):
+            assert operation.method == "submit"
+            return {"remote_id": "job", "state": "queued"}
+
+    binding = ExecutionBinding(configured_backend("psij"), Target())
+    run = native_run(binding, detached=True)
+    request = prepare_native_submission(run, {"directory": str(tmp_path)})
+
+    def unexpected():
+        pytest.fail("No live operation requires the client loop")
+
+    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
+
+    def listener(*args):
+        pass
+
+    run.add_output_listener(listener)
+    run.remove_output_listener(listener)
+    run.stop_observation()
+    drive_native(run, request=request, submit_only=True)
+    assert run.backend_id == "job"
+    assert run.state is RunState.QUEUED
+    assert binding._observer is None
+    assert run._output_subscription._waiter is None

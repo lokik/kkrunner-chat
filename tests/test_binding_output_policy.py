@@ -55,11 +55,12 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
             output_requested=subscription,
         )
         subscription.set(True)
-        status, error = run_on_client_loop_sync(
-            binding._observe, identity, lambda *_: None, detached=detached, follow_options=options,
+        reply, native_error, observation_interrupt = binding.observe(
+            identity, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
         )
-        assert interrupted is None
+        assert native_error is observation_interrupt is interrupted is None
+        status, error = reply
         assert calls == (["wait"] if attached_pipe else ["subscribed"])
         assert status.state is RunState.FINISHED
         assert status.return_code == 0
