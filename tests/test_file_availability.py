@@ -979,3 +979,37 @@ def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path)
     assert [entry.local_path for entry in found.outputs] == [str(literal), str(directory)]
     assert [entry.availability_state for entry in found.outputs] == ["available", "available"]
     assert discover_local_files(found) == found
+
+
+def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_path, monkeypatch):
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files import availability
+    from kkrunner.runs import RunRecord
+
+    pattern = tmp_path / "part-*.dat"
+    first = tmp_path / "part-first.dat"
+    first.write_text("first")
+    record = RunRecord.new(
+        directory=tmp_path, files=FileManifest(outputs=(FileEntry(pattern),)),
+    )
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    saved = []
+    original = availability.snapshot_result_files
+
+    def interrupt(files, **kwargs):
+        assert saved == [files]
+        assert files.captured_at is None
+        raise OSError("capture interrupted")
+
+    monkeypatch.setattr(availability, "snapshot_result_files", interrupt)
+    session = FileSession.from_attachment(record.execution.target, record.execution, record.files)
+    with pytest.raises(OSError, match="capture interrupted"):
+        asyncio.run(session.finalize_async(status, on_resolved=saved.append, sync=False))
+
+    (tmp_path / "part-later.dat").write_text("later")
+    monkeypatch.setattr(availability, "snapshot_result_files", original)
+    session = FileSession.from_attachment(record.execution.target, record.execution, saved[0])
+    captured = asyncio.run(session.finalize_async(status, on_resolved=saved.append, sync=False))
+    assert len(saved) == 1
+    assert {version.path for version in captured.output_versions} == {first}
