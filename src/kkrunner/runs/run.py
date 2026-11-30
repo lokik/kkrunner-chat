@@ -517,13 +517,9 @@ class Run:
                     proposed = self._record
                 # Keep staging ownership from the instant the reservation becomes visible.
                 self._claim_observation()
-                # Reservation and duplicate-submit checks are atomic at the store.
-                reserved = await manager.reserve_async(proposed, preprocessing=True, recover_conflicts=True)
-                with self._lock:
-                    cancelled = self.state == RunState.CANCELLED
-                    self._record = reserved
-                    if cancelled:
-                        self._record_native(ExecutionStatus(RunState.CANCELLED))
+                # The worker must adopt its committed reservation before async
+                # cancellation can unwind the caller and release ownership.
+                await manager._reserve_recovering(partial(self._reserve_submission, proposed))
             else:
                 self._set_file_state(RunFileState.PREPROCESSING)
             if self.state == RunState.CANCELLED:
@@ -603,6 +599,15 @@ class Run:
             # native submission. Do not catch its errors as staging failures.
             await self._finish_async(request=request, handles=handles, on_submitted=accepted,
                                      local_io=local_io, follow_options=follow_options)
+
+    def _reserve_submission(self, proposed):
+        """Reserve and adopt the resulting record in the same blocking operation."""
+        reserved = self.manager.reserve(proposed, preprocessing=True)
+        with self._lock:
+            cancelled = self.state == RunState.CANCELLED
+            self._record = reserved
+            if cancelled:
+                self._record_native(ExecutionStatus(RunState.CANCELLED))
 
     def _finish_failed_submission(self, exc, *, files=None, handles=()):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""

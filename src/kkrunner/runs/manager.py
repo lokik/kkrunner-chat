@@ -274,7 +274,7 @@ class RunManager:
 
         if recover_conflicts:
             return await self._reserve_recovering(attempt)
-        return attempt()
+        return await run_blocking(attempt)
 
     def _reserve(self, record, activate, *, conflict_stores=()):
         """Check the footprint and activate a record under the same store locks."""
@@ -341,19 +341,27 @@ class RunManager:
 
     async def _reserve_recovering(self, attempt):
         """Explicit higher-level policy: recover abandoned conflicts outside reservation locks."""
+        def check():
+            try:
+                return attempt(), None
+            except DuplicateSubmissionError as exc:
+                # A conflict is a recovery decision, not a reason to ignore
+                # cancellation of the async reservation owner.
+                return None, exc
+
         attempted_refresh = set()
         while True:
-            try:
-                return attempt()
-            except DuplicateSubmissionError as exc:
-                refreshable = tuple(
-                    conflict for conflict in exc.conflicts
-                    if isinstance(conflict, RunRecord)
-                    and conflict.key not in attempted_refresh
-                    and self._can_recover_conflict(conflict)
-                )
-                if not refreshable:
-                    raise
+            reserved, conflict_error = await run_blocking(check)
+            if conflict_error is None:
+                return reserved
+            refreshable = tuple(
+                conflict for conflict in conflict_error.conflicts
+                if isinstance(conflict, RunRecord)
+                and conflict.key not in attempted_refresh
+                and self._can_recover_conflict(conflict)
+            )
+            if not refreshable:
+                raise conflict_error
             attempted_refresh.update(conflict.key for conflict in refreshable)
             await self.refresh_async(refreshable)
 

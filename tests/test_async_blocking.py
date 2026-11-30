@@ -10,7 +10,6 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
-from kkrunner.runs.base import ExecutionResources
 from kkrunner.support.async_utils import run_blocking
 
 
@@ -87,19 +86,17 @@ def test_slow_callback_does_not_block_another_run(tmp_path, stage):
 @pytest.mark.parametrize("stage", ["preprocess", "process"])
 def test_cancelled_async_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
     entered, release = Event(), Event()
-    resources = ExecutionResources()
     manager = RunManager(MemoryRunStore())
 
     def work(*args):
         entered.set()
         assert release.wait(10)
-        assert not resources.closed
         return args[0] if args else None
 
     spec = ExecutionSpec((sys.executable, "-c", "print('result')"),
                          directory=tmp_path, output_file="out")
     run = ExecutionClient(DirectBackend).create_run(
-        spec, tracked=manager, owned_resources=resources,
+        spec, tracked=manager,
         **({"preprocess": work} if stage == "preprocess" else {"process_result": work}),
     )
 
@@ -111,13 +108,11 @@ def test_cancelled_async_run_keeps_file_ownership_until_callback_returns(tmp_pat
             task.cancel()
             await asyncio.sleep(0)
             assert not task.done()
-            assert not resources.closed
             assert not owner.acquire(blocking=False)
         finally:
             release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
-        assert resources.closed
         assert owner.acquire(blocking=False)
         owner.release()
         record = manager.store.get(run.id)
@@ -163,5 +158,58 @@ def test_cancelled_result_capture_preserves_completed_files(tmp_path, monkeypatc
             await asyncio.wait_for(task, 5)
         assert manager.store.get(run.id).file_state == RunFileState.DONE
         assert run.result.return_code == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("explicit_cancel", [False, True])
+def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch, memory, explicit_cancel):
+    from kkrunner import RunStore, RunState
+
+    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
+    entered, release = Event(), Event()
+    original = manager.store.save
+
+    def save(record):
+        saved = original(record)
+        entered.set()
+        assert release.wait(10)
+        return saved
+
+    def preprocess():
+        pytest.fail("A cancelled reservation must not enter preprocessing")
+
+    monkeypatch.setattr(manager.store, "save", save)
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "print('unexpected')"),
+                      directory=tmp_path, output_file="out"),
+        tracked=manager, preprocess=preprocess,
+    )
+
+    async def scenario():
+        task = asyncio.create_task(run.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            if explicit_cancel:
+                await asyncio.wrap_future(run.cancel())
+            else:
+                task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        record = manager.store.get(run.id)
+        assert not record.is_active
+        assert record.execution.backend_id is None
+        assert record.state == (RunState.CANCELLED if explicit_cancel else RunState.NEW)
+        assert run.record == record
+        assert run.record.store is manager.store
+        assert not (tmp_path / "out").exists()
+        owner = manager.store.observation_lock(record)
+        assert owner.acquire(blocking=False)
+        owner.release()
 
     asyncio.run(scenario())
