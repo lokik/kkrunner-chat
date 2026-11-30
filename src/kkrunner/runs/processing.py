@@ -139,12 +139,18 @@ def captured_outcome(files, status):
     rules. A skipped remote output must not resolve to an older local file.
     """
     import os
-    from kkrunner.files.availability import file_is_current
     from kkrunner.runs.base import ExecutionOutcome
 
     outcome = ExecutionOutcome.from_files(files, status)
-    if not file_is_current(files, outcome.input_file, files.input_versions):
-        outcome.input_file = None
+    if outcome.input_file is not None:
+        path = os.path.abspath(outcome.input_file)
+        if files.captured_at is None and not files.input_versions:
+            current = os.path.isfile(path)
+        else:
+            version = next((v for v in files.input_versions if os.path.abspath(v.path) == path), None)
+            current = version is not None and version.is_current()
+        if not current:
+            outcome.input_file = None
     streams = {name: os.path.abspath(path) for name in ("output_file", "error_file")
                if (path := getattr(outcome, name)) is not None}
     if streams:
