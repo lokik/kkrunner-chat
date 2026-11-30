@@ -61,10 +61,12 @@ class RunManager:
     def _store_for(self, record):
         return store_for(record, self.store)
 
-    def _reservation_stores(self, *additional):
+    def _reservation_stores(self, *additional, record=None):
         # Deduplicate disk stores opened through separate objects. The primary
         # store wins, and all managers take locks in the same order.
         stores = {} if self.store is None else {self.store.lock_key: self.store}
+        if isinstance(record, RunRecord) and record.store is not None:
+            additional = (record.store, *additional)
         for store in (*self.conflict_stores, *additional):
             stores.setdefault(store.lock_key, store)
         return tuple(stores[key] for key in sorted(stores))
@@ -239,8 +241,7 @@ class RunManager:
 
     def conflicts(self, record, *, all_details=False):
         """Inspect active reservations, optionally returning collision details."""
-        store = None if isinstance(record, FileReservation) else self._store_for(record)
-        stores = self._reservation_stores(*(() if store is None else (store,)))
+        stores = self._reservation_stores(record=record)
         with self._reservation_locks(stores):
             conflicts = conflicting_runs(
                 record, self._conflict_candidates(record, stores), all_details=all_details,
@@ -290,9 +291,7 @@ class RunManager:
 
     def _reserve(self, record, activate, *, conflict_stores=()):
         """Check the footprint and activate a record under the same store locks."""
-        if isinstance(record, RunRecord):
-            conflict_stores = (self._store_for(record), *conflict_stores)
-        stores = self._reservation_stores(*conflict_stores)
+        stores = self._reservation_stores(*conflict_stores, record=record)
         with self._reservation_locks(stores):
             self._check_conflicts(record, stores)
             return activate()

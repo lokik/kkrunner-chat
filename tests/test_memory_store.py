@@ -722,3 +722,21 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
     assert completed.store is owner
     assert owner.get(record.id) == completed
     assert other.get(unrelated.id) == unrelated
+
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_foreign_candidate_store_is_checked_even_if_not_configured(tmp_path, memory):
+    owner = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    producer = RunManager(owner)
+    files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
+    active = producer.reserve(producer.new_record(directory=tmp_path, files=files))
+    candidate = producer.new_record(directory=tmp_path, files=files)
+
+    # The caller need not configure the record's owner as a conflict store.
+    for manager in (RunManager(), RunManager(MemoryRunStore())):
+        assert manager.conflicts(candidate) == (active,)
+        with pytest.raises(DuplicateSubmissionError) as exc:
+            manager._reserve(candidate, lambda: pytest.fail("Conflicting activation"))
+        assert exc.value.conflicts == (active,)
+        assert owner.runs() == (active,)
