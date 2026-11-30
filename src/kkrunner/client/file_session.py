@@ -315,14 +315,10 @@ class FileSession:
         state = self._files.remote_patterns_resolved
         if state is False:
             raise OSError(self._files.availability_message or "Remote pattern discovery failed")
+        if state is True:
+            return  # The collection plan validates all recorded members before I/O.
         patterns = [(kind, entry) for kind, entries in self._remote_result_entries()
                     for entry in entries if self._files.is_pattern(entry)]
-        if state is True:
-            if {(kind, entry.local_path) for kind, entry in patterns} != {
-                (kind, pattern) for kind, pattern, _ in self._files.result_pattern_members
-            }:
-                raise ValueError("Frozen result plan lacks recorded pattern membership")
-            return
         if not patterns:
             return
         from kkrunner.files.availability import record_result_patterns
@@ -492,6 +488,36 @@ class FileSession:
         await transport.get_directory(remote, local)
         return True
 
+    def _result_collection_plan(self):
+        """Resolve the frozen manifest into ordered groups before any transfer."""
+        manifest = self._files
+        membership = {(role, pattern): members
+                      for role, pattern, members in manifest.result_pattern_members}
+        if len(membership) != len(manifest.result_pattern_members):
+            raise ValueError("Duplicate frozen result pattern")
+        plan = []
+        for kind, entries in self._remote_result_entries():
+            concrete, patterns = {}, []
+            for entry in entries:
+                if manifest.is_pattern(entry):
+                    patterns.append(entry)
+                else:
+                    concrete[entry.local_path] = entry
+            groups = [(entry, None) for entry in concrete.values()
+                      if entry.source_pattern is None]
+            for pattern in patterns:
+                paths = membership.pop((kind, pattern.local_path), None)
+                if paths is None:
+                    raise ValueError("Frozen result plan lacks recorded pattern membership")
+                members = tuple(concrete.get(path) for path in paths)
+                if any(member is None or member.kind != "file" for member in members):
+                    raise ValueError(f"Invalid concrete member of frozen result pattern: {pattern.local_path}")
+                groups.append((pattern, members))
+            plan.append((kind, groups))
+        if membership:
+            raise ValueError("Frozen result plan has undeclared patterns")
+        return plan
+
     async def _collect_remote_results(self, required):
         """Collect each concrete result once; declarations only group the work."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
@@ -509,25 +535,11 @@ class FileSession:
             return path in initially_available
 
         try:
-            for kind, entries in self._remote_result_entries():
-                concrete = {}
-                patterns = []
-                for entry in entries:
-                    if manifest.is_pattern(entry):
-                        patterns.append(entry)
-                    else:
-                        concrete[entry.local_path] = entry
-                membership = {pattern: members for role, pattern, members in manifest.result_pattern_members
-                              if role == kind}
+            for kind, groups in self._result_collection_plan():
                 seen = set()
-                # Exact declarations take precedence. A pattern is only a
-                # group of already frozen members, never a new discovery.
-                for entry in (*concrete.values(), *patterns):
-                    if entry.source_pattern is not None:
-                        continue
-                    declaration = entry if manifest.is_pattern(entry) else None
-                    members = ((entry,) if declaration is None else
-                               tuple(concrete[path] for path in membership[entry.local_path]))
+                for entry, pattern_members in groups:
+                    declaration = entry if pattern_members is not None else None
+                    members = (entry,) if declaration is None else pattern_members
                     mandatory = required and kind == "output" and not entry.optional
                     candidates = []
                     for member in members:

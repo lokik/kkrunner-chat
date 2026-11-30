@@ -714,3 +714,61 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
         assert not files.is_pattern(stream)
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("invalid", ["missing-pattern", "missing-member", "directory-member",
+                                     "duplicate-pattern", "undeclared-pattern"])
+def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, monkeypatch, invalid):
+    from kkrunner import ExecutionSpec, RunState
+    from kkrunner.client import StagingSpec
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+    from kkrunner.execution import ExecutionStatus
+
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    pattern, child = local / "cache-*.dat", local / "cache-one.dat"
+    membership = ("cache", str(pattern), (str(child),))
+    records = {
+        "missing-pattern": (),
+        "missing-member": (("cache", str(pattern), (str(local / "absent.dat"),)),),
+        "directory-member": (membership,),
+        "duplicate-pattern": (membership, membership),
+        "undeclared-pattern": (membership, ("cache", str(local / "other-*.dat"), ())),
+    }[invalid]
+    files = FileManifest(
+        outputs=(FileEntry(local / "result.dat", remote / "result.dat", availability_state="pending"),),
+        caches=(
+            CacheEntry(FileEntry(pattern, remote / pattern.name, availability_state="pending")),
+            CacheEntry(FileEntry(child, remote / child.name, source_pattern=pattern,
+                                 kind="directory" if invalid == "directory-member" else "file",
+                                 availability_state="pending")),
+        ),
+        mapping=FileMapping(local, remote),
+        remote_patterns_resolved=True,
+        result_pattern_members=records,
+    )
+    staging = StagingSpec.from_mapping(files.mapping)
+    target = _OperationLoopbackTransport()
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("The complete frozen plan must be validated before filesystem I/O")
+
+    monkeypatch.setattr(type(target), "query_files", unexpected)
+    monkeypatch.setattr(type(target), "get_file", unexpected)
+    monkeypatch.setattr(type(target), "get_files", unexpected)
+    session = FileSession(
+        FileContext(target, staging), ExecutionSpec(argv=None, directory=local, staging=staging),
+        files=files, remote_directory=str(remote),
+    )
+    try:
+        with pytest.raises(ValueError, match="[Ff]rozen result"):
+            asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        assert session.files.captured_at is None
+        assert not tuple(local.iterdir())
+    finally:
+        session.close()
