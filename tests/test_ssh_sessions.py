@@ -383,7 +383,11 @@ def test_close_target_cancels_pending_calls_without_closing_other_target(loopbac
                     return len(old_pool._pending) == 2
 
             await _until(enqueued)
+            with sessions._CHANGED:
+                tokens = tuple(old_pool._pending)
+                assert not any(token.is_set() for token in tokens)
             target.close()
+            assert all(token.is_set() for token in tokens)
             results = await asyncio.wait_for(
                 asyncio.gather(first, queued, return_exceptions=True), 5,
             )
@@ -591,3 +595,23 @@ def test_failed_session_reader_start_reaps_worker(monkeypatch, failed_reader):
             if process.poll() is None:
                 process.kill()
                 process.wait()
+
+
+@pytest.mark.parametrize("timeout", [10, 30])
+def test_idle_deadline_uses_target_configuration(loopback, timeout):
+    from dataclasses import replace
+
+    target = replace(loopback, pool_idle_seconds=timeout)
+
+    async def exercise():
+        before = time.monotonic()
+        await target.call(Operation.standalone(_remote_pid))
+        after = time.monotonic()
+        with sessions._CHANGED:
+            (deadline, _), = sessions._POOLS[target]._idle
+        assert before + timeout <= deadline <= after + timeout
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        target.close()

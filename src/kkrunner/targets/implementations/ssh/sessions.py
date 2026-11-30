@@ -127,7 +127,6 @@ class SshSessionPool:
 
     def __init__(self, transport):
         self.target = transport
-        self.idle_timeout = transport.pool_idle_seconds
         self._idle = []
         # A token exists from submission through Future completion (including
         # queued calls and interpreter startup). Its value is the leased session.
@@ -178,7 +177,7 @@ class SshSessionPool:
                 # to the pool. Cancellation must never abort its next user.
                 self._pending[cancelled] = None
                 if reusable and not cancelled.is_set():
-                    self._idle.append((time.monotonic() + self.idle_timeout, session))
+                    self._idle.append((time.monotonic() + self.target.pool_idle_seconds, session))
                     session = None
             if session is not None:
                 session.close()
@@ -205,19 +204,16 @@ class SshSessionPool:
         return future, cancelled
 
     def _cancel(self, token):
-        """Cancel one request, without releasing its lease prematurely."""
-        with _CHANGED:
-            token.set()
-            session = self._pending.get(token)
-            if session is not None:
-                session.abort()
+        """Cancel one request under the registry lock, without releasing its lease."""
+        token.set()
+        session = self._pending.get(token)
+        if session is not None:
+            session.abort()
 
     def _detach(self):
         """Remove idle workers and signal outstanding requests under the lock."""
-        for token, session in self._pending.items():
-            token.set()
-            if session is not None:
-                session.abort()
+        for token in self._pending:
+            self._cancel(token)
         idle = [session for _, session in self._idle]
         self._idle.clear()
         return idle
@@ -247,7 +243,8 @@ async def call_pooled(transport, operation, *args, **kwargs):
     try:
         return await asyncio.wrap_future(future)
     except asyncio.CancelledError:
-        pool._cancel(token)
+        with _CHANGED:
+            pool._cancel(token)
         raise
 
 
