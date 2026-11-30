@@ -341,3 +341,20 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     assert frozen.caches is frozen.outputs.caches
     assert "caches" not in asdict(frozen)
     assert FileManifest.from_dict(json.loads(json.dumps(asdict(frozen)))) == frozen
+
+
+@pytest.mark.parametrize("field,value", [
+    ("execution", []), ("transport", []), ("files", []),
+])
+def test_history_rejects_non_object_nested_data(tmp_path, field, value):
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path))
+    path = store._path(record)
+    data = json.loads(path.read_text())
+    target = data["execution"] if field == "transport" else data
+    target[field] = value
+    path.write_text(json.dumps(data))
+    original = path.read_bytes()
+    with pytest.raises(CorruptRunRecord, match="JSON object"):
+        store.get(record.id)
+    assert path.read_bytes() == original
