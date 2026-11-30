@@ -126,11 +126,11 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
         async def run(self, *args, **kwargs):
             pass
 
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             from kkrunner.files.queries import query_files
             if operation.resolve() is query_files:
                 return {} if kwargs.get("grouped") else ()
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     session = client.file_session(spec.file_plan)

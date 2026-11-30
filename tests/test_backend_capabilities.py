@@ -117,7 +117,7 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
     from kkrunner.client.backend_execution import ExecutionBinding
 
     class Target:
-        async def call(self, operation, request):
+        async def call_async(self, operation, request):
             assert operation.method == "submit"
             assert operation.backend is PsijBackend
             assert request["backend_options"] == {"executor_name": "pbs", "url": None}

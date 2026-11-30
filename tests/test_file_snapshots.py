@@ -527,7 +527,7 @@ def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
         (real / name).symlink_to(referent)
         path = str(parent / name)
         assert directory_entry_path(path) == str(real / name)
-        assert asyncio.run(_LoopbackSshTransport().call(
+        assert asyncio.run(_LoopbackSshTransport().call_async(
             Operation.standalone(directory_entry_path), path,
         )) == str(real / name)
 

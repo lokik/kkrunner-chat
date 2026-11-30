@@ -24,7 +24,7 @@ def submitted_request(backend, request, *, detached):
     facts = {"remote_id": "accepted", "state": "running"}
 
     class CaptureTarget:
-        async def call(self, operation, request):
+        async def call_async(self, operation, request):
             assert operation.method == "submit"
             captured.append(request)
             return facts

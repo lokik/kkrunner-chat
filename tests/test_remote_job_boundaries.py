@@ -463,7 +463,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
             finally:
                 stopped.set()
 
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             pytest.fail("Stopping observation must not invoke a native operation")
 
     from kkrunner.client import ExecutionClient
@@ -595,7 +595,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
                 raise OSError("output connection lost")
             return reply
 
-        async def call(self, *args, **kwargs):
+        async def call_async(self, *args, **kwargs):
             pytest.fail("A known terminal outcome requires no new status query")
 
     execution = ExecutionBinding(
@@ -649,7 +649,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         entered, release = asyncio.Event(), asyncio.Event()
 
         class Transport:
-            async def call(self, operation, token):
+            async def call_async(self, operation, token):
                 entered.set()
                 await release.wait()
                 return {"state": "running"}
@@ -690,7 +690,7 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
                 return {"state": "cancelled", "return_code": -15}
 
         class Transport:
-            async def call(self, *args):
+            async def call_async(self, *args):
                 pytest.fail("A live Direct call owns its native process")
 
         execution = ExecutionBinding(BackendConfig("direct"), Transport())
@@ -723,7 +723,7 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
                 pytest.fail("Closed control channel must not be used")
 
         class Transport:
-            async def call(self, operation, token):
+            async def call_async(self, operation, token):
                 calls.append(token)
                 return {"state": "cancelled"}
 
@@ -747,7 +747,7 @@ def test_attached_cancellation_uses_native_identity(backend_name):
         calls = []
 
         class Transport:
-            async def call(self, operation, token):
+            async def call_async(self, operation, token):
                 calls.append((operation.method, token))
                 return {"state": "cancelled", "return_code": -15}
 
@@ -896,7 +896,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
     monkeypatch.setattr(DirectBackend, "_supports", DirectBackend._supports - {BackendCapability.STATUS})
 
     class Target:
-        async def call(self, *args, **kwargs):
+        async def call_async(self, *args, **kwargs):
             pytest.fail("No independent status query is supported")
 
     execution = ExecutionBinding(BackendConfig("direct"), Target())
@@ -922,7 +922,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 # Observation is not a new submission.
                 return {"state": "finished", "return_code": 0, "remote_id": "other"}
 
-            async def call(self, operation, tokens):
+            async def call_async(self, operation, tokens):
                 calls.append((operation.method, tokens))
                 return [{"state": "finished", "return_code": 0} for _ in tokens]
 
@@ -944,7 +944,7 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
     from kkrunner.client.backend_execution import ExecutionBinding
 
     class Transport:
-        async def call(self, operation, request):
+        async def call_async(self, operation, request):
             return {"remote_id": "accepted", "state": "not-a-native-state"}
 
     execution = ExecutionBinding(BackendConfig("kkrunner"), Transport())

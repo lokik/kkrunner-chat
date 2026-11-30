@@ -147,7 +147,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         raise AssertionError("No transfer or remote discovery expected")
 
     from kkrunner.files import transport as file_transport
-    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_async", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(file_transport, "get_files", unexpected)
     for target, mapping in (

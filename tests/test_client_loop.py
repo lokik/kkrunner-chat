@@ -147,7 +147,7 @@ def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(
         assert operation.method == "cancel"
         return {"state": "cancelled"}
 
-    monkeypatch.setattr(type(client.target), "call_sync", call)
+    monkeypatch.setattr(type(client.target), "call", call)
     monkeypatch.setattr(access, "_remote_cleanup", inspect)
 
     async def get_loop():
@@ -219,7 +219,7 @@ def test_async_native_client_operations_share_run_loop_and_forward_cancellation(
         assert operation.method == "cancel"
         return {"state": "cancelled"}
 
-    monkeypatch.setattr(type(client.target), "call", call)
+    monkeypatch.setattr(type(client.target), "call_async", call)
 
     async def get_loop():
         return asyncio.get_running_loop()

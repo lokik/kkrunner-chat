@@ -143,7 +143,7 @@ class ExecutionClient:
 
     async def _invoke(self, name, *args, **kwargs):
         operation = Operation.for_backend(self.backend.implementation, name)
-        return await run_on_client_loop(self.target.call, operation, *args, **kwargs)
+        return await run_on_client_loop(self.target.call_async, operation, *args, **kwargs)
 
     def _validate_execution(self, execution):
         if (execution.target != self.target

@@ -90,7 +90,7 @@ def test_missing_mpi_program_survives_source_delivery_without_installed_kkrunner
 def test_local_transport_preserves_missing_program_message(tmp_path):
     operation = Operation.standalone(prepare_mpi)
     with pytest.raises(FileNotFoundError, match="Executable not found"):
-        asyncio.run(LocalTarget().call(operation, mpi_request(tmp_path, "missing-program")))
+        asyncio.run(LocalTarget().call_async(operation, mpi_request(tmp_path, "missing-program")))
 
 
 def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path):
@@ -102,7 +102,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     def unexpected_rpc(*args, **kwargs):
         pytest.fail("Direct MPI preparation must not issue another RPC")
 
-    monkeypatch.setattr(LocalTarget, "call", unexpected_rpc)
+    monkeypatch.setattr(LocalTarget, "call_async", unexpected_rpc)
     execution = ExecutionBinding(BackendConfig("direct"), LocalTarget())
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)

@@ -110,7 +110,7 @@ class FileAccess:
         # Authorization uses the persisted names. Only the target resolves
         # those names to filesystem paths; confirmation keys remain unchanged.
         replies = await asyncio.wait_for(
-            self.target.call(
+            self.target.call_async(
                 Operation.standalone(remote_file_cleanup),
                 paths, expected=expected, kinds=declared,
             ),

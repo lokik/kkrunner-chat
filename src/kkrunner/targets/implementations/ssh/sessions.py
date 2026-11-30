@@ -246,7 +246,7 @@ def _submit_pooled(transport, operation, args, kwargs):
     return pool, future, token
 
 
-def call_pooled_sync(transport, operation, *args, **kwargs):
+def call_pooled(transport, operation, *args, **kwargs):
     pool, future, token = _submit_pooled(transport, operation, args, kwargs)
     try:
         return future.result()
@@ -258,7 +258,7 @@ def call_pooled_sync(transport, operation, *args, **kwargs):
         raise
 
 
-async def call_pooled(transport, operation, *args, **kwargs):
+async def call_pooled_async(transport, operation, *args, **kwargs):
     pool, future, token = _submit_pooled(transport, operation, args, kwargs)
     try:
         return await asyncio.wrap_future(future)

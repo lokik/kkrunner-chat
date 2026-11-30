@@ -83,10 +83,10 @@ class SshTarget(Target):
         call = SshCall(process, on_output, observe_only=True, output=enabled)
         return await call.observe(subscription, completion)
 
-    def call_sync(self, operation: Operation, *args, **kwargs):
+    def call(self, operation: Operation, *args, **kwargs):
         if self.pool_size and type(self) is SshTarget:
-            from .sessions import call_pooled_sync
-            return call_pooled_sync(self, operation, *args, **kwargs)
+            from .sessions import call_pooled
+            return call_pooled(self, operation, *args, **kwargs)
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
@@ -94,10 +94,10 @@ class SshTarget(Target):
                                     capture_output=True, check=True)
         return operation_result(result.stdout)
 
-    async def call(self, operation: Operation, *args, **kwargs):
+    async def call_async(self, operation: Operation, *args, **kwargs):
         if self.pool_size and type(self) is SshTarget:
-            from .sessions import call_pooled
-            return await call_pooled(self, operation, *args, **kwargs)
+            from .sessions import call_pooled_async
+            return await call_pooled_async(self, operation, *args, **kwargs)
         # Custom transport subclasses and pool_size=0 retain one-shot SSH.
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)

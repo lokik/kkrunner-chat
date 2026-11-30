@@ -295,7 +295,7 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
         record.update_native(ExecutionStatus(RunState.RUNNING))
         raise OSError("connection lost")
 
-    monkeypatch.setattr(type(client.target), "call", invoke)
+    monkeypatch.setattr(type(client.target), "call_async", invoke)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.RUNNING
     assert refreshed.message is None

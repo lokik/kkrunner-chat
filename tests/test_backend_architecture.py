@@ -217,7 +217,7 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     def validate(*args, **kwargs):
         pytest.fail("Already validated backend options must not be revalidated")
 
-    monkeypatch.setattr(type(client.target), "call_sync", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
     monkeypatch.setattr(PsijBackend, "validate_options", classmethod(validate))
 
     with pytest.raises(ValueError, match="different transport or backend"):

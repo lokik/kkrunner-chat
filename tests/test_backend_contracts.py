@@ -202,7 +202,7 @@ def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
             raise OSError("unavailable")
         return []
 
-    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr(LocalTarget, "call_async", call)
     if failure == "cardinality":
         with pytest.raises(ValueError, match="cardinality"):
             client.status(record, record)

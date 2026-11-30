@@ -24,7 +24,7 @@ def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
         requests.append(request)
         return {"remote_id": "native", "state": "running"}
 
-    monkeypatch.setattr(SshTarget, "call", call)
+    monkeypatch.setattr(SshTarget, "call_async", call)
     request = prepare_native_submission(
         job, {"directory": "/scratch/work", "submission_key": "stale"},
     )

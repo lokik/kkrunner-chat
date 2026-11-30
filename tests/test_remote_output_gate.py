@@ -46,12 +46,12 @@ class _Transport(LoopbackFileTransfer):
             "error": "application failed" if self.backend_state == RunState.FAILED else None,
         }
 
-    async def call(self, operation, *args, **kwargs):
+    async def call_async(self, operation, *args, **kwargs):
         if operation.method == "status":
             if self.status_error is not None:
                 raise self.status_error
             return [self.facts() for _ in args[0]]
-        return await super().call(operation, *args, **kwargs)
+        return await super().call_async(operation, *args, **kwargs)
 
     async def follow(self, operation, identity, on_output, *, subscription=None, **options):
         object.__setattr__(self, "follow_calls", self.follow_calls + 1)
@@ -59,7 +59,7 @@ class _Transport(LoopbackFileTransfer):
             raise self.follow_error
         if self.status_error is not None:
             from kkrunner.targets.contracts import Operation
-            await self.call(Operation.for_backend(SupervisedBackend, "status"), [identity])
+            await self.call_async(Operation.for_backend(SupervisedBackend, "status"), [identity])
         if subscription is None or subscription.enabled:
             on_output(b"streamed\n", "out")
         return self.facts()

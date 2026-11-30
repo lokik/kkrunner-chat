@@ -32,7 +32,7 @@ class LoopbackSshTransport(SshTarget):
 def test_portable_call(endpoint_type):
     endpoint = endpoint_type()
     async def verify():
-        result = await endpoint.call(Operation.standalone(portable_add), 19, 23)
+        result = await endpoint.call_async(Operation.standalone(portable_add), 19, 23)
         assert result == 42
     asyncio.run(verify())
 
@@ -141,7 +141,7 @@ def test_installed_call(endpoint_type):
     async def verify():
         from kkrunner.backends import SupervisedBackend
         operation = Operation.for_backend(SupervisedBackend, "acknowledge_submission")
-        assert await endpoint.call(operation, "missing-submission") is False
+        assert await endpoint.call_async(operation, "missing-submission") is False
     asyncio.run(verify())
 
 
@@ -155,7 +155,7 @@ def test_unsupported_recovery_uses_normal_operation_error(endpoint_type, tmp_pat
         "backend_options": {"executor_name": "slurm", "url": "ssh://scheduler"},
     }
     with pytest.raises(NotImplementedError, match="local Slurm executor"):
-        asyncio.run(endpoint_type().call(operation, "run-id", request))
+        asyncio.run(endpoint_type().call_async(operation, "run-id", request))
 
 
 def test_reject_nonportable_operation_before_submission():
@@ -183,7 +183,7 @@ def test_installed_backend_operation_receives_only_explicit_json_arguments(endpo
             "argv": [sys.executable], "mpi_argv": [sys.executable],
             "mpi": {"required": True, "launcher": [sys.executable, "--bind"], "process_count": 2},
         }
-        result = await endpoint.call(operation, request)
+        result = await endpoint.call_async(operation, request)
         assert result["request"]["argv"] == [sys.executable, "--bind", "-np", "2", sys.executable]
     asyncio.run(verify())
 
@@ -199,7 +199,7 @@ def test_class_backend_operation_runs_locally_and_over_ssh(transport_type, tmp_p
     )
 
     async def verify():
-        reply = await transport_type().call(operation, "missing-submission")
+        reply = await transport_type().call_async(operation, "missing-submission")
         assert reply is False
 
     asyncio.run(verify())
@@ -230,4 +230,4 @@ def test_local_operation_receives_and_returns_native_python_objects(asynchronous
         return sync(argument)
 
     operation = Operation.standalone(async_call if asynchronous else sync)
-    assert asyncio.run(LocalTarget().call(operation, value)) is value
+    assert asyncio.run(LocalTarget().call_async(operation, value)) is value

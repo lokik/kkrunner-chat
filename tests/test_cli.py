@@ -162,7 +162,7 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
         def __init__(self, *args, **kwargs):
             seen.append(("target", args, kwargs))
 
-        def call_sync(self, operation, identity):
+        def call(self, operation, identity):
             with pytest.raises(RuntimeError, match="no running event loop"):
                 asyncio.get_running_loop()
             assert operation.backend is backend

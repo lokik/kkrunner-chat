@@ -813,7 +813,7 @@ def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expe
     monkeypatch.setattr(module, "archive_compressions", local_probe)
 
     class Target(_LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             assert operation.function is local_probe
             candidates, = args
             queries.append(tuple(candidates))
@@ -862,7 +862,7 @@ def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch):
     monkeypatch.setattr(module, "archive_compressions", local_probe)
 
     class Target(_LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             assert operation.function is local_probe
             assert args == (["zstd"],)
             return []
@@ -909,7 +909,7 @@ def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
     monkeypatch.setattr(module, "archive_compressions", local_probe)
 
     class Target(_LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             pytest.fail("No remote codec can make a locally unsupported codec usable")
 
     with pytest.raises(ValueError, match="xz.*not supported"):
@@ -1183,7 +1183,7 @@ def test_installed_backend_calls_propagate_native_errors_through_ssh(method, arg
     # The latter must be awaited by the remote JSON bootstrap rather than
     # serialized as a coroutine.
     with pytest.raises(ValueError, match="Invalid remote execution id"):
-        asyncio.run(_LoopbackSshTransport().call(operation, ["!"] if method == "status" else "!", *arguments))
+        asyncio.run(_LoopbackSshTransport().call_async(operation, ["!"] if method == "status" else "!", *arguments))
 
 
 def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_path):
@@ -1192,10 +1192,10 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
     destination = tmp_path / "result"
 
     class Target(_LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             from kkrunner.files.queries import query_files
             assert operation.resolve() is not query_files
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     transport = Target(compression=None)
 

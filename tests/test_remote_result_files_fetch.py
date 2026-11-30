@@ -31,14 +31,14 @@ def loopback_file_transport(monkeypatch):
     from kkrunner.files.queries import discover_members
     from kkrunner.files.transfer import archive_compressions, send_archive
 
-    original = SshTarget.call
+    original = SshTarget.call_async
 
     async def call(self, operation, *args, **kwargs):
         if operation.resolve() in (discover_members, archive_compressions):
-            return await LocalTarget().call(operation, *args, **kwargs)
+            return await LocalTarget().call_async(operation, *args, **kwargs)
         return await original(self, operation, *args, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "call", call)
+    monkeypatch.setattr(SshTarget, "call_async", call)
     original_stream = SshTarget.call_stream
 
     async def call_stream(self, operation, *args, **kwargs):
@@ -1245,7 +1245,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
     async def unexpected(*args, **kwargs):
         pytest.fail("An incomplete committed mapping must not contact the target")
 
-    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_async", unexpected)
     monkeypatch.setattr(file_transport, "query_target_files", unexpected)
     fields, error = asyncio.run(collect_result_files(
         record.update_native(ExecutionStatus(RunState.CANCELLED)),
@@ -1550,7 +1550,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     )
     from kkrunner.files.queries import discover_members
     queries = []
-    original = SshTarget.call
+    original = SshTarget.call_async
 
     async def discover(self, operation, *args, **kwargs):
         if operation.resolve() is discover_members:
@@ -1563,7 +1563,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("No download may start before every pattern is resolved")
 
-    monkeypatch.setattr(SshTarget, "call", discover)
+    monkeypatch.setattr(SshTarget, "call_async", discover)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     failures = []
     fail_pending = FileManifest.fail_pending_files

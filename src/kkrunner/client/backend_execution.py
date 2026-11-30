@@ -53,7 +53,7 @@ def query_native_status(backend, target, identities):
     if backend.name == "slurm":
         return run_on_client_loop_sync(query_native_status_async, backend, target, identities)
     try:
-        replies = target.call_sync(Operation.for_backend(backend, "status"), identities)
+        replies = target.call(Operation.for_backend(backend, "status"), identities)
     except (OSError, SubprocessError) as exc:
         return _unavailable_status_replies(identities, exc)
     return _validate_status_replies(identities, replies)
@@ -65,7 +65,7 @@ async def query_native_status_async(backend, target, identities):
         from kkrunner.client.slurm import status_slurm
         return await status_slurm(target, identities)
     return await run_on_client_loop(
-        query_status_replies, partial(target.call, Operation.for_backend(backend, "status")), identities,
+        query_status_replies, partial(target.call_async, Operation.for_backend(backend, "status")), identities,
     )
 
 
@@ -79,7 +79,7 @@ def cancel_native(backend, target, backend_id):
     """Request native cancellation through the synchronous transport."""
     operation = _cancellation_operation(backend, backend_id)
     try:
-        facts = target.call_sync(operation, backend_id)
+        facts = target.call(operation, backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)
@@ -89,7 +89,7 @@ async def cancel_native_async(backend, target, backend_id):
     """Cancel by native identity without creating an observation binding."""
     operation = _cancellation_operation(backend, backend_id)
     try:
-        facts = await target.call(operation, backend_id)
+        facts = await target.call_async(operation, backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)
@@ -146,7 +146,7 @@ class ExecutionBinding:
             )
             facts = await self._call.submission()
         else:
-            facts = await self.target.call(self._operation("submit"), request)
+            facts = await self.target.call_async(self._operation("submit"), request)
         # An identity confirms acceptance even if execution has already failed.
         # Without it, only an explicit pre-execution failure proves rejection.
         token = facts.get("remote_id")
