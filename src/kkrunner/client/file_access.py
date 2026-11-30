@@ -51,7 +51,7 @@ class FileAccess:
         )
 
     def resolve_result_files(self, run, files):
-        """Map requested literal paths without observing the remote files."""
+        """Resolve selected local/recorded-remote pairs without observing the target."""
         self._validate_target(run)
         results = {}
         if not transport.requires_file_transfer(self.target, shared_filesystem=run.files.shared_filesystem):
@@ -60,17 +60,10 @@ class FileAccess:
             raise ValueError("Remote file access requires a committed file mapping")
         mapping = run.files.mapping.validated()
         remote_root = mapping.remote_root
-        declared = {
-            entry.local_path: entry for entry in run.files.entries
-            if entry.kind == "file" and entry.local_path is not None
-        }
-        for value in files:
+        for value, recorded in files.items():
             try:
                 local = os.path.abspath(os.fspath(value))
-                entry = declared.get(local)
-                remote = mapping.map_local(
-                    local, recorded=entry.remote_path if entry is not None else None,
-                )
+                remote = mapping.map_local(local, recorded=recorded)
                 remote = posixpath.normpath(posixpath.join(remote_root, remote))
                 if (remote == remote_root
                         or posixpath.commonpath((remote_root, remote)) != remote_root):
