@@ -1,7 +1,6 @@
 """Persistent run history and lifecycle orchestration."""
 
 from __future__ import annotations
-from kkrunner.files import OutputDeclarations
 
 import os
 from contextlib import contextmanager, ExitStack
@@ -10,12 +9,12 @@ from functools import partial
 from threading import RLock
 
 from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
-from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
-from kkrunner.runs.conflicts import FileReservation, conflicting_runs
+from kkrunner.runs.conflicts import (
+    FileReservation, conflicting_runs, filesystem_namespace, reservation_references,
+)
 from kkrunner.runs import files as run_files
-from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, check_processing,
     collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
@@ -88,25 +87,11 @@ class RunManager:
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
         def reserve(record, entries):
-            from kkrunner.files.manifest import FileMapping, FileSyncPolicy
-
-            execution = record.execution
-            mapping = record.files.mapping
-            if mapping is None and execution.directory.remote is not None:
-                mapping = FileMapping(execution.directory.local, execution.directory.remote)
-            # This is a temporary reservation, not a new project calculation.
-            # An unbound project manager can restore any historical record.
+            directory = record.execution.directory
             scope = FileReservation(
-                directory=execution.directory,
-                target=execution.target,
-                files=FileManifest(
-                    inputs=tuple(FileEntry(remote_path=entry.remote_path) for entry in entries
-                                 if entry.remote_path is not None),
-                    outputs=OutputDeclarations(tuple(FileEntry(local_path=entry.local_path) for entry in entries)),
-                    mapping=mapping,
-                    input_sync=FileSyncPolicy.NEVER,
-                    output_sync=FileSyncPolicy.MISSING,
-                ),
+                local_writes=reservation_references(entries, directory.local, remote=False),
+                remote_reads=reservation_references(entries, directory.remote, remote=True),
+                target_namespace=filesystem_namespace(record),
             )
             return self._scoped_reservation(scope, conflict_stores=(record.store,))
 
@@ -188,9 +173,7 @@ class RunManager:
     @contextmanager
     def preprocessing_reservation(self, plan):
         """Reserve save-only preprocessing paths; the writer owns file durability."""
-        scope = FileReservation(FileManifest.from_plan(plan),
-                                WorkingDirectory(os.path.abspath(os.fspath(plan.directory))))
-        with self._scoped_reservation(scope):
+        with self._scoped_reservation(FileReservation.from_plan(plan)):
             yield
 
     @contextmanager
@@ -292,7 +275,9 @@ class RunManager:
             if any(entry.local_path is None or entry.remote_path is not None
                    or not os.path.isabs(entry.local_path) for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
-            scope = FileReservation(FileManifest(outputs=OutputDeclarations(entries)), WorkingDirectory(os.getcwd()))
+            scope = FileReservation(
+                local_writes=reservation_references(entries, os.getcwd(), remote=False),
+            )
             conflict_stores = ()
         else:
             execution = remote_of.execution
@@ -304,8 +289,8 @@ class RunManager:
                    for entry in entries):
                 raise ValueError("Remote file mutation requires remote-only paths")
             scope = FileReservation(
-                directory=execution.directory, target=execution.target,
-                files=FileManifest(outputs=OutputDeclarations(entries), mapping=remote_of.files.mapping),
+                remote_writes=reservation_references(entries, execution.directory.remote, remote=True),
+                target_namespace=filesystem_namespace(remote_of),
             )
             store = self._store_for(remote_of)
             conflict_stores = () if store is None else (store,)
