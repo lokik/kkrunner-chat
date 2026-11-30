@@ -13,7 +13,7 @@ import json
 import subprocess
 import threading
 import time
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
@@ -33,26 +33,24 @@ class _Session:
         )
         self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
         self._stderr_reader.start()
-        ready = threading.Event()
-        handshake = []
+        handshake = Future()
 
         def read_handshake():
             try:
-                handshake.append(self.process.stdout.readline())
+                greeting = self.process.stdout.readline()
             except BaseException as exc:
-                handshake.append(exc)
-            finally:
-                ready.set()
+                greeting = exc
+            handshake.set_result(greeting)
 
         threading.Thread(target=read_handshake, daemon=True).start()
         try:
             deadline = time.monotonic() + 60
-            while not ready.wait(0.1):
+            while not wait((handshake,), timeout=0.1).done:
                 if cancelled is not None and cancelled.is_set():
                     raise CancelledError()
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Timed out starting remote Python session")
-            if handshake != [b"KKRUNNER_SESSION_1\n"]:
+            if handshake.result() != b"KKRUNNER_SESSION_1\n":
                 raise ConnectionError("Remote Python session did not start: " + self.error_text())
         except BaseException:
             self.close()
