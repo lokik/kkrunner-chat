@@ -1334,7 +1334,10 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
 @pytest.mark.parametrize("kind", ["output", "cache"])
 @pytest.mark.parametrize("remove_source", [False, True])
 @pytest.mark.parametrize("rewrite", [False, True])
-def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkeypatch, kind, remove_source, rewrite):
+@pytest.mark.parametrize("same_batch", [False, True])
+def test_ended_collection_retry_keeps_published_pattern_members(
+    tmp_path, monkeypatch, kind, remove_source, rewrite, same_batch,
+):
     from dataclasses import replace
     from kkrunner.files.manifest import CacheEntry
     from kkrunner.runs import RunManager
@@ -1347,8 +1350,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
         (remote / name).write_text(name)
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
+    patterns = ("*-1.dat",) if same_batch else ("first-*.dat", "second-*.dat")
     declarations = tuple(FileEntry(local / pattern, remote / pattern, availability_state="pending")
-                         for pattern in ("first-*.dat", "second-*.dat"))
+                         for pattern in patterns)
     files = FileManifest(
         outputs=declarations if kind == "output" else (),
         caches=tuple(CacheEntry(entry) for entry in declarations) if kind == "cache" else (),
@@ -1361,8 +1365,8 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     calls = []
     fail_second = True
 
-    async def download(self, pairs, source_directory, destination_directory, *, digest=True):
-        received = {}
+    async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
+        received = {} if published is None else published
         for source, destination in pairs:
             calls.append(str(source))
             if fail_second and str(source) == str(remote / "second-1.dat"):
@@ -1377,6 +1381,8 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     assert isinstance(error, OSError)
     assert (local / "first-1.dat").read_text() == "first-1.dat"
     assert not (local / "second-1.dat").exists()
+    states = {entry.local_path: entry.availability_state for entry in partial.result_files}
+    assert states[str(local / "first-1.dat")] == "available"
     if kind == "output":
         assert {version.path.name for version in partial.output_versions} == {"first-1.dat"}
     if remove_source:
@@ -1558,9 +1564,11 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         assert root is None, "A persisted plan is not rediscovered"
         return await LocalTarget.query_files(self, sources, digest=digest)
 
-    async def download(self, pairs, source_directory, destination_directory, *, digest=True):
-        return {str(destination): await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
-                for source, destination in pairs}
+    async def download(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
+        received = {} if published is None else published
+        for source, destination in pairs:
+            received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
+        return received
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries_only)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
@@ -2128,9 +2136,11 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
         calls.append(str(source))
         return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    async def download_batch(self, pairs, source_directory, destination_directory, *, digest=True):
-        return {str(destination): await download(self, source, destination, digest=digest)
-                for source, destination in pairs}
+    async def download_batch(self, pairs, source_directory, destination_directory, *, published=None, digest=True):
+        received = {} if published is None else published
+        for source, destination in pairs:
+            received[str(destination)] = await download(self, source, destination, digest=digest)
+        return received
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries)
     monkeypatch.setattr(SshTarget, "get_file", download)
