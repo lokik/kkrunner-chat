@@ -20,7 +20,7 @@ def test_run_wait_repeats_submission_failure(tmp_path, monkeypatch):
     async def reject(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(run._job.execution, "submit", reject)
+    monkeypatch.setattr(run._binding, "submit", reject)
     try:
         with pytest.raises(SubmissionNotStarted) as original:
             run.run()

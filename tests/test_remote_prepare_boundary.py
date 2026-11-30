@@ -18,7 +18,7 @@ from .transfer_helpers import LoopbackFileTransfer
 
 
 def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, monkeypatch):
-    """The persisted SUBMITTING record precedes the irreversible Job.submit call."""
+    """The persisted SUBMITTING record precedes the irreversible backend submit call."""
     local = tmp_path / "local"
     local.mkdir()
     remote = tmp_path / "remote"
@@ -45,7 +45,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
         snapshots.append(manager.store.get(run.id))
         raise SubmissionNotStarted("test stopped before launching backend")
 
-    monkeypatch.setattr(run._job.execution, "submit", stop_at_submission)
+    monkeypatch.setattr(run._binding, "submit", stop_at_submission)
     with pytest.raises(SubmissionNotStarted, match="test stopped"):
         run.submit()
 
@@ -152,7 +152,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         pytest.fail("Preflight failed before the native launch")
 
     monkeypatch.setattr(run._file_session, "prepare_submission_async", rejected)
-    monkeypatch.setattr(run._job.execution, "submit", unexpected_submit)
+    monkeypatch.setattr(run._binding, "submit", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
         getattr(run, method)()
     assert caught.value is failure
@@ -162,7 +162,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert not run._job.observing
+    assert run._loop is None
 
 
 @pytest.mark.parametrize("conflict", ["mixed_input_optionality", "duplicate_output", "duplicate_cache"])
@@ -253,7 +253,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         assert (target / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
 
-    monkeypatch.setattr(run._job.execution, "submit", stop)
+    monkeypatch.setattr(run._binding, "submit", stop)
     with pytest.raises(SubmissionNotStarted, match="stop before native"):
         run.run()
 

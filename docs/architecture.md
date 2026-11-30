@@ -67,16 +67,14 @@ a store must share the same reliable file-locking namespace. Callbacks may be
 repeated after a crash and must tolerate that (idempotence or transactional side
 effects); exactly-once side effects are not promised.
 
-A backend `Job` owns only execution submission, observation and cancellation.
+A native execution binding supplies submission, observation and cancellation operations.
 `ExecutionStatus` describes backend facts, with no downloading or postprocessing.
 `backend_id` is an opaque identity scoped by the configured backend, rather than a client `run_id`.
 Execution metadata and the file manifest supply the context for reattachment
-without exposing a durable record to a backend. An untracked or managed
-client `Run` owns execution completion, transfers and optional result processing.
-An SSH `Job` owns FOLLOW observation, while its separate
-`FileSession` owns staging, output persistence, synchronization and
-verification. The client prepares the backend binding and FileSession; `Run`
-constructs its Job and owns the RunRecord. `RunManager` coordinates persisted
+without exposing a durable record to a backend. A client `Run` owns submission, observation, cancellation, execution completion
+and optional result processing. Its separate `FileSession` handles staging,
+output persistence, synchronization and verification. The client prepares the
+backend binding and FileSession; `Run` owns both and its RunRecord. `RunManager` coordinates persisted
 lifecycle transitions and file availability in the same store. Native termination and file completion can be
 published independently. Live completion and recovery use the same file
 progression rules.
@@ -187,7 +185,7 @@ clock change that reverses entirely between sampled reads can evade detection.
 | --- | --- |
 | `kkrunner.runs` | Run contracts, execution identity, immutable metadata, durable records, reservations and processing lifecycle. |
 | `kkrunner.backends` | Flat direct/supervised/PSI-J functional implementations, common process/MPI support, and backend contracts. |
-| `kkrunner.client` | ExecutionClient, backend composition, targets, Job and FileSession. |
+| `kkrunner.client` | ExecutionClient, backend composition, targets, output observers and FileSession. |
 | `kkrunner.remote` | Stateless target protocol service and framed stream delivery; no client execution facade. |
 | `kkrunner.projects` | Project repository, project-bound manager and explicit project-manager resolution. |
 | `kkrunner.files` | FileSpec, manifests, transfer policy, pathname declarations, captured versions and artifact availability. |
@@ -212,7 +210,7 @@ receives framed sinks from the remote invocation bootstrap. Only the target
 operation starts the calculation, terminates its process group and interprets
 its outcome. It publishes acceptance with an opaque session identity and
 returns native status, including confirmed cancellation and launch failures.
-`Job` uses the `BackendExecution` interface for submit, observe, status and
+`Run` uses its native execution binding for submit, observe, status and
 cancel, without inspecting PID, exit codes or backend execution modes.
 `client.backend_execution` binds those operations to the selected transport;
 session-bound and managed semantics are selected once at composition.
@@ -232,8 +230,8 @@ without yielding between the EOF check and mode switch.
 Local managed FOLLOW awaits the existing backend coroutine. SSH runs a Python
 follower that invokes that coroutine and sends framed calculation output and
 terminal facts; transport stderr carries diagnostics. `targets.follow`
-owns reading and reaping that SSH follower. `Job.stop_observation()` cancels
-only its observation task. The supervisor/calculation survives; `Job.cancel()`
+owns reading and reaping that SSH follower. `Run.stop_observation()` cancels
+only its observation task. The supervisor/calculation survives; `Run.cancel()`
 invokes the separate backend cancellation operation. PSI/J uses native status
 callbacks and growing-file observation, unregistering callbacks on detach.
 
@@ -371,9 +369,9 @@ Status, cancellation and submission recovery need only execution metadata.
 Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
 `ExecutionClient` creates or reopens the native binding and FileSession.
-The owning `Run` constructs the Job; backends never manufacture client Jobs.
-Only `Run` caches client completion and exceptions. `Job` returns the outcome
-of the active native operation or propagates its exception to `Run`.
+The owning `Run` drives native operations and records their replies; backends
+never manufacture client handles. `Run` also owns client completion and
+exceptions. Its output decoder/listener registry has no lifecycle policy.
 The native observation atomically records the outcome and final producer decision.
 WAITING means the final decision is not yet known; COLLECTING means the decision
 is known (including a possible OUTPUT failure), but the file reservation is still
@@ -392,7 +390,8 @@ authorizes a duplicate submission.
 | Role | Implementations |
 | --- | --- |
 | Static target operations | `DirectBackend`, `SupervisedBackend`, `SlurmBackend`, `PsijBackend` |
-| Native observation, cancellation and listeners | `client.job.Job` |
+| Native observation and cancellation | `Run` |
+| Output decoding and listener delivery | `client.output.OutputObservers` |
 | Native facts and file progress | `RunRecord` |
 | Local and SSH session composition | `ExecutionClient` |
 | Path previews and resolved manifest projection | `client.file_context.FileContext` |
@@ -403,8 +402,7 @@ authorizes a duplicate submission.
 | Persistence and end-to-end completion | `RunManager`, `Run`, `RunStore` |
 
 The backend contract and pure identity/status/recovery values live in
-`backends.contracts`. Client Job/composition protocols and attachment contexts
-live in `client.contracts`. `targets.contracts.Operation` describes which
+`backends.contracts`. The output subscription contract lives in `client.contracts`. `targets.contracts.Operation` describes which
 backend method or standalone function to call. SSH assembles remote commands
 in its own RPC module. `targets.rpc` encodes arguments and decodes replies.
 The target-side
@@ -423,10 +421,10 @@ Local short calls invoke the selected method directly; asynchronous methods
 run in the caller's event loop. Synchronous entry points use `asyncio.run`
 only at an independent interpreter/CLI boundary.
 
-There is one client Job across direct, supervisor and scheduler modes. Native
-PSI/J objects serve a single target operation; they do not duplicate Job/Run
-lifecycle state. There is no second local direct implementation, legacy native
-PSI/J client Job, or process-based local FOLLOW fallback.
+There is one client Run across direct, supervisor and scheduler modes. Native
+PSI/J objects serve a single target operation and do not duplicate Run lifecycle
+state. There is no second local direct implementation, separate client job
+object, or process-based local FOLLOW fallback.
 
 
 ## Orthogonal location and backend selection
@@ -453,6 +451,6 @@ manifest capture and file checks are module functions in runs/files.py;
 RunManager retains its public file methods as explicit delegates.
 
 A direct execution receives an opaque session identity from its backend;
-the client Job never reads or serializes a PID. STATUS, REATTACH and RECOVER capabilities are independent
+the client Run never reads or serializes a PID. STATUS, REATTACH and RECOVER capabilities are independent
 of having an identity. Losing a direct observer does not provide an exit code
 or prove successful completion.

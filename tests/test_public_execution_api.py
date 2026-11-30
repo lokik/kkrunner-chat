@@ -363,8 +363,8 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     def unexpected_configuration(*args, **kwargs):
         pytest.fail("A published terminal Run needs no observation configuration or file session")
 
-    monkeypatch.setattr(run._job, "configure_observation", unexpected_configuration)
-    monkeypatch.setattr(run._job.execution, "observe", unexpected)
+    monkeypatch.setattr(run._binding, "configure_observation", unexpected_configuration)
+    monkeypatch.setattr(run._binding, "observe", unexpected)
     from kkrunner.client.file_session import FileSession
     monkeypatch.setattr(FileSession, "from_attachment", unexpected_configuration)
     monkeypatch.setattr(FileSession, "finalize_async", unexpected)
@@ -641,13 +641,13 @@ print("live-after", file=sys.stderr, flush=True)
         spec, detached=True, output_listener=listener,
     )
     configured = []
-    original = run._job.configure_observation
+    original = run._binding.configure_observation
 
     def configure(**kwargs):
         configured.append(dict(kwargs["stream_offsets"]))
         return original(**kwargs)
 
-    monkeypatch.setattr(run._job, "configure_observation", configure)
+    monkeypatch.setattr(run, "configure_observation", configure)
     run.submit()
     try:
         deadline = time.monotonic() + 5

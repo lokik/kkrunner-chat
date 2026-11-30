@@ -50,10 +50,8 @@ def test_postprocessing_failure_does_not_change_raw_execution_state(tmp_path):
         raise ValueError("parser failed")
 
     runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False, process_result=fail)
-    raw = runner._job
     with pytest.raises(ValueError, match="parser failed"):
         runner.run()
-    assert raw.state == RunState.FINISHED
     assert runner.state == RunState.FINISHED
     assert runner.file_state == RunFileState.FAILED
     assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
@@ -130,7 +128,7 @@ def _project_wrapper(tmp_path, monkeypatch, error):
     async def rejected(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(runner._job.execution, "submit", rejected)
+    monkeypatch.setattr(runner._binding, "submit", rejected)
     return manager, runner
 
 

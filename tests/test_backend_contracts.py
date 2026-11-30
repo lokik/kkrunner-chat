@@ -1,6 +1,6 @@
 """Backend contract invariants, independent of backend implementation."""
 
-from tests._helpers import create_job_parts, native_job
+from tests._helpers import create_native_run_parts, native_run
 
 import pytest
 
@@ -53,7 +53,7 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
     from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend
     from kkrunner.backends.contracts import Backend
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.job import Job
+    from kkrunner.runs.run import Run
     from kkrunner.runs.base import ExecutionSpec
 
     for backend in (DirectBackend, SupervisedBackend, PsijBackend):
@@ -64,18 +64,17 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert callable(endpoint.create_run_parts)
         spec = ExecutionSpec(("true",), directory=str(tmp_path))
         binding, files = endpoint.create_run_parts(spec)
-        assert not isinstance(binding, Job)
+        assert not isinstance(binding, Run)
         assert not hasattr(files, "spec")
         run = endpoint.create_run(spec)
         assert run.spec is spec
-        job = run._job
-        assert type(job) is Job
-        assert job._run is run
+        assert type(run) is Run
         assert run.record.state is RunState.NEW
-        assert job.execution.backend is endpoint.backend
-        assert job.execution.target is endpoint.target
-        assert all(hasattr(job, name) for name in ("execute", "cancel"))
-        assert not any(hasattr(job, name) for name in ("submit", "wait", "run", "status", "refresh_status", "state", "backend_id"))
+        assert run._binding.backend is endpoint.backend
+        assert run._binding.target is endpoint.target
+        assert not hasattr(run, "_job")
+        assert not hasattr(run, "execute")
+        assert callable(run._execute_native)
 
     assert DirectBackend.execution_mode == "direct"
     assert SupervisedBackend.execution_mode == PsijBackend.execution_mode == "managed"
@@ -93,16 +92,16 @@ def test_direct_reattachment_does_not_imply_submission_recovery():
 def test_local_and_ssh_managed_endpoints_use_one_client_job_class(tmp_path):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
-    from kkrunner.client.job import Job
+    from kkrunner.runs.run import Run
     from kkrunner.runs.base import ExecutionSpec
 
     spec = ExecutionSpec(
         ("true",), directory=str(tmp_path),
         staging=StagingSpec(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
     )
-    local = create_job_parts(ExecutionClient(SupervisedBackend), spec)[0]
-    remote = create_job_parts(ExecutionClient(SupervisedBackend, target=SshTarget("example")), spec)[0]
-    assert type(local) is type(remote) is Job
+    local = create_native_run_parts(ExecutionClient(SupervisedBackend), spec)[0]
+    remote = create_native_run_parts(ExecutionClient(SupervisedBackend, target=SshTarget("example")), spec)[0]
+    assert type(local) is type(remote) is Run
     assert local.execution.target.is_local
     assert not remote.execution.target.is_local
     assert local.execution.backend.name == remote.execution.backend.name == "kkrunner"
@@ -124,16 +123,14 @@ def test_client_execution_binding_provides_backend_identity(tmp_path):
     from kkrunner.backends import PsijBackend
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import bind_execution
-    from kkrunner.client.job import Job
-
     endpoint = ExecutionClient(PsijBackend)
     execution = bind_execution(
         endpoint.backend, endpoint.target,
         attachment=True,
     )
-    job = native_job(execution, client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING))
-    assert job._run.backend_id == "opaque-id"
-    assert job._run.record.observed_status().state is RunState.RUNNING
+    job = native_run(execution, client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    assert job.backend_id == "opaque-id"
+    assert job.record.observed_status().state is RunState.RUNNING
 
 
 @pytest.mark.parametrize("state, code, phase, message", [

@@ -1,9 +1,9 @@
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
-from tests._helpers import create_job_parts, native_job, prepare_native_submission, drive_native
+from tests._helpers import create_native_run_parts, native_run, prepare_native_submission, drive_native
 
 import asyncio
-from tests._helpers import open_job
+from tests._helpers import open_native_run
 
 import sys
 import time
@@ -25,7 +25,6 @@ from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
-from kkrunner.client.job import Job
 from kkrunner.backends.config import BackendConfig
 
 RUN_ID = "b" * 32
@@ -66,9 +65,9 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
 
 
 def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
-    """Prepare one client session without introducing an alternate Job implementation."""
+    """Prepare one client session without introducing an alternate Run implementation."""
     client = ExecutionClient(backend, backend_options=backend_options)
-    part_job, part_files = create_job_parts(client, spec, submission_key=submission_key)
+    part_job, part_files = create_native_run_parts(client, spec, submission_key=submission_key)
     request = asyncio.run(part_files.prepare_submission_async(spec=spec))
     prepare_native_submission(part_job, request)
     return part_job, part_files, request
@@ -107,7 +106,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert recover_submission(RUN_ID) is None
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
-    attached, files = open_job(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
+    attached, files = open_native_run(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
     assert not hasattr(files, "spec")
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
@@ -216,7 +215,7 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached, files = open_job(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
+    attached, files = open_native_run(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
     assert files.files.stdout is None
     assert files.files.stderr is None
@@ -277,14 +276,14 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
 
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
-    """Build a managed client Job with real backend identity and cached facts."""
+    """Build a managed Run with real backend identity and cached facts."""
     from kkrunner.client.backend_execution import bind_execution
 
     binding = bind_execution(
         BackendConfig("kkrunner"), LocalTarget(),
         attachment=True,
     )
-    return native_job(binding, backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code))
+    return native_run(binding, backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
@@ -293,7 +292,7 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
     async def forbidden_status(backend_id):
         pytest.fail("Reading cached terminal state must not query the backend")
 
-    monkeypatch.setattr(runner.execution, "status", forbidden_status)
+    monkeypatch.setattr(runner._binding, "status", forbidden_status)
     assert runner.state is RunState.FINISHED
     assert runner.status().return_code == 0
 
@@ -362,9 +361,9 @@ def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
     runner = _attached_job(tmp_path, state="finished", return_code=0)
 
     async def forbidden_status(backend_id):
-        pytest.fail("Terminal Job must not query the backend on state access")
+        pytest.fail("Terminal Run must not query the backend on state access")
 
-    monkeypatch.setattr(runner.execution, "status", forbidden_status)
+    monkeypatch.setattr(runner._binding, "status", forbidden_status)
     assert runner.state is RunState.FINISHED
     assert runner.status().return_code == 0
 
@@ -380,7 +379,7 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     spec = replace(_spec(tmp_path), cache_files=(str(existing),), output_files=(str(extra),))
     client = ExecutionClient(SupervisedBackend)
     with pytest.raises(ValueError, match="cache collision"):
-        create_job_parts(client, spec, submission_key=RUN_ID)
+        create_native_run_parts(client, spec, submission_key=RUN_ID)
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert recover_submission(RUN_ID) is None
@@ -454,11 +453,11 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
     async def status(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    monkeypatch.setattr(runner.execution, "observe", follow)
-    monkeypatch.setattr(runner.execution, "status", status)
+    monkeypatch.setattr(runner._binding, "observe", follow)
+    monkeypatch.setattr(runner._binding, "status", status)
     drive_native(runner)
     assert runner.state is RunState.FINISHED
-    assert isinstance(runner.output_error, StreamProtocolError)
+    assert isinstance(runner._output_error, StreamProtocolError)
 
 
 def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
@@ -508,11 +507,11 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
     async def never_poll(backend_id):
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
-    monkeypatch.setattr(job.execution, "observe", follow)
-    monkeypatch.setattr(job.execution, "status", never_poll)
+    monkeypatch.setattr(job._binding, "observe", follow)
+    monkeypatch.setattr(job._binding, "status", never_poll)
     drive_native(job)
-    assert job._run.state is RunState.FINISHED
-    assert job._run.record.observed_status().return_code == 0
+    assert job.state is RunState.FINISHED
+    assert job.record.observed_status().return_code == 0
 
 def test_initial_supervised_named_streams_are_not_delivered_twice(tmp_path):
     spec = _spec(tmp_path, (sys.executable, "-c",
@@ -544,18 +543,18 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
         on_output(b"first", "out")
         await asyncio.wait_for(output_requested.wait_for_change(True), 1)
         assert not output_requested.enabled
-        assert not job._run.state.is_terminal
+        assert not job.state.is_terminal
         on_output(b"already in flight", "out")
         job.add_output_listener(listener)
         await asyncio.wait_for(output_requested.wait_for_change(False), 1)
         on_output(b"second", "out")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job.execution, "observe", observe)
+    monkeypatch.setattr(job._binding, "observe", observe)
     drive_native(job)
-    assert job._run.state is RunState.FINISHED
-    assert job._run.record.observed_status().return_code == 0
-    assert job.output_error is None
+    assert job.state is RunState.FINISHED
+    assert job.record.observed_status().return_code == 0
+    assert job._output_error is None
     assert received == ["first", "second"]
 
 
@@ -571,11 +570,11 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
         pytest.fail("Native terminal reply already supplied the outcome")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
-    monkeypatch.setattr(job.execution, "status", forbidden_status)
+    monkeypatch.setattr(job._binding, "status", forbidden_status)
     drive_native(job)
-    assert job._run.state is RunState.FINISHED
-    assert job._run.record.observed_status().return_code == 0
-    assert job._run.record.observed_status().failure_phase is None
-    assert job._run.record.observed_status().message is None
-    assert isinstance(job.output_error, OSError)
-    assert str(job.output_error) == "cannot read stdout"
+    assert job.state is RunState.FINISHED
+    assert job.record.observed_status().return_code == 0
+    assert job.record.observed_status().failure_phase is None
+    assert job.record.observed_status().message is None
+    assert isinstance(job._output_error, OSError)
+    assert str(job._output_error) == "cannot read stdout"

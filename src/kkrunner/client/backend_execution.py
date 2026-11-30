@@ -1,6 +1,6 @@
 """Bind native backend operations to a transport for one client execution.
 
-Job uses this single interface. Session-bound execution retains a live call;
+Run uses this single interface. Session-bound execution retains a live call;
 managed execution receives an opaque reference and may observe its initial
 submission through a live call. Neither implementation owns Run persistence
 or file synchronization.
@@ -244,7 +244,7 @@ class ManagedExecution(_Execution):
 
 
 def bind_execution(backend, transport, *, attachment=False):
-    """Choose backend semantics once, outside the generic client Job."""
+    """Choose backend semantics once, outside Run's lifecycle orchestration."""
     mode = backend.implementation.execution_mode
     if mode == "direct":
         if not attachment:

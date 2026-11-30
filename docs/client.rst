@@ -2,8 +2,8 @@ Client, connection and backend
 ==============================
 
 ``ExecutionClient`` provides access to a configured backend through a transport.
-It can serve multiple runs and composes their ``Job``, backend binding and
-``FileSession``. There is one client implementation for local and SSH execution:
+It can serve multiple runs and composes a backend binding and ``FileSession``
+for each ``Run``. There is one client implementation for local and SSH execution:
 
 .. code-block:: python
 
@@ -58,13 +58,13 @@ Managed backends wait for terminal status without following stdout/stderr
 unless an output listener is registered. An initial supervised attached
 connection can own the execution lifetime without subscribing to output.
 Use ``add_output_listener(callback)`` and ``remove_output_listener(callback)``
-on a Job or Run to change its listeners. Adding the first or removing the
+on a Run to change its listeners. Adding the first or removing the
 last listener changes the output subscription on the existing connection.
 Removing an absent listener is harmless; a callback already in progress
 may finish. Waiting for native completion continues independently.
 Named streams resume from their previous byte cursor; live-only bytes
 emitted without a subscriber cannot be recovered.
-Each new calculation creates fresh named output artifacts. A previous
+Each new calculation creates fresh named output files. A previous
 reader holding an open file descriptor can continue reading its original
 file after the pathname has been reused. A file observer opens a stream
 on demand and retains that descriptor across subscription pauses until
@@ -84,16 +84,14 @@ staging, transfer selections and cache baselines come from the manifest rather
 than independently maintained lists. Snapshots and manual retrieval are in the
 file-access layer, with the client delegating those requests.
 
-``Job.state`` and ``Job.status()`` expose cached native facts without I/O.
-``Job.refresh_status()`` asks the backend binding for its status, using an
-independent query when supported or the live call's last facts otherwise.
+``Run.state`` exposes committed native facts without I/O.
 ``Run.refresh()`` refreshes and returns the current RunState, whether or not
 the Run is tracked. Use ``run.record`` for its record (stored only if tracked) and
 ``run.file_state`` for independent collection and processing progress.
-Each Job is constructed by its owning Run and drives one native operation
-through its internal asynchronous ``execute()`` method. Only Run caches
-client completion and exceptions. Native execution facts are held in the
-RunRecord; The committed record also contains producer publication evidence; Job does not cache it separately.
+Run drives native operations directly through its backend binding. It owns
+client completion, exceptions, cancellation coordination and output listeners.
+Native execution facts and producer publication evidence are held only in
+the RunRecord.
 ``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed
 record, not a second live snapshot. FileSession uses a working manifest while
 staging or collecting and publishes it at the existing operation boundaries.
@@ -103,7 +101,7 @@ drives the untracked Run's completion with ``run()`` or ``wait()``.
 
 Native identities are opaque references stored only in RunRecord.
 Submission returns the identity and status; native observation, status queries
-and cancellation consume that identity explicitly. Job never reads or serializes
+and cancellation consume that identity explicitly. Run never reads or serializes
 a PID. STATUS, REATTACH and RECOVER are explicit capabilities. Recording a
 direct process identity allows output-only reattachment from saved files,
 not resubmission or recovery of the original exit code. Linux identities also

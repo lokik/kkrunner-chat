@@ -247,7 +247,7 @@ def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
     )
-    job = run._job
+    job = run
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
     before = run.record
 
@@ -260,7 +260,7 @@ def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
         return ExecutionStatus(RunState.RUNNING)
 
     monkeypatch.setattr(type(run), "backend_id", property(unexpected))
-    monkeypatch.setattr(job.execution, "status", status)
+    monkeypatch.setattr(job._binding, "status", status)
     assert run.refresh() is RunState.FINISHED
     assert run.record.return_code == 0
 
@@ -272,7 +272,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
         tracked=False,
     )
-    job = run._job
+    job = run
 
     async def pending(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
@@ -281,10 +281,10 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
         return ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost")
 
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
-    monkeypatch.setattr(job.execution, "status", pending)
+    monkeypatch.setattr(job._binding, "status", pending)
     assert run.refresh() is RunState.FINISHED
     assert run.record.observed_status().output_pending
-    monkeypatch.setattr(job.execution, "status", lost)
+    monkeypatch.setattr(job._binding, "status", lost)
     assert run.refresh() is RunState.FINISHED
     status = run.record.observed_status()
     assert status.state == RunState.FINISHED
@@ -640,7 +640,7 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(("true",), directory=tmp_path), tracked=manager,
     )
-    binding = run._job.execution
+    binding = run._binding
 
     async def accept(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         assert run.state == RunState.SUBMITTING

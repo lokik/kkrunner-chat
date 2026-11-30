@@ -101,7 +101,7 @@ def test_cancel_and_failed_submit_do_not_deadlock():
     assert str(errors[0]) == "submission rejected"
     # The backend proved that there is no native job to cancel.
     assert future.result(timeout=3) is None
-    assert job._run.state == RunState.FAILED
+    assert job.state == RunState.FAILED
     assert execution.cancel_calls == 0
 
 

@@ -33,35 +33,29 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
                initial_status=initial_status, **options)
 
 
-def native_job(execution, *, detached=True, **options):
-    """Exercise native operations on a real Run without performing file orchestration."""
-    return native_run(execution, detached=detached, **options)._job
-
-
-def create_job_parts(client, spec, *, submission_key=None):
+def create_native_run_parts(client, spec, *, submission_key=None):
     execution, files = client.create_run_parts(spec)
-    return native_job(execution, client=client, files=files, spec=spec, submission_key=submission_key,
+    return native_run(execution, client=client, files=files, spec=spec, submission_key=submission_key,
                       detached=client.default_detached), files
 
 
 def prepare_native_submission(job, request):
-    """Stage a native-only test; execute() commits the actual submission boundary."""
+    """Stage a native-only test; _execute_native() commits the actual submission boundary."""
     from kkrunner import RunFileState
 
-    run = job._run
-    run._record = run.record.update_files(file_state=RunFileState.PREPROCESSING)
+    job._record = job.record.update_files(file_state=RunFileState.PREPROCESSING)
     return request
 
 
-async def open_job_parts(endpoint, execution, manifest, *, output_listener=None):
+async def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None):
     binding, files, status = await endpoint.open_run_parts_async(execution, manifest)
-    return native_job(binding, initial_status=status, client=endpoint, files=files,
+    return native_run(binding, initial_status=status, client=endpoint, files=files, detached=True,
                       backend_id=execution.backend_id,
                       output_listener=output_listener), files
 
 
-def open_job(endpoint, record, **options):
-    part_job, part_files = asyncio.run(open_job_parts(endpoint, record.execution, record.files, **options))
+def open_native_run(endpoint, record, **options):
+    part_job, part_files = asyncio.run(open_native_run_parts(endpoint, record.execution, record.files, **options))
     return part_job, part_files
 
 
@@ -100,8 +94,8 @@ def save_snapshot(record, **fields):
 
 
 def native_observation(job, *, starting=False):
-    session = job._run._file_session
-    return job.configure_observation(**(
+    session = job._file_session
+    return job._binding.configure_observation(**(
         session.observation(starting=starting) if session is not None
         else dict(stream_offsets={}, stream_paths=(None, None))
     ))
@@ -109,10 +103,10 @@ def native_observation(job, *, starting=False):
 
 def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
-    session = job._run._file_session
+    session = job._file_session
     from functools import partial
-    local_io = (partial(session.local_call_io, job._run.spec)
+    local_io = (partial(session.local_call_io, job.spec)
                 if request is not None and session is not None and session.is_local else None)
-    asyncio.run(job.execute(request=request, submit_only=submit_only, local_io=local_io,
+    asyncio.run(job._execute_native(request=request, submit_only=submit_only, local_io=local_io,
                             follow_options=native_observation(job, starting=request is not None)))
-    return job._run.record
+    return job.record

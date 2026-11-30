@@ -115,13 +115,13 @@ share the same process-group observation in this way.
 Direct SSH execution
 --------------------
 
-``ExecutionClient`` with ``backend=DirectBackend`` creates a connection-owned client ``Job``. No
+``ExecutionClient`` with ``backend=DirectBackend`` creates a client ``Run``. No
 supervisor runs on the target; a minimal one-shot
 Python worker provides separate live stdout/stderr, cancellation and target-side
 file writing. File staging and synchronization still use ``FileSession``.
 Both directions of transfer use SSH; portable file metadata queries and
 atomic upload publication execute source-transferred, stdlib-only Python functions.
-The same generic ``Job`` uses a transport-bound backend execution interface
+The same ``Run`` uses a transport-bound backend execution interface
 locally and over SSH. The backend reports acceptance and terminal status;
 SSH frames carry those facts alongside output, separately from transport
 diagnostics and the SSH command's exit status. The target Python command can be
@@ -310,16 +310,16 @@ Architecture boundary
 
 Backend classes define static target operations; ``BackendConfig`` owns
 the immutable options and derives capabilities. Backend implementations neither
-create client Jobs nor receive client file manifests. ``ExecutionClient``
+create client Runs nor receive client file manifests. ``ExecutionClient``
 holds the configuration and invokes its implementation's static methods. The SSH transport sends
 portable direct backend methods as source or builds import-only wrappers for
 managed backends; no SSH-specific helper is exposed by backend classes.
-The client creates the ``Job`` and composes it with a file session as ``RunParts``.
+The client prepares the backend binding and file session for the ``Run``.
 
 The file session prepares mapped paths and a manifest, but does not decide
 which backend runs or whether the submission is detached. The client builds
 the backend request and selects durability policy. ``Run`` owns completion,
-synchronization and application artifact verification; ``RunManager`` persists
+synchronization and application file verification; ``RunManager`` persists
 durable state and history.
 
 Backend status queries report backend facts only. A remote backend reporting
@@ -327,17 +327,16 @@ finished does not itself imply the client Run is complete: RunManager
 maps it to downloading until the Run synchronizes output and finishes
 optional postprocessing.
 
-Direct local and direct SSH execution share the same client Job lifecycle.
+Direct local and direct SSH execution share the same client Run lifecycle.
 Their adapters receive command specifications and processes and report transport
 observations; required application output verification belongs to the client,
-not to a native Job. The host-side MPI launcher decision and safe deletion of
+not to the native execution binding. The host-side MPI launcher decision and safe deletion of
 stale output files are shared with supervised and scheduler launch paths.
 SSH-direct transfers these independent native functions as source when no
 KKRunner is installed on the target.
 
-``RunParts`` owns the transfer-resource handoff to the Run completion observer,
-including failed attachment cleanup. Supervised execution retains an independent
-supervisor for receipts and recovery. A new supervised Job uses
+``Run`` owns the transfer-resource handoff and failed attachment cleanup. Supervised execution retains an independent
+supervisor for receipts and recovery. A new supervised Run uses
 ``submit_and_follow``: the launching operation creates a socketpair and passes
 one endpoint to the supervisor. The initial follower is installed before the
 program starts, without waiting for a later connection. The submission receipt
@@ -354,14 +353,13 @@ Runtime ownership and immutable declarations
 
 The public ``Run.spec`` is the original execution declaration, not a scratch
 space for active file streams or transport resources. For direct processes the
-``Job`` retains the original specification and the adapter acquires runtime
+``Run`` retains the original specification and the binding acquires runtime
 output streams from its FileSession and invokes the backend MPI preflight
 immediately before launching the process.
 For all runs, ``FileSession`` owns client-side stream handles and
 transfer offsets, without replacing the immutable specification.
 
-Live backend identifiers and process/connection handles belong to the
-``Job`` (and its adapter) whether or not a ``RunManager`` persists them.
-A persistent ``RunRecord`` stores only the identity needed to reconnect
-supported jobs. Attached specifications can be partial (``argv=None``) and
-describe known file paths, never newly opened runtime stream objects.
+Native backend identifiers belong to the ``RunRecord``, whether or not a
+``RunManager`` stores it. The native binding owns live process/connection
+handles. A saved record carries the identity needed to reconnect supported
+jobs; it does not contain open runtime stream objects.

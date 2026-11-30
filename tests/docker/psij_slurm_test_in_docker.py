@@ -27,7 +27,7 @@ def run_backend(backend):
         assert outcome.return_code == 0, (
             f"Run: {run.state.value}, Job: {run.record.observed_status()!r}, "
             f"message: {run.failure_message!r}, "
-            f"output error: {run._job.output_error!r}, "
+            f"output error: {run._output_error!r}, "
             f"record: {manager.store.get(run.id)!r}"
         )
         assert manager.store.get(run.id).state == RunState.FINISHED
