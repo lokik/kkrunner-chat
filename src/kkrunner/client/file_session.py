@@ -345,7 +345,7 @@ class FileSession:
             else os.path.isfile(entry.local_path)
         )
 
-    async def _observe_regular_results(self, entries, *, kind, changes):
+    async def _observe_regular_results(self, entries, *, kind, mark):
         """Observe selected concrete paths, hashing only possible local matches."""
         policy = self.context.output_files
         transport = self.context.target
@@ -355,7 +355,7 @@ class FileSession:
             if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
                     or kind == "cache" and policy == FileSyncPolicy.MISSING
                     and local_file_signature(local) is not None):
-                changes[local] = ("skipped", None)
+                mark(local, "skipped")
                 continue
             candidates[entry.remote_path] = local
         if not candidates:
@@ -399,22 +399,10 @@ class FileSession:
         return observed, local_info
 
     async def _collect_regular_files(self, candidates, observed, local_info, *,
-                                     kind, changes, versions, digest_regular_files=True):
+                                     kind, mark, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
         transport = self.context.target
         compare = kind == "output" or self.context.output_files == FileSyncPolicy.NEVER
-
-        def record_version(local, version):
-            if kind != "output":
-                return
-            path = os.path.abspath(local)
-            previous = versions.get(path)
-            if previous is not None:
-                unchanged = (previous.digest == version.digest if previous.digest is not None
-                             else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
-                if not unchanged:
-                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-            versions[path] = replace(version, path=local)
 
         downloads = []
         for entry in candidates:
@@ -422,13 +410,12 @@ class FileSession:
             item = observed.get(remote)
             if item is None:
                 continue
+            version = None
             if compare:
                 transfer, version = self._output_file_action(
                     local, item, info=local_info.get(remote),
                 )
                 available = transfer or version is not None
-                if version is not None:
-                    record_version(local, version)
             else:
                 signature = (tuple(item["fingerprint"])
                              if item["status"] == "ok" and item["type"] == "file" else None)
@@ -436,7 +423,8 @@ class FileSession:
             if transfer:
                 downloads.append((remote, local))
             else:
-                changes[local] = ("available" if available else "skipped", None)
+                mark(local, "available" if available else "skipped",
+                     version=version if kind == "output" else None)
 
         if not downloads:
             return
@@ -457,8 +445,7 @@ class FileSession:
             for _, local in downloads:
                 version = received.get(destinations[local])
                 if version is not None:
-                    record_version(local, version)
-                    changes[local] = ("available", None)
+                    mark(local, "available", version=version if kind == "output" else None)
         if received.keys() != set(destinations.values()):
             raise OSError("Incomplete result publication receipt")
 
@@ -466,8 +453,21 @@ class FileSession:
         """Observe and transfer concrete results once per role."""
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
-        progress = {}
-        versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
+        progress = {os.path.abspath(version.path): {"version": version}
+                    for version in manifest.output_versions}
+
+        def mark(local, state, message=None, *, version=None):
+            if version is not None:
+                path = os.path.abspath(local)
+                evidence = progress.setdefault(path, {})
+                previous = evidence.get("version")
+                if previous is not None:
+                    unchanged = (previous.digest == version.digest if previous.digest is not None
+                                 else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
+                    if not unchanged:
+                        raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+                evidence["version"] = replace(version, path=local)
+            progress.setdefault(local, {})["availability"] = (state, message)
 
         try:
             for kind, entries in self._remote_result_entries():
@@ -479,12 +479,12 @@ class FileSession:
                     if entry.remote_path in candidates:
                         continue
                     candidates[entry.remote_path] = entry
-                    progress[entry.local_path] = ("pending", None)
+                    mark(entry.local_path, "pending")
 
                 regular = [member for member in candidates.values() if member.kind == "file"]
                 directories = [member for member in candidates.values() if member.kind == "directory"]
                 observed, local_info = await self._observe_regular_results(
-                    regular, kind=kind, changes=progress,
+                    regular, kind=kind, mark=mark,
                 )
                 if required and kind == "output":
                     failures = []
@@ -493,7 +493,7 @@ class FileSession:
                         if (not entry.optional and item is not None
                                 and (item["status"] != "ok" or item["type"] != "file")):
                             error = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
-                            progress[entry.local_path] = ("failed", error)
+                            mark(entry.local_path, "failed", error)
                             failures.append(error)
                     if failures:
                         raise FileNotFoundError(failures[0])
@@ -507,14 +507,19 @@ class FileSession:
                     ensure_directories(paths, root=self.context.local_root, create=create)
                 await self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
-                    changes=progress, versions=versions, digest_regular_files=digest_regular_files,
+                    mark=mark, digest_regular_files=digest_regular_files,
                 )
                 if paths:
                     for path, present in ensure_directories(
                             paths, root=self.context.local_root, create=False).items():
-                        progress[path] = ("available" if present else "skipped", None)
+                        mark(path, "available" if present else "skipped")
         finally:
-            self._files = self._files.with_file_availabilities(progress).with_output_versions(versions.values())
+            self._files = self._files.with_file_availabilities({
+                path: item["availability"] for path, item in progress.items()
+                if "availability" in item
+            }).with_output_versions(
+                item["version"] for item in progress.values() if "version" in item
+            )
 
     def _output_file_action(self, local, entry, *, info):
         """Return whether to transfer and the identity of a matching retained file."""

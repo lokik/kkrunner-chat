@@ -1447,10 +1447,14 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     assert isinstance(error, OSError)
     assert (local / "first-1.dat").read_text() == "first-1.dat"
     assert not (local / "second-1.dat").exists()
-    states = {entry.local_path: entry.availability_state for entry in partial.result_files}
-    assert states[str(local / "first-1.dat")] == "available"
+    first, = (entry for entry in partial.result_files if entry.local_path == str(local / "first-1.dat"))
+    second, = (entry for entry in partial.result_files if entry.local_path == str(local / "second-1.dat"))
+    assert first.availability_state == "available"
+    assert (first.version is not None) == (kind == "output")
+    assert second.availability_state == "failed"
+    assert second.version is None
     if kind == "output":
-        assert {version.path.name for version in partial.output_versions} == {"first-1.dat"}
+        assert partial.output_versions == (first.version,)
     if remove_source:
         (remote / "first-1.dat").unlink()
     if rewrite:
