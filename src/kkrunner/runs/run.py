@@ -431,15 +431,9 @@ class Run:
         else:
             if self._publish_completion(file_state=RunFileState.POSTPROCESSING) is None:
                 return None, None
-            try:
-                self.result, fields, error = process_captured_outcome(self._record, self._process_result)
-            except BaseException as exc:
-                self.result = None
-                self._exception = exc
-                fields = self._failed_files(exc, phase=FailurePhase.POSTPROCESSING)
-            else:
-                if error is not None:
-                    self._exception = error
+            self.result, fields, error = process_captured_outcome(self._record, self._process_result)
+            if error is not None:
+                self._exception = error
         return self._publish_completion(**fields), None
 
     def _publish_completion(self, **fields):

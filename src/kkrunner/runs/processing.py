@@ -212,7 +212,13 @@ def process_captured_outcome(record, process_result):
     from kkrunner.files.versions import FileState
 
     try:
-        result = process_result(captured_outcome(record.files, record))
+        outcome = captured_outcome(record.files, record)
+        # Native facts may be refined independently of file ownership, including
+        # while the processor claim is being committed. Never invoke a processor
+        # for a claim that already contains confirmed cancellation.
+        if record.state == RunState.CANCELLED:
+            return outcome, dict(file_state=RunFileState.DONE), None
+        result = process_result(outcome)
         if record.files.state is not FileState.CURRENT:
             raise RuntimeError("Historical artifacts changed during postprocessing")
     except BaseException as exc:
