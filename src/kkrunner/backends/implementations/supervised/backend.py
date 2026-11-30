@@ -26,7 +26,6 @@ from kkrunner.backends.implementations.supervised.streams import (
     CANCEL_ACK,
     SupervisorConnectionError,
     follow_socket,
-    output_callback,
     stream_paths,
     validate_offsets,
 )
@@ -92,7 +91,7 @@ class SupervisedBackend(Backend):
             offsets = dict.fromkeys(paths, 0)
             live_only = tuple(kind for kind, path in paths.items() if path is None) if control is not None else ()
             return await follow_socket(
-                None, offsets, output_callback(stdout, stderr, offsets, live_only=live_only),
+                None, offsets, stdout, stderr, live_only=live_only,
                 connection=client, output=output, control=control,
             )
 
@@ -164,16 +163,14 @@ class SupervisedBackend(Backend):
 
         path = handle["socket_path"]
 
-        on_chunk = output_callback(
-            stdout, stderr, offsets,
-            live_only=tuple(kind for kind, path in paths.items() if path is None) if control is not None else (),
-        )
+        live_only = tuple(kind for kind, path in paths.items() if path is None) if control is not None else ()
 
         validate_offsets(paths, offsets)
         requires_live_replay = any(paths[kind] is None and offset is not None
                                    for kind, offset in offsets.items())
         try:
-            return await follow_socket(path, offsets, on_chunk, output=output, control=control)
+            return await follow_socket(path, offsets, stdout, stderr, live_only=live_only,
+                                       output=output, control=control)
         except SupervisorConnectionError:
             # A completed supervisor has removed its transient socket. Replay
             # declared spools once, without the historical polling lifecycle.

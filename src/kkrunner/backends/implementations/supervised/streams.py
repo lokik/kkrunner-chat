@@ -1,7 +1,6 @@
 """Framed FOLLOW streams and transient sockets."""
 
 import asyncio
-import inspect
 import json
 import os
 import shutil
@@ -382,22 +381,10 @@ class SupervisorStreams:
             shutil.rmtree(os.path.dirname(self.socket_path), ignore_errors=True)
 
 
-def output_callback(stdout, stderr, offsets, *, live_only=()):
-    """Validate byte positions and deliver to synchronous or asynchronous sinks."""
-    streams = {"out": stdout, "err": stderr}
-
-    async def on_chunk(kind, offset, data):
-        previous = offsets[kind]
-        if previous is not None and offset != previous and not (kind in live_only and offset > previous):
-            raise ValueError("Supervisor FOLLOW offset mismatch")
-        await deliver_output(streams[kind], data)
-        offsets[kind] = offset + len(data)
-
-    return on_chunk
-
-
-async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True, control=None):
-    """Read an initial inherited connection or request FOLLOW on a named socket."""
+async def follow_socket(path, offsets, stdout, stderr, *, live_only=(),
+                        connection=None, output=True, control=None):
+    """Deliver FOLLOW output and commit its cursors after successful writes."""
+    sinks = {"out": stdout, "err": stderr}
     try:
         reader, writer = await asyncio.open_unix_connection(path, sock=connection)
     except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError,
@@ -441,9 +428,11 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
                     if control is None:
                         data.pop("output_drained", None)
                     return data
-                result = on_chunk(kind, offset, data)
-                if inspect.isawaitable(result):
-                    await result
+                previous = offsets[kind]
+                if previous is not None and offset != previous and not (kind in live_only and offset > previous):
+                    raise ValueError("Supervisor FOLLOW offset mismatch")
+                await deliver_output(sinks[kind], data)
+                offsets[kind] = offset + len(data)
         finally:
             await frames.aclose()
     finally:
@@ -455,5 +444,5 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
             await writer.wait_closed()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             # Cleanup must preserve a received terminal result or the original
-            # protocol/callback failure when the supervisor closes its socket.
+            # protocol/delivery failure when the supervisor closes its socket.
             pass
