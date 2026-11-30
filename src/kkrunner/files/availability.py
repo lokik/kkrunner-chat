@@ -127,8 +127,12 @@ def prepare_target_outputs(request):
             os.unlink(path)
 
 
-def _local_availability(kind, entry, state, required):
+def _result_availability(kind, entry, state, required, *, remote=False):
     if state == "skipped" and kind == "output" and required and not entry.optional:
+        if remote:
+            reason = ("directory did not exist" if entry.kind == "directory" else
+                      "pattern did not match any files")
+            return "failed", f"Declared remote output {reason}: {entry.remote_path}"
         return "failed", f"Required output file is missing: {entry.local_path}"
     return state, None
 
@@ -139,7 +143,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     Successful wildcard declarations are replaced by their concrete members.
     Directory roots remain concrete entries, and absent roots are never created.
     Required declarations promote every selected member to required, independent
-    of declaration order. Failed declarations are retained only for diagnostics.
+    of declaration order. Failed local declarations are retained for diagnostics;
+    a failed remote discovery rejects the entire plan before publication.
     """
     remote = remote_to_local is not None
     # A glob expression is not an identity: another glob can match a literal
@@ -203,15 +208,17 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             if not remote and (known[local] == "available" or is_directory and local == pattern):
                 local_available = True
 
-        if remote:
+        if remote and matched:
             # A present directory root still needs local publication.
-            result = ("skipped", None) if not matched else None
+            result = None
+        elif matched and not collected:
+            # Excluded matches are not missing mandatory outputs.
+            result = ("skipped", None)
         else:
-            # Excluded matches are not missing mandatory outputs. Preserve
-            # existing explicit/stream availability, never republish it here.
             state = "available" if local_available else "skipped"
-            result = (("skipped", None) if matched and not collected else
-                      _local_availability(kind, declaration, state, require_outputs))
+            result = _result_availability(kind, declaration, state, require_outputs, remote=remote)
+            if remote and result[0] == "failed":
+                raise FileNotFoundError(result[1])
 
         # Each declaration has exactly one disposition: a concrete root,
         # a failed diagnostic, or removal in favor of its selected members.
@@ -259,7 +266,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     changes = {}
     for kind, entry, syntax in exact:
         path = entry.local_path
-        changes[path] = _local_availability(
+        changes[path] = _result_availability(
             kind, entry, "available" if discovered[path, syntax] else "skipped",
             require_outputs,
         )

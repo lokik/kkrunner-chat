@@ -365,17 +365,11 @@ class FileSession:
             discovered = dict(zip(requests, await self.context.target.call(
                 Operation.standalone(discover_members), requests, root=root,
             )))
-            observations = []
-            for kind, declaration, syntax in patterns:
-                pattern = declaration.remote_path
-                matches = discovered[pattern, syntax]
-                if not matches and kind == "output" and required and not declaration.optional:
-                    reason = ("pattern did not match any files" if syntax == "pattern" else
-                              "directory did not exist")
-                    raise FileNotFoundError(f"Declared remote output {reason}: {pattern}")
-                observations.append((kind, declaration, matches))
             manifest = record_result_patterns(
-                manifest, observations, remote_to_local=lambda path: self.context._unmap_path(path, root),
+                manifest, ((kind, entry, discovered[entry.remote_path, syntax])
+                           for kind, entry, syntax in patterns),
+                remote_to_local=lambda path: self.context._unmap_path(path, root),
+                require_outputs=required,
             )
         except Exception as exc:
             # Do not publish a partial expansion or perform any transfers.
