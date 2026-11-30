@@ -1,7 +1,5 @@
 """Primary output files use ordinary terminal synchronization policies."""
 
-import asyncio
-
 import pytest
 
 from kkrunner.client.file_session import FileSession
@@ -55,7 +53,14 @@ def test_missing_authoritative_stream_is_not_accepted(tmp_path, channel):
     assert getattr(session.files, channel).availability_state == "failed"
 
 
-def test_matching_output_is_not_rewritten(tmp_path):
+def test_matching_output_is_not_rewritten(tmp_path, monkeypatch):
+    from kkrunner.client import file_session
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Matching remote output requires no asynchronous transfer")
+
+    monkeypatch.setattr(file_session, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(LoopbackFileTransfer, "call_async", unexpected)
     session, local_out, local_err, _, _ = _session(tmp_path)
     before = (local_out.stat(), local_err.stat())
     session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
