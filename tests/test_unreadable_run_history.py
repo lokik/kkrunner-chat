@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from ._helpers import dated_id
+
 from kkrunner import RunManager, RunStore
 from kkrunner.runs import CorruptRunRecord
 
@@ -11,7 +13,7 @@ from kkrunner.runs import CorruptRunRecord
 def _record(manager, tmp_path, run_id):
     record = manager.new_record(
         directory=tmp_path / run_id,
-        run_id=run_id,
+        run_id=dated_id(run_id),
         metadata={"ase2sprkkr": {"task": "DOS"}},
     )
     manager.store.save(record)
@@ -37,7 +39,7 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
         store.runs()
     with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
-        store.get("bad")
+        store.get(bad.id)
 
     errors = []
     assert store.runs(on_error=errors.append) == (good,)
@@ -100,7 +102,7 @@ def test_manager_refresh_skips_bad_history_only_when_explicitly_requested(tmp_pa
     assert errors and all(isinstance(error, CorruptRunRecord) for error in errors)
 
 
-def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monkeypatch):
+def test_reactivating_historical_record_does_not_scan_date_shards(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunState, RunFileState
 
@@ -111,8 +113,18 @@ def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monk
         current, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
     ))
     historical_path = store._path(finished)
+    from kkrunner.runs import records
+
     scans = []
+    prepared = []
     directories = store._day_directories
+    mkdir = records.durable_mkdir
+
+    def prepare(path, **kwargs):
+        prepared.append(path)
+        return mkdir(path, **kwargs)
+
+    monkeypatch.setattr(records, "durable_mkdir", prepare)
 
     def counted():
         scans.append(True)
@@ -122,7 +134,8 @@ def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monk
     retry = store.update(finished, lambda current: replace(
         current, file_state=RunFileState.COLLECTING,
     ))
-    assert len(scans) == 1
+    assert not scans
+    assert prepared == [store._active_directory]
     assert retry.is_active
     assert not historical_path.exists()
     assert store.get(retry.id) == retry
@@ -154,7 +167,7 @@ def test_locked_record_operations_leave_corrupt_history_untouched(tmp_path, oper
 def test_read_of_missing_store_does_not_create_layout(tmp_path):
     store = RunStore(tmp_path / "absent")
     with pytest.raises(FileNotFoundError):
-        store.get("missing")
+        store.get(dated_id("missing"))
     assert not store.directory.exists()
 
 

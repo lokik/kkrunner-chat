@@ -5,7 +5,7 @@ from threading import Barrier
 
 import pytest
 
-from ._helpers import save_snapshot
+from ._helpers import save_snapshot, dated_id
 
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
@@ -105,14 +105,14 @@ def test_foreign_record_update_uses_owner(tmp_path):
     a = RunManager(disk, conflict_stores=[memory])
     b = RunManager(memory, conflict_stores=[disk])
     # Deliberately use the same id in both stores.
-    disk_record = a.new_record(directory=tmp_path, run_id="same")
-    memory_record = b.new_record(directory=tmp_path, run_id="same")
+    disk_record = a.new_record(directory=tmp_path, run_id=dated_id("same"))
+    memory_record = b.new_record(directory=tmp_path, run_id=dated_id("same"))
     disk.save(disk_record)
     memory.save(memory_record)
     updated = a.update(memory_record, ExecutionStatus(RunState.SUBMITTING))
     assert updated.store is memory
-    assert disk.get("same").state == RunState.NEW
-    assert memory.get("same").state == RunState.SUBMITTING
+    assert disk.get(dated_id("same")).state == RunState.NEW
+    assert memory.get(dated_id("same")).state == RunState.SUBMITTING
 
 
 @pytest.mark.parametrize("first_memory", [False, True])
@@ -247,8 +247,8 @@ def test_conflicting_ids_have_distinct_file_details(tmp_path):
     a = RunManager(MemoryRunStore())
     b = RunManager(RunStore(tmp_path / "runs"))
     proposed = a.new_record(directory=tmp_path)
-    one = a.new_record(directory=tmp_path, run_id="same")
-    two = b.new_record(directory=tmp_path, run_id="same")
+    one = a.new_record(directory=tmp_path, run_id=dated_id("same"))
+    two = b.new_record(directory=tmp_path, run_id=dated_id("same"))
     error = DuplicateSubmissionError(proposed, (one, two))
     assert set(error.file_conflicts) == {one.key, two.key}
 
@@ -259,14 +259,14 @@ def test_file_operations_follow_record_owner(tmp_path):
     path.write_text("test")
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
-    disk.save(a.new_record(directory=tmp_path, run_id="same"))
-    record = b.store.save(b.new_record(directory=tmp_path, run_id="same", files=FileManifest(
+    disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
+    record = b.store.save(b.new_record(directory=tmp_path, run_id=dated_id("same"), files=FileManifest(
         input=FileEntry(str(path)), input_versions=(FileVersion.capture(path),),
     )))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     assert a.input_file_is_current(record)
     assert a.retrieve_result_files(record).store is memory
-    assert not a.input_file_is_current("same")
+    assert not a.input_file_is_current(dated_id("same"))
     # File helpers must not retain an independently configured default store.
     c = RunManager()
     assert c.input_file_is_current(record)
@@ -301,10 +301,10 @@ def test_foreign_postprocessing_retry_keeps_owner(tmp_path):
     from kkrunner.files.availability import capture_result_files
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
-    disk.save(a.new_record(directory=tmp_path, run_id="same"))
+    disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
     out = tmp_path / "out"
     out.write_text("result")
-    record = b.store.save(b.new_record(directory=tmp_path, run_id="same", processing_required=True,
+    record = b.store.save(b.new_record(directory=tmp_path, run_id=dated_id("same"), processing_required=True,
                           files=FileManifest(stdout=FileEntry(str(out)))))
     record = save_snapshot(
         record,
@@ -335,9 +335,9 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
          "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),
         directory=str(tmp_path), output_file=str(tmp_path / "out"),
     )
-    disk.save(a.new_record(directory=tmp_path, run_id="same"))
+    disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=b,
-                     detached=True, run_id="same")
+                     detached=True, run_id=dated_id("same"))
     run.submit()
     try:
         run.stop_observation()
@@ -352,8 +352,8 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
         assert b.refresh((record,))[0] == memory.get(record.id)
         gate.touch()
         attached.wait()
-        assert memory.get("same").state == RunState.FINISHED
-        assert disk.get("same").state == RunState.NEW
+        assert memory.get(dated_id("same")).state == RunState.FINISHED
+        assert disk.get(dated_id("same")).state == RunState.NEW
         assert marker.exists()
         assert lock.acquire(blocking=False)
         lock.release()
@@ -505,10 +505,10 @@ def test_only_save_creates_record(store, tmp_path):
 
 def test_reused_id_rejects_stale_record(store, tmp_path):
     manager = RunManager(store)
-    old = store.save(manager.new_record(directory=tmp_path, run_id="reused"))
+    old = store.save(manager.new_record(directory=tmp_path, run_id=dated_id("reused")))
     store.forget(old, force=True)
     new = store.save(replace(manager.new_record(directory=tmp_path, run_id=old.id),
-                             created_at="2030-01-01T00:00:00+00:00"))
+                             created_at=old.created_at[:10] + "T00:00:00+00:00"))
     with pytest.raises(ValueError, match="different persistent identity"):
         store.update(old, lambda current: pytest.fail("Stale record reached updater"))
     with pytest.raises(ValueError, match="different persistent identity"):
@@ -599,7 +599,7 @@ def test_history_listing_filters_before_limit_and_preserves_order(tmp_path, memo
     for day, running in ((4, True), (1, True), (3, False), (2, False)):
         record = manager.new_record(directory=tmp_path)
         record = store.save(replace(
-            record, created_at=f"2026-01-{day:02d}T00:00:00+00:00",
+            record, id=dated_id(created_at=f"2026-01-{day:02d}T00:00:00+00:00"), created_at=f"2026-01-{day:02d}T00:00:00+00:00",
         ))
         if running:
             active.append(record)
@@ -623,7 +623,7 @@ def test_limited_history_preserves_order_at_timestamp_ties(tmp_path, newest, act
     for day, running in ((3, True), (1, False), (2, True), (2, False),
                          (2, True), (2, False), (3, False), (1, True)):
         record = store.save(replace(manager.new_record(directory=tmp_path),
-                                    created_at=f"2026-01-{day:02d}T00:00:00+00:00"))
+                                    id=dated_id(created_at=f"2026-01-{day:02d}T00:00:00+00:00"), created_at=f"2026-01-{day:02d}T00:00:00+00:00"))
         if not running:
             save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
 
@@ -638,9 +638,9 @@ def test_reservation_binds_local_record_only_on_success(tmp_path, memory):
     foreign = MemoryRunStore()
     manager = RunManager(store, conflict_stores=[foreign])
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
-    proposed = RunRecord.new(directory=tmp_path, run_id="same", files=files)
+    proposed = RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files)
     active = RunManager(foreign).reserve(
-        RunRecord.new(directory=tmp_path, run_id="same", files=files),
+        RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files),
     )
     with pytest.raises(DuplicateSubmissionError) as exc:
         manager.reserve(proposed)
@@ -695,10 +695,10 @@ def test_conflicts_exclude_only_the_candidate_store_identity(tmp_path, memory):
     foreign = MemoryRunStore()
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out")))
     first = RunManager(store).reserve(
-        RunRecord.new(directory=tmp_path, run_id="same", files=files),
+        RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files),
     )
     second = RunManager(foreign).reserve(
-        RunRecord.new(directory=tmp_path, run_id="same", files=files),
+        RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files),
     )
     manager = RunManager(store, conflict_stores=[foreign])
     unbound = RunRecord(**first.to_dict())
@@ -742,12 +742,12 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
     output = tmp_path / "out"
     output.write_text("finished")
     record = owner.save(RunManager(owner).new_record(
-        directory=tmp_path, run_id="same",
+        directory=tmp_path, run_id=dated_id("same"),
         files=FileManifest(stdout=FileEntry(str(output))),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.DISCOVERING)
-    unrelated = other.save(manager.new_record(directory=tmp_path, run_id="same"))
+    unrelated = other.save(manager.new_record(directory=tmp_path, run_id=dated_id("same")))
     finalize = FileSession.finalize_async
     calls = []
 

@@ -15,7 +15,15 @@ downloading files or processing results.
 
 :class:`~kkrunner.RunStore` stores durable :class:`~kkrunner.runs.RunRecord` objects
 in a directory. Each record contains a stable run ID, backend identity, file
-manifest and lifecycle state. :class:`~kkrunner.RunManager` creates managed
+manifest and lifecycle state. Run IDs have the form ``YYYYMMDD-<suffix>``,
+with the creation date (UTC for newly generated IDs) and a generated UUID.
+An explicit ``run_id`` must use the same format and match the creation date.
+The ID determines the only two possible record paths, under ``active/`` or
+its ``YYYY-MM-DD/`` history directory. Individual lookups and mutations do
+not enumerate unrelated history. The old ID format and store layout are not
+supported; finish or recover old runs with their original KKRunner version
+and use a new store.
+:class:`~kkrunner.RunManager` creates managed
 runs backed by that store and returns a :class:`~kkrunner.Run`.
 Tracking is opt-in for every backend: ``tracked=True`` uses the default
 manager, while ``tracked=manager`` selects a specific one. Without a run

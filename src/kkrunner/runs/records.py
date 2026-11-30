@@ -7,7 +7,7 @@ import os
 import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from uuid import uuid4
 from heapq import nlargest, nsmallest
 from pathlib import Path
@@ -25,7 +25,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 8
+_RUN_RECORD_SCHEMA_VERSION = 9
 
 
 class ActiveRunDeletionError(RuntimeError):
@@ -41,13 +41,15 @@ class CorruptRunRecord(RuntimeError):
 
 
 def validate_run_id(run_id):
-    if (
-        not isinstance(run_id, str)
-        or not run_id
-        or run_id in (".", "..")
-        or any(c in run_id for c in ("/", "\\", "\x00"))
-    ):
-        raise ValueError("Run id must be a nonempty filename component")
+    """Validate a dated run ID and return its sole permitted history bucket."""
+    match = re.fullmatch(r"([0-9]{4})([0-9]{2})([0-9]{2})-[A-Za-z0-9_-]+", run_id) if isinstance(run_id, str) else None
+    if match is not None:
+        try:
+            return date(*(int(part) for part in match.groups())).isoformat()
+        except ValueError:
+            pass
+    raise ValueError("Run id must be a dated filename component (YYYYMMDD-<suffix>)")
+
 
 @dataclass(frozen=True)
 class RunRecord:
@@ -76,7 +78,7 @@ class RunRecord:
     store: Optional[RunStoreProtocol] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
-        validate_run_id(self.id)
+        day = validate_run_id(self.id)
         for name in ("created_at", "updated_at", "finished_at"):
             value = getattr(self, name)
             if value is None and name == "finished_at":
@@ -84,9 +86,11 @@ class RunRecord:
             if not isinstance(value, str):
                 raise TypeError(f"{name} must be an ISO timestamp")
             try:
-                datetime.fromisoformat(value)
+                timestamp = datetime.fromisoformat(value)
             except ValueError as exc:
                 raise ValueError(f"Invalid {name} timestamp: {value!r}") from exc
+            if name == "created_at" and timestamp.date().isoformat() != day:
+                raise ValueError("Run id date must match created_at")
         if self.return_code is not None and type(self.return_code) is not int:
             raise TypeError("return_code must be an integer or None")
         if self.message is not None and not isinstance(self.message, str):
@@ -156,7 +160,7 @@ class RunRecord:
         else:
             directory = WorkingDirectory(directory, remote_directory)
         return cls(
-            id=run_id or uuid4().hex,
+            id=run_id if run_id is not None else f"{now[:10].replace('-', '')}-{uuid4().hex}",
             state=RunState.NEW,
             file_state=RunFileState.NEW,
             created_at=now,
@@ -437,20 +441,13 @@ class RunStore:
         # Distinct objects for the same directory share a submission lock.
         return (0, str(self.directory))
 
-    @staticmethod
-    def _bucket(created_at):
-        try:
-            return datetime.fromisoformat(created_at).date().isoformat()
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid run creation timestamp: {created_at!r}") from exc
-
     @property
     def _active_directory(self):
         return self.directory / "active"
 
     @property
     def _layout_marker(self):
-        return self.directory / ".active-layout"
+        return self.directory / ".dated-id-layout"
 
     def _ensure_layout(self):
         if not self._layout_marker.is_file():
@@ -458,7 +455,7 @@ class RunStore:
                 pass
 
     def _path(self, record):
-        directory = (self.directory / self._bucket(record.created_at)
+        directory = (self.directory / validate_run_id(record.id)
                      if not record.is_active else self._active_directory)
         return directory / f"{record.id}.json"
 
@@ -474,23 +471,18 @@ class RunStore:
         validate_run_id(run_id)
         return self.directory / ".locks" / f"{run_id}.lock"
 
-    def _path_for_id(self, run_id, *, check_history=False):
-        """Locate a validated identity under its per-ID lock."""
+    def _path_for_id(self, run_id):
+        """Locate the identity under its per-ID lock without enumerating history."""
         filename = f"{run_id}.json"
         active = self._active_directory / filename
-        active_exists = active.is_file()
-        if active_exists and not check_history:
+        historical = self.directory / validate_run_id(run_id) / filename
+        if active.is_file():
+            if historical.is_file():
+                raise CorruptRunRecord(active, "duplicate run identity in active and dated history")
             return active
-        paths = [folder / filename for folder in self._day_directories()
-                 if (folder / filename).is_file()]
-        if active_exists:
-            paths.append(active)
-        if not paths:
-            raise FileNotFoundError(run_id)
-        if len(paths) != 1:
-            raise CorruptRunRecord(active if active_exists else max(paths),
-                                   "duplicate run identity across date shards")
-        return paths[0]
+        if historical.is_file():
+            return historical
+        raise FileNotFoundError(run_id)
 
     def observation_lock(self, run):
         """Own client file access from reservation through final resource cleanup.
@@ -517,7 +509,7 @@ class RunStore:
             record = RunRecord(**data, store=self)
             if record.id != path.stem or (
                 path.parent.name != "active"
-                and RunStore._bucket(record.created_at) != path.parent.name
+                and validate_run_id(record.id) != path.parent.name
             ):
                 raise ValueError("Run identity does not match its persistent location")
             if record.is_active and path.parent.name != "active":
@@ -536,21 +528,13 @@ class RunStore:
 
     def _write_unlocked(self, record, *, previous_path=None):
         destination = self._path(record)
-        path = destination
-        if previous_path is not None and previous_path != destination:
-            if not record.is_active:
-                # The active lookup skipped dated history. Check it before
-                # publishing terminal state. A dated lookup already checked
-                # every shard under the same per-ID lock.
-                self._path_for_id(record.id, check_history=True)
-                # Publish terminal state before removing the active entry.
-                # A crash can leave a terminal record in active/, never an
-                # active reservation hidden in the dated history.
-                path = previous_path
-            else:
-                # Move the old terminal record before publishing active state.
-                self._move_record(previous_path, destination)
-        durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
+        # Publish terminal state before removing the active entry. On retry,
+        # move the old terminal record before publishing active state.
+        path = previous_path if previous_path is not None and not record.is_active else destination
+        if previous_path is not None and previous_path != path:
+            self._move_record(previous_path, path)
+        else:
+            durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
         if record.store is not self:
             record = replace(record, store=self)
         durable_write_json(
@@ -568,7 +552,9 @@ class RunStore:
         durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
         with FileLock(self.directory / ".submit.lock"):
             if not self._layout_marker.is_file():
-                if any(self._day_directories()):
+                if ((self.directory / ".active-layout").exists()
+                        or any(self._active_directory.glob("*.json"))
+                        or any(self._day_directories())):
                     raise CorruptRunRecord(
                         self.directory, "Unsupported unmarked run store; finish or recover existing "
                         "runs with their original KKRunner version and archive the old store",
@@ -637,26 +623,23 @@ class RunStore:
         if type(force) is not bool:
             raise TypeError("force must be a bool")
         run_id = run if isinstance(run, str) else run.id
-        with self._locked_record(run_id, check_history=True) as (path, record):
+        with self._locked_record(run_id) as (path, record):
             validate_forget(record, run, force=force)
             durable_unlink(path)
             return record
 
     def get(self, run_id):
-        return self._read_record(run_id)
-
-    def _read_record(self, run_id, *, check_history=False):
-        with self._locked_record(run_id, check_history=check_history) as (_, record):
+        with self._locked_record(run_id) as (_, record):
             return record
 
     @contextmanager
-    def _locked_record(self, run_id, *, check_history=False):
+    def _locked_record(self, run_id):
         """Keep lookup, decoding and the caller's operation under one per-ID lock."""
         lock_path = self._run_lock_path(run_id)
         if not self.directory.is_dir():
             raise FileNotFoundError(run_id)
         with FileLock(lock_path):
-            path = self._path_for_id(run_id, check_history=check_history)
+            path = self._path_for_id(run_id)
             yield path, self._decode(path)
 
     def _day_directories(self):
@@ -708,10 +691,9 @@ class RunStore:
         for record in self._records_in_directory(
             self._active_directory, on_error=on_error,
         ):
-            by_day.setdefault(self._bucket(record.created_at), {})[record.id] = record
+            by_day.setdefault(validate_run_id(record.id), {})[record.id] = record
         days = {day.name: day for day in self._day_directories()}
         records = []
-        seen = set()
         for name in sorted(days.keys() | by_day.keys(), reverse=newest):
             entries = by_day.pop(name, {})
             if name in days:
@@ -726,7 +708,7 @@ class RunStore:
                     # filter or returning it, not after discarding its
                     # second (potentially terminal) observation.
                     try:
-                        entries[record.id] = self._read_record(record.id, check_history=True)
+                        entries[record.id] = self.get(record.id)
                     except FileNotFoundError:
                         del entries[record.id]
                     except CorruptRunRecord as exc:
@@ -735,19 +717,6 @@ class RunStore:
                         del entries[record.id]
                         on_error(exc)
             for record in sorted(entries.values(), key=lambda item: item.created_at, reverse=newest):
-                # An identity repeated across different date shards is
-                # invalid. Check the current persisted locations.
-                if record.id in seen:
-                    try:
-                        self._read_record(record.id, check_history=True)
-                    except FileNotFoundError:
-                        pass
-                    except CorruptRunRecord as exc:
-                        if on_error is None:
-                            raise
-                        on_error(exc)
-                    continue
-                seen.add(record.id)
                 if active is False and record.is_active:
                     continue
                 records.append(record)

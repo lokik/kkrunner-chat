@@ -467,7 +467,7 @@ def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monke
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = store.save(manager.new_record(directory=tmp_path))
-    stale = replace(record, created_at="2000-01-01T00:00:00+00:00")
+    stale = replace(record, created_at=record.created_at[:10] + "T00:00:00+00:00")
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", lambda *_: pytest.fail("Validate identities before reading"))
         patch.setattr(manager, "client_for", lambda *_: pytest.fail("No backend query"))

@@ -3,6 +3,14 @@
 import asyncio
 
 
+def dated_id(name=None, created_at=None):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    created = datetime.now(timezone.utc) if created_at is None else datetime.fromisoformat(created_at)
+    return f"{created.date().isoformat().replace('-', '')}-{name or uuid4().hex}"
+
+
 def native_run(execution, files=None, *, client=None, record=None, initial_status=None,
                backend_id=None, submission_key=None, detached=False, spec=None, **options):
     """Construct a test fixture around an injected native execution binding."""

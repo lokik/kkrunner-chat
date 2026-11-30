@@ -4,6 +4,8 @@ import asyncio
 
 import pytest
 
+from ._helpers import dated_id
+
 from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.client import ExecutionClient, SshTarget
@@ -15,7 +17,7 @@ from kkrunner.runs import ExecutionMetadata, FailurePhase, RunRecord, WorkingDir
 def _run(native_id, *, backend="psij", submission_key=None):
     transport = SshTarget("cluster")
     return RunRecord(
-        id=native_id or "unconfirmed",
+        id=dated_id(created_at="2026-10-13T08:00:00+00:00"),
         state=RunState.RUNNING, file_state=RunFileState.WAITING,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
