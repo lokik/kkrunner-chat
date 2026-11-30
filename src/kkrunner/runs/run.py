@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import os
 from concurrent.futures import Future
-from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 from threading import Event, RLock
@@ -317,7 +316,8 @@ class Run:
                     follow_options = self._configure_observation()
             except BaseException as exc:
                 self._exception = exc
-                await run_blocking(self._release_observation)
+                if self._observation_lock is not None:
+                    await run_blocking(self._release_observation)
                 raise
 
         async def mark_accepted():
@@ -578,7 +578,8 @@ class Run:
                 if not self.client.target.is_local:
                     # Remote producers never borrow client output handles.
                     closing, handles = handles, ()
-                    await run_blocking(_close_distinct, closing)
+                    if closing:
+                        await run_blocking(_close_distinct, closing)
                 elif hasattr(self.client.backend.implementation, "stream"):
                     from kkrunner.client.execution_request import local_call_io
 
@@ -610,8 +611,10 @@ class Run:
                     follow_options=follow_options,
                 )
                 closing, handles = handles, ()
-                await run_blocking(_close_distinct, closing)
-                await run_blocking(self._release_observation)
+                if closing:
+                    await run_blocking(_close_distinct, closing)
+                if self._observation_lock is not None:
+                    await run_blocking(self._release_observation)
         except BaseException as exc:
             files = self.files if session is None else session.files
             if await run_blocking(self._finish_failed_submission, exc, files=files, handles=handles):
@@ -643,8 +646,10 @@ class Run:
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
         if files is None:
             files = record.files
-        with self._end_file_ownership(handles) as close_error:
-            if close_error is not None:
+        try:
+            try:
+                _close_distinct(handles)
+            except BaseException as close_error:
                 import logging
                 logging.getLogger(__name__).warning(
                     "File cleanup after failed submission also failed: %s", close_error,
@@ -666,21 +671,9 @@ class Run:
                     fields = skipped_collection_fields(files, transfers_files=transfers)
                 self._set_file_state(**fields)
             # Otherwise retain the files needed by a possibly live producer.
-        return cancelled
-
-    @contextmanager
-    def _end_file_ownership(self, handles):
-        """Close owned streams and release the reservation after the final commit."""
-        try:
-            try:
-                _close_distinct(handles)
-            except BaseException as exc:
-                close_error = exc
-            else:
-                close_error = None
-            yield close_error
         finally:
             self._release_observation()
+        return cancelled
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
@@ -719,11 +712,13 @@ class Run:
             raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
         # this handle's resources. Only the owner may proceed.
-        try:
-            await run_blocking(self._claim_observation)
-        except asyncio.CancelledError:
-            await run_blocking(self._release_observation)
-            raise
+        if self.manager is not None:
+            try:
+                await run_blocking(self._claim_observation)
+            except asyncio.CancelledError:
+                if self._observation_lock is not None:
+                    await run_blocking(self._release_observation)
+                raise
         await self._finish_async()
         return self._result_or_raise()
 
