@@ -194,7 +194,7 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure(transp
             if not call._task.done():
                 call._task.cancel()
             await asyncio.gather(cancel, return_exceptions=True)
-            await binding.close()
+            assert await asyncio.to_thread(binding.close) == (None, None)
         call.close.assert_awaited_once_with()
 
     run_on_client_loop_sync(exercise)

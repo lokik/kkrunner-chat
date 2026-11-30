@@ -98,8 +98,8 @@ class _UnknownExecution:
         from kkrunner.execution import ExecutionStatus
         return ExecutionStatus(RunState.UNKNOWN), None
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
 
 def test_unknown_raw_state_is_preserved_and_not_postprocessed():

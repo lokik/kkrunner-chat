@@ -59,8 +59,8 @@ class _BackendExecution:
     async def cancel(self, backend_id, *, detached):
         return None
 
-    async def close(self):
-        return None
+    def close(self):
+        return None, None
 
 
 def _configure(job, tmp_path):
@@ -206,8 +206,8 @@ class _FinishedExecution:
             failure_phase=self.failure_phase, message=self.failure_message,
         )
 
-    async def close(self):
-        pass
+    def close(self):
+        return None, None
 
 
 class _Files:
@@ -781,8 +781,8 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
 
         execution = ExecutionBinding(BackendConfig("direct"), Transport())
         execution._call = Call()
-        await execution.close()
-        await execution.close()
+        assert await asyncio.to_thread(execution.close) == (None, None)
+        assert execution.close() == (None, None)
         status, error, interrupted = execution.cancel("native-job", detached=True)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED
