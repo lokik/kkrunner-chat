@@ -1099,3 +1099,37 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     assert hashed == expected
     assert (run.files.input_version(source).digest is not None) == (mode in ("tracked", "validator"))
     assert (run.files.output_versions[0].digest is not None) == (mode == "tracked")
+
+
+@pytest.mark.parametrize("validate", [False, True])
+def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tmp_path, monkeypatch, validate):
+    from kkrunner import FileSpec
+    from kkrunner.files import versions
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "data").write_text("payload")
+    original = versions.directory_digest
+    calls = []
+
+    def observe(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(versions, "directory_digest", observe)
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec((sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file()"),
+                      directory=tmp_path, input_files=(FileSpec("tree", kind="directory"),)),
+        tracked=False,
+    )
+
+    def validator(files):
+        assert files.input_version(tree).digest == original(tree)
+
+    assert run.run(validate_inputs=validator if validate else None).return_code == 0
+    assert len(calls) == int(validate)
+    version = run.files.input_version(tree)
+    if validate:
+        assert version.digest == original(tree)
+    else:
+        assert version is None

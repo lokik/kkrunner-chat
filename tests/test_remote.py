@@ -1789,3 +1789,43 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
         FileSyncPolicy.MISSING: [primary],
         FileSyncPolicy.NEVER: [primary],
     }[policy])
+
+
+@pytest.mark.parametrize("policy", (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
+@pytest.mark.parametrize("full_identity", [False, True])
+def test_retained_input_tree_digest_requires_a_consumer(tmp_path, policy, full_identity):
+    from kkrunner import FileSpec
+    from kkrunner.files.queries import directory_digest, directory_digests
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    for name in ("main", "aux", "cache"):
+        (remote / name).mkdir(parents=True)
+        (remote / name / "data").write_text(name)
+    calls = []
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is directory_digests:
+                calls.extend(Path(path).name for path in args[0])
+            return await super().call(operation, *args, **kwargs)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local, input_file=FileSpec("main", kind="directory"),
+        input_files=(FileSpec("aux", kind="directory"),),
+        cache_files=(FileSpec("cache", kind="directory"),),
+        staging=_launch(local, remote, input_files=policy, output_files=FileSyncPolicy.CHANGED),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False, digest_inputs=full_identity))
+        assert set(calls) == ({"main", "aux", "cache"} if full_identity else {"main", "cache"})
+        assert len(calls) == len(set(calls))
+        assert session.files.input_version(local / "main").digest == directory_digest(remote / "main")
+        auxiliary = session.files.input_version(local / "aux")
+        if full_identity:
+            assert auxiliary.digest == directory_digest(remote / "aux")
+        else:
+            assert auxiliary is None
+        assert session.files.caches[0].before == ("directory", directory_digest(remote / "cache"))
+    finally:
+        session.close()
