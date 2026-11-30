@@ -317,8 +317,9 @@ def test_cancel_requests_supervisor_without_inventing_terminal_state(tmp_path, m
         def sendall(self, data):
             sent.append(data)
 
-        def recv(self, count):
-            return b'{"accepted":true}\n'
+        def makefile(self, mode):
+            assert mode == "rb"
+            return io.BytesIO(supervisor.CANCEL_ACK)
 
     monkeypatch.setattr(process_operations.socket, "socket", lambda *args: Connection())
     status = process_operations.SupervisedBackend.cancel(remote_id)
@@ -869,26 +870,23 @@ def test_unverifiable_identity_prevents_releasing_calculation(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize(
-    "wire, state, phase, recover",
+    "wire, state, phase, expected_error",
     [
-        (b"", RunState.FAILED, FailurePhase.LAUNCH, True),
-        (b"", RunState.FAILED, FailurePhase.EXECUTION, False),
-        (b"", RunState.RUNNING, None, False),
-        (b"", RunState.UNKNOWN, None, False),
-        (b"", RunState.FINISHED, None, False),
-        (b"A2S", RunState.FAILED, FailurePhase.LAUNCH, False),
-        (b"A2SFOLL1", RunState.FAILED, FailurePhase.LAUNCH, False),
-        (b"A2SFOLL1O\x00", RunState.FAILED, FailurePhase.LAUNCH, False),
-        (b"A2SFOLL1" + b"O" + b"\x00" * 15 + b"\x01", RunState.FAILED, FailurePhase.LAUNCH, False),
+        (b"", RunState.FAILED, FailurePhase.LAUNCH, None),
+        (b"", RunState.FAILED, FailurePhase.EXECUTION, ValueError),
+        (b"", RunState.RUNNING, None, supervisor.SupervisorConnectionError),
+        (b"", RunState.UNKNOWN, None, supervisor.SupervisorConnectionError),
+        (b"", RunState.FINISHED, None, ValueError),
+        (b"A2S", RunState.FAILED, FailurePhase.LAUNCH, None),
+        (b"A2SFOLL1", RunState.FAILED, FailurePhase.LAUNCH, None),
+        (b"A2SFOLL1O\x00", RunState.FAILED, FailurePhase.LAUNCH, None),
+        (b"A2SFOLL1" + b"O" + b"\x00" * 15 + b"\x01", RunState.FAILED, FailurePhase.LAUNCH, None),
+        (b"BADMAGIC", RunState.FAILED, FailurePhase.LAUNCH, ValueError),
     ],
 )
-def test_follow_recovers_only_empty_handshake_with_launch_failure_receipt(
-    tmp_path, monkeypatch, wire, state, phase, recover
+def test_follow_uses_confirmed_launch_failure_after_connection_loss(
+    tmp_path, monkeypatch, wire, state, phase, expected_error
 ):
-    import asyncio
-
-    from kkrunner.backends.implementations.supervised import streams as supervisor
-
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = str(tmp_path / "socket")
     remote_id = encode_handle(handle)
@@ -901,57 +899,49 @@ def test_follow_recovers_only_empty_handshake_with_launch_failure_receipt(
         if state == RunState.RUNNING:
             (tmp_path / "active").write_text(json.dumps(facts))
 
-    async def closed_socket(path, offsets, on_chunk, *, output=True, control=None):
-        reader = asyncio.StreamReader()
-        reader.feed_data(wire)
-        reader.feed_eof()
-        async for kind, offset, data in supervisor.receive(reader):
-            await on_chunk(kind, offset, data)
+    async def close_connection(reader, writer):
+        try:
+            await reader.readline()
+            writer.write(wire)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
-    monkeypatch.setattr(process_operations, "follow_socket", closed_socket)
-    out = io.BytesIO()
-    if recover:
-        assert asyncio.run(process_operations.SupervisedBackend.follow(remote_id, out, io.BytesIO())) == facts
-        assert out.getvalue() == b""
-    else:
-        with pytest.raises(asyncio.IncompleteReadError):
-            asyncio.run(process_operations.SupervisedBackend.follow(remote_id, out, io.BytesIO()))
+    async def check():
+        async with await asyncio.start_unix_server(close_connection, handle["socket_path"]):
+            out = io.BytesIO()
+            following = process_operations.SupervisedBackend.follow(remote_id, out, io.BytesIO())
+            if expected_error is None:
+                assert await asyncio.wait_for(following, 2) == facts
+            else:
+                message = ("Unknown supervisor stream protocol" if wire == b"BADMAGIC"
+                           else "Live-only output cannot be recovered" if expected_error is ValueError
+                           else None)
+                with pytest.raises(expected_error, match=message):
+                    await asyncio.wait_for(following, 2)
+            assert out.getvalue() == b""
+
+    asyncio.run(check())
 
 
-def test_malformed_follow_greeting_is_not_hidden_by_launch_failure_receipt(tmp_path, monkeypatch):
-    import asyncio
-
-    from kkrunner.backends.implementations.supervised import streams as supervisor
-
-    _, remote_id, _ = _process_handle(tmp_path)
+@pytest.mark.parametrize("offset, message", [
+    (-1, "Invalid out output offset"),
+    (False, "Invalid out output offset"),
+    (1, "Live-only output cannot be recovered"),
+])
+def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset, message):
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = str(tmp_path / "absent.sock")
+    remote_id = encode_handle(handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_outcome("a" * 32, messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH))
-
-    async def malformed_socket(*args, output=True, control=None):
-        reader = asyncio.StreamReader()
-        reader.feed_data(b"BADMAGIC")
-        reader.feed_eof()
-        return await supervisor.receive(reader).__anext__()
-
-    monkeypatch.setattr(process_operations, "follow_socket", malformed_socket)
-    with pytest.raises(ValueError, match="Unknown supervisor stream protocol"):
-        asyncio.run(process_operations.SupervisedBackend.follow(remote_id, io.BytesIO(), io.BytesIO()))
-
-
-@pytest.mark.parametrize("offset", [-1, 1, False])
-def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset):
-    from kkrunner.backends.implementations.supervised import streams as supervisor
-
-    _, remote_id, _ = _process_handle(tmp_path)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_outcome("a" * 32, messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH))
-
-    async def closed_socket(*args, output=True, control=None):
-        raise supervisor.SupervisorClosedBeforeFollow(b"", len(supervisor.MAGIC))
-
-    monkeypatch.setattr(process_operations, "follow_socket", closed_socket)
-    with pytest.raises(supervisor.SupervisorClosedBeforeFollow):
-        asyncio.run(process_operations.SupervisedBackend.follow(remote_id, io.BytesIO(), io.BytesIO(), stdout_offset=offset))
+    remote_mailbox.publish_outcome(handle["receipt_id"], messages.status_reply(
+        RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH,
+    ))
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(process_operations.SupervisedBackend.follow(
+            remote_id, io.BytesIO(), io.BytesIO(), stdout_offset=offset,
+        ))
 
 
 def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path):
