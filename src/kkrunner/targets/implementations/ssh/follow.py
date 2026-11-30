@@ -5,6 +5,7 @@ does not cancel the calculation; execution calls have a separate runtime.
 """
 
 import asyncio
+from contextlib import suppress
 
 from kkrunner.execution import RunState
 from kkrunner.remote.stream import StreamProtocolError, read_stream_frames
@@ -61,39 +62,40 @@ async def follow_framed_command(process, on_output, *, on_started=None):
     finally:
         # Close the observer before cancelling readers so a full pipe cannot
         # hold it alive. Reap even after malformed output or a writer error.
-        if not waiting.done():
-            if readers[0].done():
-                # An output sink or decoder may already have failed. Drain
-                # remaining bytes so subprocess.wait() can close its pipes.
-                async def discard():
-                    while await process.stdout.read(65536):
-                        pass
-                discarding = asyncio.create_task(discard())
-            if process.stdin is not None:
-                process.stdin.close()
-                try:
-                    await asyncio.wait_for(asyncio.shield(waiting), timeout=2)
-                except asyncio.TimeoutError:
-                    pass
+        try:
+            if not waiting.done() and readers[0].done():
+                if readers[0].cancelled() or readers[0].exception() is not None:
+                    # A failed receiver may have left stdout unread.
+                    async def discard():
+                        while await process.stdout.read(65536):
+                            pass
+                    discarding = asyncio.create_task(discard())
+            writer = process.stdin
+            if writer is not None and not writer.is_closing():
+                writer.close()
+                if not waiting.done():
+                    await asyncio.wait((waiting,), timeout=2)
+            # If SshCall.close already requested EOF and retired the invocation,
+            # do not start another cooperative EOF grace period.
             if not waiting.done():
-                try:
+                with suppress(ProcessLookupError):
                     process.terminate()
-                except ProcessLookupError:
-                    pass
+                await asyncio.wait((waiting,), timeout=2)
+        finally:
+            # Even cancellation during the graceful cleanup must reap SSH
+            # before retiring its pipe readers.
             try:
-                await asyncio.wait_for(asyncio.shield(waiting), timeout=2)
-            except asyncio.TimeoutError:
-                try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-                await waiting
-        for task in readers:
-            if not task.done():
-                task.cancel()
-        if discarding is not None:
-            discarding.cancel()
-        await asyncio.gather(*readers, *((discarding,) if discarding is not None else ()), return_exceptions=True)
+                if not waiting.done():
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                    await waiting
+            finally:
+                for task in (*readers, *((discarding,) if discarding is not None else ())):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*readers, waiting,
+                                     *((discarding,) if discarding is not None else ()),
+                                     return_exceptions=True)
     if protocol_error is not None:
         diagnostic = diagnostics.decode("utf8", errors="replace").strip()
         detail = f"; remote transport diagnostic: {diagnostic}" if diagnostic else ""

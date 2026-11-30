@@ -477,3 +477,87 @@ def test_framed_observer_preserves_reader_error_precedence(output_fails):
         assert process.returncode == 0
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("already_closed", [False, True])
+@pytest.mark.parametrize("cancel_cleanup", [False, True])
+def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
+    monkeypatch, already_closed, cancel_cleanup,
+):
+    async def check():
+        from types import SimpleNamespace
+
+        entered = asyncio.Event()
+        stopped = asyncio.Event()
+        signals = []
+        closed = already_closed
+
+        def close():
+            nonlocal closed
+            assert not closed
+            closed = True
+            signals.append("eof")
+
+        async def process_wait():
+            entered.set()
+            await stopped.wait()
+            signals.append("reaped")
+            return -9
+
+        def terminate():
+            signals.append("terminate")
+
+        def kill():
+            signals.append("kill")
+            stopped.set()
+
+        process = SimpleNamespace(
+            stdin=SimpleNamespace(is_closing=lambda: closed, close=close),
+            stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader(),
+            wait=process_wait, terminate=terminate, kill=kill,
+        )
+        original = asyncio.wait
+        timeouts = []
+
+        async def controlled_wait(tasks, **options):
+            if "timeout" not in options:
+                return await original(tasks, **options)
+            assert len(tasks) == 1
+            timeouts.append(options["timeout"])
+            if cancel_cleanup:
+                raise asyncio.CancelledError
+            # Deterministically simulate expiration without sleeping.
+            return await original(tasks, timeout=0)
+
+        monkeypatch.setattr(asyncio, "wait", controlled_wait)
+        observer = asyncio.create_task(follow_framed_command(process, lambda *_: None))
+        await entered.wait()
+        observer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await observer
+
+        assert signals == (
+            ([] if already_closed else ["eof"])
+            + ([] if cancel_cleanup and not already_closed else ["terminate"])
+            + ["kill", "reaped"]
+        )
+        assert len(timeouts) == (1 if already_closed or cancel_cleanup else 2)
+
+    asyncio.run(check())
+
+
+def test_completed_uncontrolled_framed_call_closes_stdin():
+    async def check():
+        from types import SimpleNamespace
+
+        process = _FinishedCommand(
+            STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished"}),
+        )
+        closed = []
+        process.stdin = SimpleNamespace(
+            is_closing=lambda: bool(closed), close=lambda: closed.append(True),
+        )
+        assert await follow_framed_command(process, lambda *_: None) == {"state": "finished"}
+        assert closed == [True]
+
+    asyncio.run(check())
