@@ -286,7 +286,7 @@ class Run:
         observe = request is not None or (record.is_active and self._needs_native_observation(record))
         if request is None and observe:
             # Configuration failures remain outside the completion transaction.
-            follow_options = self._binding.configure_observation(**self._file_session.observation())
+            follow_options = self._file_session.observation()
 
         async def mark_accepted():
             nonlocal accepted
@@ -525,7 +525,7 @@ class Run:
                 if not self._file_session.is_local:
                     # Release client handles before the remote producer starts.
                     self._file_session.close()
-                follow_options = self._binding.configure_observation(**self._file_session.observation(starting=True))
+                follow_options = self._file_session.observation(starting=True)
             except SubmissionNotStarted:
                 raise
             except Exception as exc:

@@ -32,7 +32,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
 
     async def exercise():
         binding = bind_execution(configured_backend(backend), Target())
-        options = binding.configure_observation(stream_offsets={}, stream_paths=(None, None))
+        options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         if "remote_id" in facts:
             identity, status = await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert identity == "accepted"

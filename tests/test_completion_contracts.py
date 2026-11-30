@@ -198,10 +198,11 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
 
     failure = OSError("observation setup failed")
 
-    def fail(**kwargs):
+    def fail(self, **kwargs):
         raise failure
 
-    monkeypatch.setattr(run._binding, "configure_observation", fail)
+    from kkrunner.client.file_session import FileSession
+    monkeypatch.setattr(FileSession, "observation", fail)
     with pytest.raises(OSError) as first:
         run.wait()
     assert first.value is failure

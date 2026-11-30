@@ -85,13 +85,6 @@ class _Execution:
             raise SubmissionNotStarted(status.message or rejected, status=status)
         raise ObservationUnavailable(missing)
 
-    def configure_observation(self, *, stream_offsets, stream_paths):
-        """Return a fresh mutable replay cursor for one caller, without retaining it."""
-        return {
-            "stdout_offset": stream_offsets.get("out"), "stderr_offset": stream_offsets.get("err"),
-            "stdout_path": stream_paths[0], "stderr_path": stream_paths[1],
-        }
-
     @staticmethod
     def _output_receiver(on_output, follow_options):
         def receive(data, kind):

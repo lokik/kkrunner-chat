@@ -48,7 +48,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         assert not hasattr(part_files, "spec")
         assert part_files.files == files
         assert part_files.stream_paths == (str(output), None)
-        options = part_job._binding.configure_observation(**part_files.observation())
+        options = part_files.observation()
         asyncio.run(asyncio.wait_for(part_job._execute_native(follow_options=options), timeout=3))
         record = part_job.record
         assert record.state.value == "unknown"

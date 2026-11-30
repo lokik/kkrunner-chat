@@ -95,10 +95,8 @@ def save_snapshot(record, **fields):
 
 def native_observation(job, *, starting=False):
     session = job._file_session
-    return job._binding.configure_observation(**(
-        session.observation(starting=starting) if session is not None
-        else dict(stream_offsets={}, stream_paths=(None, None))
-    ))
+    return (session.observation(starting=starting) if session is not None
+            else dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None))
 
 
 def drive_native(job, *, request=None, submit_only=False):
