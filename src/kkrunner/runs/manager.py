@@ -406,11 +406,14 @@ class RunManager:
             files, status=status, processing_required=current.processing_required,
             transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
         )
-        # Native facts have already been committed. Under file ownership,
-        # unchanged collection facts need no additional store transaction.
-        if all(getattr(current, key) == value for key, value in fields.items()):
-            return current
-        return current.update_files(**fields)
+        return self._publish_collection(current, fields)
+
+    @staticmethod
+    def _publish_collection(record, fields):
+        """Under file ownership, unchanged progress needs no store transaction."""
+        if all(getattr(record, key) == value for key, value in fields.items()):
+            return record
+        return record.update_files(**fields)
 
     def _history_reference(self, record):
         """Bind an unowned snapshot without replacing its observation facts."""
@@ -452,10 +455,8 @@ class RunManager:
             record, on_resolved=lambda manifest: record.update_files(files=manifest),
             sync=record.store.durable, retrieve_ended=retrieve_ended,
         )
-        # A deferred remote retrieval may leave the plan exactly as it was.
-        if all(getattr(record, key) == value for key, value in fields.items()):
-            return record, False
-        return record.update_files(**fields), fields["file_state"] != RunFileState.COLLECTING
+        current = self._publish_collection(record, fields)
+        return current, current.file_state != RunFileState.COLLECTING
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
