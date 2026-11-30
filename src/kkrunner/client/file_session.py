@@ -557,8 +557,7 @@ class FileSession:
                  if entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
             )
-            captured = {os.path.abspath(version.path): version for version in versions}
-            selected = ((entry, captured.get(os.path.abspath(entry.local_path)))
+            selected = ((entry, versions.get(os.path.abspath(entry.local_path)))
                         for entry in inputs.values())
         else:
             capture_caches = bool(manifest.caches) and self.output_policy != FileSyncPolicy.NEVER
