@@ -111,25 +111,13 @@ async def wait_for_output_change(poll_interval, *, wakeup=None, stop=None, chang
 
 @portable
 def open_output_sources(paths, sources):
-    """Lazily open each logical stream once, retaining its original inode."""
-    import os
-
-    opened = {}
-    seen = set()
+    """Populate the observer's sources for the selected, distinct stream paths."""
     for kind, path in paths.items():
-        if path is None:
-            continue
-        path = os.fspath(path)
-        if path in seen:
-            continue
-        seen.add(path)
         if kind not in sources:
             try:
                 sources[kind] = open(path, "rb", buffering=0)
             except FileNotFoundError:
                 continue
-        opened[kind] = sources[kind]
-    return opened
 
 
 @portable
@@ -144,8 +132,8 @@ def close_output_sources(sources):
 def output_sizes(paths, sources):
     import os
 
-    opened = open_output_sources(paths, sources)
-    return {kind: os.fstat(opened[kind].fileno()).st_size if kind in opened else 0
+    open_output_sources(paths, sources)
+    return {kind: os.fstat(sources[kind].fileno()).st_size if kind in sources else 0
             for kind in paths}
 
 
@@ -158,7 +146,11 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
     """
     import os
 
-    for kind, source in open_output_sources(paths, sources).items():
+    open_output_sources(paths, sources)
+    for kind in paths:
+        if kind not in sources:
+            continue
+        source = sources[kind]
         size = os.fstat(source.fileno()).st_size
         offset = offsets[kind]
         if offset is None:
@@ -185,6 +177,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
     """Drain output using borrowed sources and optional filesystem notifications."""
     import asyncio
     import inspect
+    import os
 
     if poll_interval <= 0:
         raise ValueError("poll_interval must be positive")
@@ -194,6 +187,17 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
     if not active():
         return False
+    # Select logical streams once per subscription, preserving the first role
+    # for merged stdout/stderr and the declared order even for late files.
+    selected = {}
+    seen = set()
+    for kind, path in paths.items():
+        if path is not None:
+            path = os.fspath(path)
+            if path not in seen:
+                selected[kind] = path
+                seen.add(path)
+    paths = selected
     with output_notifications(paths) as changed:
         limits = None
         if active() and completion.done():

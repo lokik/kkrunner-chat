@@ -1134,3 +1134,53 @@ def test_known_completion_cannot_be_replaced_by_client_command(tmp_path):
         assert facts == {"state": "finished", "return_code": 0}
 
     asyncio.run(check())
+
+
+def test_merged_stream_is_opened_and_delivered_only_once(tmp_path, notification_mode):
+    import io
+    from kkrunner.support.growing_file_tail import observe_file_subscription
+
+    async def check():
+        path = tmp_path / "merged"
+        path.write_bytes(b"merged output")
+        out, err = io.BytesIO(), io.BytesIO()
+        offsets = {"out": 0, "err": 0}
+        assert await observe_file_subscription(
+            _completed(0), {"out": path, "err": str(path)}, {"out": out, "err": err},
+            offsets, None, output=True, poll_interval=.02,
+        ) == (0, True, None)
+        assert out.getvalue() == b"merged output"
+        assert err.getvalue() == b""
+        assert offsets == {"out": len(b"merged output"), "err": 0}
+
+    asyncio.run(check())
+
+
+def test_late_stream_preserves_declared_order_and_eager_opening(tmp_path, sources):
+    out, err = tmp_path / "out", tmp_path / "err"
+    err.write_bytes(b"first error")
+    paths = {"out": out, "err": err}
+    offsets = dict.fromkeys(paths, 0)
+    assert list(read_output_chunks(paths, offsets, sources)) == [("err", b"first error")]
+    out.write_bytes(b"output")
+    with err.open("ab") as stream:
+        stream.write(b"more error")
+    # Out was opened later, but still precedes err in each delivery batch.
+    assert list(read_output_chunks(paths, offsets, sources)) == [
+        ("out", b"output"), ("err", b"more error"),
+    ]
+
+
+def test_read_batch_opens_both_sources_before_first_delivery(tmp_path, sources):
+    out, err = tmp_path / "out", tmp_path / "err"
+    out.write_bytes(b"output")
+    err.write_bytes(b"original error")
+    paths = {"out": out, "err": err}
+    offsets = dict.fromkeys(paths, 0)
+    chunks = read_output_chunks(paths, offsets, sources)
+    assert next(chunks) == ("out", b"output")
+    assert set(sources) == {"out", "err"}
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"replacement error")
+    os.replace(replacement, err)
+    assert list(chunks) == [("err", b"original error")]
