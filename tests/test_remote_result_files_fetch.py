@@ -2655,7 +2655,7 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
 
     from kkrunner import RunStore
     from kkrunner.runs.manager import RunManager
-    from kkrunner.support.client_loop import run_on_client_loop
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     work, remote = tmp_path / "work", tmp_path / "remote"
@@ -2703,7 +2703,7 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not owner.acquire(blocking=False)
-            assert await asyncio.wait_for(run_on_client_loop(ping), 3)
+            assert await asyncio.wait_for(asyncio.to_thread(run_on_client_loop_sync, ping), 3)
             assert not task.done()
         finally:
             release.set()

@@ -12,7 +12,6 @@ from kkrunner.client.backend_execution import (
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_session import FileSession
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
-from kkrunner.support.client_loop import run_on_client_loop
 
 
 class ExecutionClient:
@@ -172,7 +171,7 @@ class ExecutionClient:
         if not self._can_acknowledge(execution, "acknowledge_submission", identity):
             return False
         operation = Operation.for_backend(self.backend.implementation, "acknowledge_submission")
-        return await run_on_client_loop(self.target.call_async, operation, identity)
+        return await self.target.call_async(operation, identity)
 
     def status(self, *executions):
         """Query each distinct native job once, returning facts in caller order."""

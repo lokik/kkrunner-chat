@@ -8,7 +8,7 @@ from threading import Barrier, Event
 
 import pytest
 
-from kkrunner.support.client_loop import run_on_client_loop
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 def test_client_loop_is_reused_across_caller_threads():
@@ -21,7 +21,7 @@ def test_client_loop_is_reused_across_caller_threads():
     def call(number):
         value.set(number)
         barrier.wait(timeout=5)
-        return asyncio.run(run_on_client_loop(inspect))
+        return run_on_client_loop_sync(inspect)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = [pool.submit(call, n) for n in (1, 2)]
@@ -30,48 +30,47 @@ def test_client_loop_is_reused_across_caller_threads():
     assert (a[1], b[1]) == (1, 2)
 
 
-def test_client_loop_does_not_return_cancelled_waiter_before_cleanup():
+def test_client_loop_does_not_return_interrupted_caller_before_cleanup(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.support import client_loop
+
     entered, cleaned = Event(), Event()
+
+    class InterruptedFuture(Future):
+        interrupted = False
+
+        def result(self, timeout=None):
+            if not self.interrupted:
+                self.interrupted = True
+                assert entered.wait(5)
+                raise KeyboardInterrupt
+            return super().result(timeout)
 
     async def work():
         entered.set()
         try:
             await asyncio.Event().wait()
         finally:
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(0)
             cleaned.set()
 
-    async def scenario():
-        task = asyncio.create_task(run_on_client_loop(work))
-        assert await asyncio.to_thread(entered.wait, 5)
-        task.cancel()
-        await asyncio.sleep(0)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        assert cleaned.is_set()
-
-    asyncio.run(scenario())
+    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
+    with pytest.raises(KeyboardInterrupt):
+        run_on_client_loop_sync(work)
+    assert cleaned.is_set()
 
 
-def test_client_loop_survives_base_exception_and_allows_nested_async_call():
+def test_client_loop_survives_base_exception():
     async def fail():
         raise SystemExit(42)
 
-    async def nested():
-        async def inner():
-            return asyncio.get_running_loop()
-        return await run_on_client_loop(inner), asyncio.get_running_loop()
+    async def inspect():
+        return asyncio.get_running_loop()
 
-    async def scenario():
-        with pytest.raises(SystemExit) as caught:
-            await run_on_client_loop(fail)
-        assert caught.value.code == 42
-        a, b = await run_on_client_loop(nested)
-        assert a is b
-        assert a is not asyncio.get_running_loop()
-
-    asyncio.run(scenario())
+    with pytest.raises(SystemExit) as caught:
+        run_on_client_loop_sync(fail)
+    assert caught.value.code == 42
+    assert run_on_client_loop_sync(inspect) is run_on_client_loop_sync(inspect)
 
 
 def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, monkeypatch):
@@ -185,7 +184,6 @@ def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypa
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.execution import RunState
-    from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
 
     client = ExecutionClient(DirectBackend)
     binding = ExecutionBinding(client.backend, client.target)
@@ -215,14 +213,14 @@ def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypa
     shared = run_on_client_loop_sync(get_loop)
 
     async def scenario():
-        assert asyncio.get_running_loop() is not shared
-        pending = asyncio.create_task(run_on_client_loop(binding.status, blocked.backend_id))
+        assert asyncio.get_running_loop() is shared
+        pending = asyncio.create_task(binding.status(blocked.backend_id))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            status = await asyncio.wait_for(run_on_client_loop(binding.status, execution.backend_id), 5)
+            status = await asyncio.wait_for(binding.status(execution.backend_id), 5)
             assert status.state is RunState.FINISHED
             status = await asyncio.wait_for(
-                run_on_client_loop(binding.cancel, execution.backend_id, detached=True), 5,
+                binding.cancel(execution.backend_id, detached=True), 5,
             )
             assert status.state is RunState.CANCELLED
         finally:
@@ -231,5 +229,5 @@ def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypa
                 await asyncio.wait_for(pending, 5)
         assert cleaned.is_set()
 
-    asyncio.run(scenario())
+    run_on_client_loop_sync(scenario)
     assert loops == [shared] * 3

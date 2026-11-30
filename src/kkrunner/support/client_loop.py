@@ -1,8 +1,7 @@
 """One lazy process-local asyncio loop for internal client operations.
 
-Only this boundary schedules operations across loops. Cancellation of an
-external waiter is forwarded to the operation, and its actual completion
-is awaited before control returns to the caller.
+Synchronous callers enter the loop here. A caller interrupt cancels the
+operation and waits for its actual completion before returning control.
 """
 
 import asyncio
@@ -109,27 +108,6 @@ def _submit(loop, function, args, kwargs):
 
     loop.call_soon_threadsafe(start)
     return completion, lambda: loop.call_soon_threadsafe(cancel)
-
-
-async def run_on_client_loop(function, /, *args, **kwargs):
-    """Invoke an async function on the shared loop, without blocking its caller."""
-    loop = _client_loop()
-    if asyncio.get_running_loop() is loop:
-        return await function(*args, **kwargs)
-    future, cancel = _submit(loop, function, args, kwargs)
-    wrapped = asyncio.wrap_future(future)
-    interrupted = None
-    while not wrapped.done():
-        try:
-            await asyncio.wait((wrapped,))
-        except asyncio.CancelledError as exc:
-            if interrupted is None:
-                cancel()
-            interrupted = exc
-    if interrupted is not None:
-        wrapped.exception()
-        raise interrupted
-    return wrapped.result()
 
 
 def run_on_client_loop_sync(function, /, *args, **kwargs):

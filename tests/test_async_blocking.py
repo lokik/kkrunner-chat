@@ -432,7 +432,7 @@ def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, 
 def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunState
-    from kkrunner.support.client_loop import run_on_client_loop
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
     manager = RunManager(MemoryRunStore())
     client = ExecutionClient(DirectBackend)
@@ -468,7 +468,7 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
         task = asyncio.create_task(asyncio.to_thread(run.run))
         try:
             assert await asyncio.to_thread(reserving.wait, 5)
-            assert await asyncio.wait_for(run_on_client_loop(ping), 3)
+            assert await asyncio.wait_for(asyncio.to_thread(run_on_client_loop_sync, ping), 3)
             assert not task.done()
         finally:
             release.set()
@@ -491,7 +491,7 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
 
 def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
     from kkrunner import RunStore
-    from kkrunner.support.client_loop import run_on_client_loop
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
     manager = RunManager(RunStore(tmp_path / "history"))
     run = ExecutionClient(DirectBackend).create_run(
@@ -519,7 +519,7 @@ def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not owner.acquire(blocking=False)
-            assert await asyncio.wait_for(run_on_client_loop(ping), 3)
+            assert await asyncio.wait_for(asyncio.to_thread(run_on_client_loop_sync, ping), 3)
             assert not task.done()
         finally:
             release.set()
