@@ -107,6 +107,51 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
         assert sum((src == remote_workdir / name for src, _ in transport.downloads)) == 1
 
 
+def test_concrete_results_share_observation_across_declarations(tmp_path):
+    from kkrunner import RunState
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("exact.dat", "part-a.dat", "part-b.dat", "tree/member.dat")
+    for name in names:
+        path = remote / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    calls = []
+
+    class Target(_OperationLoopbackTransport):
+        async def query_files(self, sources, *, root=None, digest=False):
+            sources = tuple(sources)
+            if root is None:
+                calls.append(sources)
+            return await super().query_files(sources, root=root, digest=digest)
+
+    files = FileManifest(
+        outputs=(
+            FileEntry(local / "exact.dat", remote / "exact.dat"),
+            FileEntry(local / "part-*.dat", remote / "part-*.dat"),
+            FileEntry(local / "tree", remote / "tree", kind="directory"),
+        ),
+        mapping=FileMapping(local, remote, output_sync="always"),
+    )
+    session = FileSession(FileContext(Target(), files.mapping), None, files=files,
+                          directory=WorkingDirectory(local, remote))
+    result = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0),
+                                                sync=False))
+    assert calls == [tuple(str(remote / name) for name in names)]
+    assert all((local / name).read_text() == name for name in names)
+    assert {str(version.path) for version in result.output_versions} == {
+        str(local / name) for name in names
+    }
+
+
 def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
@@ -583,8 +628,10 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     class Observed(_SpyTransport):
         async def query_files(self, sources, *, root=None, digest=False):
             result = await super().query_files(sources, root=root, digest=digest)
-            if root is None and set(sources) and set(sources) <= paths:
-                calls.append((set(sources), digest))
+            selected = set(sources) & paths
+            if root is None and selected:
+                calls.append((selected, {path: size for path, size in digest.items() if path in paths}
+                              if isinstance(digest, dict) else digest))
                 if local_copy in ("during-query", "during-recheck") and not digest and first_remote in sources:
                     first.write_text("x")
                 if local_copy == "during-recheck" and digest and first_remote in sources:
