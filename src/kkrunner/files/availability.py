@@ -272,30 +272,19 @@ def local_manifest(files, status):
     )
 
 
-def snapshot_file_entries(entries, *, sync=False, is_pattern=FileEntry.is_pattern):
-    """Capture concrete local files and declared directory contents."""
+def snapshot_file_entries(entries, *, sync=False):
+    """Capture already selected concrete local files and directories."""
     paths = {}
-    expanded_patterns = set()
     for entry in entries:
         if entry.local_path is None:
             continue
-        if is_pattern(entry):
-            if entry.local_path in expanded_patterns:
-                continue
-            expanded_patterns.add(entry.local_path)
-            candidates = expand_local_candidates(entry.local_path)
-            kind, published = "file", False
-        else:
-            candidates = (entry.local_path,)
-            kind, published = entry.kind, entry.availability_state == "available"
+        path, kind = os.path.abspath(entry.local_path), entry.kind
+        # Once selected, the strict capture below owns validation.
+        if paths.get(path) == kind:
+            continue
         exists = os.path.isdir if kind == "directory" else os.path.isfile
-        for candidate in candidates:
-            path = os.path.abspath(candidate)
-            # Once selected, the strict capture below owns validation.
-            if paths.get(path) == kind:
-                continue
-            if published or exists(candidate):
-                paths[path] = kind
+        if entry.availability_state == "available" or exists(entry.local_path):
+            paths[path] = kind
     return _snapshot_paths(paths, sync=sync)
 
 
