@@ -222,14 +222,14 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     exact, patterns = [], []
     for kind, entries in files.result_entry_groups(include_streams=include_streams):
         for entry in entries:
-            if not entry.collect or entry.local_path is None or entry.discovered:
+            if (not entry.collect or entry.local_path is None
+                    or entry.availability_state not in (None, "pending")):
                 continue
-            tree = entry.kind == "directory"
-            if entry.availability_state in (None, "pending"):
-                (patterns if files.is_pattern(entry) or tree else exact).append((kind, entry))
+            syntax = files.discovery_kind(entry)
+            (patterns if syntax in ("pattern", "directory") else exact).append((kind, entry, syntax))
 
     requests = list(dict.fromkeys(
-        (entry.local_path, files.discovery_kind(entry)) for _, entry in (*exact, *patterns)
+        (entry.local_path, syntax) for _, entry, syntax in (*exact, *patterns)
     ))
     if not requests:
         return files
@@ -237,17 +237,15 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
 
     # Explicit paths retain their existing priority over expanded members.
     changes = {}
-    for kind, entry in exact:
+    for kind, entry, syntax in exact:
         path = entry.local_path
         changes[path] = _local_availability(
-            kind, entry, "available" if discovered[path, files.discovery_kind(entry)] else "skipped",
+            kind, entry, "available" if discovered[path, syntax] else "skipped",
             require_outputs,
         )
     files = files.with_file_availabilities(changes)
-    observations = []
-    for kind, entry in patterns:
-        matches = discovered[entry.local_path, files.discovery_kind(entry)]
-        observations.append((kind, entry, matches))
+    observations = [(kind, entry, discovered[entry.local_path, syntax])
+                    for kind, entry, syntax in patterns]
     return record_result_patterns(files, observations, require_outputs=require_outputs) if observations else files
 
 

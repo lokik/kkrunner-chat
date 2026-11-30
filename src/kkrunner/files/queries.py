@@ -232,7 +232,8 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
     """Resolve typed declarations into ordered lists of (absolute path, kind).
 
     The response is aligned with the request, including repeated declarations.
-    A directory is literal and includes its root and empty subdirectories.
+    A directory declaration includes its root and empty subdirectories.
+    A directory_entry checks only that literal directory, without walking it.
     Patterns select regular files; exact files are never interpreted as globs.
     No content digest, transfer policy or persistent state belongs here.
     """
@@ -240,7 +241,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
     from pathlib import Path
 
     declarations = [(os.fsdecode(path), kind) for path, kind in declarations]
-    if any(kind not in ("file", "pattern", "directory") for _, kind in declarations):
+    if any(kind not in ("file", "pattern", "directory", "directory_entry") for _, kind in declarations):
         raise ValueError("Invalid discovery declaration kind")
     if reject_file_aliases and root is None:
         raise ValueError("Rejecting file aliases requires a source root")
@@ -297,7 +298,16 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False):
                 relative = Path(member).relative_to(boundary)
                 if ".." in relative.parts:
                     raise ValueError(f"File outside source root: {member}")
-            members = [(member, "file")] if regular(member, pattern=False) else []
+            if kind == "directory_entry":
+                try:
+                    actual = _file_kind(os.lstat(member).st_mode)
+                except (FileNotFoundError, NotADirectoryError):
+                    actual = None
+                if actual == "directory" and real_root is not None:
+                    Path(member).resolve().relative_to(real_root)
+                members = [(member, "directory")] if actual == "directory" else []
+            else:
+                members = [(member, "file")] if regular(member, pattern=False) else []
         groups[path, kind] = members
     return [groups[key] for key in declarations]
 

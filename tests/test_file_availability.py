@@ -962,3 +962,20 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     assert all(item.availability_state == "skipped" for item in skipped.result_files)
     assert skipped.mapping == mapped.mapping
     assert skipped.skip_pending_files() is skipped
+
+
+def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path):
+    literal = tmp_path / "result[1].dat"
+    literal.write_text("result")
+    (tmp_path / "result1.dat").write_text("unselected")
+    directory = tmp_path / "tree"
+    directory.mkdir()
+    (directory / "later.dat").write_text("unselected")
+    files = FileManifest(outputs=(
+        FileEntry(literal, discovered=True, availability_state="pending"),
+        FileEntry(directory, discovered=True, kind="directory", availability_state="pending"),
+    ))
+    found = discover_local_files(files)
+    assert [entry.local_path for entry in found.outputs] == [str(literal), str(directory)]
+    assert [entry.availability_state for entry in found.outputs] == ["available", "available"]
+    assert discover_local_files(found) == found
