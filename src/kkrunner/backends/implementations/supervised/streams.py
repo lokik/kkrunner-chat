@@ -92,7 +92,6 @@ class _Connection:
     offsets: dict | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     enabled: bool = True
-    task: asyncio.Task | None = None
     owner: bool = False
 
 
@@ -108,7 +107,8 @@ class SupervisorStreams:
         self.channels = {kind: _Channel(path) for kind, path in channels.items()}
         # Explicit cancellation or loss of the attached owner stops execution.
         self.stop_requested = asyncio.get_running_loop().create_future()
-        self._connections = set()
+        # Each active connection is registered with its cleanup-owning handler.
+        self._connections = {}
         self._server = None
         self._terminal = None
         self.socket_path = None
@@ -237,11 +237,10 @@ class SupervisorStreams:
                 return
             connection = _Connection(writer)
         task = asyncio.create_task(self._connect(reader, connection))
-        connection.task = task
-        self._connections.add(connection)
+        self._connections[connection] = task
 
         def completed(task):
-            self._connections.remove(connection)
+            del self._connections[connection]
             if not task.cancelled() and (error := task.exception()) is not None:
                 task.get_loop().call_exception_handler({
                     "message": "Supervisor connection handler failed",
@@ -369,8 +368,7 @@ class SupervisorStreams:
                 connection.writer.transport.abort()
             else:
                 connection.wake.set()
-        await asyncio.gather(*(connection.task for connection in self._connections),
-                             return_exceptions=True)
+        await asyncio.gather(*self._connections.values(), return_exceptions=True)
         if self._server is not None:
             await self._server.wait_closed()
         for channel in self.channels.values():

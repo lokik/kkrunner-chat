@@ -311,10 +311,11 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
                 assert {c for c in _registered(streams) if c.owner} == set(_registered(streams)) - {subscriber}
 
-                subscriber_task = subscriber.task
+                subscriber_task = streams._connections[subscriber]
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(subscriber_task, 2)
+                assert subscriber not in streams._connections
                 assert not streams.stop_requested.done()
 
                 owner_writer.close()
@@ -352,11 +353,11 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 assert await reader.readexactly(8) == b"A2SFOLL1"
                 assert len(_registered(streams)) == 1
                 follower = next(iter(_registered(streams)))
-                task = follower.task
+                task = streams._connections[follower]
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(task, 2)
-                assert not _registered(streams)
+                assert not streams._connections
                 assert not streams.stop_requested.done()
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
         finally:
@@ -520,7 +521,7 @@ def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections.add(follower)
+        streams._connections[follower] = None
         await streams.publish("err", b"live stderr")
         assert writer.frames == [frame("err", 0, b"live stderr")]
         assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
@@ -543,7 +544,7 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
         if replaying:
             await streams.publish("out", b"previous stdout")
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections.add(follower)
+        streams._connections[follower] = None
         await streams.publish(kind, data)
         assert writer.frames == ([] if already_full else [wire])
         assert follower.offsets[kind] == (0 if already_full else len(data))
@@ -563,7 +564,7 @@ def test_replaying_saved_channel_does_not_send_live_duplicates():
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections.add(follower)
+        streams._connections[follower] = None
         await streams.publish("out", b"to be replayed")
         assert writer.frames == []
         assert follower.offsets["out"] == 0
@@ -1265,7 +1266,7 @@ def test_full_named_follower_does_not_encode_unused_live_frame(monkeypatch):
         streams = _streams("saved-stdout", None)
         writer = _FakeFollowerWriter(buffered=_HIGH)
         follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections.add(follower)
+        streams._connections[follower] = None
 
         def unexpected(*args):
             pytest.fail("No observer can accept a live frame")
