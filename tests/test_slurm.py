@@ -534,32 +534,33 @@ def test_status_matches_padded_native_identity_and_rejects_malformed_rows(monkey
     assert calls == (["squeue", "scontrol", "sacct"] if accounting else ["squeue"])
 
 
-def test_failed_slurm_waiter_worker_start_leaves_no_registration(monkeypatch):
+def test_cancelled_slurm_waiter_does_not_cancel_other_waiter(monkeypatch):
     target = LocalTarget()
-    original = waits.Thread.start
-
-    def fail(thread):
-        assert target not in waits._groups
-        raise RuntimeError("thread unavailable")
-
-    monkeypatch.setattr(waits.Thread, "start", fail)
-    with pytest.raises(RuntimeError, match="thread unavailable"):
-        asyncio.run(waits.wait_slurm(target, handle()))
-    with waits._condition:
-        assert target not in waits._groups
-
-    monkeypatch.setattr(waits.Thread, "start", original)
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
 
     async def call(self, operation, ids):
-        assert ids == [handle()]
-        return [status_reply(RunState.FINISHED, 0)]
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return [status_reply(RunState.FINISHED, 0) for _ in ids]
 
     monkeypatch.setattr(LocalTarget, "call", call)
-    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(target, handle()), 2))
-    assert facts["state"] == "finished"
-    with waits._condition:
-        assert target not in waits._groups
+
+    async def scenario():
+        first = asyncio.create_task(waits.wait_slurm(target, handle("1")))
+        second = asyncio.create_task(waits.wait_slurm(target, handle("2")))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(first, 5)
+            assert not second.done()
+        finally:
+            release.set()
+        assert (await asyncio.wait_for(second, 5))["state"] == "finished"
+
+    asyncio.run(scenario())
+    assert target not in waits._groups
 
 
 @pytest.mark.parametrize("states, expected", [
@@ -728,30 +729,52 @@ def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, inva
     assert all(isinstance(exc, ValueError) and diagnostic in str(exc) for exc in errors)
 
 
-def test_slurm_worker_is_published_only_after_start(monkeypatch):
-    target = LocalTarget()
-    original = waits.Thread.start
-    started = []
+def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
 
-    def start(thread):
-        assert target not in waits._groups
-        started.append(thread.name)
-        original(thread)
+    class Target:
+        def __init__(self, fails):
+            self.fails = fails
 
-    async def call(self, operation, ids):
-        with waits._condition:
-            group = waits._groups[target]
-            assert len(group.pending) == 1
-        return [status_reply(RunState.FINISHED, 0) for _ in ids]
+        async def call(self, operation, ids):
+            if self.fails:
+                raise SystemExit(42)
+            return [status_reply(RunState.FINISHED, 0) for _ in ids]
 
-    monkeypatch.setattr(waits.Thread, "start", start)
-    monkeypatch.setattr(LocalTarget, "call", call)
-    facts = asyncio.run(asyncio.wait_for(waits.wait_slurm(target, handle()), 2))
-    assert facts["state"] == "finished"
-    assert started == ["kkrunner-slurm-wait"]
-    with waits._condition:
-        assert target not in waits._groups
+    async def scenario():
+        with pytest.raises(SystemExit) as caught:
+            await waits.wait_slurm(Target(True), handle())
+        assert caught.value.code == 42
+        assert (await waits.wait_slurm(Target(False), handle()))["state"] == "finished"
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_slurm_different_targets_poll_on_one_internal_loop(monkeypatch):
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    loops = []
+
+    class Target:
+        async def call(self, operation, ids):
+            assert len(waits._groups[self].pending) == 1
+            loops.append(asyncio.get_running_loop())
+            return [status_reply(RunState.FINISHED, 0) for _ in ids]
+
+    first, second = Target(), Target()
+
+    async def scenario():
+        facts = await asyncio.gather(
+            waits.wait_slurm(first, handle("1")),
+            waits.wait_slurm(second, handle("2")),
+        )
+        assert all(fact["state"] == "finished" for fact in facts)
+        assert len(loops) == 2
+        assert loops[0] is loops[1]
+        assert loops[0] is not asyncio.get_running_loop()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+    assert first not in waits._groups
+    assert second not in waits._groups
 
 
 @pytest.mark.parametrize("accounting", [False, True])
