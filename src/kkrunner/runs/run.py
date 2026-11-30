@@ -339,8 +339,8 @@ class Run:
                     completion = fields
                     return
                 if state == RunFileState.DONE:
-                    self.result = captured_outcome(fields["files"], self._record)
                     completion = fields
+                    self.result = captured_outcome(fields["files"], self._record)
                     return
                 self._set_file_state(RunFileState.READY, files=fields["files"])
             if self._process_result is None:
@@ -365,7 +365,14 @@ class Run:
                 raise
             self._exception = exc
             if self.state.is_terminal:
+                # An interrupted collection may have uncommitted file progress.
+                # Processing and already captured results use the record alone.
+                files = completion.get("files") if completion is not None else None
+                if files is None and self.file_state == RunFileState.COLLECTING:
+                    files = self._file_session.files
                 completion = self._failed_files(collection_failure_phase(not self._file_session.files_are_local), exc)
+                if files is not None:
+                    completion["files"] = files
         finally:
             if accepted:
                 await self._settle_async(completion, pending=pending)
@@ -380,12 +387,14 @@ class Run:
                         self._exception = close_error
                     if (self.state.is_terminal and self._record.is_active
                             and (completion is None or completion["file_state"] != RunFileState.FAILED)):
+                        files = completion.get("files") if completion is not None else None
                         completion = self._failed_files(
                             collection_failure_phase(not self._file_session.files_are_local), close_error,
                         )
+                        if files is not None:
+                            completion["files"] = files
                 record = self._record
                 if record.is_active and completion is not None:
-                    completion.setdefault("files", self._file_session.files)
                     try:
                         # Commit before releasing the file reservation.
                         cleanup_error = self._persist_completion(record, **completion)
@@ -635,11 +644,12 @@ class Run:
         if resources is not None:
             resources.close(suppress_errors=suppress_errors, detach=preserve)
 
-    def _persist_completion(self, record, *, file_state, files,
+    def _persist_completion(self, record, *, file_state, files=None,
                             file_failure_phase=None, file_message=None):
         """Release resources and publish the classified file outcome under ownership."""
         try:
-            files = record.files.merge_result(files)
+            if files is not None:
+                files = record.files.merge_result(files)
         except BaseException:
             self._release_resources(preserve=True, suppress_errors=True)
             raise
