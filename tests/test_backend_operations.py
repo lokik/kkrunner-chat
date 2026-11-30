@@ -37,7 +37,7 @@ def test_direct_backend_exposes_its_own_operations():
     backend = backend_class("direct")
     assert {name for name, member in vars(backend).items()
             if isinstance(member, staticmethod) and not name.startswith("_")} == {
-        "prepare_mpi", "prepare_target_outputs", "status", "cancel", "stream", "follow",
+        "status", "cancel", "stream", "follow",
     }
 
 

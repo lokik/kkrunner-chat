@@ -324,11 +324,12 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
 @pytest.mark.parametrize("valid", [False, True])
 def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
     from kkrunner.backends.contracts import SubmissionNotStarted
+    from kkrunner.backends.support.process import prepare_mpi
     from kkrunner.execution import FailurePhase
 
     class Target(LoopbackSshTransport):
         async def call(self, operation, *args, **kwargs):
-            assert operation.method != "prepare_mpi"
+            assert operation.resolve() is not prepare_mpi
             return await super().call(operation, *args, **kwargs)
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -354,3 +355,32 @@ def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
         assert run.failure_phase == FailurePhase.LAUNCH
         assert "missing-program" in run.failure_message
         assert previous.read_text() == "previous result"
+
+
+def test_direct_ssh_prepares_mpi_as_standalone_operation(tmp_path):
+    from kkrunner.backends.support.process import prepare_mpi
+
+    calls = []
+
+    class Target(LoopbackSshTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is prepare_mpi:
+                assert operation.backend is None
+                assert operation.method is None
+                calls.append(operation)
+            return await super().call(operation, *args, **kwargs)
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
+    spec = ExecutionSpec(
+        (sys.executable, "-c", "print('serial')"),
+        mpi_argv=(sys.executable, "-c", "print('parallel')"),
+        mpi=launcher, directory=local, output_file="out",
+        staging=StagingSpec(local_root=local, remote_root=remote),
+    )
+    run = ExecutionClient(DirectBackend, target=Target()).create_run(spec)
+    assert run.run().return_code == 0
+    assert (local / "out").read_text() == "parallel\n"
+    assert calls == [Operation.standalone(prepare_mpi)]

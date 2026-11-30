@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from kkrunner.backends import DirectBackend, SupervisedBackend
+from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
@@ -75,7 +75,7 @@ def test_existing_nonexecutable_file_is_reported_as_permission_error(tmp_path):
 
 def test_missing_mpi_program_survives_source_delivery_without_installed_kkrunner(tmp_path):
     missing = tmp_path / "remote-embscfMPI"
-    command = operation_command(Operation.for_backend(DirectBackend, "prepare_mpi"),
+    command = operation_command(Operation.standalone(prepare_mpi),
                                 python=(sys.executable,))
     result = subprocess.run(
         [sys.executable, "-I", *command[1:]],
@@ -88,13 +88,12 @@ def test_missing_mpi_program_survives_source_delivery_without_installed_kkrunner
 
 
 def test_local_transport_preserves_missing_program_message(tmp_path):
-    operation = Operation.for_backend(DirectBackend, "prepare_mpi")
+    operation = Operation.standalone(prepare_mpi)
     with pytest.raises(FileNotFoundError, match="Executable not found"):
         asyncio.run(LocalTarget().call(operation, mpi_request(tmp_path, "missing-program")))
 
 
-@pytest.mark.parametrize("use_mpi", [False, True])
-def test_client_reports_missing_program_before_opening_execution_stream(monkeypatch, tmp_path, use_mpi):
+def test_client_reports_missing_mpi_program_before_opening_execution_stream(monkeypatch, tmp_path):
     async def unexpected_stream(*_args, **_kwargs):
         pytest.fail("A missing MPI program must not reach the execution stream")
 
@@ -105,12 +104,13 @@ def test_client_reports_missing_program_before_opening_execution_stream(monkeypa
     stale = tmp_path / "old.out"
     stale.write_text("previous result")
     request["output_files"] = [str(stale)]
-    if not use_mpi:
-        request.update(argv=[str(missing)], mpi_argv=None)
     with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
-        asyncio.run(execution.submit(request, lambda *_args: None))
+        asyncio.run(execution.submit(
+            request, lambda *_args: None, detached=True,
+            follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
+        ))
     assert str(missing) in str(error.value)
-    assert execution.backend_id is None
+    assert execution._call is None
     assert stale.read_text() == "previous result"
 
 

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from kkrunner.backends.contracts import Backend, BackendCapability
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
-from kkrunner.backends.support.process import prepare_mpi, validate_executable
+from kkrunner.backends.support.process import validate_executable
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -25,7 +25,6 @@ class DirectBackend(Backend):
     """Session-owned execution without a supervisor or durable outcome receipt."""
 
     name = "direct"
-    prepare_mpi = staticmethod(prepare_mpi)
 
     supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
