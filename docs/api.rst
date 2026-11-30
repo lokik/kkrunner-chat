@@ -23,6 +23,7 @@ Common entry points
    RunStore
    MemoryRunStore
    RunState
+   RunFileState
    FileSpec
    ProcessingPending
 
@@ -40,12 +41,14 @@ Execution and durable records
    FailurePhase
    RunRecord
    CorruptRunRecord
+   ActiveRunDeletionError
+   RunStoreProtocol
    DuplicateSubmissionError
    ExecutionMetadata
    WorkingDirectory
 
-Declared files
---------------
+File declarations and materialized membership
+--------------------------------------------
 
 .. currentmodule:: kkrunner.files
 
@@ -56,6 +59,7 @@ Declared files
    FileMapping
    FilePlan
    InputFiles
+   OutputDeclarations
    OutputFiles
    FileManifest
    FileSyncPolicy
@@ -64,6 +68,7 @@ Declared files
    FileState
    FileVersion
    FileVersionCaptureError
+   FileOperations
 
 Backends and their execution contracts
 --------------------------------------
@@ -97,6 +102,13 @@ Clients and targets
    :toctree: _generated
 
    ExecutionClient
+   FileAccess
+
+.. currentmodule:: kkrunner.targets
+
+.. autosummary::
+   :toctree: _generated
+
    Target
    LocalTarget
    SshTarget
@@ -128,4 +140,3 @@ helpers. They are not re-exported by the public facades.
    :toctree: _generated
 
    client.output.OutputObservers
-   client.file_session.FileSession
