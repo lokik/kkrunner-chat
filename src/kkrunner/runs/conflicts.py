@@ -98,7 +98,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
         separate = directory.remote is not None and not files.shared_filesystem
         if remote and separate:
             return accesses(results), set()
-        reads = accesses(files.input_entries)
+        reads = accesses(files.inputs)
         if separate and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER):
             return reads, accesses(results)
         return reads | accesses(results), set()
@@ -108,7 +108,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
     produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
     upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
-    for entry, ref in _entry_references(record, files.input_entries, remote=remote):
+    for entry, ref in _entry_references(record, files.inputs, remote=remote):
         reads.add(ref)
         if upload or (not remote and entry.write):
             writes.add(ref)
@@ -129,7 +129,7 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 
 def _add_version_references(files, references):
     """Add captured paths not already projected from the owning entries."""
-    inputs = files.inputs.entries if isinstance(files.inputs, InputFiles) else ()
+    inputs = files.inputs if isinstance(files.inputs, InputFiles) else ()
     for entry in chain(inputs, files.outputs.collected()):
         if entry.version is None:
             continue
@@ -165,7 +165,7 @@ def _reservation_accesses(record, *, remote=None):
     )}
     # A recorded directory is a namespace declaration, not a content version.
     reads.update(ref for _, ref in _entry_references(
-        record, (entry for entry in chain(files.input_entries, files.outputs.collected())
+        record, (entry for entry in chain(files.inputs, files.outputs.collected())
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
     ))

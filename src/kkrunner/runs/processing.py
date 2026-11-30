@@ -174,11 +174,12 @@ def captured_outcome(files, status):
     outcome = ExecutionOutcome.from_files(files, status)
     if outcome.input_file is not None:
         path = os.path.abspath(outcome.input_file)
-        if files.input is not None and files.input.kind in ("tree", "directory"):
+        primary = files.input
+        if primary is not None and primary.kind in ("tree", "directory"):
             from pathlib import Path
             from kkrunner.files.versions import FileState, directory_state
 
-            members = [entry for entry in files.input_entries
+            members = [entry for entry in files.inputs
                        if entry.local_path is not None and Path(entry.local_path).is_relative_to(path)
                        and entry.kind != "pattern"]
             current = (any(entry.local_path == path and entry.kind == "directory" for entry in members)

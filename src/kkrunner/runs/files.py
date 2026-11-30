@@ -81,7 +81,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
     # Submission captures inputs independently of terminal output capture.
     # Historical restoration never expands unresolved declarations.
     captured = result_files.captured_at is not None
-    inputs = result_files.input_entries
+    inputs = result_files.inputs
     paths = {}
     for entry in inputs:
         if entry.version is not None:
@@ -157,7 +157,7 @@ def retrieve_result_files(record, *, reserve):
     files = record.files
     versions = {}
     if isinstance(files.inputs, InputFiles):
-        for entry in files.inputs.entries:
+        for entry in files.inputs:
             if (version := entry.version) is not None:
                 path = os.path.abspath(version.path)
                 previous = versions.get(path)

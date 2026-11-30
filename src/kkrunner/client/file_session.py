@@ -150,7 +150,7 @@ class FileSession:
         declarations = [
             (role, entry)
             for role, entries in (
-                ("input", manifest.input_entries),
+                ("input", manifest.inputs),
                 ("cache", () if self.is_local else manifest.caches),
             )
             for entry in entries if entry is not None
