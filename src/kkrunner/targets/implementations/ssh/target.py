@@ -216,20 +216,21 @@ class SshTarget(Target):
             if not member.parts or ".." in member.parts:
                 raise ValueError(f"File is outside transfer directory: {source}")
 
-        async def receive(path):
+        if expected_digest is None and overwrite:
             receipts = await self.get_files(
-                [(member, path.name)],
-                source_directory=root, destination_directory=path.parent,
+                [(member, destination.name)],
+                source_directory=root, destination_directory=destination.parent,
             )
             version, = receipts.values()
             return version
 
-        if expected_digest is None and overwrite:
-            return await receive(destination)
-
         receipt = SimpleNamespace(fingerprint=None)
         with staged_local_file(destination, overwrite=overwrite, receipt=receipt) as temporary:
-            version = await receive(temporary)
+            receipts = await self._transfer_files(
+                [(member, temporary.name)], root, temporary.parent,
+                upload=False, staged=True,
+            )
+            version, = receipts.values()
             receipt.fingerprint = version.fingerprint
             if expected_digest is not None and version.digest != expected_digest:
                 raise OSError(f"Historical result files have been overwritten: {destination}")
@@ -360,17 +361,18 @@ class SshTarget(Target):
                 raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
         return receipt
 
-    def _archive_command(self, function, directory, compression, *, remote, tree=False):
+    def _archive_command(self, function, directory, compression, *, remote, tree=False, staged_member=None):
         entrypoint, definitions = portable_bundle(function)
+        staged = "" if staged_member is None else f", staged_member={staged_member!r}"
         script = "".join(source for _, source in definitions) + (
-            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1')\n"
+            f"\nimport json, sys\nresult = {entrypoint}(sys.argv[1], sys.argv[2], sys.argv[3] == '1'{staged})\n"
             "if result is not None:\n    json.dump(result, sys.stdout)\n"
         )
         python = self.python_command if remote else (sys.executable,)
         argv = (*python, "-c", script, os.fspath(directory), compression, str(int(tree)))
         return self._command(argv) if remote else argv
 
-    async def _transfer_files(self, files, source_directory, destination_directory, *, upload):
+    async def _transfer_files(self, files, source_directory, destination_directory, *, upload, staged=False):
         local = Path(source_directory if upload else destination_directory).expanduser().resolve()
         remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
         source_root, destination_root = (local, remote) if upload else (remote, local)
@@ -379,11 +381,16 @@ class SshTarget(Target):
             files, source_root, destination_root,
             source_path=source_path, destination_path=destination_path,
         )
+        if staged and (upload or len(pairs) != 1):
+            raise ValueError("A client-owned stage requires one local destination")
         if not pairs:
             return {}
         compression = await self._archive_compression()
         producer = self._archive_command(send_archive, source_root, compression, remote=not upload)
-        consumer = self._archive_command(receive_archive, destination_root, compression, remote=upload)
+        consumer = self._archive_command(
+            receive_archive, destination_root, compression, remote=upload,
+            staged_member=pairs[0][1] if staged else None,
+        )
         # A file descriptor supplies even very large manifests without ARG_MAX
         # or buffering the actual archive. Identical relative paths occur once.
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:

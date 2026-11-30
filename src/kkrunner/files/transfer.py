@@ -170,11 +170,12 @@ def send_archive(directory, compression="", tree=False):
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
             stat_identity, update_directory_digest)
-def receive_archive(directory, compression="", tree=False):
+def receive_archive(directory, compression="", tree=False, *, staged_member=None):
     """Stage files and return content identities after successful publication.
 
     Whole-tree transfers return the digest of the complete received tree;
-    exact-file transfers return individual published file identities.
+    exact-file transfers return individual file identities. A client-owned
+    stage receives exactly one member and leaves publication to its owner.
     """
     import hashlib
     import os
@@ -183,6 +184,9 @@ def receive_archive(directory, compression="", tree=False):
     from contextlib import ExitStack, contextmanager
     from pathlib import Path
     from types import SimpleNamespace
+
+    if staged_member is not None and tree:
+        raise ValueError("A client-owned file stage cannot receive a directory tree")
 
     seen = set()
     directories = []
@@ -212,7 +216,11 @@ def receive_archive(directory, compression="", tree=False):
                             raise ValueError("Unexpected data after transfer completion")
                         if tree and root not in seen:
                             raise ValueError("Missing tree root in transfer")
+                        if staged_member is not None and staged_member not in receipts:
+                            raise ValueError("Missing expected staged file")
                         break
+                    if staged_member is not None and member.name != staged_member:
+                        raise ValueError("Unexpected member in staged file transfer")
                     if tree and member.isdir() and member.name == ".":
                         destination = root
                     else:
@@ -243,11 +251,13 @@ def receive_archive(directory, compression="", tree=False):
                         temporary = destination
                     else:
                         receipt = receipts[member.name] = SimpleNamespace(fingerprint=None, digest=None)
-                        temporary = staged.enter_context(contextmanager(_staged_local_file)(
-                            destination, receipt=receipt,
-                        ))
+                        temporary = (destination if staged_member is not None else
+                                     staged.enter_context(contextmanager(_staged_local_file)(
+                                         destination, receipt=receipt,
+                                     )))
                     digest = tree_digest if tree else hashlib.sha256()
-                    with archive.extractfile(member) as incoming, temporary.open("wb") as output:
+                    mode = "xb" if staged_member is not None else "wb"
+                    with archive.extractfile(member) as incoming, temporary.open(mode) as output:
                         while chunk := incoming.read(1024 * 1024):
                             output.write(chunk)
                             digest.update(chunk)
