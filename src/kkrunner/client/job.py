@@ -29,10 +29,11 @@ class OutputObserverWarning(RuntimeWarning):
 class OutputObservers:
     """Deliver raw output without allowing observers to affect execution."""
 
-    def __init__(self, listener=None):
+    def __init__(self, listener=None, *, on_subscription_change=None):
         self._listeners = [] if listener is None else [listener]
         self._lock = Lock()
         self._decoders = {}
+        self._on_subscription_change = on_subscription_change
 
     @property
     def has_listeners(self):
@@ -41,7 +42,10 @@ class OutputObservers:
 
     def add(self, callback):
         with self._lock:
+            first = not self._listeners
             self._listeners.append(callback)
+        if first and self._on_subscription_change is not None:
+            self._on_subscription_change()
 
     def remove(self, callback):
         """Remove a registration, if it is still present."""
@@ -50,8 +54,11 @@ class OutputObservers:
                 self._listeners.remove(callback)
             except ValueError:
                 return
-            if not self._listeners:
-                self._decoders.clear()
+            if self._listeners:
+                return
+            self._decoders.clear()
+        if self._on_subscription_change is not None:
+            self._on_subscription_change()
 
     def emit_bytes(self, data, kind):
         """Preserve UTF-8 characters spanning successive byte chunks."""
@@ -103,7 +110,9 @@ class Job:
         self._cancel_task = None
         self._observer = None
         self._observation_stopped = Event()
-        self._output_observers = OutputObservers(output_listener)
+        self._output_observers = OutputObservers(
+            output_listener, on_subscription_change=self._output_listeners_changed,
+        )
         self._output_requested = None
         self._output_error = None
 
@@ -161,18 +170,27 @@ class Job:
 
     def add_output_listener(self, callback):
         self._output_observers.add(callback)
-        self._schedule(self._update_output_subscription)
 
     def remove_output_listener(self, callback):
         """Unsubscribe without stopping observation of the calculation."""
         self._output_observers.remove(callback)
-        self._schedule(self._update_output_subscription)
+
+    def _output_listeners_changed(self):
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is loop:
+            self._update_output_subscription()
+        else:
+            self._schedule(self._update_output_subscription)
 
     def _update_output_subscription(self):
         if self._output_requested is not None:
-            self._output_requested.set(
-                not self._observation_stopped.is_set() and self._output_observers.has_listeners,
-            )
+            self._output_requested.set(self.has_output_listeners)
 
     def configure_observation(self, *, stream_offsets, stream_paths):
         if self.observing:
@@ -181,19 +199,13 @@ class Job:
 
     def _observed_output(self, data, kind):
         if not self._observation_stopped.is_set():
-            try:
-                self._output_observers.emit_bytes(data, kind)
-            finally:
-                # A failed last callback is removed by OutputObservers.
-                self._update_output_subscription()
+            self._output_observers.emit_bytes(data, kind)
 
     async def _monitor(self, request, on_submitted=None, *, submit_only=False):
         with self._lock:
             # Standalone submission does not subscribe, even if listeners
             # have been registered for a later explicit wait().
-            self._output_requested = None if submit_only else OutputSubscription(
-                not self._observation_stopped.is_set() and self._output_observers.has_listeners,
-            )
+            self._output_requested = None if submit_only else OutputSubscription(self.has_output_listeners)
         before = self._run.record
         try:
             if request is not None:
@@ -418,6 +430,6 @@ class Job:
                 return
             self._observation_stopped.set()
             observer = self._observer
-        self._schedule(self._update_output_subscription)
+        self._output_listeners_changed()
         if observer is not None and self.execution.can_stop_observation:
             self._schedule(observer.cancel)

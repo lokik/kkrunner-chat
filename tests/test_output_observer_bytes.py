@@ -121,3 +121,85 @@ def test_incremental_decoder_is_created_only_for_new_stream(monkeypatch):
     observers.emit_bytes(b"new", "out")
     assert received[-1] == ("new", "out")
     assert len(created) == 3
+
+
+@pytest.mark.parametrize("leave", ["remove", "fail", "stop"])
+def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monkeypatch):
+    import asyncio
+    from kkrunner.client.contracts import OutputSubscription
+
+    async def exercise():
+        job = native_job(DirectExecution(BackendConfig("direct"), LocalTarget()))
+        job._loop = asyncio.get_running_loop()
+        subscription = job._output_requested = OutputSubscription(False)
+        changes = []
+        original_set = subscription.set
+
+        def set_enabled(enabled):
+            changes.append(enabled)
+            original_set(enabled)
+
+        monkeypatch.setattr(subscription, "set", set_enabled)
+
+        def listener(text, kind):
+            if text == "last":
+                if leave == "remove":
+                    job.remove_output_listener(listener)
+                elif leave == "fail":
+                    raise RuntimeError("listener failed")
+                else:
+                    job.stop_observation()
+
+        job.add_output_listener(listener)
+        assert changes == [True]
+        job._observed_output(b"first", "out")
+        job._observed_output(b"second", "err")
+        assert changes == [True]
+        if leave == "fail":
+            with pytest.warns(OutputObserverWarning, match="listener failed"):
+                job._observed_output(b"last", "out")
+        else:
+            job._observed_output(b"last", "out")
+        assert changes == [True, False]
+        assert not subscription.enabled
+        job._observed_output(b"ignored", "out")
+        assert changes == [True, False]
+
+    asyncio.run(exercise())
+
+
+def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
+    import asyncio
+    from kkrunner.client.contracts import OutputSubscription
+
+    async def exercise():
+        job = native_job(DirectExecution(BackendConfig("direct"), LocalTarget()))
+        job._loop = asyncio.get_running_loop()
+        subscription = job._output_requested = OutputSubscription(False)
+        changes = []
+
+        def listener(text, kind):
+            pass
+
+        def other(text, kind):
+            pass
+
+        original_set = subscription.set
+
+        def record(enabled):
+            assert asyncio.get_running_loop() is job._loop
+            changes.append(enabled)
+            original_set(enabled)
+
+        subscription.set = record
+        for action, callback, expected in (
+            (job.add_output_listener, listener, [True]),
+            (job.add_output_listener, other, [True]),
+            (job.remove_output_listener, listener, [True]),
+            (job.remove_output_listener, other, [True, False]),
+        ):
+            await asyncio.to_thread(action, callback)
+            await asyncio.sleep(0)
+            assert changes == expected
+
+    asyncio.run(exercise())
