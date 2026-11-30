@@ -235,19 +235,15 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    def _record_cancellation(self, status):
-        """Publish cancellation facts and available file progress before resolving the request."""
+    def _record_cancellation(self, status, *, before):
+        """Publish returned native facts before resolving cancellation."""
         if status is None:
             return
         with self._lock:
-            # Acceptance of cancellation alone is not proof of termination.
-            if status.state.is_terminal or status.file_error is not None:
-                self._record_native(status)
-            record = self._record
+            # The same stale-observation merge as for any other native reply.
+            record = self._record_native(status, before=before)
             if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
-                with self.manager._observation_scope(record) as owned:
-                    if owned is not None:
-                        self._record = self.manager._apply_file_observation(owned)
+                self._record = self.manager._apply_file_observation(record)
 
     def _failed_files(self, phase, exc):
         self._exception = exc

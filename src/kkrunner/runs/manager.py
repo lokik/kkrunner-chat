@@ -397,16 +397,19 @@ class RunManager:
         with self._try_file_ownership(record, read_busy=False) as (latest, _):
             yield latest
 
-    def _apply_file_observation(self, current):
-        if current.file_state != RunFileState.COLLECTING or not current.state.is_terminal:
-            return current
-        status = current.observed_status()
-        files = current.files
-        fields = collection_fields(
-            files, status=status, processing_required=current.processing_required,
-            transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
-        )
-        return self._publish_collection(current, fields)
+    def _apply_file_observation(self, record):
+        """Publish available file progress without collecting files."""
+        with self._observation_scope(record) as current:
+            if current is None:
+                return record
+            if current.file_state != RunFileState.COLLECTING or not current.state.is_terminal:
+                return current
+            files = current.files
+            fields = collection_fields(
+                files, status=current.observed_status(), processing_required=current.processing_required,
+                transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
+            )
+            return self._publish_collection(current, fields)
 
     @staticmethod
     def _publish_collection(record, fields):
@@ -426,8 +429,7 @@ class RunManager:
     def update(self, record, status: ExecutionStatus):
         """Apply supplied facts; never query the backend or collect files."""
         current = self._history_reference(record).update_native(status)
-        with self._observation_scope(current) as owned:
-            return self._apply_file_observation(owned) if owned is not None else current
+        return self._apply_file_observation(current)
 
     async def _observe_async(self, record, status, *, client, retrieve_ended=False):
         """Own file collection only until its changes have been committed."""
