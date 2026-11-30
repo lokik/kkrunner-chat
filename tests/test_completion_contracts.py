@@ -386,13 +386,13 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     calls = []
     client = ExecutionClient(SupervisedBackend)
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         calls.append(execution.backend_id)
         if len(calls) == 1:
             raise error
         return True
 
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
     use_test_client(manager, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
@@ -403,7 +403,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
         record, ExecutionStatus(RunState.FINISHED, return_code=0),
     )
     assert record.state == RunState.FINISHED
-    assert manager.reconcile_acknowledgements() == (record.id,)
+    assert manager.reconcile_acknowledgements(record) is True
     assert calls == ["receipt", "receipt"]
     assert manager.store.get(record.id) == record
 
@@ -508,7 +508,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
         execution=record.execution.submitted("receipt"),
     )
     assert acknowledgements == []
-    assert manager.reconcile_acknowledgements() == ()
+    assert manager.reconcile_acknowledgements(failed) is False
     path.write_text("retried output")
     completed = manager.collect_files(failed)
     assert completed.state == RunState.FINISHED
@@ -1025,7 +1025,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
     record = manager.complete(
         record, ExecutionStatus(RunState.FINISHED, return_code=0),
     )
-    assert manager.reconcile_acknowledgements() == ()
+    assert manager.reconcile_acknowledgements(record) is False
     assert manager.store.get(record.id) == record
 
 
@@ -1042,19 +1042,19 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
     monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (ExecutionStatus(RunState.RUNNING),)))
     attempts = []
 
-    async def acknowledge(key, execution):
+    def acknowledge(execution):
         assert execution.backend_id == record.execution.backend_id
-        attempts.append(key)
+        attempts.append(execution.submission_key)
         if len(attempts) == 1:
             raise CalledProcessError(255, ["ssh"])
 
-    monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge_submission", acknowledge)
     (running,) = manager.refresh((record,))
     assert running.state == RunState.RUNNING
     assert manager.refresh((running,))[0].state == RunState.RUNNING
     assert attempts == []
-    manager.reconcile_acknowledgements()
-    manager.reconcile_acknowledgements()
+    manager.reconcile_acknowledgements(record)
+    manager.reconcile_acknowledgements(record)
     assert attempts == [record.execution.submission_key] * 2
 
 
@@ -1462,3 +1462,42 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     if terminal:
         assert run.file_failure_phase == FailurePhase.FILES
         assert run.record.file_message == str(close_error)
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_complete_without_confirmed_publication_is_synchronous(tmp_path, monkeypatch, memory):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+    from kkrunner.execution import ExecutionStatus
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    caller = get_ident()
+    update = store.update
+    writes = []
+
+    def commit(*args, **kwargs):
+        assert get_ident() == caller
+        writes.append(args[0].id)
+        return update(*args, **kwargs)
+
+    monkeypatch.setattr(store, "update", commit)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("No collection or receipt operation is needed"))
+    owner = store.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    try:
+        with pytest.raises(RuntimeError, match="live client"):
+            manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+        assert writes == []
+    finally:
+        owner.release()
+    result = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    assert result.state == RunState.FINISHED
+    assert result.file_state == RunFileState.WAITING
+    assert writes == [record.id]
+    assert store.get(record.id) == result
+    assert owner.acquire(blocking=False)
+    owner.release()
