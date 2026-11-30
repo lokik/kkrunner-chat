@@ -11,6 +11,7 @@ import stat
 from dataclasses import replace
 from subprocess import SubprocessError
 
+from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry
 from kkrunner.files.transport import requires_file_transfer
@@ -30,12 +31,39 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD
 
 
-async def acknowledge_result_best_effort(client, execution):
-    """Receipt cleanup must not replace the already committed outcome."""
-    try:
-        return await client.acknowledge_async(execution)
-    except (OSError, SubprocessError, RuntimeError, ValueError):
+async def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
+    """Best-effort receipt cleanup using one client for the requested ACKs."""
+    execution = record.execution
+    if (execution.backend_id is None
+            or BackendCapability.ACKNOWLEDGE not in execution.backend.supports):
         return False
+    submission = submission and execution.submission_key is not None
+    result = result and receipt_ready_to_acknowledge(record)
+    if not (submission or result):
+        return False
+    try:
+        if client is None:
+            client = client_for(record)
+    except (OSError, SubprocessError, RuntimeError):
+        return False
+    except ValueError:
+        if submission:
+            raise
+        return False
+
+    # ACKs are independent and idempotent. A failed submission ACK must
+    # not prevent cleanup of an eligible outcome receipt.
+    if submission:
+        try:
+            await client.acknowledge_submission_async(execution)
+        except (OSError, SubprocessError, RuntimeError):
+            pass
+    if result:
+        try:
+            return await client.acknowledge_async(execution)
+        except (OSError, SubprocessError, RuntimeError, ValueError):
+            return False
+    return False
 
 
 def _missing_result_files(result_files, *, include_outputs=True):
