@@ -788,7 +788,12 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
-    assert len(session.files.input_versions) == 1
+    assert entry.availability_state == "available"
+    version, = session.files.input_versions
+    assert entry.version is version
+    assert version.path == path
+    assert version.fingerprint is not None
+    assert version.digest is not None
 
 
 def test_local_io_is_independent_of_staging_session(tmp_path):

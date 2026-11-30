@@ -2267,8 +2267,14 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     )
     session = _executor().file_session(spec.file_plan)
     session.prepare_submission(spec=spec, sync=False, digest_inputs=False)
-    assert {entry.local_path for entry in session.files.inputs.entries} == {
-        str(local / "main.dat"), str(local / "retained.dat"),
-    }
-    assert calls == ["main.dat"]
     assert isinstance(session.files.inputs, InputFiles)
+    main, retained = session.files.inputs.entries
+    assert [entry.local_path for entry in (main, retained)] == [
+        str(local / "main.dat"), str(local / "retained.dat"),
+    ]
+    assert main.availability_state == retained.availability_state == "available"
+    assert main.version.path == local / "main.dat"
+    assert main.version.fingerprint is None
+    assert main.version.digest is not None
+    assert retained.version is None
+    assert calls == ["main.dat"]
