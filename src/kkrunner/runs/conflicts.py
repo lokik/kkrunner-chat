@@ -265,6 +265,13 @@ def conflicting_runs(left, candidates, *, all_details=False):
     def left_accesses(remote):
         return _reservation_accesses(left, remote=remote)
 
+    # No record can conflict with an operation that accesses no files.
+    # Do not consume the lazy candidate iterable (which can load history).
+    if not any(left_accesses(False)) and not (
+        _location(left).directory.remote is not None and any(left_accesses(True))
+    ):
+        return
+
     for right in candidates:
         matches = _conflicting_accesses(left, right, left_accesses)
         if all_details:

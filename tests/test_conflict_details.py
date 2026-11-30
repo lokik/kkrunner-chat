@@ -50,6 +50,45 @@ def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
     }
 
 
+@pytest.mark.parametrize("memory", [False, True])
+def test_empty_reservation_does_not_read_active_history(tmp_path, monkeypatch, memory):
+    from kkrunner.runs.memory_store import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    manager.reserve(manager.new_record(
+        directory=tmp_path, files=FileManifest(stdout=FileEntry(str(tmp_path / "out"))),
+    ))
+    candidate = manager.new_record(directory=tmp_path)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("An empty file footprint must not enumerate active records")
+
+    monkeypatch.setattr(store, "runs", unexpected)
+    assert manager.conflicts(candidate) == ()
+    reserved = manager.reserve(candidate)
+    assert store.get(reserved.id) == reserved
+
+
+def test_remote_only_footprint_still_checks_active_history(tmp_path):
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def record():
+        return manager.new_record(
+            directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+            files=FileManifest(
+                outputs=(FileEntry(remote_path="/work/out", collect=False),),
+                mapping=FileMapping(str(tmp_path), "/work"),
+            ),
+        )
+
+    active = manager.reserve(record())
+    assert manager.conflicts(record()) == (active,)
+
+
 def test_unrelated_output_files_have_no_conflict_details(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(
