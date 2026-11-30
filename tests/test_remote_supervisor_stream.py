@@ -617,11 +617,10 @@ class _FakeFollowerWriter:
         self.transport.buffered += len(data)
 
 
-@pytest.mark.parametrize("named_stderr", [False, True])
-def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
+def test_live_only_channel_is_delivered_during_named_channel_replay():
 
     async def run():
-        streams = _streams("saved-stdout", "saved-stderr" if named_stderr else None)
+        streams = _streams("saved-stdout", None)
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
         follower = _Connection(writer, {"out": 0, "err": 0})
@@ -634,47 +633,51 @@ def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("spooled, replaying", [(False, False), (True, False), (False, True)])
 @pytest.mark.parametrize("already_full", (False, True))
-def test_publish_backpressure_before_and_after_write(spooled, replaying, already_full):
+def test_live_only_publish_backpressure_before_and_after_write(already_full):
 
     async def check():
-        streams = _streams("saved-stdout" if spooled or replaying else None, None)
-        kind = "err" if replaying else "out"
+        streams = _streams()
         data = b"payload"
-        wire = encode_frame(kind, data, offset=0)
+        wire = encode_frame("out", data, offset=0)
         buffered = _HIGH if already_full else _HIGH - len(wire) + 1
         writer = _FakeFollowerWriter(buffered=buffered)
-        if replaying:
-            await streams.publish("out", b"previous stdout")
         follower = _Connection(writer, {"out": 0, "err": 0})
         streams._connections[follower] = None
-        await streams.publish(kind, data)
+        await streams.publish("out", data)
         assert writer.frames == ([] if already_full else [wire])
-        assert follower.offsets[kind] == (0 if already_full else len(data))
-        if spooled:
-            assert follower.wake.is_set() == already_full
-            assert not writer.transport.aborted
-        else:
-            assert writer.transport.aborted
-        assert writer.transport.buffer_checks == (1 if spooled or already_full else 2)
+        assert follower.offsets["out"] == (0 if already_full else len(data))
+        assert writer.transport.aborted
+        assert writer.transport.buffer_checks == (1 if already_full else 2)
 
     asyncio.run(check())
 
 
-def test_replaying_saved_channel_does_not_send_live_duplicates():
+@pytest.mark.parametrize("offset", [0, 3])
+@pytest.mark.parametrize("buffered", [0, _HIGH])
+def test_named_publish_only_notifies_follower(tmp_path, _socket_path, offset, buffered):
 
     async def check():
-        streams = _streams("saved-stdout", None)
-        await streams.publish("out", b"previous stdout")
-        writer = _FakeFollowerWriter()
-        follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower] = None
-        await streams.publish("out", b"to be replayed")
-        assert writer.frames == []
-        assert follower.offsets["out"] == 0
-        assert follower.wake.is_set()
-        assert not writer.transport.aborted
+        path = tmp_path / "out"
+        streams = _streams(path, None)
+        await streams.start(_socket_path())
+        try:
+            await streams.publish("out", b"old")
+            writer = _FakeFollowerWriter(buffered=buffered)
+            follower = _Connection(writer, {"out": offset, "err": 0})
+            streams._connections[follower] = None
+            try:
+                await streams.publish("out", b"new")
+                assert path.read_bytes() == b"oldnew"
+                assert writer.frames == []
+                assert follower.offsets["out"] == offset
+                assert follower.wake.is_set()
+                assert not writer.transport.aborted
+                assert writer.transport.buffer_checks == 0
+            finally:
+                del streams._connections[follower]
+        finally:
+            await streams.finish()
 
     asyncio.run(check())
 
