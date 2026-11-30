@@ -1845,3 +1845,53 @@ def test_retained_input_tree_digest_requires_a_consumer(tmp_path, policy, full_i
         assert session.files.caches[0].before == ("directory", directory_digest(remote / "cache"))
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+@pytest.mark.parametrize("remote_exists", [False, True])
+def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, monkeypatch, kind, remote_exists):
+    from kkrunner import FileSpec
+    from kkrunner.client import file_session
+    from kkrunner.files.queries import directory_digest, file_digest
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    source, destination = local / "input", remote / "input"
+
+    def create(path, content):
+        if kind == "directory":
+            path.mkdir()
+            (path / "data").write_text(content)
+        else:
+            path.write_text(content)
+
+    create(source, "local")
+    if remote_exists:
+        create(destination, "remote")
+    observations = []
+    helper = ("_local_directory_exists" if kind == "directory" else "local_file_signature")
+    original = getattr(file_session, helper)
+
+    def observe(path, *args, **kwargs):
+        if Path(path) == source:
+            observations.append(path)
+            if remote_exists:
+                pytest.fail("A retained MISSING input must not inspect its local source")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_session, helper, observe)
+    session = _executor().file_session(ExecutionSpec(
+        ("unused",), directory=local, input_files=(FileSpec("input", kind=kind),),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.MISSING),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert len(observations) == (0 if remote_exists else 1)
+        digest = directory_digest if kind == "directory" else file_digest
+        expected = "remote" if remote_exists else "local"
+        content = destination / "data" if kind == "directory" else destination
+        assert content.read_text() == expected
+        assert session.files.input_version(source).digest == digest(destination)
+    finally:
+        session.close()

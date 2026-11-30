@@ -206,7 +206,9 @@ class FileSession:
         for target, item in group.items():
             entry, required = item.entry, item.required
             needs_digest = self._needs_input_digest(item, digest_inputs)
-            value = local_file_signature(entry.local_path)
+            # MISSING does not need to observe a source until the target
+            # is known to be absent.
+            value = None if policy == FileSyncPolicy.MISSING else local_file_signature(entry.local_path)
             local_values[target] = value
             if policy == FileSyncPolicy.ALWAYS:
                 if value is not None:
@@ -239,8 +241,15 @@ class FileSession:
         for target, item in group.items():
             entry, required = item.entry, item.required
             source = entry.local_path
-            local_value = local_values[target]
             remote = remote_files.get(target)
+            if policy == FileSyncPolicy.MISSING:
+                if remote is not None:
+                    item.digest = remote.get("digest")
+                    item.selected = True
+                    continue
+                local_value = local_file_signature(source)
+            else:
+                local_value = local_values[target]
             if policy == FileSyncPolicy.CHANGED and local_value is not None and remote is not None:
                 if local_value[0] != remote["size"]:
                     # A local rewrite during the query can invalidate the size
@@ -287,7 +296,8 @@ class FileSession:
         """Apply the input transfer policy to complete directory contents."""
         source, target = entry.local_path, entry.remote_path
         policy = self.context.input_files
-        local_exists = _local_directory_exists(source, role="input")
+        local_exists = (False if policy == FileSyncPolicy.MISSING
+                        else _local_directory_exists(source, role="input"))
         transport = self.context.target
         transferred = False
         digest = None
@@ -302,6 +312,10 @@ class FileSession:
             remote_exists = observed["status"] == "ok" and observed["type"] == "directory"
             if observed["status"] == "ok" and not remote_exists:
                 raise ValueError(f"Target directory input is not a directory: {target}")
+        if policy == FileSyncPolicy.MISSING:
+            if remote_exists:
+                return True, False, None
+            local_exists = _local_directory_exists(source, role="input")
         if local_exists:
             # ALWAYS/MISSING depend only on existence; CHANGED also needs
             # content identity when both trees exist.
