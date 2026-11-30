@@ -648,13 +648,14 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
     )
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
     calls = []
-    original = os.path.isfile
+    original = os.stat
 
-    def observe(path):
-        calls.append(path)
-        return original(path)
+    def observe(path, *args, **kwargs):
+        if os.fspath(path) in (str(first), str(second)):
+            calls.append(os.fspath(path))
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(os.path, "isfile", observe)
+    monkeypatch.setattr(os, "stat", observe)
     plan = asyncio.run(session._resolve_inputs(session.files))
     assert list(plan) == [str(first), str(second)]
     assert calls == list(plan)
@@ -680,3 +681,46 @@ def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
     assert not hasattr(session, "spec")
     assert session.observation(starting=True)["stream_offsets"] == {"out": 0, "err": 0}
     assert session.observation()["stream_offsets"] == {"out": 0, "err": None}
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
+    from kkrunner.files.manifest import FileEntry
+
+    local = str(tmp_path / "renamed[1]")
+    target = "/remote/original[1]"
+    declaration = FileEntry(local, target, kind="directory", optional=True, write=True)
+    root = target if remote else local
+
+    def unexpected(path):
+        pytest.fail("A directory member must use the declaration mapping, not the workspace mapping")
+
+    member = declaration.discovered_member(root + "/nested/data[1].dat", "file",
+                                           remote=remote, map_other=unexpected)
+    assert (member.local_path, member.remote_path) == (
+        local + "/nested/data[1].dat", target + "/nested/data[1].dat",
+    )
+    assert member.source_pattern == local
+    assert not member.is_pattern()
+    assert member.optional and member.write
+    assert declaration.discovered_member(root, "directory", remote=remote, map_other=unexpected) == declaration
+    with pytest.raises(ValueError):
+        declaration.discovered_member(root + "/../outside", "file",
+                                      remote=remote, map_other=unexpected)
+    with pytest.raises(ValueError):
+        declaration.discovered_member(root + "-sibling/data", "file",
+                                      remote=remote, map_other=unexpected)
+
+
+def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
+    from kkrunner.files.manifest import FileEntry
+
+    path = str(tmp_path / "data[1].dat")
+    target = "/remote/data[1].dat"
+    declaration = FileEntry(tmp_path / "*.dat", "/remote/*.dat")
+    local = declaration.discovered_member(path, "file", map_other=lambda _: target)
+    remote = declaration.discovered_member(target, "file", remote=True, map_other=lambda _: path)
+    assert local == remote
+    assert local.source_pattern == declaration.local_path
+    assert not local.is_pattern()
+    assert declaration.discovered_member(path, "file").remote_path is None
