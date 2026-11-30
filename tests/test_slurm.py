@@ -674,3 +674,31 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
         assert replies == [ExecutionStatus(state)]
     assert decoded == [identity]
     assert queries == [({("123", name())}, "test")]
+
+
+@pytest.mark.parametrize("invalid", ["cardinality", "state"])
+def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, invalid):
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
+    calls = []
+
+    async def call(self, operation, ids):
+        calls.append(set(ids))
+        if invalid == "cardinality":
+            return [status_reply(RunState.FINISHED, 0)]
+        return [status_reply(RunState.FINISHED, 0), {"state": "not-a-state"}]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+
+    async def run():
+        target = LocalTarget()
+        return await asyncio.gather(
+            waits.wait_slurm(target, handle("1")),
+            waits.wait_slurm(target, handle("2")),
+        )
+
+    facts = asyncio.run(asyncio.wait_for(run(), 3))
+    assert calls == [{handle("1"), handle("2")}] * 2
+    assert all(fact["state"] == "unknown" and fact["return_code"] is None for fact in facts)
+    diagnostic = "cardinality mismatch" if invalid == "cardinality" else "not-a-state"
+    assert all(diagnostic in fact["error"] for fact in facts)
