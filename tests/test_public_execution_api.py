@@ -452,36 +452,26 @@ def test_run_recovers_conflicting_reservation_through_native_operations(
             execution=old.execution.submitted("old-native"),
         )
     run = client.create_run(spec, tracked=manager)
-    original = type(client.target).call_async
+    original = type(client.target).call
     operations = []
 
-    async def exercise():
-        loop = asyncio.get_running_loop()
+    def invoke(target, operation, *args, **kwargs):
+        name = operation.method
+        if name == "recover" and args[0] == "old-submission":
+            operations.append(name)
+            return {"remote_id": "old-native"}
+        if name == "status" and args[0] == ["old-native"]:
+            operations.append(name)
+            return [{"state": "finished", "return_code": None}]
+        if name in ("acknowledge_submission", "acknowledge") and args[0] in (
+            "old-submission", "old-native",
+        ):
+            operations.append(name)
+            return True
+        return original(target, operation, *args, **kwargs)
 
-        async def invoke(target, operation, *args, **kwargs):
-            assert asyncio.get_running_loop() is not loop
-            name = operation.method
-            if name == "recover" and args[0] == "old-submission":
-                operations.append(name)
-                return {"remote_id": "old-native", "directory": str(tmp_path)}
-            if name == "status" and args[0] == ["old-native"]:
-                operations.append(name)
-                return [{"state": "finished", "return_code": None}]
-            if name in ("acknowledge_submission", "acknowledge") and args[0] in (
-                "old-submission", "old-native",
-            ):
-                operations.append(name)
-                return True
-            return await original(target, operation, *args, **kwargs)
-
-        def forbid_sync(*args, **kwargs):
-            pytest.fail("Conflict recovery must not invoke a synchronous network adapter")
-
-        monkeypatch.setattr(type(client.target), "call_async", invoke)
-        monkeypatch.setattr(client, "status", forbid_sync)
-        return await asyncio.to_thread(run.run)
-
-    assert asyncio.run(exercise()).return_code == 0
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    assert run.run().return_code == 0
     assert manager.store.get(old.id).state is kkrunner.RunState.FINISHED
     assert manager.store.get(run.id).state is kkrunner.RunState.FINISHED
     assert (tmp_path / "out").read_text() == "new\n"

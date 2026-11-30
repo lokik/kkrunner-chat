@@ -2,7 +2,7 @@
 
 from ._helpers import use_test_client
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -267,11 +267,11 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
                                 execution=record.execution.submitted("launch-failed"))
     status = ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
                        message="Executable not found")
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *args: (status,)))
-    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda *args: None))
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *args: (status,)))
+    monkeypatch.setattr(client, "acknowledge", Mock(side_effect=lambda *args: None))
     from kkrunner.client.file_session import FileSession
-    monkeypatch.setattr(FileSession, "discover_async",
-                        AsyncMock(side_effect=AssertionError("No execution files to discover")))
+    monkeypatch.setattr(FileSession, "discover",
+                        Mock(side_effect=AssertionError("No execution files to discover")))
     monkeypatch.setattr(FileSession, "finalize_async",
                         AsyncMock(side_effect=AssertionError("No execution files to retrieve")))
     saved = manager._apply_file_observation(record.update_native(status)) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
