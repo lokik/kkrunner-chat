@@ -92,21 +92,21 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = asyncio.run(open_native_run_parts(client, 
+    part_job = asyncio.run(open_native_run_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
     finally:
-        part_files.close()
+        part_job.close()
 
 
 @pytest.mark.parametrize("backend_type", [SupervisedBackend, PsijBackend])
 def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     events = []
-    part_job, part_files = asyncio.run(open_native_run_parts(client, 
+    part_job = asyncio.run(open_native_run_parts(client, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
@@ -115,7 +115,7 @@ def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, 
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
     finally:
-        part_files.close()
+        part_job.close()
 
 
 def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch, replay_observer):

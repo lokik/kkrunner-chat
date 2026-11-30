@@ -776,14 +776,13 @@ class RunManager:
             if record.execution.backend_id is None:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
-            binding, files, status = await client.open_run_parts_async(record.execution, record.files)
+            binding, status = await client.open_execution_async(record.execution)
             attached = Run(
-                binding, files, client=client, manager=self, record=record,
+                binding, None, client=client, manager=self, record=record,
                 process_result=process_result, callback=callback, owned_resources=owned_resources,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )
         except BaseException:
-            # An attached FileSession has no acquired streams.
             owner.release()
             raise
         # Ownership was transferred to Run. The caller explicitly observes

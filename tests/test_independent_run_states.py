@@ -506,8 +506,9 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_detached_submission_releases_staging_session(tmp_path, tracked):
+def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeypatch):
     import weakref
+    from kkrunner.client.file_session import FileSession
 
     manager = RunManager(MemoryRunStore()) if tracked else False
     spec = ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
@@ -518,7 +519,18 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked):
     assert run._file_session is None
     assert session() is None
     assert run.spec is spec
+    opened = []
+    original = FileSession.from_attachment
+
+    def open_session(*args):
+        assert run.state.is_terminal
+        opened.append(run.files)
+        return original(*args)
+
+    monkeypatch.setattr(FileSession, "from_attachment", staticmethod(open_session))
     assert run.wait().return_code == 0
+    assert len(opened) == 1
+    assert run._file_session is None
     assert (tmp_path / "out").read_text() == "output\n"
     assert run.spec is spec
     assert (run.files.output_versions[0].digest is not None) == tracked
@@ -1156,3 +1168,26 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
         assert version.digest == original(tree)
     else:
         assert version is None
+
+
+def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, monkeypatch):
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.runs.processing import collect_result_files
+
+    path = tmp_path / "out"
+    files = FileManifest(stdout=FileEntry(path, availability_state="pending"))
+    record = RunRecord.new(directory=tmp_path, files=files).update_native(
+        ExecutionStatus(RunState.FINISHED, return_code=0),
+    )
+    progress = files.with_file_availabilities({str(path): ("available", None)})
+    saved = []
+
+    async def interrupted(session, status, **kwargs):
+        session._files = progress
+        raise asyncio.CancelledError("collection interrupted")
+
+    monkeypatch.setattr(FileSession, "finalize_async", interrupted)
+    with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
+        asyncio.run(collect_result_files(record, on_resolved=saved.append))
+    assert saved == [progress]

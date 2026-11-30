@@ -869,20 +869,6 @@ class FileSession:
             stdin = None  # Disabled or opened by the backend from its pathname.
         return files, stdin
 
-    @property
-    def stream_paths(self):
-        return self._files.stream_paths(remote=not self.is_local)
-
-    def observation(self, *, starting=False):
-        """Create a fresh replay cursor for the native observation."""
-        stdout, stderr = self.stream_paths
-        return {
-            "stdout_path": stdout,
-            "stderr_path": stderr,
-            "stdout_offset": 0 if starting or stdout is not None else None,
-            "stderr_offset": 0 if starting or stderr is not None else None,
-        }
-
     async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):
         """Finalize owned files on the existing event loop, if any."""
         if not status.state.is_terminal or status.output_pending:
