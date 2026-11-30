@@ -29,7 +29,7 @@ from kkrunner.backends.implementations.supervised.streams import (
     stream_paths,
     validate_offsets,
 )
-from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV, _START_FD_ENV
+from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV
 from kkrunner.backends.support.messages import (
     ExecutionRequest,
     RecoveryReply,
@@ -291,9 +291,8 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
 
         start_fd, release_fd = os.pipe()
         ready_read_fd, ready_write_fd = os.pipe()
-        worker_spec["ready_fd"] = ready_write_fd
+        worker_spec.update(start_fd=start_fd, ready_fd=ready_write_fd)
         env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
-        env[_START_FD_ENV] = str(start_fd)
         try:
             process = subprocess.Popen(
                 [sys.executable, "-m", "kkrunner.backends.implementations.supervised.worker"],
