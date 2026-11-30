@@ -322,3 +322,60 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     mapped, _ = asyncio.run(context.map_footprint(local, directory))
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
     assert calls == [str(alias), str(tmp_path), str(alias), str(tmp_path)]
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypatch, shared):
+    from kkrunner import RunFileState
+
+    client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
+    run = client.create_run(ExecutionSpec(
+        ("ignored",), directory=tmp_path, output_file="out",
+        staging=StagingSpec(local_root=tmp_path, shared_filesystem=shared),
+    ))
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Unstarted cancellation must not resolve the remote root")
+
+    monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
+    assert run.files.mapping is None
+    run.cancel().result(timeout=5)
+    assert run.state is RunState.CANCELLED
+    assert run.file_state is RunFileState.DONE
+    assert run.files.stdout.availability_state == "skipped"
+    assert run.files.mapping is None
+    assert run._file_session is None
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tmp_path, monkeypatch, shared):
+    from kkrunner import RunFileState
+    from kkrunner.execution import FailurePhase
+
+    client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
+    run = client.create_run(ExecutionSpec(
+        ("ignored",), directory=tmp_path, output_file="out",
+        staging=StagingSpec(local_root=tmp_path, remote_root="/remote", shared_filesystem=shared),
+    ))
+
+    # Supply a prepared diagnostic to exercise rejection after the mapping
+    # has been committed and the remote staging session released.
+    async def prepare(session, **kwargs):
+        directory, files = await session.submission_footprint_async()
+        session._files = files.fail_pending_files("existing file failure")
+        return {"directory": directory.target}
+
+    async def reject(*args, **kwargs):
+        assert run._file_session is None
+        assert run._staging_context is None
+        assert run.files.shared_filesystem is shared
+        raise SubmissionNotStarted("native rejection")
+
+    monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+    monkeypatch.setattr(run._binding, "submit", reject)
+    with pytest.raises(SubmissionNotStarted, match="native rejection"):
+        run.submit()
+    assert run.state is RunState.FAILED
+    assert run.file_state is RunFileState.FAILED
+    assert run.file_failure_phase is (FailurePhase.FILES if shared else FailurePhase.DOWNLOAD)
+    assert run.files.stdout.availability_message == "existing file failure"
