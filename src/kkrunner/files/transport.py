@@ -107,8 +107,10 @@ async def _transfer_files(target, files, source_directory, destination_directory
             Operation.standalone(send_archive), os.fspath(source_root), compression,
             files=pairs, stream_to=receive,
         )
-        publish_archive(receipts, overwrite=overwrite, expected_digest=expected_digest,
-                        published=completed)
+        conditions = None if overwrite and expected_digest is None else {
+            name: (overwrite, expected_digest) for name in names
+        }
+        publish_archive(receipts, conditions=conditions, published=completed)
     finally:
         # Only an RPC failure can leave stages here; publication consumes them.
         discard_archive(receipts)

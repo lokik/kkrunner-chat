@@ -218,24 +218,29 @@ def receive_archive(directory, compression="", *, stream, names, digest=True):
 
 @portable
 @depends_on(_publish_staged_file, discard_archive)
-def publish_archive(receipts, *, overwrite=True, expected_digest=None, published=None):
+def publish_archive(receipts, *, conditions=None, published=None):
     """Consume received stages, recording each installed file's identity.
 
     Each received entry is an immutable (temporary, destination, fingerprint,
     digest) tuple. The owned mapping is consumed even on failure. An optional
     result mapping preserves successful publications if a later one fails.
+    Conditions map member names to (overwrite, expected digest); unspecified
+    members use ordinary replacement without a recorded digest requirement.
     """
     if published is None:
         published = {}
     try:
-        if expected_digest is not None:
-            (_, destination, _, digest), = receipts.values()
-            if digest != expected_digest:
-                raise OSError(f"Historical result files have been overwritten: {destination}")
+        if conditions is not None and not conditions.keys() <= receipts.keys():
+            raise ValueError("Publication condition for a file outside the transfer")
         # Preserve reverse-order, fail-fast publication.
         while receipts:
             name = next(reversed(receipts))
             temporary, destination, fingerprint, digest = receipts[name]
+            overwrite, expected_digest = (
+                (True, None) if conditions is None else conditions.get(name, (True, None))
+            )
+            if expected_digest is not None and digest != expected_digest:
+                raise OSError(f"Historical result files have been overwritten: {destination}")
             final = _publish_staged_file(
                 temporary, destination, overwrite=overwrite, fingerprint=fingerprint,
             )
