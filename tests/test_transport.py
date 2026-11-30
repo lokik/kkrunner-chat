@@ -597,7 +597,7 @@ def test_ssh_upload_reports_connection_failure(tmp_path):
     transport = SshTarget("unused", ssh="/missing-kkrunner-ssh-executable")
 
     with pytest.raises(FileNotFoundError, match="missing-kkrunner-ssh-executable"):
-        asyncio.run(file_transport.put_file(transport, source, "/remote/destination.txt"))
+        asyncio.run(file_transport.put_files(transport, [(source.name, "destination.txt")], source.parent, "/remote"))
 
 
 @pytest.mark.parametrize("started", [False, True])
@@ -650,7 +650,7 @@ def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
     async def verify():
         entries = await query_target_files(transport, [str(source)], digest=True)
         assert entries[0]["digest"] == file_digest(source)
-        await file_transport.put_file(transport, source, destination)
+        await file_transport.put_files(transport, [(source.name, destination.name)], source.parent, destination.parent)
 
     asyncio.run(verify())
     assert destination.read_text() == "abc"
@@ -780,18 +780,6 @@ def test_exact_batch_does_not_expand_wildcards_and_allows_rename(tmp_path, facto
     assert (remote / "literal[1].dat").read_text() == "literal"
     assert (remote / "renamed").read_text() == "literal"
     assert not (remote / "literal1.dat").exists()
-
-
-def test_single_ssh_upload_accepts_explicit_symlink_source(tmp_path):
-    actual = tmp_path / "source" / "data"
-    actual.parent.mkdir()
-    actual.write_text("data")
-    alias = tmp_path / "alias" / "data"
-    alias.parent.mkdir()
-    alias.symlink_to(actual)
-    target = tmp_path / "remote" / "data"
-    asyncio.run(file_transport.put_file(_LoopbackSshTransport(), alias, target))
-    assert target.read_text() == "data"
 
 
 @pytest.mark.parametrize("local,remote,expected", [
@@ -1367,11 +1355,12 @@ def test_ssh_archive_only_compiles_remote_function(tmp_path, upload):
 
     target = Target(compression=None)
     assert not hasattr(target, "put_file")
+    assert not hasattr(file_transport, "put_file")
     assert not hasattr(target, "get_file")
     assert not hasattr(target, "put_files")
     assert not hasattr(target, "get_files")
-    operation = file_transport.put_file if upload else file_transport.get_file
-    asyncio.run(operation(target, source / "file", destination / "file"))
+    operation = file_transport.put_files if upload else file_transport.get_files
+    asyncio.run(operation(target, ["file"], source, destination))
     assert compiled == [receive_and_publish_archive if upload else send_archive]
     assert (destination / "file").read_bytes() == b"payload"
 
