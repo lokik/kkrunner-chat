@@ -169,6 +169,13 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
                 return [{"state": "running"} for _ in identity]
             return {"state": "running"}
 
+        def call_sync(self, operation, identity):
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()
+            assert operation.backend is backend and operation.method == "cancel"
+            seen.append((operation.method, identity))
+            return {"state": "running"}
+
         async def follow(self, operation, identity, callback, **options):
             assert asyncio.get_running_loop() is shared_loop
             assert operation.backend is backend
