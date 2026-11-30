@@ -33,7 +33,6 @@ from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV
 from kkrunner.backends.support.messages import (
     ExecutionRequest,
     RecoveryReply,
-    RecoveryRequest,
     StatusReply,
     SubmissionReply,
     normalize_request,
@@ -137,7 +136,7 @@ class SupervisedBackend(Backend):
 
     @staticmethod
     def recover(
-        run_id: str, request: RecoveryRequest, *, submitted_at: str | None = None,
+        run_id: str, backend_options: dict, *, submitted_at: str | None = None,
     ) -> RecoveryReply:
         return mailbox.recover_submission(run_id)
 
@@ -328,7 +327,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             # Only a caller with a submission key can recover a lost acceptance
             # reply. The backend handle and outcome receipt do not depend on it.
             if request.get("detached") and submission_key is not None:
-                mailbox.publish_submission(run_id, {"remote_id": remote_id})
+                mailbox.publish_submission(run_id, remote_id)
                 committed = True
 
             os.write(release_fd, b"1")

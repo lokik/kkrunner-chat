@@ -41,11 +41,13 @@ def _submission_ticket(run_id):
     return _state_root() / "remote-submissions" / (name + ".json")
 
 
-def publish_submission(run_id, reply):
+def publish_submission(run_id, remote_id):
     """Temporary identity handoff, never a target-side run lifecycle record."""
     path = _submission_ticket(run_id)
+    if not isinstance(remote_id, str) or not remote_id:
+        raise ValueError("Invalid submission identity")
     durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
-    durable_write_json(path, reply, mode=0o600)
+    durable_write_json(path, {"remote_id": remote_id}, mode=0o600)
 
 
 def recover_submission(run_id):

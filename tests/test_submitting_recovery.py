@@ -204,10 +204,10 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     ))
     calls = []
 
-    async def invoke(name, key, request, **kwargs):
+    async def invoke(name, key, backend_options, **kwargs):
         assert name == "recover"
         assert key == record.execution.submission_key
-        assert request == {"backend_options": {"cluster": "test"}}
+        assert backend_options == {"cluster": "test"}
         assert kwargs["submitted_at"] == record.updated_at
         result = {"remote_id": "native-job"}
         if with_status:
