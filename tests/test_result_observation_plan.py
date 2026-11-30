@@ -309,6 +309,38 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     assert retained.kind == "file"
 
 
+def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    member = local / "part-one.dat"
+    member.write_text("input")
+    target_pattern = remote / "part-*.dat"
+    # The target namespace is authoritative even when a declaration's local
+    # spelling differs from its mapped source.
+    declarations = (
+        FileEntry(local / "other-*.dat", target_pattern, kind="pattern", optional=True),
+        FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
+    )
+    files = FileManifest(inputs=declarations, mapping=FileMapping(local, remote))
+    session = FileSession(SshTarget("cluster"), files, None)
+    mapped = []
+    original = FileMapping.map_remote
+
+    def observe(mapping, path):
+        mapped.append(path)
+        return original(mapping, path)
+
+    monkeypatch.setattr(FileMapping, "map_remote", observe)
+    plan, inputs = session._resolve_inputs(files)
+    target = str(remote / member.name)
+    assert mapped == [str(target_pattern)]
+    assert list(plan) == [target]
+    assert inputs == {target}
+    assert plan[target].local_path == str(member)
+    assert not plan[target].optional
+    assert plan[target].write
+
+
 def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     from kkrunner.files.manifest import FileMapping
 

@@ -152,7 +152,7 @@ class FileSession:
             return entry.local_path if self.is_local else entry.remote_path
 
         declarations = [
-            (role, entry, entry.kind)
+            (role, entry)
             for role, entries in (
                 ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
                 ("cache", () if self.is_local else manifest.caches),
@@ -162,20 +162,20 @@ class FileSession:
         separate = not self.files_are_local
         policy = self.input_policy
         remote_root = None if self.is_local else manifest.mapping.remote_root
-        patterns = {}
+        map_source = None if self.is_local else cache(manifest.mapping.map_remote)
+
+        def local_request(entry):
+            path = (os.fspath(map_source(entry.remote_path))
+                    if entry.kind == "pattern" and map_source is not None else entry.local_path)
+            return path, entry.kind
+
         local_requests, remote_requests = {}, {}
-        for _, entry, syntax in declarations:
-            if syntax == "pattern":
-                key = pathname(entry)
-                if key not in patterns:
-                    patterns[key] = (entry.local_path if self.is_local else
-                                     os.fspath(manifest.mapping.map_remote(key)), syntax)
-                local_requests[patterns[key]] = None
-            elif syntax == "tree":
-                if not separate or policy != FileSyncPolicy.NEVER:
-                    local_requests[entry.local_path, syntax] = None
-                if separate:
-                    remote_requests[entry.remote_path, syntax] = None
+        for _, entry in declarations:
+            if entry.kind == "pattern" or (
+                    entry.kind == "tree" and (not separate or policy != FileSyncPolicy.NEVER)):
+                local_requests[local_request(entry)] = None
+            if entry.kind == "tree" and separate:
+                remote_requests[entry.remote_path, entry.kind] = None
         local = dict(zip(local_requests, discover_members(
             local_requests, root=None if self.is_local else self.local_root,
             reject_file_aliases=not self.is_local,
@@ -191,7 +191,6 @@ class FileSession:
             ))
 
         map_other = None if self.is_local else map_target
-        map_source = None if self.is_local else manifest.mapping.map_remote
 
         plan = {}
         input_targets = set()
@@ -208,15 +207,15 @@ class FileSession:
                 member = replace(previous, write=previous.write or member.write)
             plan[path] = replace(member, optional=not required)
 
-        for role, entry, syntax in declarations:
+        for role, entry in declarations:
+            syntax = entry.kind
             required = role == "input" and (
                 entry is manifest.input or entry is manifest.stdin or not entry.optional
             )
             if syntax in ("file", "directory"):
                 select(entry, role, required)
                 continue
-            request = patterns[pathname(entry)] if syntax == "pattern" else (entry.local_path, syntax)
-            local_members = local.get(request, ())
+            local_members = local.get(local_request(entry), ())
             remote_members = remote.get((entry.remote_path, syntax), ())
             if required and not self.is_local and (not separate or policy != FileSyncPolicy.NEVER):
                 if syntax == "tree" and (
