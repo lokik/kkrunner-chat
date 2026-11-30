@@ -392,7 +392,9 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
 
     class SlowDownloadTransport(_LoopbackSshTransport):
         def _command(self, argv, cwd=None):
-            if argv[0] == "cat" or (len(argv) > 2 and argv[1] == "-c" and "kkrunner.complete" in argv[2]):
+            if len(argv) > 2 and argv[1] == "-c" and (
+                "kkrunner.complete" in argv[2] or "shutil.copyfileobj(source, sys.stdout.buffer)" in argv[2]
+            ):
                 return (
                     sys.executable,
                     "-c",
@@ -430,7 +432,9 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
 
     class FailingDownloadTransport(_LoopbackSshTransport):
         def _command(self, argv, cwd=None):
-            if argv[0] == "cat" or (len(argv) > 2 and argv[1] == "-c" and "kkrunner.complete" in argv[2]):
+            if len(argv) > 2 and argv[1] == "-c" and (
+                "kkrunner.complete" in argv[2] or "shutil.copyfileobj(source, sys.stdout.buffer)" in argv[2]
+            ):
                 return (sys.executable, "-c", "import sys; sys.stderr.write('download failed'); sys.exit(17)")
             return super()._command(argv, cwd)
 

@@ -126,8 +126,8 @@ class Target:
                                   root=os.fsdecode(root), grouped=True)
         return {source: checked_files(grouped[source]) for source in sources}
 
-    async def snapshot_file(self, source, *, destination=None):
-        """Read a changing file, bypassing the stable-result download contract."""
+    async def snapshot_file(self, source, *, destination=None, source_directory=None):
+        """Read a changing regular file, optionally confined to a source root."""
         raise NotImplementedError
 
     async def file_digest(self, path):

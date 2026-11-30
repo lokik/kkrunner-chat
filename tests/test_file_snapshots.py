@@ -18,9 +18,13 @@ from .test_transport import _LoopbackSshTransport
 
 @pytest.fixture(autouse=True)
 def loopback_remote_snapshots(monkeypatch):
-    # Check file mapping independently of an external SSH daemon.
-    monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
-    monkeypatch.setattr(SshTarget, "snapshot_file", LocalTarget.snapshot_file)
+    # Exercise the actual SSH snapshot command without an external daemon.
+    monkeypatch.setattr(SshTarget, "_command", _LoopbackSshTransport._command)
+
+    async def unexpected_query(self, *args, **kwargs):
+        pytest.fail("A snapshot must not perform a separate metadata query")
+
+    monkeypatch.setattr(SshTarget, "query_files", unexpected_query)
 
 
 def running_run(tmp_path, remote=False, output="result.dat"):
@@ -218,7 +222,7 @@ def test_snapshot_rejects_nonregular_source(tmp_path, remote):
     (source_root / "result.dat").mkdir()
     destination = tmp_path / "copy.dat"
     destination.write_bytes(b"previous")
-    with pytest.raises(ValueError, match="not a regular file"):
+    with pytest.raises(OSError if remote else ValueError, match="not a regular file"):
         access.snapshot_file(run, "result.dat", destination=destination)
     assert destination.read_bytes() == b"previous"
 
@@ -244,6 +248,38 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     if not shared:
         Path(run.execution.directory.remote, "result.dat").write_bytes(b"remote result")
     assert access.snapshot_file(run, "result.dat") == (b"shared result" if shared else b"remote result")
+
+
+def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
+    manager, run, local, _ = running_run(tmp_path, remote=True)
+    source = local / "result.dat"
+    source.write_bytes(b"shared result")
+    alias = tmp_path / "alias"
+    alias.symlink_to(local.parent, target_is_directory=True)
+    alias_source = alias / local.name / source.name
+    files = replace(
+        run.files, outputs=(replace(run.files.outputs[0], local_path=str(alias_source)),),
+        mapping=replace(run.files.mapping, shared_filesystem=True),
+    )
+    run = manager.store.update(run, lambda latest: replace(latest, files=files))
+    access = FileAccess(run.execution.target)
+    assert access.snapshot_file(run, alias_source) == b"shared result"
+    destination = tmp_path / "snapshot"
+    assert access.snapshot_file(run, alias_source, destination=destination) == destination
+    assert destination.read_bytes() == b"shared result"
+
+
+def test_shared_snapshot_rejects_retargeted_recorded_root(tmp_path):
+    manager, run, local, _ = running_run(tmp_path, remote=True)
+    files = replace(run.files, mapping=replace(run.files.mapping, shared_filesystem=True))
+    run = manager.store.update(run, lambda latest: replace(latest, files=files))
+    root = local.parent
+    moved = tmp_path / "moved"
+    root.rename(moved)
+    root.symlink_to(moved, target_is_directory=True)
+    (local / "result.dat").write_bytes(b"new root")
+    with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
+        FileAccess(run.execution.target).snapshot_file(run, "result.dat")
 
 
 def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
@@ -283,7 +319,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
     # A missing literal path must not pass validation by matching a
     # different existing file.
     (source_root / name).unlink()
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(OSError if remote else FileNotFoundError):
         access.snapshot_file(run, name)
     assert (source_root / "result1.dat").read_bytes() == b"other"
 
@@ -420,30 +456,28 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     assert matching_file(manifest, tmp_path / "another.dat") is pattern
 
 
-def test_remote_snapshot_propagates_query_io_error(tmp_path, monkeypatch):
-    import errno
-    import os
+def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
+    import subprocess
+    import sys
 
     _, run, _, source_root = running_run(tmp_path, remote=True)
     source = source_root / "result.dat"
+    source.write_bytes(b"partial output")
     destination = tmp_path / "copy.dat"
     destination.write_bytes(b"previous")
+    commands = []
 
-    original_stat = os.stat
+    def denied(self, argv, cwd=None):
+        commands.append(argv)
+        return (sys.executable, "-c",
+                "import sys; sys.stdout.buffer.write(b'partial'); "
+                "raise PermissionError('Permission denied')")
 
-    def denied(path, *args, **kwargs):
-        if not isinstance(path, int) and os.fsdecode(path) == str(source):
-            raise PermissionError(errno.EACCES, "Permission denied", str(source))
-        return original_stat(path, *args, **kwargs)
-
-    async def unexpected_copy(self, *args, **kwargs):
-        pytest.fail("A failed observation must not start a copy")
-
-    monkeypatch.setattr(os, "stat", denied)
-    monkeypatch.setattr(SshTarget, "snapshot_file", unexpected_copy)
-    with pytest.raises(PermissionError) as error:
+    monkeypatch.setattr(SshTarget, "_command", denied)
+    with pytest.raises(OSError, match="Permission denied") as error:
         FileAccess(run.execution.target).snapshot_file(run, "result.dat", destination=destination)
-    assert error.value.filename == str(source)
+    assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
+    assert len(commands) == 1
     assert destination.read_bytes() == b"previous"
 
 
@@ -461,8 +495,11 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=(entry,)),
     ))
-    with pytest.raises(ValueError, match="outside source root"):
-        FileAccess(run.execution.target).snapshot_file(run, "result.dat")
+    destination = tmp_path / "snapshot"
+    destination.write_bytes(b"previous")
+    with pytest.raises(OSError, match="outside mapped root"):
+        FileAccess(run.execution.target).snapshot_file(run, "result.dat", destination=destination)
+    assert destination.read_bytes() == b"previous"
 
 
 def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):

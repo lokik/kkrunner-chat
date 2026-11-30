@@ -90,6 +90,7 @@ class LocalTarget(Target):
     async def query_files(self, sources, *, root=None, digest=False):
         return checked_files(await asyncio.to_thread(query_files, sources, root=root, digest=digest))
 
-    async def snapshot_file(self, source, *, destination=None):
-        return await asyncio.to_thread(local_snapshot, source, destination=destination)
+    async def snapshot_file(self, source, *, destination=None, source_directory=None):
+        return await asyncio.to_thread(local_snapshot, source, destination=destination,
+                                       source_directory=source_directory)
 
