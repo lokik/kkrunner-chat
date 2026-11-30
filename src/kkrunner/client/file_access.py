@@ -48,8 +48,8 @@ class FileAccess:
         normalized = posixpath.normpath(remote)
         if not posixpath.isabs(normalized):
             raise ValueError(f"Remote snapshot path must be absolute: {remote}")
-        return run_on_client_loop_sync(
-            transport.snapshot_file, self.target, normalized, destination=destination, source_directory=root,
+        return transport.snapshot_file(
+            self.target, normalized, destination=destination, source_directory=root,
         )
 
     def resolve_result_files(self, run, files):

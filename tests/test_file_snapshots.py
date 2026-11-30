@@ -138,24 +138,24 @@ def test_snapshot_requires_generic_stream_support(tmp_path):
     destination.write_bytes(b"keep")
     for path in (None, destination):
         with pytest.raises(NotImplementedError):
-            asyncio.run(file_transport.snapshot_file(Target(), "source", destination=path))
+            file_transport.snapshot_file(Target(), "source", destination=path)
     assert destination.read_bytes() == b"keep"
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory):
+def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory, monkeypatch):
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.write_bytes(b"first")
 
-    async def verify():
-        transport = factory()
-        assert await file_transport.snapshot_file(transport, source) == b"first"
-        assert await file_transport.snapshot_file(transport, source, destination=target) == target
-        source.write_bytes(b"second")
-        assert await file_transport.snapshot_file(transport, source, destination=target) == target
-
-    asyncio.run(verify())
+    transport = factory()
+    if transport.is_local:
+        monkeypatch.setattr(file_transport, "run_on_client_loop_sync",
+                            lambda *a, **k: pytest.fail("Local snapshot needs no event loop"))
+    assert file_transport.snapshot_file(transport, source) == b"first"
+    assert file_transport.snapshot_file(transport, source, destination=target) == target
+    source.write_bytes(b"second")
+    assert file_transport.snapshot_file(transport, source, destination=target) == target
     assert target.read_bytes() == b"second"
     assert not list(tmp_path.glob(".*.tmp"))
 
@@ -567,7 +567,7 @@ def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypa
         pytest.fail("Missing historical mapping must not trigger target I/O")
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr("kkrunner.client.file_access.run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(file_transport, "snapshot_file", unexpected)
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         access.snapshot_file(record, "result.dat")
     with pytest.raises(ValueError, match="requires a committed file mapping"):
