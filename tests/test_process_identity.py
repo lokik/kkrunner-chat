@@ -9,17 +9,13 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
+from kkrunner.support import process_identity as identity_module
 from kkrunner.support.process_identity import ProcessIdentity
+from kkrunner.support.procfs import read_proc_stat
 
 
 def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_RUNNING, running=True):
-    # Synthetic psutil identities must also have a verifiable Linux boot ID.
-    # Production intentionally rejects PID+start_time without that provenance.
-    import kkrunner.support.process_identity as identity_module
-    monkeypatch.setattr(
-        identity_module, "_read_boot_id",
-        lambda: "12345678-1234-4234-8234-123456789abc",
-    )
+    monkeypatch.setattr(identity_module, "sys", SimpleNamespace(platform="darwin"))
     instances = []
 
     class Process:
@@ -40,89 +36,48 @@ def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_
     return instances
 
 
-def test_linux_identity_ignores_clock_adjustment_between_observations(monkeypatch):
-    monkeypatch.setattr(psutil, "LINUX", True)
-    clock = SimpleNamespace(boot=1_700_000_000.0)
-    monkeypatch.setattr(psutil, "boot_time", lambda: clock.boot)
-    fake_process(monkeypatch, created=lambda: clock.boot + 1234.56)
-    original = ProcessIdentity.read(42)
-    for offset in (3600, -7200, 0.25):
-        clock.boot += offset
-        assert original.is_running()
-        assert ProcessIdentity.read(42).start_time == pytest.approx(1234.56, abs=1e-6, rel=0)
-
-
-def test_clock_adjustment_during_read_retries_with_fresh_process(monkeypatch):
-    monkeypatch.setattr(psutil, "LINUX", True)
-    readings = iter((1000.0, 4600.0, 4600.0, 4600.0))
-    monkeypatch.setattr(psutil, "boot_time", lambda: next(readings))
-    created = iter((1100.0, 4700.0))
-    instances = fake_process(monkeypatch, created=lambda: next(created))
-    identity = ProcessIdentity.read(42)
-    assert identity.start_time == pytest.approx(100.0, abs=1e-6, rel=0)
-    assert len(instances) == 2
-
-
-def test_persistently_unstable_clock_does_not_confirm_identity(monkeypatch):
-    monkeypatch.setattr(psutil, "LINUX", True)
-    calls = iter(range(1000, 1010))
-    monkeypatch.setattr(psutil, "boot_time", lambda: float(next(calls)))
-    instances = fake_process(monkeypatch)
-    assert not ProcessIdentity(42, 100.0, "linux-boot").is_running()
-    assert len(instances) == 3
-
-
-@pytest.mark.parametrize("linux,basis", [(True, "linux-boot"), (False, "epoch")])
-def test_recycled_pid_is_rejected(monkeypatch, linux, basis):
-    monkeypatch.setattr(psutil, "LINUX", linux)
-    monkeypatch.setattr(psutil, "boot_time", lambda: 1_700_000_000.0)
+def test_epoch_recycled_pid_is_rejected(monkeypatch):
     created = SimpleNamespace(value=1_700_001_234.56)
     fake_process(monkeypatch, created=lambda: created.value)
     identity = ProcessIdentity.read(42)
-    assert identity.time_basis == basis
+    assert identity.time_basis == "epoch"
     created.value += 0.001
     assert not identity.is_running()
 
 
 def test_pid_reuse_during_read_is_rejected(monkeypatch):
-    monkeypatch.setattr(psutil, "LINUX", False)
     fake_process(monkeypatch, running=False)
     assert ProcessIdentity.read(42) is None
 
 
 @pytest.mark.parametrize("error", [psutil.NoSuchProcess(42), psutil.AccessDenied(42), psutil.ZombieProcess(42)])
-@pytest.mark.parametrize("operation", ["Process", "create_time", "status", "is_running", "boot_time"])
+@pytest.mark.parametrize("operation", ["Process", "create_time", "status", "is_running"])
 def test_failed_read_never_confirms_identity(monkeypatch, error, operation):
-    monkeypatch.setattr(psutil, "LINUX", True)
-    monkeypatch.setattr(psutil, "boot_time", lambda: 1_700_000_000.0)
     fake_process(monkeypatch)
 
     def fail(*args):
         raise error
 
-    if operation in ("Process", "boot_time"):
+    if operation == "Process":
         monkeypatch.setattr(psutil, operation, fail)
     else:
         monkeypatch.setattr(psutil.Process, operation, fail)
-    assert not ProcessIdentity(42, 1234.56, "linux-boot").is_running()
+    assert not ProcessIdentity(42, 1_700_001_234.56, "epoch").is_running()
 
 
 @pytest.mark.parametrize("status", [psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD])
 def test_dead_process_is_not_running(monkeypatch, status):
-    monkeypatch.setattr(psutil, "LINUX", False)
     fake_process(monkeypatch, status=status)
     assert ProcessIdentity.read(42) is None
 
 
 def test_other_platforms_use_epoch_and_never_read_boot_time(monkeypatch):
-    monkeypatch.setattr(psutil, "LINUX", False)
     monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Only Linux normalizes against boot time"))
     fake_process(monkeypatch, created=1_700_000_123.456)
     assert ProcessIdentity.read(42) == ProcessIdentity(42, 1_700_000_123.456, "epoch")
 
 
 def test_tolerance_only_covers_float_roundoff(monkeypatch):
-    monkeypatch.setattr(psutil, "LINUX", False)
     created = 1_700_000_123.456
     fake_process(monkeypatch, created=created)
     assert ProcessIdentity(42, created + 0.0000005, "epoch").is_running()
@@ -175,82 +130,68 @@ assert identity.is_running(), identity
 
 @pytest.fixture
 def synthetic_linux_proc(tmp_path, monkeypatch):
-    if not psutil.LINUX:
-        pytest.skip("The synthetic proc fixture exercises the real Linux psutil backend")
-    # PROCFS_PATH is public psutil API; psutil itself reads these synthetic files.
-    monkeypatch.setattr(psutil, "PROCFS_PATH", str(tmp_path))
-    pid = 42
-    process_dir = tmp_path / str(pid)
+    monkeypatch.setattr(identity_module, "sys", SimpleNamespace(platform="linux"))
+    boot_id = "12345678-1234-4234-8234-123456789abc"
+    process_dir = tmp_path / "42"
     process_dir.mkdir()
+    monkeypatch.setattr(identity_module, "read_proc_stat",
+                        lambda path: read_proc_stat(tmp_path / path.removeprefix("/proc/")))
+    monkeypatch.setattr(identity_module, "read_boot_id", lambda: boot_id)
+    monkeypatch.setattr(identity_module.os, "sysconf", lambda name: 100)
+    monkeypatch.setattr(psutil, "Process", lambda *args: pytest.fail("Linux must use procfs"))
+    monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Linux must not read wall clock"))
 
-    def write(*, boot=1_700_000_000, ticks=123456, state="S"):
+    def write(*, ticks=123456, state="S"):
         fields = ["0"] * 50
         fields[0], fields[19] = state, str(ticks)
-        (process_dir / "stat").write_text(f"{pid} (synthetic process) " + " ".join(fields) + "\n")
-        (tmp_path / "stat").write_text(f"btime {boot}\n")
+        (process_dir / "stat").write_bytes(b"42 (synthetic\xff) " + (" ".join(fields) + "\n").encode("ascii"))
 
     write()
-    return write, pid
+    return write, boot_id
 
 
-def test_real_psutil_normalized_time_survives_forward_and_backward_clock_steps(synthetic_linux_proc):
-    write, pid = synthetic_linux_proc
-    original = ProcessIdentity.read(pid)
-    assert original is not None
-    cached_process = psutil.Process(pid)
-    cached_created = cached_process.create_time()
-    for boot in (1_700_003_600, 1_699_996_400, 1_700_086_400):
-        write(boot=boot)
-        # A cached Process demonstrates why subtracting a new boot time is unsafe.
-        assert cached_process.create_time() == cached_created
-        assert abs(cached_process.create_time() - psutil.boot_time() - original.start_time) > 1
-        fresh = psutil.Process(pid).create_time() - psutil.boot_time()
-        assert fresh == pytest.approx(original.start_time, abs=1e-6, rel=0)
-        assert original.is_running()
+def test_linux_identity_uses_exact_kernel_ticks(synthetic_linux_proc):
+    write, boot_id = synthetic_linux_proc
+    original = ProcessIdentity.read(42)
+    assert original == ProcessIdentity(42, 1234.56, "linux-boot", boot_id)
+    assert original.is_running()
+    write(ticks=123457)
+    assert not original.is_running()
 
 
-def test_real_psutil_retries_a_clock_step_between_calls(synthetic_linux_proc, monkeypatch):
-    write, pid = synthetic_linux_proc
-    boot_time = psutil.boot_time
-    calls = []
-
-    def adjust_after_first_read():
-        value = boot_time()
-        calls.append(value)
-        if len(calls) == 1:
-            write(boot=1_700_003_600)
-        return value
-
-    monkeypatch.setattr(psutil, "boot_time", adjust_after_first_read)
-    identity = ProcessIdentity.read(pid)
-    assert identity is not None
-    assert len(calls) == 4
-    assert identity.start_time == pytest.approx(123456 / os.sysconf("SC_CLK_TCK"), abs=1e-6, rel=0)
+@pytest.mark.parametrize("state", ["Z", "X", "x"])
+def test_linux_dead_process_is_not_running(synthetic_linux_proc, state):
+    write, _ = synthetic_linux_proc
+    write(state=state)
+    assert ProcessIdentity.read(42) is None
 
 
-def test_real_psutil_detects_reuse_between_creation_time_and_status(synthetic_linux_proc, monkeypatch):
-    write, pid = synthetic_linux_proc
-    status = psutil.Process.status
+@pytest.mark.parametrize("error", [OSError, ValueError, IndexError])
+@pytest.mark.parametrize("operation", ["read_boot_id", "read_proc_stat"])
+def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeypatch, operation, error):
+    original = ProcessIdentity.read(42)
 
-    def recycled_status(process):
-        write(ticks=123457)
-        return status(process)
+    def fail(*args):
+        raise error("unavailable")
 
-    monkeypatch.setattr(psutil.Process, "status", recycled_status)
-    assert ProcessIdentity.read(pid) is None
+    monkeypatch.setattr(identity_module, operation, fail)
+    assert ProcessIdentity.read(42) is None
+    assert not original.is_running()
 
 
-def test_normalized_identity_survives_clock_step_and_reader_restart(synthetic_linux_proc, tmp_path):
-    write, pid = synthetic_linux_proc
-    identity = ProcessIdentity.read(pid)
-    write(boot=1_700_003_600)
-    code = """
-import json, sys, psutil
-from kkrunner.support.process_identity import ProcessIdentity
-psutil.PROCFS_PATH = sys.argv[1]
-assert ProcessIdentity.from_dict(json.loads(sys.argv[2])).is_running()
-"""
-    subprocess.run([sys.executable, "-c", code, str(tmp_path), json.dumps(identity.to_dict())], check=True, timeout=10)
+def test_linux_boot_mismatch_rejects_recycled_identity(synthetic_linux_proc, monkeypatch):
+    original = ProcessIdentity.read(42)
+    monkeypatch.setattr(identity_module, "read_boot_id",
+                        lambda: "87654321-1234-4234-8234-123456789abc")
+    assert not original.is_running()
+
+
+def test_kernel_identity_agrees_with_direct_start_ticks():
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Linux kernel identity")
+    identity = ProcessIdentity.read(os.getpid())
+    fields = read_proc_stat(f"/proc/{os.getpid()}/stat")
+    assert identity.start_time == int(fields[19]) / os.sysconf("SC_CLK_TCK")
 
 
 def test_saved_process_identity_does_not_load_process_inspection():
@@ -272,6 +213,6 @@ assert ProcessIdentity.read(0) is None
 assert "psutil" not in sys.modules
 
 assert ProcessIdentity.read(os.getpid()) is not None
-assert "psutil" in sys.modules
+assert ("psutil" in sys.modules) == (not sys.platform.startswith("linux"))
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)

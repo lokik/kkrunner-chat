@@ -3,6 +3,7 @@
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.support.decorators import depends_on, portable
+from kkrunner.support.procfs import read_boot_id, read_proc_stat
 
 
 @portable
@@ -28,14 +29,7 @@ def parse_cancel_identity(remote_id):
 
 
 @portable
-def read_proc_stat(path):
-    """Read procfs fields after the parenthesized process name."""
-    with open(path, encoding="ascii") as source:
-        return source.read().rsplit(")", 1)[1].split()
-
-
-@portable
-@depends_on(read_proc_stat)
+@depends_on(read_proc_stat, read_boot_id)
 def observe_linux_process(pid, start, boot):
     """Observe the original group using a parsed Linux process identity."""
     import os
@@ -44,8 +38,7 @@ def observe_linux_process(pid, start, boot):
     if not sys.platform.startswith("linux"):
         return "unknown", "Linux process identity cannot be verified on this host"
     try:
-        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
-            current_boot = source.read().strip()
+        current_boot = read_boot_id()
         if current_boot != boot:
             return "finished", "Process belongs to an earlier boot; exit code unavailable"
         try:

@@ -10,7 +10,6 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner.backends.implementations.direct.backend import DirectBackend
-from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends.config import BackendConfig
@@ -41,8 +40,10 @@ def _identity(pid):
     return f"direct:{pid}:{int(fields[19])}:{boot}"
 
 
-def test_direct_backend_advertises_cancel_capability():
-    assert BackendCapability.CANCEL in BackendConfig("direct").supports
+def test_direct_backend_accepts_verified_cancel_identity():
+    assert BackendConfig("direct").cancel_unavailable_reason(
+        "direct:42:123:00000000-0000-0000-0000-000000000000"
+    ) is None
 
 
 def test_direct_cancel_rejects_legacy_session_identity():
