@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import posixpath
-from asyncio.subprocess import Process
 from dataclasses import asdict
 from functools import cached_property
 from pathlib import Path
@@ -83,9 +82,6 @@ class Target:
 
     async def call_async(self, operation: Operation, *args, **kwargs):
         """Await transport of one synchronous native operation without blocking the loop."""
-        raise NotImplementedError
-
-    async def start(self, argv, *, cwd=None, stdin=None) -> Process:
         raise NotImplementedError
 
     def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):

@@ -202,9 +202,10 @@ def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
     async def run_worker():
         # Keep the control pipe open while the target runs: EOF means SSH
         # disconnection and must cancel a direct process.
-        process = await LocalTarget().start(
-            (sys.executable, "-u", "-c", WORKER_SOURCE, json.dumps({"args": [request], "kwargs": {}})),
-            stdin=asyncio.subprocess.PIPE,
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-u", "-c", WORKER_SOURCE, json.dumps({"args": [request], "kwargs": {}}),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         try:
             out, err = await asyncio.wait_for(

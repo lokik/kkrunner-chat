@@ -57,10 +57,7 @@ class SshTarget(Target):
 
     async def _start_framed(self, operation, argument, options, *, mode):
         command = operation_command(operation, python=self.python_command, framed=mode)
-        return await self.start(
-            (*command, operation_payload((argument,), options)),
-            stdin=asyncio.subprocess.PIPE,
-        )
+        return await self._start_command((*command, operation_payload((argument,), options)))
 
     async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
@@ -107,7 +104,7 @@ class SshTarget(Target):
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
-            process = await self.start(command, stdin=asyncio.subprocess.PIPE)
+            process = await self._start_command(command)
             try:
                 stdout, stderr = await process.communicate(payload)
             except BaseException:
@@ -175,10 +172,10 @@ class SshTarget(Target):
             command = "cd {} && exec {}".format(shlex.quote(os.fspath(cwd)), command)
         return [self.ssh, *self.options, self.host, command]
 
-    async def start(self, argv, *, cwd=None, stdin=None):
+    async def _start_command(self, argv):
         return await asyncio.create_subprocess_exec(
-            *self._command(argv, cwd),
-            stdin=stdin,
+            *self._command(argv),
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
