@@ -528,3 +528,57 @@ def test_prelaunch_cancellation_does_not_repeat_failed_resource_cleanup(tmp_path
         run.wait()
     assert run.cancel().result(timeout=5) is None
     assert calls == ["close"]
+
+
+def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_path, monkeypatch):
+    execution = _ControlledExecution()
+    run = native_run(execution, detached=True)
+    request = prepare_native_submission(run, {"directory": str(tmp_path)})
+    closed = []
+
+    async def monitor(*args, **kwargs):
+        assert run._loop is asyncio.get_running_loop()
+        assert run._output_requested is not None
+        raise RuntimeError("native operation failed before backend call")
+
+    async def close():
+        closed.append(True)
+        assert run._observer is None
+        assert run._output_requested is None
+        assert run._loop is asyncio.get_running_loop()
+
+    monkeypatch.setattr(run, "_monitor_native", monitor)
+    monkeypatch.setattr(execution, "close", close)
+    with pytest.raises(RuntimeError, match="native operation failed"):
+        asyncio.run(run._execute_native(request=request, follow_options=native_observation(run)))
+    assert closed == [True]
+    assert run._loop is None
+    assert not execution.entered.is_set()
+
+
+def test_listener_registered_during_native_scope_initialization(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import kkrunner.runs.run as run_module
+    from kkrunner.client.contracts import OutputSubscription
+
+    execution = _ControlledExecution()
+    run = native_run(execution, detached=True)
+    request = prepare_native_submission(run, {"directory": str(tmp_path)})
+    seen = []
+
+    def subscription(enabled):
+        assert not enabled
+        # The snapshot has already been taken; the listener update must
+        # reach the newly registered owner loop.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(run.add_output_listener, lambda *_: None).result(timeout=5)
+        return OutputSubscription(enabled)
+
+    async def monitor(*args, **kwargs):
+        await asyncio.sleep(0)
+        seen.append(run._output_requested.enabled)
+
+    monkeypatch.setattr(run_module, "OutputSubscription", subscription)
+    monkeypatch.setattr(run, "_monitor_native", monitor)
+    asyncio.run(run._execute_native(request=request, follow_options=native_observation(run)))
+    assert seen == [True]
