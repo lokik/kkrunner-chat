@@ -620,3 +620,35 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
 
     asyncio.run(scenario())
 
+
+
+def test_queued_cancel_does_not_contact_backend_after_native_completion():
+    async def exercise():
+        run, execution, _ = _controlled_job(already_running=True)
+        future = run.cancel()
+        assert not future.done()
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert await asyncio.wrap_future(future) is None
+        assert execution.cancel_calls == 0
+        assert run.state is RunState.FINISHED
+        assert run.return_code == 0
+
+    asyncio.run(exercise())
+
+
+def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
+    run, execution, _ = _controlled_job(already_running=True, detached=True)
+    before = run.record
+
+    def unexpected(_):
+        pytest.fail("Cancellation must use the committed record")
+
+    async def cancel(identity, *, detached):
+        assert identity == before.execution.backend_id
+        assert detached is before.detached
+        return ExecutionStatus(RunState.CANCELLED)
+
+    monkeypatch.setattr(type(run), "backend_id", property(unexpected))
+    monkeypatch.setattr(type(run), "detached", property(unexpected))
+    monkeypatch.setattr(execution, "cancel", cancel)
+    assert run.cancel().result(timeout=5).state is RunState.CANCELLED

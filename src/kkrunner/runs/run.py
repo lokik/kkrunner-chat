@@ -946,11 +946,12 @@ class Run:
     def _ensure_cancel_task(self, *, starting=False):
         with self._lock:
             future = self._cancel_future
+            record = self.record
             if (future is None or future.done() or self._cancel_task is not None
-                    or self.backend_id is None or (not starting and self._observer is None)):
+                    or record.execution.backend_id is None or (not starting and self._observer is None)):
                 return
-            if not self.state.is_terminal:
-                task = asyncio.create_task(self._cancel_and_publish(self.backend_id))
+            if not record.state.is_terminal:
+                task = asyncio.create_task(self._cancel_and_publish())
                 self._cancel_task = task
                 task.add_done_callback(lambda task: self._cancel_completed(task, future))
                 return
@@ -972,9 +973,11 @@ class Run:
                 if self._cancel_future is future:
                     self._cancel_task = None
 
-    async def _cancel_and_publish(self, backend_id):
+    async def _cancel_and_publish(self):
         before = self.record
-        status = await self._binding.cancel(backend_id, detached=before.detached)
+        if before.state.is_terminal:
+            return None
+        status = await self._binding.cancel(before.execution.backend_id, detached=before.detached)
         if status is not None:
             with self._lock:
                 record = self._record_native(status, before=before)
@@ -1009,17 +1012,16 @@ class Run:
             if self._loop is not None:
                 self._schedule(self._ensure_cancel_task)
                 return future
-            if self.backend_id is None:
+            if self.record.execution.backend_id is None:
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
             self._cancel_task = future  # dispatched outside the observation loop
-            backend_id = self.backend_id
 
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             try:
-                future.set_result(run_coro_sync(self._cancel_and_publish(backend_id)))
+                future.set_result(run_coro_sync(self._cancel_and_publish()))
             except BaseException as exc:
                 future.set_exception(exc)
             finally:
@@ -1027,7 +1029,7 @@ class Run:
                     if self._cancel_future is future:
                         self._cancel_task = None
         else:
-            task = loop.create_task(self._cancel_and_publish(backend_id))
+            task = loop.create_task(self._cancel_and_publish())
             with self._lock:
                 self._cancel_task = task
             task.add_done_callback(lambda task: self._cancel_completed(task, future))
