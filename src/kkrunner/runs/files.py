@@ -17,7 +17,6 @@ from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files import transport
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.records import _changed_record
-from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 def receipt_ready_to_acknowledge(run):
@@ -225,8 +224,8 @@ def retrieve_result_files(record, *, reserve):
                 [os.path.dirname(path) for path in transfers]
             )
             try:
-                run_on_client_loop_sync(
-                    transport.get_files, record.execution.target, pairs,
+                transport.get_files(
+                    record.execution.target, pairs,
                     source_directory=source_directory,
                     destination_directory=destination_directory,
                     conditions=conditions, results=results, best_effort=True,
