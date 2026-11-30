@@ -317,7 +317,8 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path):
     assert refreshed.state == RunState.RUNNING
     assert executor.status_calls == [(queued.execution,)]
 
-def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
+@pytest.mark.parametrize("busy", [False, True])
+def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeypatch, busy):
     manager = _manager(tmp_path)
     executor = _Executor()
     use_test_client(manager, executor)
@@ -327,9 +328,31 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     stale = save_snapshot(record, state=RunState.SUBMITTING)
     current = save_snapshot(stale, state=RunState.QUEUED,
                                  execution=stale.execution.submitted("native"))
-    refreshed, = manager.refresh((stale,))
-    assert refreshed.state == RunState.RUNNING
-    assert executor.status_calls == [(current.execution,)]
+    other = manager.store.save(manager.new_record(
+        directory=tmp_path / "other", target=executor.target, backend=executor.backend,
+    ))
+    other = save_snapshot(other, state=RunState.QUEUED, execution=other.execution.submitted("other"))
+    reads = []
+    get = manager.store.get
+
+    def read(run_id):
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(manager.store, "get", read)
+    owner = manager.store.observation_lock(stale)
+    if busy:
+        assert owner.acquire(blocking=False)
+    try:
+        refreshed = manager.refresh((stale, other))
+        assert [item.state for item in refreshed] == [RunState.RUNNING, RunState.RUNNING]
+        assert executor.status_calls == [(current.execution, other.execution)]
+        assert reads == [stale.id]
+    finally:
+        if busy:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("source", ["history", "processing", "completed"])

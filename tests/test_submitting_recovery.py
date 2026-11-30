@@ -103,7 +103,7 @@ def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
     replacement = _record(manager, client, tmp_path)
 
     with pytest.raises(DuplicateSubmissionError):
-        asyncio.run(manager.reserve_async(replacement, recover_conflicts=True))
+        manager.reserve(replacement, recover_conflicts=True)
 
     stored = manager.store.get(uncertain.id)
     assert stored.state == expected_state
@@ -273,3 +273,31 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         [("native-job", RunState.QUEUED)] if with_status
         else [("native-job", RunState.SUBMITTING), ("native-job", RunState.QUEUED)]
     )
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_unresolved_submission_reads_history_only_in_ownership_scope(tmp_path, monkeypatch, busy):
+    client = _RecoveringExecutor(None)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    record = manager.reserve(_record(manager, client, tmp_path))
+    reads = []
+    get = manager.store.get
+
+    def read(run_id):
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(manager.store, "get", read)
+    owner = manager.store.observation_lock(record)
+    if busy:
+        assert owner.acquire(blocking=False)
+    try:
+        assert manager.refresh((record,)) == (record,)
+        assert reads == [record.id]
+        assert len(client.recovery_calls) == (0 if busy else 1)
+    finally:
+        if busy:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
