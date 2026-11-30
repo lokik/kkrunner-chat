@@ -1184,3 +1184,52 @@ def test_read_batch_opens_both_sources_before_first_delivery(tmp_path, sources):
     replacement.write_bytes(b"replacement error")
     os.replace(replacement, err)
     assert list(chunks) == [("err", b"original error")]
+
+
+@pytest.mark.parametrize("late_entry", ["file", "directory"])
+def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
+    out, err = tmp_path / "out", tmp_path / "err"
+    out.write_bytes(b"output")
+    paths = {"out": out, "err": err}
+    offsets = dict.fromkeys(paths, 0)
+    limits = output_sizes(paths, sources)
+    assert limits == {"out": 6, "err": 0}
+    assert set(sources) == {"out"}
+    if late_entry == "file":
+        err.write_bytes(b"not part of the frozen range")
+    else:
+        err.mkdir()
+    assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == [
+        ("out", b"output"),
+    ]
+    assert set(sources) == {"out"}
+    assert offsets == {"out": 6, "err": 0}
+
+
+def test_replay_does_not_open_a_path_created_after_completion_snapshot(tmp_path, notification_mode):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    out, err = tmp_path / "out", tmp_path / "err"
+    original = b"x" * (65536 * 3)
+    out.write_bytes(original)
+
+    class Sink(io.BytesIO):
+        def write(self, data):
+            if not err.exists():
+                err.mkdir()
+            return super().write(data)
+
+    async def check():
+        sink = Sink()
+        errors = io.BytesIO()
+        facts = {"state": "finished", "return_code": 0}
+        reply = await controlled_named_files(
+            facts, sink, errors, stdout_path=out, stderr_path=err,
+            stdout_offset=0, stderr_offset=0, control=asyncio.StreamReader(),
+        )
+        assert reply == dict(facts, output_drained=True)
+        assert sink.getvalue() == original
+        assert errors.getvalue() == b""
+
+    asyncio.run(check())
