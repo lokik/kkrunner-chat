@@ -939,21 +939,27 @@ class Run:
                 with self._lock:
                     self._observer = None
                     self._output_requested = None
-                    cancel_task = self._cancel_task
+                    # Only dispatched requests may be awaited here. A queued
+                    # request will be resolved when this caller releases its loop.
+                    cancellation = self._cancel_future if self._cancel_task is not None else None
                 try:
-                    if cancel_task is not None:
-                        # An idle cancellation may already have been dispatched
-                        # when this caller starts observing the same execution.
-                        # wrap_future also accepts an existing asyncio Task unchanged.
-                        await asyncio.gather(asyncio.wrap_future(cancel_task), return_exceptions=True)
+                    if cancellation is not None and not cancellation.done():
+                        # Wait for the published result, regardless of which
+                        # event loop dispatched the native operation.
+                        barrier = asyncio.gather(asyncio.wrap_future(cancellation), return_exceptions=True)
+                        interrupted = None
+                        while not barrier.done():
+                            try:
+                                await asyncio.shield(barrier)
+                            except asyncio.CancelledError as exc:
+                                interrupted = exc
+                        if interrupted is not None:
+                            raise interrupted
+                finally:
                     try:
                         await self._binding.close()
                     except BaseException as exc:
                         self._output_error = self._output_error or exc
-                finally:
-                    with self._lock:
-                        if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
-                            self._cancel_task = None
             completed = True
         finally:
             if not submit_only or not completed:
@@ -996,6 +1002,12 @@ class Run:
             future.set_exception(exc)
         else:
             future.set_result(result)
+        finally:
+            # Release the task at its own completion, not at observer teardown.
+            # A Future callback may already have installed another request.
+            with self._lock:
+                if self._cancel_future is future:
+                    self._cancel_task = None
 
     async def _cancel_and_publish(self, backend_id):
         before = self.record
@@ -1060,8 +1072,14 @@ class Run:
                 future.set_result(run_coro_sync(self._cancel_and_publish(backend_id)))
             except BaseException as exc:
                 future.set_exception(exc)
+            finally:
+                with self._lock:
+                    if self._cancel_future is future:
+                        self._cancel_task = None
         else:
             task = loop.create_task(self._cancel_and_publish(backend_id))
+            with self._lock:
+                self._cancel_task = task
             task.add_done_callback(lambda task: self._cancel_completed(task, future))
         return future
 
