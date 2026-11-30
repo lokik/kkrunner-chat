@@ -357,8 +357,7 @@ class FileSession:
         from kkrunner.files.availability import record_result_patterns
 
         try:
-            root = (manifest.mapping.remote_root if manifest.mapping is not None
-                    else await self.context._resolved_remote_root())
+            root = manifest.mapping.remote_root
             requests = list(dict.fromkeys(
                 (entry.remote_path, syntax) for _, entry, syntax in patterns
             ))
@@ -480,8 +479,7 @@ class FileSession:
 
         if not downloads:
             return
-        root = (self._files.mapping.remote_root if self._files.mapping is not None
-                else await self.context._resolved_remote_root())
+        root = self._files.mapping.remote_root
         # Preserve the explicit destination's parent alias semantics while
         # publishing only within the established local mapping root.
         destinations = {local: directory_entry_path(local) for _, local in downloads}
@@ -662,8 +660,11 @@ class FileSession:
     def from_attachment(cls, target, execution, files):
         """Restore file declarations and their mapping without target I/O."""
         from kkrunner.client.file_context import FileContext
-        if not target.is_local and execution.directory.remote is None:
-            raise ValueError("Remote run lacks working directory")
+        if not target.is_local:
+            if execution.directory.remote is None:
+                raise ValueError("Remote run lacks working directory")
+            if files.mapping is None and files.result_files:
+                raise ValueError("Remote result collection requires a committed file mapping")
         directory = execution.directory
         if target.is_local and directory.remote is not None:
             directory = replace(directory, remote=None)
