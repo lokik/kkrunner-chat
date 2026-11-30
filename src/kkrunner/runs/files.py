@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
-from itertools import chain, repeat
+from itertools import repeat
 from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
@@ -77,32 +77,46 @@ def acknowledge_receipts(record, *, submission=False, result=False, client=None,
     return False
 
 
-def _missing_result_files(result_files, *, include_outputs=True):
-    # Submission captures inputs independently of terminal output capture.
-    # Historical restoration never expands unresolved declarations.
-    captured = result_files.captured_at is not None
-    inputs = result_files.inputs
-    paths = {}
-    for entry in inputs:
-        if entry.version is not None:
-            paths.setdefault(os.fspath(entry.version.path), (entry.remote_path, False))
-    declarations = () if captured or paths else inputs
-    if include_outputs:
-        outputs = result_files.outputs.collected()
-        if captured:
-            paths.update(
-                (os.fspath(entry.version.path), (entry.remote_path, False))
-                for entry in sorted((entry for entry in outputs if entry.version is not None),
-                                    key=lambda entry: entry.version.path)
-            )
-        else:
-            declarations = chain(declarations, outputs)
+def _historical_files(files, *, include_outputs=True):
+    """Select literal sources and content evidence without expanding declarations."""
+    captured = files.captured_at is not None
+    paths, versions = {}, {}
 
-    # Keep the recorded source with the selected literal destination.
-    # Recorded identities require existence; uncaptured declarations need a
-    # regular file. Preserve the stronger check for overlapping roles.
-    paths.update((entry.local_path, (entry.remote_path, True)) for entry in declarations
-                 if entry.kind == "file" and entry.local_path is not None)
+    def remember(version, *, output=False):
+        path = os.path.abspath(version.path)
+        previous = versions.get(path)
+        # Greatest recorded string spelling wins; for an identical name,
+        # keep the first input but the last output.
+        if (previous is None or str(version.path) > str(previous.path)
+                or output and str(version.path) == str(previous.path)):
+            versions[path] = version
+
+    materialized = isinstance(files.inputs, InputFiles)
+    for entry in files.inputs:
+        if (version := entry.version) is not None:
+            paths.setdefault(os.fspath(version.path), (entry.remote_path, False))
+            if materialized:
+                remember(version)
+    if not captured and not paths:
+        paths.update((entry.local_path, (entry.remote_path, True))
+                     for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
+
+    recorded_outputs = {}
+    result_paths = set()
+    for entry in files.outputs.collected():
+        if entry.kind == "file" and entry.local_path is not None:
+            result_paths.add(entry.local_path)
+            if include_outputs and not captured:
+                paths[entry.local_path] = entry.remote_path, True
+        if (version := entry.version) is not None:
+            # Even excluded outputs can provide the final identity of an input.
+            remember(version, output=True)
+            if include_outputs and captured:
+                recorded_outputs[version.path] = entry.remote_path
+    # Preserve the recorded Path ordering, distinct from digest precedence.
+    paths.update((os.fspath(path), (recorded_outputs[path], False))
+                 for path in sorted(recorded_outputs))
+
     missing = {}
     for path, (remote, declared) in paths.items():
         try:
@@ -115,7 +129,12 @@ def _missing_result_files(result_files, *, include_outputs=True):
         else:
             if declared and not stat.S_ISREG(info.st_mode):
                 missing[path] = remote
-    return missing
+
+    if missing:
+        result_paths.intersection_update(missing)
+        result_paths.update(entry.local_path for entry in files.outputs.caches
+                            if entry.collect and entry.kind == "file" and entry.local_path in missing)
+    return missing, versions, result_paths
 
 
 def _update_file_availabilities(record, updates):
@@ -142,7 +161,7 @@ def retrieve_result_files(record, *, reserve):
         return record
     if record.execution.backend_id is None and record.files.captured_at is None:
         return record
-    missing = _missing_result_files(
+    missing, versions, result_paths = _historical_files(
         record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
                                        and record.file_failure_phase != FailurePhase.DISCOVERY),
     )
@@ -150,31 +169,6 @@ def retrieve_result_files(record, *, reserve):
         return record
 
     access = FileAccess(record.execution.target)
-
-    # Select identities directly from their owners. For one normalized
-    # pathname the greatest recorded spelling wins; for identical spellings
-    # retain the first input but let the final output supersede it.
-    files = record.files
-    versions = {}
-    if isinstance(files.inputs, InputFiles):
-        for entry in files.inputs:
-            if (version := entry.version) is not None:
-                path = os.path.abspath(version.path)
-                previous = versions.get(path)
-                if previous is None or str(version.path) > str(previous.path):
-                    versions[path] = version
-
-    result_paths = {entry.local_path for entry in files.outputs.caches
-                    if entry.collect and entry.kind == "file" and entry.local_path in missing}
-    for entry in files.outputs.collected():
-        # Only concrete regular results have availability to update.
-        if entry.kind == "file" and entry.local_path in missing:
-            result_paths.add(entry.local_path)
-        if (version := entry.version) is not None:
-            path = os.path.abspath(version.path)
-            previous = versions.get(path)
-            if previous is None or str(version.path) >= str(previous.path):
-                versions[path] = version
 
     # Each destination has one transfer, one agreed digest and all its
     # requested aliases. Reserve all mapped requests before attempting I/O
