@@ -104,7 +104,7 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
     assert entries[str(exact)].availability_state == "available"
     assert entries[str(overlap)].availability_state == "available"
     assert not entries[str(overlap)].discovered
-    assert entries[str(pattern)].availability_state == "available"
+    assert str(pattern) not in entries
     assert {entry.local_path for entry in runner.files.outputs
             if entry.discovered} == {str(workdir / f"part-{name}.dat") for name in "bc"}
     remote_workdir = remote_root / "calculation"
@@ -190,7 +190,7 @@ def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
     assert (workdir / "generated-new.dat").read_text() == "new"
     assert entries[str(exact)].availability_state == "skipped"
     assert entries[str(unchanged)].availability_state == "skipped"
-    assert entries[str(pattern)].availability_state == "available"
+    assert str(pattern) not in entries
     new_entry = entries[str(workdir / "generated-new.dat")]
     assert new_entry.availability_state == "available"
     assert new_entry.discovered
@@ -231,7 +231,7 @@ def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path):
     assert sum((src == remote_b for src, _ in transport.downloads)) == 1
     entries = {item.local_path: item for item in runner.files.caches}
     assert entries[str(exact)].availability_state == "available"
-    assert entries[str(pattern)].availability_state == "available"
+    assert str(pattern) not in entries
     assert exact.read_text() == "new"
 
 
@@ -414,7 +414,7 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
     assert not (workdir / "result-a.dat").exists()
     assert transport.downloads == []
     states = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
-    assert states[str(pattern)] == "available"  # Discovery succeeded, not collection.
+    assert str(pattern) not in states
     assert states[str(workdir / "result-a.dat")] == "skipped"
 
 
@@ -466,7 +466,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["output", "cache"])
-def test_mapped_wildcard_retains_original_declaration(tmp_path, kind):
+def test_mapped_wildcard_retires_original_declaration(tmp_path, kind):
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     (workdir / "alias").symlink_to(workdir, target_is_directory=True)
@@ -479,7 +479,7 @@ def test_mapped_wildcard_retains_original_declaration(tmp_path, kind):
     assert run.run().return_code == 0
     entries = run.files.outputs if kind == "output" else run.files.caches
     declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
-    assert declared[str(pattern)].availability_state == "available"
+    assert str(pattern) not in declared
     assert str(workdir / "part-*.dat") not in declared
     concrete = workdir / "part-one.dat"
     assert declared[str(concrete)].discovered
@@ -742,8 +742,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         concrete = [entry for entry in session.files.outputs if entry.discovered]
         assert [entry.local_path for entry in concrete] == [member]
         assert not concrete[0].optional
-        assert all(entry.availability_state == "available" for entry in session.files.outputs
-                   if session.files.is_pattern(entry))
+        assert not any(session.files.is_pattern(entry) for entry in session.files.outputs)
         assert not session.files.failed_files
     finally:
         session.close()

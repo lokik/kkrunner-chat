@@ -59,12 +59,11 @@ def test_discovers_outputs_and_caches_with_independent_pattern_children(tmp_path
         caches=(FileEntry(local_path=str(tmp_path / "cache-*.pot"), availability_state="pending"),),
     )
     found = discover_local_files(manifest)
-    assert len(found.outputs) == 2
-    assert found.outputs[0].availability_state == "available"
-    assert found.outputs[1].discovered
-    assert len(found.caches) == 2
-    assert found.caches[0].availability_state == "available"
-    assert found.caches[1].discovered
+    assert len(found.outputs) == len(found.caches) == 1
+    assert found.outputs[0].local_path == str(tmp_path / "out-a.dat")
+    assert found.caches[0].local_path == str(tmp_path / "cache-a.pot")
+    assert found.outputs[0].availability_state == found.caches[0].availability_state == "available"
+    assert found.outputs[0].discovered and found.caches[0].discovered
     assert discover_local_files(found) == found
 
 
@@ -86,10 +85,10 @@ def test_local_discovery_expands_shared_pattern_once(tmp_path, monkeypatch):
     monkeypatch.setattr(availability, "discover_members", expand)
     found = discover_local_files(files)
     assert calls == [((pattern, "pattern"),)]
-    assert found.outputs[0].availability_state == "skipped"
+    assert found.outputs == ()
     assert found.caches[0].availability_state == "available"
-    assert len(found.outputs) == 1
-    assert found.caches[-1].local_path == str(path)
+    assert len(found.caches) == 1
+    assert found.caches[0].local_path == str(path)
 
 
 def test_missing_optional_files_are_skipped_without_creating_them(tmp_path):
@@ -151,7 +150,7 @@ def test_local_wildcard_discovery_uses_same_glob_semantics_as_transport(tmp_path
     assert expand_local_candidates(declaration) == (str(shown / "file.dat"),)
     manifest = FileManifest(outputs=(FileEntry(declaration, availability_state="pending"),))
     discovered = discover_local_files(manifest)
-    assert [entry.local_path for entry in discovered.outputs] == [declaration, str(shown / "file.dat")]
+    assert [entry.local_path for entry in discovered.outputs] == [str(shown / "file.dat")]
 
 
 def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
@@ -546,9 +545,7 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     # not failed and not expanded into output members.
     result.unlink()
     found = discover_local_files(files)
-    assert len(found.outputs) == 1
-    assert found.outputs[0].availability_state == "skipped"
-    assert found.outputs[0].availability_message is None
+    assert found.outputs == ()
     assert {entry.local_path for entry in found.caches if entry.discovered} == {str(link)}
 
 
@@ -657,12 +654,12 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
         protected, cache_first, cache_second, failed, exact, protected, *outputs,
     ])
     assert found.stdout == manifest.stdout
-    assert [entry.local_path for entry in found.outputs] == [first, second, exact, *outputs]
+    assert [entry.local_path for entry in found.outputs] == [exact, *outputs]
     assert all(entry.availability_state == "available" for entry in found.outputs)
-    assert all(entry.discovered for entry in found.outputs[3:])
-    assert [entry.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
+    assert all(entry.discovered for entry in found.outputs[1:])
+    assert [entry.local_path for entry in found.caches] == caches
     assert all(entry.availability_state == "available" for entry in found.caches)
-    assert all(entry.discovered for entry in found.caches[2:])
+    assert all(entry.discovered for entry in found.caches)
     assert {entry.local_path for entry in found.outputs if entry.discovered} == set(outputs)
     assert {entry.local_path for entry in found.caches if entry.discovered} == set(caches)
     assert discover_local_files(found, include_streams=False) == found
@@ -731,7 +728,7 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     found = discover_local_files(manifest)
     assert not manifest.output_excluded(candidate)
     assert found.outputs[0].availability_state == "available"
-    assert found.outputs[1].local_path == str(candidate)
+    assert found.outputs[0].local_path == str(candidate)
 
 @pytest.mark.parametrize("required, excluded, expected", [
     (True, False, "failed"),
@@ -748,9 +745,12 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
         outputs=(FileEntry(pattern, optional=not required, availability_state="pending"),),
     )
     found = discover_local_files(manifest)
-    assert len(found.outputs) == 1
-    assert found.outputs[0].availability_state == expected
-    assert (found.outputs[0].availability_message is not None) == (expected == "failed")
+    if expected == "failed":
+        assert len(found.outputs) == 1
+        assert found.outputs[0].availability_state == expected
+        assert found.outputs[0].availability_message is not None
+    else:
+        assert found.outputs == ()
     if excluded:
         assert path.read_bytes() == b"input"
 
@@ -801,17 +801,18 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
     assert all(version.is_current() for version in captured.output_versions)
 
 
-def test_local_pattern_discovery_preserves_updated_declaration_availability(tmp_path):
-    # A glob declaration can also be the literal name matched by another
-    # glob. Its updated availability must be visible to the later pattern.
+def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations(tmp_path):
+    # A glob declaration can also be the literal name matched by another glob.
+    # The expression itself is not a concrete file identity.
     for name in ("first-one.dat", "out-x.dat", "out-[x].dat"):
         (tmp_path / name).write_text(name)
     patterns = ("first*.dat", "out-[x].dat", "out-[[]x].dat")
     manifest = FileManifest(outputs=tuple(FileEntry(tmp_path / name) for name in patterns))
     found = discover_local_files(manifest)
-    assert [entry.availability_state for entry in found.outputs[:3]] == ["available"] * 3
-    assert {entry.local_path for entry in found.outputs[3:]} == {
-        str(tmp_path / "first-one.dat"), str(tmp_path / "out-x.dat"),
+    assert all(entry.availability_state == "available" for entry in found.outputs)
+    assert not any(found.is_pattern(entry) for entry in found.outputs)
+    assert {entry.local_path for entry in found.outputs} == {
+        str(tmp_path / name) for name in ("first-one.dat", "out-x.dat", "out-[x].dat")
     }
 
 
@@ -1020,3 +1021,21 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
     assert len(saved) == 1
     assert fields["file_state"] == RunFileState.DONE
     assert {version.path for version in fields["files"].output_versions} == {first}
+
+
+def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path):
+    literal = tmp_path / "out-[x].dat"
+    literal.write_text("literal")
+    files = FileManifest(outputs=(
+        FileEntry(literal),
+        FileEntry(tmp_path / "out-[[]x].dat"),
+    ))
+    found = discover_local_files(files)
+    failed, = found.failed_files
+    assert found.is_pattern(failed)
+    assert failed.local_path == str(literal)
+    member, = (entry for entry in found.outputs if not found.is_pattern(entry))
+    assert member.local_path == str(literal)
+    assert member.availability_state == "available"
+    assert found.availability_state == "failed"
+    assert found.availability_message == failed.availability_message

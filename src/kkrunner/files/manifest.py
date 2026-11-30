@@ -384,7 +384,10 @@ class FileManifest:
 
     @property
     def failed_files(self):
-        return tuple(x for x in self.result_files if x.availability_state == "failed")
+        return tuple(dict.fromkeys(
+            entry for _, entries in self.result_entry_groups() for entry in entries
+            if entry.local_path is not None and entry.availability_state == "failed"
+        ))
 
     @property
     def availability_state(self):
@@ -393,9 +396,9 @@ class FileManifest:
         # A successfully resolved wildcard has no local contents of its own.
         statuses = {x.availability_state for x in results
                     if not (self.is_pattern(x) and x.availability_state == "available")}
-        if results and not statuses:
+        if not statuses and (results or self.captured_at is not None):
             return "skipped"
-        if "failed" in statuses:
+        if self.failed_files:
             return "failed"
         if not statuses or None in statuses or "pending" in statuses:
             return "pending"
@@ -405,8 +408,7 @@ class FileManifest:
 
     @property
     def availability_message(self):
-        return next((entry.availability_message for entry in self.result_files
-                     if entry.availability_state == "failed"), None)
+        return next((entry.availability_message for entry in self.failed_files), None)
 
     def merge_result(self, requested: FileManifest):
         """Accept a newer manifest without discarding captured evidence."""

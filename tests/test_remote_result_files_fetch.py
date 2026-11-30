@@ -1679,7 +1679,6 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     assert digests == [str(remote / "present.dat")]
     assert {version.path.name for version in files.output_versions} == {"present.dat"}
     assert {entry.local_path: entry.availability_state for entry in files.result_files} == {
-        str(local / "*.dat"): "available",
         str(local / "present.dat"): "available",
         str(local / "absent.dat"): "skipped",
     }
@@ -2234,8 +2233,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
                           WorkingDirectory(local, remote))
     asyncio.run(session._resolve_result_patterns(True))
     frozen = session.files
-    assert frozen.outputs[0].availability_state == "available"
-    assert all(entry.optional == optional for entry in frozen.outputs if entry.discovered)
+    assert len(frozen.outputs) == 2
+    assert all(entry.availability_state == "pending" for entry in frozen.outputs)
+    assert all(entry.optional == optional for entry in frozen.outputs)
     versions = ()
     if published:
         first.write_text(first.name)
@@ -2260,7 +2260,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
         session._files = session.files.retry_failed_files()
         with pytest.raises(FileNotFoundError, match="disappeared"):
             asyncio.run(session.finalize_async(status, sync=False))
-    assert session.files.outputs[0].availability_state == "available"
+    assert session.files.outputs[0].availability_state == (
+        "available" if published else "skipped" if optional else "failed"
+    )
     assert session.files.output_versions == versions
     assert not (local / "result-later.dat").exists()
 
