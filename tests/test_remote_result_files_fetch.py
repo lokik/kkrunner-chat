@@ -29,16 +29,16 @@ def loopback_file_transport(monkeypatch):
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
     from kkrunner.files.queries import discover_members
+    from kkrunner.files.transfer import archive_compressions, send_archive
 
     original = SshTarget.call
 
     async def call(self, operation, *args, **kwargs):
-        if operation.resolve() is discover_members:
+        if operation.resolve() in (discover_members, archive_compressions):
             return await LocalTarget().call(operation, *args, **kwargs)
         return await original(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call", call)
-    from kkrunner.files.transfer import send_archive
     original_stream = SshTarget.call_stream
 
     async def call_stream(self, operation, *args, **kwargs):
@@ -274,6 +274,8 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     remote = tmp_path / "remote"
     remote.mkdir()
     (remote / main.name).write_bytes(b"main output")
+    if transfer_error:
+        (remote / auxiliary.name).write_bytes(b"auxiliary output")
     manifest = FileManifest(
         stdout=FileEntry(str(main), str(remote / main.name), version=versions[1]),
         outputs=(FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
@@ -1912,22 +1914,24 @@ def test_historical_ssh_error_is_recorded_for_affected_files(tmp_path, monkeypat
 
         monkeypatch.setattr(FileContext, "_resolved_remote_root", resolve_root)
     else:
-        async def download(self, source, destination, **kwargs):
-            if str(source).endswith("/first"):
+        from kkrunner.files.transfer import send_archive
+        original = SshTarget.call_stream
+
+        async def download(self, operation, *args, **kwargs):
+            result = await original(self, operation, *args, **kwargs)
+            if operation.resolve() is send_archive:
+                # The receiver has staged all members, but the RPC failed.
                 raise error
-            return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
-        monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
+            return result
+        monkeypatch.setattr(SshTarget, "call_stream", download)
     restored = manager.retrieve_result_files(record)
     assert not (local / "first").exists()
     assert restored.files.outputs[0].availability_state == "failed"
     assert restored.files.outputs[0].availability_message == str(error)
-    if operation == "context":
-        assert not (local / "second").exists()
-        assert restored.files.outputs[1].availability_state == "failed"
-        assert restored.files.outputs[1].availability_message == str(error)
-    else:
-        assert (local / "second").read_text() == "second"
-        assert restored.files.outputs[1].availability_state == "available"
+    assert not (local / "second").exists()
+    assert restored.files.outputs[1].availability_state == "failed"
+    assert restored.files.outputs[1].availability_message == str(error)
+    assert not list(local.glob(".*.tmp"))
     assert manager.store.get(record.id) == restored
 
 
