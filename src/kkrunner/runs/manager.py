@@ -501,12 +501,18 @@ class RunManager:
 
     async def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
-        candidate = replace(record, file_state=file_state)
-        return await self._reserve_recovering(
-            lambda: self._reserve(candidate, lambda: record.update_files(
-                file_state=file_state, files=files,
-            )),
-        )
+        stores = self._reservation_stores(record=record)
+
+        def activate():
+            def update(latest):
+                candidate = latest._with_files(file_state=file_state, files=files)
+                self._check_conflicts(candidate, stores)
+                return candidate
+
+            with self._reservation_locks(stores):
+                return record.update(update)
+
+        return await self._reserve_recovering(activate)
 
     async def _reopen_download_owned_async(self, current):
         """Restore the reservation under the existing file ownership lock."""
