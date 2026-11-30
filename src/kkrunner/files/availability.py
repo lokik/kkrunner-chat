@@ -386,18 +386,23 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         return result_files
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
-    paths = {
-        os.path.abspath(entry.local_path)
-        for entry in result_files.collected_output_entries
-        if entry.local_path is not None
-        and entry.collect and entry.availability_state == "available"
-        and entry.kind == "file"
-    }
+    paths, previous = set(), {}
     for entry in result_files.collected_output_entries:
-        if entry.kind == "directory" and entry.local_path is not None and entry.availability_state == "available":
-            if not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
-                raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
-    previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
+        if entry.local_path is None:
+            continue
+        path = os.path.abspath(entry.local_path)
+        if entry.version is not None:
+            # Keep the existing deterministic precedence for spellings that
+            # normalize to one path, without constructing output_versions.
+            existing = previous.get(path)
+            if existing is None or entry.version.path >= existing.path:
+                previous[path] = entry.version
+        if entry.availability_state != "available":
+            continue
+        if entry.kind == "file" and entry.collect:
+            paths.add(path)
+        elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
+            raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
     versions = snapshot_paths(paths, sync=sync, previous=previous,
                               digest_regular_files=digest_regular_files)
     return replace(
