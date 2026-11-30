@@ -60,9 +60,14 @@ class ExecutionMetadata:
     @classmethod
     def from_dict(cls, data):
         """Decode the execution metadata in the current history schema."""
+        if not isinstance(data, dict):
+            raise TypeError("Execution metadata must be a JSON object")
         data = dict(data)
+        transport = data.pop("transport")
+        if not isinstance(transport, dict):
+            raise TypeError("Execution transport must be a JSON object")
         return cls(
-            target=target_from_dict(data.pop("transport")),
+            target=target_from_dict(transport),
             directory=WorkingDirectory(**data.pop("directory")),
             backend=BackendConfig(**data.pop("backend", {})),
             **data,
