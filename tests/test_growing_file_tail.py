@@ -1331,3 +1331,38 @@ def test_eof_cursor_uses_frozen_range_not_later_appends(tmp_path, sources):
     assert offsets == {"out": 3}
     assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"new")]
     assert offsets == {"out": 6}
+
+
+def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_path, monkeypatch):
+    import io
+    from kkrunner.support.growing_file_tail import observe_file_subscription
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        completion = loop.create_future()
+        entered = asyncio.Event()
+        control = asyncio.StreamReader()
+
+        async def reader(*args, stop, **kwargs):
+            entered.set()
+            await stop
+            # Native completion and a successful last read can coincide with
+            # withdrawal of the subscription. The stop request wins.
+            completion.set_result(0)
+            return True
+
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", reader)
+        task = asyncio.create_task(observe_file_subscription(
+            completion, {"out": tmp_path / "out"}, {"out": io.BytesIO()},
+            {"out": 0}, control, output=True, poll_interval=.2,
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            control.feed_data(b"unfollow\n")
+            assert await asyncio.wait_for(task, 2) == (0, False, None)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
