@@ -82,7 +82,7 @@ def test_tolerance_only_covers_float_roundoff(monkeypatch):
     fake_process(monkeypatch, created=created)
     assert ProcessIdentity(42, created + 0.0000005, "epoch").is_running()
     assert not ProcessIdentity(42, created + 0.00001, "epoch").is_running()
-    assert not ProcessIdentity(42, created, "linux-boot").is_running()
+    assert not ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running()
 
 
 @pytest.mark.parametrize("pid", [True, 0, -1, "42", None])
@@ -104,6 +104,11 @@ def test_invalid_pid_is_not_probed(monkeypatch, pid):
         {"pid": 42, "start_time": float("inf"), "time_basis": "epoch"},
         {"pid": 42, "start_time": -1.0, "time_basis": "epoch"},
         {"pid": 42, "start_time": 1.0, "time_basis": "ticks"},
+        {"pid": 42, "start_time": 1, "time_basis": "linux-boot", "boot_id": "12345678-1234-4234-8234-123456789abc"},
+        {"pid": 42, "start_time": 1.0, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
+        {"pid": 42, "start_time": 1, "time_basis": "linux-ticks"},
+        {"pid": 42, "start_time": 1, "time_basis": "linux-ticks", "boot_id": "invalid"},
+        {"pid": 42, "start_time": 1, "time_basis": "epoch", "boot_id": "12345678-1234-4234-8234-123456789abc"},
     ],
 )
 def test_malformed_persisted_identity_is_rejected(value):
@@ -137,7 +142,6 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
     monkeypatch.setattr(identity_module, "read_proc_stat",
                         lambda path: read_proc_stat(tmp_path / path.removeprefix("/proc/")))
     monkeypatch.setattr(identity_module, "read_boot_id", lambda: boot_id)
-    monkeypatch.setattr(identity_module.os, "sysconf", lambda name: 100)
     monkeypatch.setattr(psutil, "Process", lambda *args: pytest.fail("Linux must use procfs"))
     monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Linux must not read wall clock"))
 
@@ -153,9 +157,18 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
 def test_linux_identity_uses_exact_kernel_ticks(synthetic_linux_proc):
     write, boot_id = synthetic_linux_proc
     original = ProcessIdentity.read(42)
-    assert original == ProcessIdentity(42, 1234.56, "linux-boot", boot_id)
+    assert original == ProcessIdentity(42, 123456, "linux-ticks", boot_id)
     assert original.is_running()
     write(ticks=123457)
+    assert not original.is_running()
+
+
+def test_linux_ticks_do_not_lose_integer_precision(synthetic_linux_proc):
+    write, _ = synthetic_linux_proc
+    write(ticks=2**53)
+    original = ProcessIdentity.read(42)
+    assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
+    write(ticks=2**53 + 1)
     assert not original.is_running()
 
 
@@ -191,7 +204,8 @@ def test_kernel_identity_agrees_with_direct_start_ticks():
         pytest.skip("Linux kernel identity")
     identity = ProcessIdentity.read(os.getpid())
     fields = read_proc_stat(f"/proc/{os.getpid()}/stat")
-    assert identity.start_time == int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    assert type(identity.start_time) is int
+    assert identity.start_time == int(fields[19])
 
 
 def test_saved_process_identity_does_not_load_process_inspection():

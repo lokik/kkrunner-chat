@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 import sys
 from dataclasses import dataclass
 from uuid import UUID
@@ -11,7 +10,7 @@ from uuid import UUID
 from kkrunner.support.procfs import read_boot_id, read_proc_stat
 
 
-# One microsecond covers epoch-float cancellation, well below a Linux clock tick.
+# One microsecond covers epoch-float roundoff on non-Linux platforms.
 _TIME_TOLERANCE = 1e-6
 
 
@@ -23,7 +22,7 @@ def _same_time(first, second):
 class ProcessIdentity:
     """PID and creation time, scoped to a kernel boot on Linux.
 
-    Time is relative to boot on Linux and to the epoch elsewhere.
+    Linux start_time is an integer kernel tick count; elsewhere it is epoch seconds.
 
     Reads are observations, not an atomic guarantee that a process remains alive.
     Failed or unstable reads never establish identity. Non-Linux creation times
@@ -31,27 +30,30 @@ class ProcessIdentity:
     """
 
     pid: int
-    start_time: float
+    start_time: int | float
     time_basis: str
     boot_id: str | None = None
 
     def __post_init__(self):
-        if (
-            type(self.pid) is not int
-            or self.pid <= 0
-            or type(self.start_time) not in (int, float)
-            or not math.isfinite(self.start_time)
-            or self.start_time < 0
-            or self.time_basis not in ("linux-boot", "epoch")
-        ):
+        if type(self.pid) is not int or self.pid <= 0:
             raise ValueError("Invalid process identity")
-        if self.boot_id is not None:
+        if self.time_basis == "linux-ticks":
+            if type(self.start_time) is not int or self.start_time < 0:
+                raise ValueError("Invalid process identity")
             try:
-                valid_boot = self.time_basis == "linux-boot" and str(UUID(self.boot_id)) == self.boot_id
+                valid_boot = str(UUID(self.boot_id)) == self.boot_id
             except (ValueError, TypeError, AttributeError):
                 valid_boot = False
             if not valid_boot:
-                raise ValueError("Invalid process boot identity")
+                raise ValueError("Invalid process identity: invalid kernel boot identity")
+        elif (
+            self.time_basis != "epoch"
+            or self.boot_id is not None
+            or type(self.start_time) not in (int, float)
+            or not math.isfinite(self.start_time)
+            or self.start_time < 0
+        ):
+            raise ValueError("Invalid process identity")
 
     def to_dict(self):
         return {
@@ -80,7 +82,7 @@ class ProcessIdentity:
                 if fields[0] in ("Z", "X", "x"):
                     return None
                 ticks = int(fields[19])
-                return cls(pid, ticks / os.sysconf("SC_CLK_TCK"), "linux-boot", boot_id)
+                return cls(pid, ticks, "linux-ticks", boot_id)
             except (OSError, ValueError, IndexError, OverflowError):
                 return None
 
@@ -101,5 +103,8 @@ class ProcessIdentity:
             current is not None
             and current.time_basis == self.time_basis
             and current.boot_id == self.boot_id
-            and _same_time(current.start_time, self.start_time)
+            and (
+                current.start_time == self.start_time if self.time_basis == "linux-ticks"
+                else _same_time(current.start_time, self.start_time)
+            )
         )
