@@ -234,9 +234,15 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
         process_result=process, output_listener=output,
     )
     accepted = []
-    result = run.run(on_submitted=accepted.append)
+    def validate(files):
+        threads["validate"] = threading.current_thread()
+
+    run.callback = lambda result: threads.update(complete=threading.current_thread())
+    result = run.run(on_submitted=accepted.append, validate_inputs=validate)
 
     assert result.return_code == 0
+    assert threads["validate"] is caller
+    assert threads["complete"] is caller
     assert "".join(seen) == "caller\n"
     assert accepted == [run]
     assert run.result == result
@@ -420,7 +426,7 @@ def test_tracked_async_receipts_use_internal_loop(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("stale_submission", [False, True])
-def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
+def test_run_recovers_conflicting_reservation_through_native_operations(
     tmp_path, monkeypatch, stale_submission,
 ):
     import asyncio
@@ -446,14 +452,15 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
             execution=old.execution.submitted("old-native"),
         )
     run = client.create_run(spec, tracked=manager)
-    original = client._invoke
+    original = type(client.target).call_async
     operations = []
 
     async def exercise():
         loop = asyncio.get_running_loop()
 
-        async def invoke(name, *args, **kwargs):
+        async def invoke(target, operation, *args, **kwargs):
             assert asyncio.get_running_loop() is not loop
+            name = operation.method
             if name == "recover" and args[0] == "old-submission":
                 operations.append(name)
                 return {"remote_id": "old-native", "directory": str(tmp_path)}
@@ -465,14 +472,13 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
             ):
                 operations.append(name)
                 return True
-            return await original(name, *args, **kwargs)
+            return await original(target, operation, *args, **kwargs)
 
         def forbid_sync(*args, **kwargs):
             pytest.fail("Conflict recovery must not invoke a synchronous network adapter")
 
-        monkeypatch.setattr(client, "_invoke", invoke)
+        monkeypatch.setattr(type(client.target), "call_async", invoke)
         monkeypatch.setattr(client, "status", forbid_sync)
-        monkeypatch.setattr(client, "recover_submission", forbid_sync)
         monkeypatch.setattr(manager, "refresh", forbid_sync)
         return await asyncio.to_thread(run.run)
 
