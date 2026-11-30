@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from kkrunner import RunState, RunStore
-from kkrunner.backends import SupervisedBackend
+from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileEntry, FileManifest
@@ -152,3 +152,31 @@ def test_recovered_identity_survives_failed_status_query(tmp_path, monkeypatch):
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("backend,key,message", [
+    (DirectBackend, "submission-key", "The selected backend has no submission recovery"),
+    (DirectBackend, None, "The selected backend has no submission recovery"),
+    (SupervisedBackend, None, "No saved submission key"),
+])
+def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, backend, key, message):
+    client = ExecutionClient(backend)
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    record = manager.reserve(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+        submission_key=key,
+    ))
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Recovery is unavailable; no backend operation should run")
+
+    monkeypatch.setattr(client, "_invoke", unexpected)
+    with pytest.raises(UnsupportedCapability, match=message):
+        asyncio.run(client.recover_submission_async(record.execution))
+    recovered, = manager.refresh((record,))
+    assert recovered.state == RunState.UNKNOWN
+    assert recovered.message == message
+    assert recovered.execution.backend_id is None
+    assert recovered.is_active
+    assert manager.store.get(record.id) == recovered

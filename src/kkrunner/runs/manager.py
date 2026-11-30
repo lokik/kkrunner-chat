@@ -136,13 +136,6 @@ class RunManager:
             record = resolve_record(record, store)
             if not owned or not record.execution.available or not self._needs_submission_recovery(record):
                 return record
-            if BackendCapability.RECOVER not in record.execution.backend.supports:
-                return record.update_native(ExecutionStatus(RunState.UNKNOWN, message="The selected backend has no submission recovery"),
-                )
-            key = record.execution.submission_key
-            if key is None:
-                return record.update_native(ExecutionStatus(RunState.UNKNOWN, message="No saved submission key"),
-                )
             client = self.client_for(record)
             try:
                 recovery = await client.recover_submission_async(
