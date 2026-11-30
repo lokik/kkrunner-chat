@@ -765,3 +765,19 @@ def test_directory_digest_rejects_changes_after_member_was_read(tmp_path, monkey
         queries.directory_digest(root)
     assert exc.value.errno == errno.EAGAIN
     assert stat_identity(root.stat()) == root_identity
+
+
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, factory):
+    names = ("equal", "different", "remote-only", "metadata-only", "missing")
+    paths = [str(tmp_path / name) for name in names]
+    for path in paths[:-1]:
+        from pathlib import Path
+        Path(path).write_bytes(b"data")
+    result = asyncio.run(factory().query_files(
+        paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
+    ))
+    assert [item["path"] for item in result] == paths
+    assert {item["path"] for item in result if "digest" in item} == {paths[0], paths[2]}
+    assert result[-1]["status"] == "missing"
+    assert result[0]["digest"] == result[2]["digest"] == hashlib.sha256(b"data").hexdigest()
