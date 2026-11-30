@@ -708,12 +708,12 @@ class RunStore:
         for record in self._records_in_directory(
             self._active_directory, on_error=on_error,
         ):
-            by_day.setdefault(self._bucket(record.created_at), []).append(record)
+            by_day.setdefault(self._bucket(record.created_at), {})[record.id] = record
         days = {day.name: day for day in self._day_directories()}
         records = []
         seen = set()
         for name in sorted(days.keys() | by_day.keys(), reverse=newest):
-            entries = {record.id: record for record in by_day.get(name, ())}
+            entries = by_day.pop(name, {})
             if name in days:
                 for record in self._records_in_directory(
                     days[name], on_error=on_error,
@@ -732,6 +732,7 @@ class RunStore:
                     except CorruptRunRecord as exc:
                         if on_error is None:
                             raise
+                        del entries[record.id]
                         on_error(exc)
             for record in sorted(entries.values(), key=lambda item: item.created_at, reverse=newest):
                 # An identity repeated across different date shards is
