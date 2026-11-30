@@ -1010,14 +1010,17 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
     async def run():
         streams = _streams(tmp_path / "out", None)
         reading = asyncio.Event()
+        release = asyncio.Event()
         original = streams._connect
 
         async def connect(reader, connection):
             readline = reader.readline
 
             async def observed_read():
+                raw = await readline()
                 reading.set()
-                return await readline()
+                await release.wait()
+                return raw
 
             reader.readline = observed_read
             await original(reader, connection)
@@ -1025,17 +1028,27 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
         monkeypatch.setattr(streams, "_connect", connect)
         await streams.start(_socket_path())
         reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+        finishing = None
         try:
-            await asyncio.wait_for(reading.wait(), 2)
-            streams.stop_accepting()
             writer.write(b'{"command":"cancel"}\n')
             await writer.drain()
+            await asyncio.wait_for(reading.wait(), 2)
+            finishing = asyncio.create_task(streams.finish())
+            # finish() retires the endpoint before its first suspension.
+            await asyncio.sleep(0)
+            assert not streams._server.is_serving()
+            release.set()
+            await asyncio.wait_for(finishing, 2)
             assert await asyncio.wait_for(reader.read(), 2) == b""
             assert not streams.stop_requested.done()
         finally:
+            release.set()
             writer.close()
             await writer.wait_closed()
-            await streams.finish()
+            if finishing is None:
+                await streams.finish()
+            else:
+                await asyncio.gather(finishing, return_exceptions=True)
 
     asyncio.run(run())
 

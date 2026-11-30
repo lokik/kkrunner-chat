@@ -354,26 +354,21 @@ class SupervisorStreams:
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
-    def stop_accepting(self):
-        """Retire the execution endpoint without closing existing followers."""
-        if self._server is not None:
-            self._server.close()
-            Path(self.socket_path).unlink(missing_ok=True)
-
     async def finish(self, outcome=None):
         """Retire the endpoint, optionally delivering a final outcome to registered observers."""
         if outcome is not None:
             self._terminal = dict(outcome)
-            for connection in self._connections:
-                if connection.offsets is not None:
-                    connection.wake.set()
-        self.stop_accepting()
+        if self._server is not None:
+            self._server.close()
+            Path(self.socket_path).unlink(missing_ok=True)
         # Only registered followers of a completed calculation can drain.
         # All handlers (including the inherited connection) have one task
         # which owns their cleanup and serves as their completion signal.
         for connection in self._connections:
             if self._terminal is None or connection.offsets is None:
                 connection.writer.transport.abort()
+            else:
+                connection.wake.set()
         await asyncio.gather(*(connection.task for connection in self._connections),
                              return_exceptions=True)
         if self._server is not None:
