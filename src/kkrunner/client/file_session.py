@@ -619,7 +619,8 @@ class FileSession:
         members = tuple(replace(entry, availability_state="available",
                                 availability_message=None, version=version)
                         for entry, version in selected)
-        return replace(manifest, inputs=InputFiles(members), caches=caches)
+        return replace(manifest, inputs=InputFiles(members),
+                       outputs=replace(manifest.outputs, caches=caches))
 
     def _flush_declared_handles(self, plan):
         """Use live descriptors only after the caller has reserved their paths."""

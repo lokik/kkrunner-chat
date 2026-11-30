@@ -1,3 +1,4 @@
+from kkrunner.files import OutputDeclarations
 """Focused tests for optional remote artifact availability."""
 
 import asyncio
@@ -15,7 +16,7 @@ def _runner(tmp_path):
     local = str(tmp_path / "local-optional.out")
     remote = str(tmp_path / "remote-optional.out")
     manifest = FileManifest(
-        outputs=(FileEntry(local_path=local, remote_path=remote, availability_state="pending"),),
+        outputs=OutputDeclarations((FileEntry(local_path=local, remote_path=remote, availability_state="pending"),)),
         mapping=FileMapping(tmp_path, tmp_path),
     )
     runner = FileSession(

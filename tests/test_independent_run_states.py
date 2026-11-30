@@ -1,3 +1,4 @@
+from kkrunner.files import OutputDeclarations
 """The execution outcome and client file lifecycle are independent."""
 
 from kkrunner import FilePlan
@@ -342,7 +343,7 @@ def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
 
     first, second = tmp_path / "present", tmp_path / "missing"
     first.write_text("available")
-    files = FileManifest(outputs=(FileEntry(local_path=str(first)), FileEntry(local_path=str(second))))
+    files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(first)), FileEntry(local_path=str(second)))))
     captured = capture_result_files(files)
     assert captured.failed_files
     assert captured.captured_at is None
@@ -582,9 +583,9 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     with open(original, "w") as stream:
         stream.write("original")
     manifest = run.record.files.with_file_availabilities({pattern: ("available", None)})
-    manifest = replace(manifest, outputs=(
+    manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs, FileEntry(original, availability_state="available"),
-    ))
+    )))
     saved = save_snapshot(
         run.record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.COLLECTING, files=manifest,

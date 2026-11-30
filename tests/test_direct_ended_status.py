@@ -16,7 +16,7 @@ from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, SshTarget
-from kkrunner.files import FileEntry, FileManifest, FileMapping
+from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputDeclarations
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.base import FailurePhase
@@ -187,10 +187,10 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
         stdout=FileEntry(
             local_path=str(local / "out.log"), remote_path=str(remote / "out.log"),
         ),
-        outputs=(
+        outputs=OutputDeclarations((
             FileEntry(local_path=str(local / "result.dat"), remote_path=str(remote / "result.dat")),
             FileEntry(local_path=str(local / "optional.dat"), remote_path=str(remote / "optional.dat")),
-        ),
+        )),
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
     record = manager.store.save(manager.new_record(

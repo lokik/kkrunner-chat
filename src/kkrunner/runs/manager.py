@@ -1,6 +1,7 @@
 """Persistent run history and lifecycle orchestration."""
 
 from __future__ import annotations
+from kkrunner.files import OutputDeclarations
 
 import os
 from contextlib import contextmanager, ExitStack
@@ -101,7 +102,7 @@ class RunManager:
                 files=FileManifest(
                     inputs=tuple(FileEntry(remote_path=entry.remote_path) for entry in entries
                                  if entry.remote_path is not None),
-                    outputs=tuple(FileEntry(local_path=entry.local_path) for entry in entries),
+                    outputs=OutputDeclarations(tuple(FileEntry(local_path=entry.local_path) for entry in entries)),
                     mapping=mapping,
                     input_sync=FileSyncPolicy.NEVER,
                     output_sync=FileSyncPolicy.MISSING,
@@ -291,7 +292,7 @@ class RunManager:
             if any(entry.local_path is None or entry.remote_path is not None
                    or not os.path.isabs(entry.local_path) for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
-            scope = FileReservation(FileManifest(outputs=entries), WorkingDirectory(os.getcwd()))
+            scope = FileReservation(FileManifest(outputs=OutputDeclarations(entries)), WorkingDirectory(os.getcwd()))
             conflict_stores = ()
         else:
             execution = remote_of.execution
@@ -304,7 +305,7 @@ class RunManager:
                 raise ValueError("Remote file mutation requires remote-only paths")
             scope = FileReservation(
                 directory=execution.directory, target=execution.target,
-                files=FileManifest(outputs=entries, mapping=remote_of.files.mapping),
+                files=FileManifest(outputs=OutputDeclarations(entries), mapping=remote_of.files.mapping),
             )
             store = self._store_for(remote_of)
             conflict_stores = () if store is None else (store,)

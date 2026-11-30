@@ -14,7 +14,7 @@ from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
-from kkrunner.files import FileMapping
+from kkrunner.files import FileMapping, OutputDeclarations
 from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.conflicts import submission_conflicts
@@ -135,7 +135,7 @@ def test_stdin_is_part_of_read_manifest(tmp_path):
     spec = ExecutionSpec(["reader"], file_plan=FilePlan(stdin=tmp_path / "data", directory=tmp_path))
     reader = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
     writer = manager.new_record(
-        directory=tmp_path, files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "data")),))
+        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "data")),)))
     )
     assert submission_conflicts(reader, writer)
 

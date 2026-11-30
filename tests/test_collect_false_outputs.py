@@ -108,10 +108,10 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     from .transfer_helpers import LoopbackFileTransfer
 
     mapping = FileMapping(tmp_path, remote_root)
-    files = replace(files, mapping=mapping, outputs=tuple(
+    files = replace(files, mapping=mapping, outputs=replace(files.outputs, entries=tuple(
         replace(entry, remote_path=str(remote_root / Path(entry.local_path).name))
         for entry in files.outputs
-    ))
+    )))
     session = FileSession(
         LoopbackFileTransfer(),
         files, WorkingDirectory(tmp_path, remote_root),

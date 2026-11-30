@@ -3,7 +3,7 @@ from dataclasses import asdict, replace
 import pytest
 
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FilePlan
+from kkrunner.files import FilePlan, OutputDeclarations
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileAvailabilityState,
@@ -37,8 +37,7 @@ def test_local_working_directory_does_not_need_remote_copy():
 def test_manifest_roundtrip_includes_streams_and_cache_baseline():
     original = FileManifest(
         inputs=(FileEntry("/local/input", "/remote/input"),),
-        outputs=(FileEntry("/local/result", "/remote/result"),),
-        caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),),
+        outputs=OutputDeclarations((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),)),
         stdout=FileEntry("/local/out", "/remote/out"),
         stderr=FileEntry("/local/err", "/remote/err"),
     )
@@ -58,7 +57,7 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
 def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
         input=FileEntry("/local/in", "/remote/in"),
-        outputs=(FileEntry("/local/data", "/remote/data", availability_state="pending"),),
+        outputs=OutputDeclarations((FileEntry("/local/data", "/remote/data", availability_state="pending"),)),
         stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"),
         stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending"),
     )
@@ -75,8 +74,7 @@ def test_manifest_versions_and_availability_roundtrip():
 
 def test_each_artifact_tracks_its_own_transfer_outcome():
     manifest = FileManifest(
-        outputs=(FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")),
-        caches=(FileEntry("/local/cache", "/remote/cache", "pending"),),
+        outputs=OutputDeclarations((FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")), caches=(FileEntry("/local/cache", "/remote/cache", "pending"),)),
     )
     manifest = manifest.with_file_availabilities({
         "/local/one": ("available", None),
@@ -93,11 +91,11 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
 
 
 def test_individual_wildcard_matches_are_recorded_separately():
-    manifest = FileManifest(outputs=(
+    manifest = FileManifest(outputs=OutputDeclarations((
         FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),
         FileEntry("/local/one.dat", "/remote/one.dat", "available"),
         FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error"),
-    ))
+    )))
     assert len(manifest.outputs) == 3
     assert manifest.outputs[1].availability_state == "available"
     assert manifest.outputs[2].availability_state == "failed"
@@ -117,17 +115,17 @@ def test_merged_stdout_stderr_has_only_one_file_status():
 
 
 def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
-    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),))
-    manifest = replace(manifest, outputs=(
+    manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),)))
+    manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
-    ))
+    )))
     assert manifest.outputs[0].availability_state == "pending"
     assert manifest.outputs[1].kind == "file"
     manifest = manifest.with_file_availabilities({"/local/one.dat": ("available", None)})
     assert manifest.outputs[0].availability_state == "pending"
-    manifest = replace(manifest, outputs=(
+    manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
-    ))
+    )))
     manifest = manifest.fail_pending_files("transfer failed")
     assert [entry.availability_state for entry in manifest.outputs] == ["available", "failed"]
     diagnostic, = manifest.failed_declarations
@@ -140,7 +138,7 @@ def test_successful_pattern_is_replaced_before_collection():
     from kkrunner.files.availability import record_result_patterns
 
     declaration = FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern")
-    manifest = FileManifest(outputs=(declaration,))
+    manifest = FileManifest(outputs=OutputDeclarations((declaration,)))
     manifest = record_result_patterns(
         manifest, (("output", declaration, (("/remote/one.dat", "file"), ("/remote/two.dat", "file"))),),
         remote_to_local=lambda path: path.replace("/remote/", "/local/", 1),
@@ -162,8 +160,7 @@ def test_unresolved_declarations_cannot_be_available(kind):
 def test_recovered_stream_paths_update_only_declared_stream_locations():
     manifest = FileManifest(
         inputs=(FileEntry("/local/input", "/remote/input"),),
-        outputs=(FileEntry("/local/artifact", "/remote/artifact"),),
-        caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(12, 34)),),
+        outputs=OutputDeclarations((FileEntry("/local/artifact", "/remote/artifact"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(12, 34)),)),
         stdout=FileEntry("/local/stdout", "/previous/stdout", availability_state="pending"),
         stderr=FileEntry("/local/stderr"),
     )
@@ -195,7 +192,7 @@ def test_recovered_stream_paths_do_not_create_unrecorded_stream():
     [("invalid", None, "availability state"), ("available", "unexpected error", "availability error")],
 )
 def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
-    manifest = FileManifest(outputs=(FileEntry("/local/result"),))
+    manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/result"),)))
     with pytest.raises(ValueError, match=error):
         manifest.with_file_availabilities({"/local/result": (state, message)})
     with pytest.raises(ValueError, match=error):
@@ -249,8 +246,7 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
 def test_legacy_duplicate_stderr_declaration_is_updated_together():
     path = "/local/stderr"
     files = FileManifest(
-        stderr=FileEntry(path, availability_state="pending"), outputs=(FileEntry(path, availability_state="pending"),)
-    )
+        stderr=FileEntry(path, availability_state="pending"), outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),)))
     updated = files.with_file_availabilities({path: ("available", None)})
     assert updated.stderr.availability_state == "available"
     assert updated.outputs[0].availability_state == "available"
@@ -644,8 +640,7 @@ def test_availability_uses_all_role_entries_not_the_deduplicated_result_view(fir
 def test_availability_ignores_remote_only_and_uncollected_entries():
     files = FileManifest(
         stdout=FileEntry("/local/out", availability_state="available"),
-        outputs=(FileEntry("/local/scratch", collect=False),),
-        caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),),
+        outputs=OutputDeclarations((FileEntry("/local/scratch", collect=False),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),)),
     )
     assert files.availability_state == "available"
     assert files.availability_message is None

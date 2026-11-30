@@ -4,7 +4,7 @@ import asyncio
 import pytest
 
 from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.files import transport as file_transport
+from kkrunner.files import transport as file_transport, OutputDeclarations
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 
@@ -140,11 +140,11 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
             return super().call(operation, *args, **kwargs)
 
     files = FileManifest(
-        outputs=(
+        outputs=OutputDeclarations((
             FileEntry(local / "exact.dat", remote / "exact.dat"),
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
             FileEntry(local / "tree", remote / "tree", kind="tree"),
-        ),
+        )),
         mapping=FileMapping(local, remote), output_sync="always",
     )
     session = FileSession(Target(), files, WorkingDirectory(local, remote))
@@ -408,11 +408,11 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     # A previous attempt froze membership but failed to retrieve the old
     # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
-        outputs=(
+        outputs=OutputDeclarations((
             FileEntry(str(stale), str(remote / stale.name), optional=True,
                       availability_state="pending"),
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"), optional=True, availability_state="pending"),
-        ),
+        )),
         mapping=FileMapping(str(local), str(remote)),
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
@@ -676,8 +676,8 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                 calls.append(tuple(path for path, _ in args[0]))
             return super().call(operation, *args, **kwargs)
 
-    files = FileManifest(outputs=tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
-                                       for index, path in enumerate(declarations)),
+    files = FileManifest(outputs=OutputDeclarations(tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
+                                       for index, path in enumerate(declarations))),
                          mapping=FileMapping(str(local), str(remote)))
     session = FileSession(Observed(), files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -748,10 +748,10 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
     output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
     cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
-    files = FileManifest(stdout=stream, stderr=stream, outputs=(
+    files = FileManifest(stdout=stream, stderr=stream, outputs=OutputDeclarations((
         output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern", collect=False),
         FileEntry(local / "unmapped-*.dat", kind="pattern"),
-    ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")),
+    ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat"))),
         mapping=FileMapping(local, remote))
     session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(local, remote))
     assert tuple(session._remote_result_entries()) == (
@@ -807,8 +807,8 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     parent = remote / "tree" if tree else remote
     parent.mkdir(exist_ok=True)
     (parent / "part-first.dat").write_text("first")
-    files = FileManifest(outputs=(FileEntry(local / name, remote / name,
-                                            kind="tree" if tree else "pattern"),),
+    files = FileManifest(outputs=OutputDeclarations((FileEntry(local / name, remote / name,
+                                            kind="tree" if tree else "pattern"),)),
                          mapping=FileMapping(local, remote), output_sync="always")
     session = FileSession(_OperationLoopbackTransport(),
                           files, WorkingDirectory(local, remote))

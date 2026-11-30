@@ -11,7 +11,7 @@ from ._helpers import save_snapshot, dated_id
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 
@@ -574,7 +574,7 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
         mapping = FileMapping(local, "/work") if remote else None
         files = FileManifest(
             inputs=() if write else (entry,),
-            outputs=(entry,) if write else (),
+            outputs=OutputDeclarations((entry,) if write else ()),
             mapping=mapping, input_sync="never",
         )
         records.append(manager.new_record(

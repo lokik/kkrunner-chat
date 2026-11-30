@@ -8,7 +8,7 @@ from ._helpers import save_snapshot
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient
-from kkrunner.files import FileMapping
+from kkrunner.files import FileMapping, OutputDeclarations
 import json
 import subprocess
 import sys
@@ -422,8 +422,8 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     files = FileManifest(
         stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"),
-        outputs=(FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
-                           availability_message="interrupted"),),
+        outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
+                           availability_message="interrupted"),)),
     )
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     ended = record.update_native(ExecutionStatus(RunState.FINISHED))

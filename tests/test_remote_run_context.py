@@ -4,7 +4,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, SshTarget
-from kkrunner.files import FileMapping
+from kkrunner.files import FileMapping, OutputDeclarations
 from kkrunner.client.file_session import FileSession
 from kkrunner.files.manifest import FileManifest, FileMapping
 
@@ -45,19 +45,18 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
 
     files = FileManifest(
         stdout=entry("stdout.txt"),
-        outputs=(
+        outputs=OutputDeclarations((
             entry("exact.out"),
             entry("data-*.out", kind="pattern"),
             entry("data-a.out"),
             FileEntry(str(local / "local-only.out")),
-        ),
-        mapping=FileMapping(str(local), str(remote)),
-        caches=(
+        ), caches=(
             entry("cache.dat"),
             entry("restart-*.pot", kind="pattern"),
             entry("restart-a.pot"),
             FileEntry(str(local / "local-only-cache.dat")),
-        ),
+        )),
+        mapping=FileMapping(str(local), str(remote)),
         initial_caches=(
             FileEntry(remote_path=remote / "cache.dat", remote_baseline=(2, 3)),
             FileEntry(remote_path=remote / "remote-only.dat", remote_baseline=(5, 7)),

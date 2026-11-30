@@ -14,7 +14,7 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles, OutputDeclarations
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.conflicts import submission_conflicts
@@ -256,8 +256,7 @@ def test_processing_reserves_cache_members_without_content_versions(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     processing = replace(
         manager.new_record(directory=tmp_path, files=FileManifest(
-            caches=(member,),
-            outputs=OutputFiles(captured_at="2026-10-17T12:34:56+00:00"),
+            outputs=OutputFiles(captured_at="2026-10-17T12:34:56+00:00", caches=(member,)),
         ), processing_required=True),
         state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
     )

@@ -9,7 +9,7 @@ from kkrunner.client import ExecutionClient
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
@@ -165,7 +165,7 @@ def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, o
     )
     second = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(outputs=(FileEntry(local_path=second_path),))
+        files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=second_path),)))
         if overlap
         else FileManifest(stdout=FileEntry(local_path=second_path)),
         metadata={"test": {"task": str("BSF" if overlap else "DOS").upper(), "dataset": "two" if overlap else "one"}},
@@ -196,7 +196,7 @@ def test_declared_read_write_conflicts_respect_access_and_absolute_paths(
     first_directory = tmp_path if same_directory else tmp_path / "one"
     second_directory = tmp_path if same_directory else tmp_path / "two"
     entry = FileEntry(local_path=str(shared))
-    first_files = FileManifest(outputs=(entry,)) if first_access == "output" else FileManifest(inputs=(entry,))
+    first_files = FileManifest(outputs=OutputDeclarations((entry,))) if first_access == "output" else FileManifest(inputs=(entry,))
     second_files = FileManifest(
         inputs=(FileEntry(local_path=str(shared)),),
         stdout=FileEntry(local_path=str(tmp_path / "other.out")) if same_directory else None,
@@ -234,7 +234,7 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / first_pattern), kind="pattern"),)),
+        files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / first_pattern), kind="pattern"),))),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
@@ -242,7 +242,7 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
                              kind="file" if second_is_stdout else "pattern")
     second = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(stdout=second_entry) if second_is_stdout else FileManifest(outputs=(second_entry,)),
+        files=FileManifest(stdout=second_entry) if second_is_stdout else FileManifest(outputs=OutputDeclarations((second_entry,))),
         metadata={"test": {"task": "BSF"}},
         processing_required=True,
     )
