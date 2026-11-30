@@ -99,7 +99,9 @@ for their temporary reservations. All run managers in the process check this
 store automatically; callers need no special memory-backed manager or
 project assignment. No fictitious calculation is added to application
 history. Other processes cannot see these temporary reservations. Historical
-retrieval never replaces existing destination files.
+retrieval never replaces existing destination files. It restores only concrete
+recorded paths; unresolved wildcard declarations are not expanded during
+historical retrieval. Pattern discovery belongs to staging and final collection.
 
 Two active runs may read the same file. A write conflicts with another run's
 read or write. Cache declarations participate in both roles. Local uploads,

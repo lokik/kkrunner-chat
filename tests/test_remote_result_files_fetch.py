@@ -30,6 +30,12 @@ def loopback_file_transport(monkeypatch):
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
 
+def _freeze_historical_outputs(record):
+    session = FileSession.from_attachment(record.execution.target, record.execution, record.files)
+    asyncio.run(session._resolve_result_patterns(False, None))
+    return session.files
+
+
 def _download_discovered(access, run, paths):
     async def download():
         groups = await access.resolve_result_groups_async(run, paths)
@@ -420,8 +426,10 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
         state=RunState.FAILED,
         execution=record.execution.submitted("historical"),
         file_state=RunFileState.DONE,
+        files=_freeze_historical_outputs(record),
     )
 
+    (remote / "part-later.dat").write_text("not a historical artifact")
     original = LoopbackFileTransfer.get_file
 
     async def download(self, source, destination, **kwargs):
@@ -526,6 +534,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
         state=RunState.FAILED,
         execution=record.execution.submitted("historical"),
         file_state=RunFileState.DONE,
+        files=_freeze_historical_outputs(record),
     )
     path = local / "actual" / "result.dat"
     proposed = manager.new_record(directory=local, files=FileManifest(
@@ -592,6 +601,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     # A directory matching a file wildcard is not a restored result.
     (local / "part-directory.dat").mkdir()
     (remote / "part-result.dat").write_text("result")
+    (remote / "exact.out").write_text("exact")
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_client(manager, client)
@@ -605,6 +615,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
                 FileEntry(str(local / "output-tree"), str(remote / "output-tree"),
                           kind="directory", availability_state="pending"),
                 FileEntry(str(local / "part-*.dat"), str(remote / "part-*.dat")),
+                FileEntry(str(local / "exact.out"), str(remote / "exact.out")),
             ),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -624,8 +635,9 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
 
     monkeypatch.setattr(SshTarget, "query_files", expand)
     restored = manager.retrieve_result_files(record)
-    assert expanded == [str(remote / "part-*.dat")]
-    assert (local / "part-result.dat").read_text() == "result"
+    assert expanded == [str(remote / "exact.out")]
+    assert (local / "exact.out").read_text() == "exact"
+    assert not (local / "part-result.dat").exists()
     assert restored.files.outputs[0] == record.files.outputs[0]
     assert restored.files.inputs == record.files.inputs
     assert (local / "output-tree").exists() == local_directory_exists
@@ -752,6 +764,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
         state=RunState.FAILED,
         execution=run.execution.submitted("historical"),
         file_state=RunFileState.DONE,
+        files=_freeze_historical_outputs(run),
     )
     manager.retrieve_result_files(run)
     assert (local / "result.dat").read_text() == "result.dat"
@@ -2136,3 +2149,18 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
         ("result.dat", "result-1.dat", "other.dat"))
     assert not (local / "result-later.dat").exists()
     assert {entry.availability_state for entry in fields["files"].result_files} == {"available"}
+
+
+@pytest.mark.parametrize("role", ["input", "output"])
+def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkeypatch, role):
+    from kkrunner.runs.files import _missing_result_files
+
+    pattern = FileEntry(str(tmp_path / "*.dat"))
+    files = FileManifest(**{"inputs" if role == "input" else "outputs": (pattern,)})
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Historical retrieval must not inspect an unresolved pattern")
+
+    monkeypatch.setattr("glob.glob", unexpected)
+    monkeypatch.setattr("os.path.isfile", unexpected)
+    assert _missing_result_files(files) == ()

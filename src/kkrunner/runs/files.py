@@ -13,7 +13,6 @@ from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry
-from kkrunner.files.paths import expand_local_candidates
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 
 
@@ -31,7 +30,8 @@ def receipt_ready_to_acknowledge(run):
 
 def _missing_result_files(result_files, *, include_outputs=True):
     # Submission captures inputs independently of terminal output capture.
-    # Never expand a historical input glob again once its versions are known.
+    # Historical restoration consumes concrete identities only. Pattern
+    # discovery belongs to staging and result collection, not retrieval.
     captured = result_files.captured_at is not None
     versions = result_files.input_versions
     entries = () if captured or versions else result_files.input_entries
@@ -39,11 +39,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
         if captured:
             versions += result_files.output_versions
         else:
-            entries += tuple(
-                entry for entry in result_files.collected_output_entries
-                if entry.local_path is not None and (result_files.remote_patterns_resolved is not True
-                                                    or not result_files.is_pattern(entry))
-            )
+            entries += result_files.collected_output_entries
 
     # Retrieval needs existence, not content identity. Only verify the
     # contents of files actually being restored.
@@ -56,18 +52,10 @@ def _missing_result_files(result_files, *, include_outputs=True):
         except OSError:
             continue
     for entry in dict.fromkeys(entries):
-        if entry is None or entry.kind != "file" or entry.local_path is None:
-            continue
-        path = entry.local_path
-        if result_files.is_pattern(entry):
-            output = entry in result_files.outputs
-            exists = any(os.path.isfile(candidate) and not (
-                output and result_files.output_excluded(candidate)
-            ) for candidate in expand_local_candidates(path))
-        else:
-            exists = os.path.isfile(path)
-        if not exists:
-            missing.append(path)
+        if (entry.kind == "file" and entry.local_path is not None
+                and not result_files.is_pattern(entry)
+                and not os.path.isfile(entry.local_path)):
+            missing.append(entry.local_path)
     return tuple(dict.fromkeys(missing))
 
 
