@@ -20,8 +20,8 @@ from kkrunner.targets import LocalTarget
 from .test_transport import _LoopbackSshTransport
 
 
-async def _matching_paths(target, sources, root):
-    items = await query_target_files(target, sources, root=root)
+def _matching_paths(target, sources, root):
+    items = query_target_files(target, sources, root=root)
     return tuple(sorted(item["path"] for item in items
                         if item["status"] == "ok" and item["type"] == "file"))
 
@@ -296,16 +296,16 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
 
     async def check():
         transport = factory()
-        results = await query_target_files(transport, paths)
+        results = query_target_files(transport, paths)
         assert [item["path"] for item in results] == list(map(str, paths))
         assert all(item["status"] == "ok" and item["size"] == 4 for item in results)
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
-            assert await query_target_files(transport, source) == results[:1]
-        assert await query_target_files(transport, iter(paths)) == results
-        matches = await _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
+            assert query_target_files(transport, source) == results[:1]
+        assert query_target_files(transport, iter(paths)) == results
+        matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
         assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
-        assert await _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
-        missing, directory, regular = await query_target_files(
+        assert _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
+        missing, directory, regular = query_target_files(
             transport, [tmp_path / "missing", tmp_path / "directory.dat", paths[0]], digest=True,
         )
         assert missing["status"] == "missing" and "digest" not in missing
@@ -322,11 +322,11 @@ def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
     calls = []
 
     class Observed(_LoopbackSshTransport):
-        async def run(self, argv, **kwargs):
+        def _command(self, argv, cwd=None):
             calls.append(tuple(argv))
-            return await super().run(argv, **kwargs)
+            return super()._command(argv, cwd)
 
-    items = asyncio.run(query_target_files(Observed(), ["*.dat", "*.txt"], root=tmp_path))
+    items = query_target_files(Observed(), ["*.dat", "*.txt"], root=tmp_path)
     assert len(items) == 3
     assert all(item["mtime_ns"] == os.stat(item["path"]).st_mtime_ns for item in items)
     assert len(calls) == 1
@@ -345,7 +345,7 @@ def test_discovery_confines_paths_and_symlinks(tmp_path, factory):
     (root / "alias").symlink_to(outside)
     for pattern in ("../outside", str(outside), "a/../../outside", "alias", "ali*"):
         with pytest.raises((ValueError, subprocess.CalledProcessError)):
-            asyncio.run(_matching_paths(factory(), pattern, root))
+            _matching_paths(factory(), pattern, root)
 
 
 def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(tmp_path):
@@ -364,7 +364,7 @@ def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(t
         await get_files(transport, [(remote.name, destination.name)], remote.parent, destination.parent)
         assert destination.read_bytes() == source.read_bytes()
         assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
-        received, = await query_target_files(transport, [remote], digest=True)
+        received, = query_target_files(transport, [remote], digest=True)
         assert received["digest"] == hashlib.sha256(b"payload").hexdigest()
         assert not list(remote.parent.glob(".*.tmp"))
 
@@ -403,7 +403,7 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
 
     async def check():
         transport = _LoopbackSshTransport()
-        assert await _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
+        assert _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
         from kkrunner.files.transport import get_files
         transfers = await get_files(transport, "file.dat", alias, destination)
         version = transfers[str(destination / "file.dat")]
@@ -430,12 +430,12 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         is_local = False
         supports_file_transfer = True
 
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files:
                 calls.append((tuple(args[0]), kwargs["root"]))
                 assert kwargs["grouped"] is False
                 assert kwargs["digest"] is False
-            return await super().call_async(operation, *args, **kwargs)
+            return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
@@ -486,13 +486,10 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         is_local = False
         supports_file_transfer = True
 
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files and "grouped" not in kwargs:
                 calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
-            return await super().call_async(operation, *args, **kwargs)
-
-        def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.discover_members:
+            elif operation.resolve() is queries.discover_members:
                 calls.append((tuple(args[0]), kwargs["root"], False))
             return super().call(operation, *args, **kwargs)
 
@@ -544,14 +541,14 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         is_local = False
         supports_file_transfer = True
 
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             if operation.resolve() is not queries.query_files or "grouped" in kwargs:
-                return await super().call_async(operation, *args, **kwargs)
+                return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
             digest = kwargs.get("digest", False)
             calls.append((tuple(sources), root, digest))
-            return await super().call_async(operation, *args, **kwargs)
+            return super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",),
@@ -601,12 +598,12 @@ def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
 
     async def check():
         target = factory()
-        assert await _matching_paths(target, str(root / "*.dat"), root) == (str(literal),)
+        assert _matching_paths(target, str(root / "*.dat"), root) == (str(literal),)
         escaped = str(root / glob.escape(literal.name))
-        assert await _matching_paths(target, escaped, root) == (str(literal),)
-        assert await _matching_paths(target, "file1.dat", root) == ()
+        assert _matching_paths(target, escaped, root) == (str(literal),)
+        assert _matching_paths(target, "file1.dat", root) == ()
         with pytest.raises((ValueError, subprocess.CalledProcessError)):
-            await _matching_paths(target, "alias", root)
+            _matching_paths(target, "alias", root)
 
     asyncio.run(check())
 
@@ -664,7 +661,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
         (tmp_path / name).write_text(name)
     sources = ["b.dat", "missing", "*.dat", tmp_path / "b.dat",
                tmp_path / "*.dat", "a.dat", "missing", "c.txt"]
-    items = asyncio.run(query_target_files(factory(), sources, root=tmp_path, digest=True))
+    items = query_target_files(factory(), sources, root=tmp_path, digest=True)
     assert [(item["path"], item["status"]) for item in items] == [
         (str(tmp_path / name), status)
         for name, status in (("b.dat", "ok"), ("missing", "missing"),
@@ -689,9 +686,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     calls = []
 
     class Observed(_LoopbackSshTransport):
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             calls.append((operation.function, args))
-            return await super().call_async(operation, *args, **kwargs)
+            return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     session = client.file_session(ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path)).file_plan)
@@ -753,7 +750,7 @@ def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
         yield second
         yield first
 
-    items = asyncio.run(query_target_files(factory(), sources(), root=tmp_path if rooted else None))
+    items = query_target_files(factory(), sources(), root=tmp_path if rooted else None)
     assert [item["path"] for item in items] == (
         [str(first), str(second)] if rooted else [str(first), str(second), str(first)]
     )
@@ -795,9 +792,9 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     for path in paths[:-1]:
         from pathlib import Path
         Path(path).write_bytes(b"data")
-    result = asyncio.run(query_target_files(factory(), 
+    result = query_target_files(factory(), 
         paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
-    ))
+    )
     assert [item["path"] for item in result] == paths
     assert {item["path"] for item in result if "digest" in item} == {paths[0], paths[2]}
     assert result[-1]["status"] == "missing"
