@@ -27,9 +27,11 @@ class FileAccess:
 
     async def _snapshot_file(self, files, file, entry, destination):
         """Observe the resolved target-side file without affecting result downloads."""
+        if files.mapping is None:
+            raise ValueError("Remote file access requires a committed file mapping")
         context = FileContext(self.target, files.mapping)
         remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
-        root = await context._resolved_remote_root()
+        root = context.remote_root
         remote = context._map_path(file, root, recorded=remote)
         normalized = posixpath.normpath(remote)
         if not posixpath.isabs(normalized):
@@ -58,10 +60,12 @@ class FileAccess:
         """Map requested literal paths without observing the remote files."""
         self._validate_target(run)
         results = {}
-        context = FileContext(self.target, run.files.mapping)
-        if not context.transfers_files:
+        if not transport.requires_file_transfer(self.target, shared_filesystem=run.files.shared_filesystem):
             return None, results  # No independent target copy exists.
-        remote_root = await context._resolved_remote_root()
+        if run.files.mapping is None:
+            raise ValueError("Remote file access requires a committed file mapping")
+        context = FileContext(self.target, run.files.mapping)
+        remote_root = context.remote_root
         declared = {
             entry.local_path: entry for entry in run.files.entries
             if entry.local_path is not None
