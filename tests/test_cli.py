@@ -276,7 +276,8 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
         files=FileManifest(
-            captured_at="captured", output_versions=tuple(versions),
+            # Captured version order must not dictate replay order.
+            captured_at="captured", output_versions=tuple(reversed(versions)),
             stdout=None if streams in ("none", "stderr-only") else FileEntry(out),
             stderr=None if streams == "none" else FileEntry(out if streams == "shared" else err),
         ),

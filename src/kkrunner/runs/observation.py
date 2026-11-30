@@ -55,15 +55,16 @@ async def follow_record(record, on_output, *, from_start=False):
                 # Replay only the named streams, not every captured result.
                 versions = {path: version for version in record.files.output_versions
                             if (path := os.path.abspath(version.path)) in streams}
-                # Validate all captured streams before emitting any bytes.
-                for path in streams:
-                    if path in versions and not versions[path].is_current():
+                selected = [(path, kind, versions[path]) for path, kind in streams.items()
+                            if path in versions]
+                # Validate the entire replay selection before emitting any bytes.
+                for path, _, version in selected:
+                    if not version.is_current():
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
-                for path, kind in streams.items():
-                    if path in versions:
-                        with open(path, "rb") as source:
-                            while data := source.read(65536):
-                                on_output(data, kind)
+                for path, kind, _ in selected:
+                    with open(path, "rb") as source:
+                        while data := source.read(65536):
+                            on_output(data, kind)
         return record_facts(record)
 
     execution = record.execution
