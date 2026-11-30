@@ -1350,6 +1350,45 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
         session.close()
 
 
+@pytest.mark.parametrize("later_child", (False, True))
+def test_retained_input_directory_digest_is_reused_only_without_later_overlap(tmp_path, later_child):
+    from kkrunner import FileSpec
+    from kkrunner.files.queries import directory_digest, directory_digests
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    for root in (local, remote):
+        (root / "tree").mkdir(parents=True)
+        (root / "tree" / "child.dat").write_text("same")
+    calls = []
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            result = await super().call(operation, *args, **kwargs)
+            if operation.resolve() is directory_digest:
+                calls.append((args[0],))
+                if later_child:
+                    (local / "tree" / "child.dat").write_text("changed")
+            elif operation.resolve() is directory_digests:
+                calls.append(tuple(args[0]))
+            return result
+
+    inputs = (FileSpec("tree", kind="directory"),)
+    if later_child:
+        inputs += ("tree/child.dat",)
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local, input_files=inputs,
+        staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        target = str(remote / "tree")
+        assert calls == [(target,)] * (2 if later_child else 1)
+        assert session.files.input_version(local / "tree").digest == directory_digest(remote / "tree")
+        assert (remote / "tree" / "child.dat").read_text() == ("changed" if later_child else "same")
+    finally:
+        session.close()
+
+
 def test_input_comparison_after_directory_staging_uses_published_tree(tmp_path):
     from kkrunner import FileSpec
 
@@ -1439,5 +1478,7 @@ def test_input_receipt_is_invalidated_only_by_overlapping_directory_publication(
             remote / "tree" / "child.dat"
         )
         assert session.files.input_version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
+        from kkrunner.files.queries import directory_digest
+        assert session.files.input_version(local / "tree").digest == directory_digest(remote / "tree")
     finally:
         session.close()

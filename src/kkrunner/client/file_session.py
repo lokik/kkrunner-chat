@@ -142,7 +142,8 @@ class FileSession:
         # A disjoint directory does not affect pending regular-file work.
         # Flush only when the directory and a pending path overlap.
         regular = {}
-        for target, declaration in plan.items():
+        targets = tuple(plan)
+        for index, (target, declaration) in enumerate(plan.items()):
             entry, required, _, _ = declaration
             if entry.kind == "file":
                 regular[target] = declaration
@@ -153,14 +154,22 @@ class FileSession:
                    for path in regular):
                 used.update(await self._stage_regular_inputs(regular, remote_root))
                 regular.clear()
-            exists, transferred = await self._stage_directory(entry, required=required)
+            exists, transferred, digest = await self._stage_directory(entry, required=required)
             if transferred:
                 # A published tree replaces any earlier member observation.
-                for path, digest in used.items():
-                    if digest is not None and directory in PurePosixPath(path).parents:
+                for path, previous_digest in used.items():
+                    if previous_digest is not None and directory in PurePosixPath(path).parents:
                         used[path] = None
             if exists:
-                used[target] = None
+                # A subsequent overlapping declaration may replace a member
+                # or a containing tree. Only retain an unaffected observation.
+                if digest is not None and any(
+                    directory in PurePosixPath(path).parents
+                    or PurePosixPath(path) in directory.parents
+                    for path in targets[index + 1:]
+                ):
+                    digest = None
+                used[target] = digest
         if regular:
             used.update(await self._stage_regular_inputs(regular, remote_root))
         return {target: used[target] for target in plan if target in used}
@@ -236,6 +245,7 @@ class FileSession:
         local_exists = _local_directory_exists(source, role="input")
         transport = self.context.target
         transferred = False
+        digest = None
         if policy == FileSyncPolicy.ALWAYS and local_exists:
             # Publication validates the destination; no preliminary query
             # can change an unconditional upload decision.
@@ -259,9 +269,11 @@ class FileSession:
             if policy.should_transfer(local_digest, remote_digest):
                 await transport.put_directory(source, target)
                 remote_exists = transferred = True
+            elif policy == FileSyncPolicy.CHANGED and remote_exists:
+                digest = remote_digest
         if not remote_exists and required:
             raise FileNotFoundError(f"Required directory exists neither locally nor on target: {source}")
-        return remote_exists, transferred
+        return remote_exists, transferred, digest
 
     async def _cache_observations(self, manifest):
         """Observe the pre-run cache namespace without hashing directory trees."""
@@ -633,7 +645,8 @@ class FileSession:
             observed = await transport.query_files(files, digest=True)
             digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
         directories = list(dict.fromkeys((
-            *(target for target, (_, kind) in paths.items() if kind == "directory"),
+            *(target for target, (_, kind) in paths.items()
+              if kind == "directory" and target not in digests),
             *cache_directories,
         )))
         if directories:
