@@ -3,12 +3,12 @@
 from contextlib import contextmanager
 
 from kkrunner.support.decorators import depends_on, portable
-from kkrunner.files.fingerprints import stat_identity, published_identity
+from kkrunner.files.fingerprints import stat_identity
 
 
 @portable
-@depends_on(stat_identity, published_identity)
-def _staged_local_file(destination, *, verify=None, overwrite=True,
+@depends_on(stat_identity)
+def _staged_local_file(destination, *, overwrite=True,
                        expected_identity=None, published=None):
     """One local staging and publication path for all stable file transfers.
 
@@ -21,13 +21,13 @@ def _staged_local_file(destination, *, verify=None, overwrite=True,
     from pathlib import Path
     from uuid import uuid4
 
+    if (expected_identity is None) != (published is None):
+        raise ValueError("Publication identity requires both callbacks")
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
     try:
         yield temporary
-        if verify is not None:
-            verify(temporary)
         if published is not None:
             expected = expected_identity()
             before = stat_identity(temporary.stat())
@@ -49,7 +49,11 @@ def _staged_local_file(destination, *, verify=None, overwrite=True,
         if not overwrite:
             temporary.unlink(missing_ok=True)
         if published is not None:
-            published(published_identity(expected, before, stat_identity(destination.stat())))
+            after = stat_identity(destination.stat())
+            # Rename/link changes ctime; the other identity fields must agree.
+            if before[:-1] != after[:-1]:
+                raise OSError("Staged file identity changed during publication")
+            published(after)
 
 
 staged_local_file = contextmanager(_staged_local_file)

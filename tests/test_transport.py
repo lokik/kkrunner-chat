@@ -612,21 +612,21 @@ def test_ssh_client_retains_target_python_configuration():
 
 @pytest.mark.parametrize("existing", [False, True])
 def test_local_staging_verifies_before_atomic_publication(tmp_path, existing):
+    from kkrunner.files.fingerprints import file_fingerprint
     from kkrunner.files.staging import staged_local_file
 
     destination = tmp_path / "artifact"
     if existing:
         destination.write_bytes(b"old")
+    published = []
 
-    def verify(path):
-        assert path.parent == destination.parent
-        assert path.read_bytes() == b"new"
-        assert destination.exists() == existing
-        raise OSError("historical digest mismatch")
-
-    with pytest.raises(OSError, match="digest mismatch"):
-        with staged_local_file(destination, verify=verify, overwrite=False) as temporary:
+    with pytest.raises(OSError, match="Staged file identity changed before publication"):
+        with staged_local_file(destination, expected_identity=lambda: expected,
+                               published=published.append) as temporary:
             temporary.write_bytes(b"new")
+            expected = file_fingerprint(temporary)
+            temporary.write_bytes(b"modified")
+    assert not published
     assert destination.exists() == existing
     if existing:
         assert destination.read_bytes() == b"old"
