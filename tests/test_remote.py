@@ -162,7 +162,9 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     seen = []
     runner = _processed_run(executor, spec)
     runner.add_output_listener(lambda text, kind: seen.append((text, kind)))
-    result = runner.run()
+    submitted = []
+    result = runner.run(on_submitted=lambda run: submitted.append(run._file_session))
+    assert submitted == [None]
     assert runner.state == RunState.FINISHED
     assert result.return_code == 0
     assert result.output == b"HELLO\n"

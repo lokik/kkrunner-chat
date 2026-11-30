@@ -204,9 +204,13 @@ class _Files:
         self.events = events
         self.error = error
         from kkrunner.runs.model import WorkingDirectory
-        self.working_directory = WorkingDirectory(str(tmp_path))
+        self.working_directory = WorkingDirectory(str(tmp_path), "/remote/work")
         from kkrunner.files import FileEntry, FileManifest
-        self.files = FileManifest(stdout=FileEntry(str(tmp_path / "stdout"), availability_state="pending"))
+        from kkrunner.files.manifest import FileMapping
+        self.files = FileManifest(
+            stdout=FileEntry(str(tmp_path / "stdout"), "/remote/work/stdout", availability_state="pending"),
+            mapping=FileMapping(str(tmp_path), "/remote/work"),
+        )
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
 
     async def prepare_submission_async(self, *, spec, sync=True, **kwargs):
@@ -230,7 +234,7 @@ class _Files:
 def _run_with_job(job, files=None, **options):
     from kkrunner.client import ExecutionClient
 
-    client = ExecutionClient()
+    client = ExecutionClient(target="cluster" if isinstance(files, _Files) else None)
     if files is None:
         files = client.file_session(ExecutionSpec(("true",)))
     initial_status = None
@@ -282,7 +286,24 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
         assert len(decisions) == len(configured) == 1
 
 
-def test_run_synchronizes_before_postprocessing(tmp_path):
+def _restore_fake_files(monkeypatch, run, staging, tmp_path):
+    from kkrunner.client.file_session import FileSession
+
+    def restore(cls, target, execution, manifest):
+        assert run._file_session is None
+        assert target is run.execution.target
+        assert execution.directory == staging.working_directory
+        assert manifest == run.record.files
+        assert manifest == staging.files
+        collected = _Files(tmp_path, staging.events, error=staging.error)
+        collected.files = manifest
+        staging.events.append("restore")
+        return collected
+
+    monkeypatch.setattr(FileSession, "from_attachment", classmethod(restore))
+
+
+def test_run_synchronizes_before_postprocessing(tmp_path, monkeypatch):
     events = []
     files = _Files(tmp_path, events)
     def process(outcome):
@@ -291,21 +312,23 @@ def test_run_synchronizes_before_postprocessing(tmp_path):
         return outcome.return_code
 
     run = _run_with_job(_FinishedExecution(events), files, process_result=process)
+    _restore_fake_files(monkeypatch, run, files, tmp_path)
     assert run.run() == 0
     assert run.state == RunState.FINISHED
     # Owned streams must be flushed/closed before postprocessing sees files.
     assert events.index("stage") < events.index("close") < events.index("submit")
-    assert events.index("observe") < events.index("close", events.index("observe")) < events.index("sync") < events.index("process")
+    assert events.index("observe") < events.index("restore") < events.index("sync") < events.index("process")
     assert events.count("observe") == 1
-    assert events.count("close") == 2  # Before remote launch and during collection.
+    assert events.count("close") == 1  # Only staging owns output handles.
     assert "wait" not in events
 
 
-def test_download_failure_does_not_change_successful_job_state(tmp_path):
+def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeypatch):
     events = []
     job = _FinishedExecution(events)
     files = _Files(tmp_path, events, error=OSError("download unavailable"))
     run = _run_with_job(job, files)
+    _restore_fake_files(monkeypatch, run, files, tmp_path)
     with pytest.raises(OSError, match="download unavailable"):
         run.run()
     assert run.state == RunState.FINISHED
@@ -314,7 +337,7 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path):
     assert run.files.stdout.availability_state == "failed"
     assert run.files.stdout.availability_message == "download unavailable"
     assert events[-1] == "sync"
-    assert events.count("close") == 2
+    assert events.count("close") == 1
 
 def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted
@@ -331,7 +354,9 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert "submit" not in events
-    assert events == ["stage", "close", "close"]
+    assert events == ["stage", "close"]
+    assert run._file_session is None
+    assert run.files.stdout.availability_state == "skipped"
 
 
 @pytest.mark.parametrize(

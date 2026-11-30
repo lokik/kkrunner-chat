@@ -532,9 +532,13 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
-                if not self._file_session.is_local:
-                    # Release client handles before the remote producer starts.
+                if self._file_session.is_local:
+                    local_io = partial(self._file_session.local_call_io, self._spec)
+                else:
+                    # The committed manifest is sufficient for remote collection.
                     self._file_session.close()
+                    self._file_session = None
+                    local_io = None
                 follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
@@ -556,8 +560,6 @@ class Run:
                         import logging
                         logging.getLogger(__name__).exception("Submission observer failed")
 
-            local_io = (partial(self._file_session.local_call_io, self._spec)
-                        if self._file_session.is_local else None)
             if observe:
                 await self._finish_async(request=request, on_submitted=accepted,
                                          local_io=local_io, follow_options=follow_options)
@@ -566,8 +568,9 @@ class Run:
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
-                self._file_session.close()
-                self._file_session = None
+                if self._file_session is not None:
+                    self._file_session.close()
+                    self._file_session = None
                 self._release_observation()
         except BaseException as exc:
             # Completion owns accepted observations; do not settle them twice.
@@ -606,8 +609,13 @@ class Run:
                             file_message=str(exc),
                         )
                     else:
-                        transfers = (self._staging_context.transfers_files if session is None
-                                     else not session.files_are_local)
+                        if session is not None:
+                            transfers = not session.files_are_local
+                        elif self._staging_context is not None:
+                            transfers = self._staging_context.transfers_files
+                        else:
+                            transfers = requires_file_transfer(record.execution.target,
+                                                               shared_filesystem=files.shared_filesystem)
                         fields = skipped_collection_fields(files, transfers_files=transfers)
                     cleanup_error = self._persist_completion(self._record, **fields)
                     if cleanup_error is not None:
