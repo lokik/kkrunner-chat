@@ -302,8 +302,8 @@ class FileSession:
                 if target in group:
                     group[target].digest = digest
 
-    async def _cache_observations(self, manifest, plan):
-        """Observe concrete cache members once after staging, without content hashes."""
+    async def _cache_observations(self, manifest, plan, files):
+        """Observe cache baselines and outstanding input digests together."""
         exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
         trees = set()
@@ -317,11 +317,22 @@ class FileSession:
                         if item.selected and any(
                             PurePosixPath(target).is_relative_to(tree) for tree in trees
                         )}
-        entries = await self.context.target.query_files(
-            [*patterns, *(rooted_literal_pattern(path, remote_root)
-                           for path in dict.fromkeys((*exact, *tree_members)))],
-            root=remote_root,
-        )
+        sources = [*patterns, *(rooted_literal_pattern(path, remote_root)
+                                 for path in dict.fromkeys((*exact, *tree_members)))]
+        target = self.context.target
+        digests = {}
+        if files:
+            literal = {path: rooted_literal_pattern(path, remote_root) for path in files}
+            # Membership must distinguish a digest-only input from a cache
+            # member. The grouped operation observes an overlapping path once.
+            groups = await target.query_file_groups(
+                [*sources, *literal.values()], root=remote_root, digest=dict.fromkeys(files),
+            )
+            entries = (item for source in sources for item in groups[source])
+            digests = {item["path"]: item["digest"] for source in literal.values()
+                       for item in groups[source] if "digest" in item}
+        else:
+            entries = await target.query_files(sources, root=remote_root)
         signatures = {}
         for item in entries:
             if item["status"] != "ok":
@@ -331,7 +342,7 @@ class FileSession:
                 signatures[path] = tuple(item["fingerprint"])
             elif item["type"] == "directory" and tree_members.get(path) == "directory":
                 signatures[path] = ("directory",)
-        return set(exact), signatures
+        return set(exact), signatures, digests
 
     def _remote_result_entries(self):
         """Group transferable declarations, excluding remote-only cache observations."""
@@ -705,17 +716,18 @@ class FileSession:
             )
 
         capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
-        if capture_caches:
-            exact, signatures = await self._cache_observations(manifest, plan)
-        transport = self.context.target
         files = [target for target, item in inputs.items()
                  if item.entry.kind == "file" and item.digest is None
                  and self._needs_input_digest(item, digest_inputs)]
-        if files:
-            observed = await transport.query_files(files, digest=True)
-            for item in observed:
-                if "digest" in item:
-                    inputs[item["path"]].digest = item["digest"]
+        if capture_caches:
+            exact, signatures, digests = await self._cache_observations(manifest, plan, files)
+        elif files:
+            observed = await self.context.target.query_files(files, digest=True)
+            digests = {item["path"]: item["digest"] for item in observed if "digest" in item}
+        else:
+            digests = {}
+        for path, digest in digests.items():
+            inputs[path].digest = digest
 
         caches = manifest.caches
         if capture_caches:

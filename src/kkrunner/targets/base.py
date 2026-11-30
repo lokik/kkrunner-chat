@@ -117,13 +117,13 @@ class Target:
         """
         raise NotImplementedError
 
-    async def query_file_groups(self, sources, *, root):
+    async def query_file_groups(self, sources, *, root, digest=False):
         """Observe rooted patterns together, retaining membership per source."""
         from kkrunner.files.queries import checked_files, query_files
 
         sources = list(dict.fromkeys(os.fsdecode(path) for path in sources))
         grouped = await self.call(Operation.standalone(query_files), sources,
-                                  root=os.fsdecode(root), grouped=True)
+                                  root=os.fsdecode(root), grouped=True, digest=digest)
         return {source: checked_files(grouped[source]) for source in sources}
 
     async def snapshot_file(self, source, *, destination=None, source_directory=None):

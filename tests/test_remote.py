@@ -1884,3 +1884,54 @@ def test_missing_directory_input_fills_missing_members_in_existing_tree(tmp_path
     assert {version.path.name for version in session.files.input_versions} == {
         "common", "missing", "remote-only",
     }
+
+
+def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp_path, monkeypatch):
+    from kkrunner.files import queries
+    from kkrunner.files.fingerprints import file_fingerprint
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("part-one.dat", "input-only.dat", "part-two.dat", "cache-only.dat")
+    for name in names:
+        (remote / name).write_text(name)
+    calls, hashes = [], []
+    original = queries.file_digest
+
+    def observe_digest(path):
+        hashes.append(Path(path).name)
+        return original(path)
+
+    monkeypatch.setattr(queries, "file_digest", observe_digest)
+
+    class Target(_OperationLoopbackTransport):
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is queries.query_files:
+                calls.append(kwargs)
+            return await super().call(operation, *args, **kwargs)
+
+    session = _executor(Target()).file_session(ExecutionSpec(
+        ("unused",), directory=local,
+        input_files=names[:2],
+        cache_files=("part-*.dat", names[3]),
+        staging=_launch(local, remote, input_files=FileSyncPolicy.NEVER,
+                        output_files=FileSyncPolicy.CHANGED),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        assert len(calls) == 1
+        assert calls[0]["grouped"] is True
+        assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
+        assert sorted(hashes) == sorted(names[:2])
+        assert {version.path.name: version.digest for version in session.files.input_versions} == {
+            name: original(remote / name) for name in names[:2]
+        }
+        baselines = {cache.file.remote_path: cache.before for cache in session.files.caches
+                     if cache.before is not None}
+        assert baselines == {
+            str(remote / name): tuple(file_fingerprint(remote / name))
+            for name in (names[0], names[2], names[3])
+        }
+    finally:
+        session.close()
