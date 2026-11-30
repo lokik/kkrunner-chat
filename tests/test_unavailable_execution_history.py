@@ -7,7 +7,6 @@ import pytest
 
 from ._helpers import save_snapshot
 
-from kkrunner.runs.files import output_file_is_current
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import DuplicateSubmissionError
@@ -36,7 +35,8 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     loaded = manager.store.get(record.id)
     assert not loaded.execution.available
     assert manager.store.runs() == (loaded,)
-    assert output_file_is_current(loaded)
+    assert loaded.files.stdout.local_path == str(output)
+    assert output.read_text() == "old result"
     if state.is_terminal:
         assert manager.retrieve_result_files(loaded) == loaded
     assert manager.refresh((loaded,)) == (loaded,)

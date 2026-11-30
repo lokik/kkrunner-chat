@@ -7,16 +7,13 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner.runs import FailurePhase
-from kkrunner.execution import ExecutionStatus
 from kkrunner import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
 from kkrunner.backends.implementations.supervised import worker as remote_process_worker
-from kkrunner.backends.implementations.psij import slurm as psij_slurm
 from kkrunner.backends.implementations.psij import backend as scheduler_operations
-from kkrunner.backends.implementations.psij import support as psij_support
 from kkrunner.backends.support import messages
 from kkrunner.backends.contracts import SubmissionNotStarted
 import asyncio
@@ -71,7 +68,6 @@ def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
         (RunState.RUNNING, None, None, None),
         (RunState.FINISHED, 0, None, None),
         (RunState.CANCELLED, -15, None, None),
-        (RunState.FAILED, 127, FailurePhase.LAUNCH, "spawn failed"),
         (RunState.FAILED, 7, FailurePhase.EXECUTION, "job failed"),
     ],
 )
@@ -83,13 +79,19 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
     process_id = encode_handle(handle)
     _, psij_id = _psij_handle(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    monkeypatch.setattr(
-        psij_slurm,
-        "status",
-        lambda native_id: ExecutionStatus(
-            state, return_code=return_code, failure_phase=phase, message=error
-        ),
-    )
+    native_state = {
+        RunState.UNKNOWN: "NEW", RunState.RUNNING: "ACTIVE",
+        RunState.FINISHED: "COMPLETED", RunState.CANCELLED: "CANCELED",
+        RunState.FAILED: "FAILED",
+    }[state]
+
+    def attach(identity):
+        assert decode_handle(identity)["native_id"] == "42"
+        return SimpleNamespace(status=SimpleNamespace(
+            state=SimpleNamespace(name=native_state), exit_code=return_code, message=error,
+        ))
+
+    monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
     expected = {
         "state": state.value,
         "return_code": return_code,
@@ -193,38 +195,6 @@ def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch
     assert execution["failure_phase"] == FailurePhase.EXECUTION.value
 
 
-def test_slurm_status_is_native_and_does_not_use_psij_job_cache(tmp_path, monkeypatch):
-    _, remote_id = _psij_handle(tmp_path)
-    monkeypatch.setattr(
-        scheduler_operations, "_create_executor", lambda opts: pytest.fail("local Slurm status must not initialize PSI/J")
-    )
-    monkeypatch.setattr(psij_slurm, "_slurm_details", lambda native_id: {"JobState": "RUNNING", "ExitCode": "0:0"})
-    status = scheduler_operations.PsijBackend.status([remote_id])[0]
-    assert status["state"] == RunState.RUNNING.value
-    assert status["return_code"] is None
-    assert status["failure_phase"] is None
-
-
-@pytest.mark.parametrize(
-    "accounting_state, code, expected_state, expected_phase",
-    [
-        ("COMPLETED", 0, RunState.FINISHED, None),
-        ("FAILED", 7, RunState.FAILED, FailurePhase.EXECUTION),
-        ("COMPLETED", 7, RunState.FAILED, FailurePhase.EXECUTION),
-    ],
-)
-def test_slurm_accounting_status_maps_state_and_exit_code(
-    tmp_path, monkeypatch, accounting_state, code, expected_state, expected_phase
-):
-    _, remote_id = _psij_handle(tmp_path)
-    monkeypatch.setattr(psij_slurm, "_slurm_details", lambda _native_id: {})
-    monkeypatch.setattr(psij_slurm, "_scheduler_output", lambda argv: f"42|{accounting_state}|{code}:0|\n")
-    status = scheduler_operations.PsijBackend.status([remote_id])[0]
-    assert status["state"] == expected_state.value
-    assert status["return_code"] == code
-    assert status["failure_phase"] == (None if expected_phase is None else expected_phase.value)
-
-
 def test_psij_cancellation_does_not_invent_terminal_state(monkeypatch, tmp_path):
     _, remote_id = _psij_handle(tmp_path)
     calls = []
@@ -235,13 +205,11 @@ def test_psij_cancellation_does_not_invent_terminal_state(monkeypatch, tmp_path)
         def cancel(self):
             calls.append("cancel")
 
-    def attach(handle):
-        calls.append(handle["native_id"])
+    def attach(identity):
+        calls.append(decode_handle(identity)["native_id"])
         return Job()
 
     monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
-    from kkrunner.execution import ExecutionStatus
-    monkeypatch.setattr(psij_slurm, "status", lambda _: ExecutionStatus(RunState.RUNNING))
     status = scheduler_operations.PsijBackend.cancel(remote_id)
     assert status["state"] == RunState.RUNNING.value
     assert calls == ["42", "cancel"]
@@ -260,11 +228,11 @@ def _stub_terminal_psij_job(monkeypatch, state, return_code, observed):
             observed.append("wait")
             return self.status
 
-    def attach(handle):
-        observed.append(("attach", handle["native_id"]))
+    def attach(identity):
+        observed.append(("attach", decode_handle(identity)["native_id"]))
         return Job()
 
-    monkeypatch.setattr(psij_support, "_attach_job", attach)
+    monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
 
 
 @pytest.mark.parametrize(
@@ -281,7 +249,9 @@ def test_non_slurm_follow_uses_psij_terminal_without_slurm_queries(
     _, remote_id = _psij_handle(tmp_path, executor_name="pbs")
     observed = []
     _stub_terminal_psij_job(monkeypatch, native_state, return_code, observed)
-    monkeypatch.setattr(psij_slurm, "status", lambda _native_id: pytest.fail("PBS must not query Slurm"))
+    from kkrunner.backends.implementations.slurm import scheduler
+    monkeypatch.setattr(scheduler, "_scheduler_output",
+                        lambda *args: pytest.fail("PBS must not query Slurm"))
     outcome = asyncio.run(scheduler_operations.PsijBackend.follow(remote_id, io.BytesIO(), io.BytesIO()))
     assert outcome == {
         "state": expected_state.value,

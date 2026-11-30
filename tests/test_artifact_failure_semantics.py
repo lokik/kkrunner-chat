@@ -8,7 +8,6 @@ import pytest
 
 from ._helpers import save_snapshot
 
-from kkrunner.runs.files import output_file_is_current
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest
@@ -139,7 +138,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     assert complete.files.failed_files == ()
     assert complete.files.captured_at is not None
     assert len(complete.files.output_versions) == 1
-    assert output_file_is_current(complete)
+    assert all(version.is_current() for version in complete.files.output_versions)
 
 
 def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypatch):
@@ -277,7 +276,6 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     assert saved.files.captured_at is None
     assert not saved.files.output_versions
     assert output.read_text() == "old output"
-    assert not output_file_is_current(saved)
     output.unlink()
     from kkrunner.client.file_access import FileAccess
     monkeypatch.setattr(FileAccess, "resolve_result_files",

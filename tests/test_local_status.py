@@ -9,7 +9,7 @@ import pytest
 
 from kkrunner import RunState
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.contracts import RecoveryDisposition
+import asyncio
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.files import FileEntry, FileManifest
@@ -81,25 +81,18 @@ def test_local_status_projection_and_identity_recovery_are_independent(
     )[0]
     from kkrunner.files.availability import local_manifest
     projected = local_manifest(files, queried) if state.is_terminal else None
-    def recover(run_id, request, **options):
+    def recover(run_id, backend_options, **options):
         assert run_id == "test-run"
-        assert request == {
-            "backend": "kkrunner",
-            "backend_options": {},
-            "directory": str(tmp_path),
-        }
-        return {"remote_id": backend_id, "directory": str(tmp_path)}
+        assert backend_options == {}
+        return {"remote_id": backend_id}
 
     monkeypatch.setattr(SupervisedBackend, "recover", staticmethod(recover))
     submission = ExecutionMetadata(
-        LocalTarget(), WorkingDirectory(str(tmp_path)), backend=BackendConfig("kkrunner"),
+        LocalTarget(), WorkingDirectory(str(tmp_path)), submission_key="test-run",
+        backend=BackendConfig("kkrunner"),
     )
-    recovered = ExecutionClient(SupervisedBackend).recover_submission(
-        "test-run", submission,
-    )
-    assert recovered.disposition is RecoveryDisposition.FOUND
-    assert recovered.backend_id == backend_id
-    assert queried.backend_id == backend_id
+    recovered = asyncio.run(ExecutionClient(SupervisedBackend).recover_submission_async(submission))
+    assert recovered == {"remote_id": backend_id}
     assert queried.message == "backend message"
     assert queried.failure_phase == phase
     if stream_state is None:

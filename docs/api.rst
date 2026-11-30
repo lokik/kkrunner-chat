@@ -53,7 +53,6 @@ Declared files
    :toctree: _generated
 
    FileEntry
-   CacheEntry
    FileMapping
    FileManifest
    FileSyncPolicy
@@ -83,7 +82,6 @@ Backends and their execution contracts
    :toctree: _generated
 
    Backend
-   BackendCapability
    ObservationUnavailable
    UnsupportedCapability
 
