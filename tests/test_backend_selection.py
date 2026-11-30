@@ -9,7 +9,6 @@ from kkrunner.targets.contracts import Operation
 def test_backend_selection_matches_target_capabilities():
 
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.backends.contracts import BackendCapability
 
     assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
     for kind in available_backend_names():
@@ -17,8 +16,6 @@ def test_backend_selection_matches_target_capabilities():
     assert not BackendConfig("nonexistent").available
     for kind in available_backend_names():
         cls = backend_class(kind)
-        assert {BackendCapability.CANCEL,
-                BackendCapability.REATTACH} <= cls.supports
         for method in ("status", "cancel"):
             assert isinstance(vars(cls)[method], staticmethod)
             operation = Operation.for_backend(cls, method)

@@ -14,7 +14,6 @@ from uuid import uuid4
 
 from kkrunner.backends.contracts import (
     Backend,
-    BackendCapability,
     SubmissionNotStarted,
 )
 from kkrunner.backends.implementations.supervised import mailbox
@@ -45,12 +44,8 @@ class SupervisedBackend(Backend):
 
     name = "kkrunner"
     default_detached = True
-    supports = frozenset({
-        BackendCapability.REATTACH,
-        BackendCapability.INDEPENDENT_OUTCOME,
-        BackendCapability.CANCEL,
-        BackendCapability.FLEXIBLE_DETACHMENT,
-    })
+    independent_outcome = True
+    flexible_detachment = True
 
     @staticmethod
     def acknowledge_submission(run_id: str) -> bool:

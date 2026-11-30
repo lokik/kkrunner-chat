@@ -7,7 +7,6 @@ import logging
 
 from kkrunner.backends.contracts import (
     Backend,
-    BackendCapability,
     SubmissionNotStarted,
 )
 from kkrunner.backends.support.messages import (
@@ -96,8 +95,7 @@ class PsijBackend(Backend):
             raise ValueError("PSI/J url must be a nonempty string or None")
         return {"executor_name": executor_name, "url": url}
 
-    supports = frozenset({BackendCapability.REATTACH, BackendCapability.CANCEL,
-                           BackendCapability.INDEPENDENT_OUTCOME})
+    independent_outcome = True
 
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:

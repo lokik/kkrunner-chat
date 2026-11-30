@@ -30,22 +30,18 @@ class BackendConfig:
         from kkrunner.backends import backend_class
         return backend_class(self.name)
 
-    @property
-    def supports(self):
-        """Static guarantees of the selected implementation."""
-        return self.implementation.supports if self.available else frozenset()
-
-    def reference_unavailable_reason(self, capability, backend_id, *, stream_paths=()):
-        """Explain why a saved reference cannot offer a backend action, if known.
-
-        This advisory check does not establish that the job is alive or that
-        the target is reachable. The native operation must verify that itself.
-        """
-        if capability not in self.supports:
-            return f"The {self.name} backend does not support {capability.value}."
+    def cancel_unavailable_reason(self, backend_id):
+        """Advisory native cancellation eligibility, without target I/O."""
+        if not self.available:
+            return f"The {self.name} backend is unavailable."
         if backend_id is None:
             return "No saved backend identity"
-        return self.implementation.reference_unavailable_reason(
-            capability, backend_id, stream_paths=stream_paths,
-        )
+        return self.implementation.cancel_unavailable_reason(backend_id)
 
+    def reattach_unavailable_reason(self, backend_id, *, stream_paths=()):
+        """Advisory observation eligibility, without target I/O."""
+        if not self.available:
+            return f"The {self.name} backend is unavailable."
+        if backend_id is None:
+            return "No saved backend identity"
+        return self.implementation.reattach_unavailable_reason(stream_paths)
