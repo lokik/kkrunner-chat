@@ -214,7 +214,7 @@ def test_dated_history_lookup_and_order(tmp_path):
     assert error.value.path == path
 
 
-def test_old_cache_provenance_is_discarded_without_losing_history(tmp_path):
+def test_obsolete_cache_versions_are_rejected_without_modifying_history(tmp_path):
     from kkrunner import RunManager
 
     store = RunStore(tmp_path / "runs")
@@ -223,9 +223,10 @@ def test_old_cache_provenance_is_discarded_without_losing_history(tmp_path):
     data = json.loads(path.read_text())
     data["files"]["cache_versions"] = [{"obsolete": "cache metadata"}]
     path.write_text(json.dumps(data))
-    loaded = store.get(record.id)
-    assert loaded == record
-    assert "cache_versions" not in loaded.to_dict()["files"]
+    original = path.read_bytes()
+    with pytest.raises(CorruptRunRecord, match="cache_versions"):
+        store.get(record.id)
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize("operation", ["update", "reassign"])
