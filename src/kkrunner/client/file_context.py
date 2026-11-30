@@ -77,20 +77,22 @@ class FileContext:
         relative_local_path(local, self.local_root)
         return local
 
-    def expand_input(self, entry, remote_root):
-        """Expand a reserved remote pattern into exact local/target pairs.
+    def expand_inputs(self, entries, remote_root):
+        """Expand reserved remote patterns together into exact local/target pairs.
 
         Never follow a wildcard match into a different reserved namespace.
         """
-        source = self._unmap_path(entry.remote_path, remote_root)
-        matches = []
-        for item in checked_files(query_files((source,), root=self.local_root, reject_file_aliases=True)):
-            if item["status"] != "ok" or item["type"] != "file":
-                continue
-            path = item["path"]
-            # The rooted query and alias check establish the concrete local
-            # identity. Map its relative name without resolving it again.
-            relative = Path(path).relative_to(self.local_root)
-            remote = posixpath.join(remote_root, *relative.parts)
-            matches.append(replace(entry, local_path=path, remote_path=remote))
-        return tuple(matches)
+        sources = {pattern: os.fspath(self._unmap_path(pattern, remote_root))
+                   for pattern in entries}
+        grouped = query_files(sources.values(), root=self.local_root,
+                              reject_file_aliases=True, grouped=True)
+        return {
+            pattern: tuple(
+                replace(entries[pattern], local_path=item["path"], remote_path=posixpath.join(
+                    remote_root, *Path(item["path"]).relative_to(self.local_root).parts,
+                ))
+                for item in checked_files(grouped[source])
+                if item["status"] == "ok" and item["type"] == "file"
+            )
+            for pattern, source in sources.items()
+        }
