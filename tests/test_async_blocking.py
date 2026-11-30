@@ -74,10 +74,10 @@ def test_slow_callback_does_not_block_another_run(tmp_path, stage):
     )
 
     async def scenario():
-        task = asyncio.create_task(first.run_async(**kwargs))
+        task = asyncio.create_task(asyncio.to_thread(first.run, **kwargs))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            result = await asyncio.wait_for(second.run_async(), 5)
+            result = await asyncio.wait_for(asyncio.to_thread(second.run), 5)
             assert result.return_code == 0
             assert not task.done()
             assert not release.is_set()
@@ -89,7 +89,7 @@ def test_slow_callback_does_not_block_another_run(tmp_path, stage):
 
 
 @pytest.mark.parametrize("stage", ["preprocess", "process"])
-def test_cancelled_async_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
+def test_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
     entered, release = Event(), Event()
     manager = RunManager(MemoryRunStore())
 
@@ -108,18 +108,20 @@ def test_cancelled_async_run_keeps_file_ownership_until_callback_returns(tmp_pat
     )
 
     async def scenario():
-        task = asyncio.create_task(run.run_async())
+        task = asyncio.create_task(asyncio.to_thread(run.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             owner = manager.store.observation_lock(run.record)
-            task.cancel()
-            await asyncio.sleep(0)
+            await asyncio.wrap_future(run.cancel())
             assert not task.done()
             assert not owner.acquire(blocking=False)
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+        if stage == "preprocess":
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+        else:
+            assert (await asyncio.wait_for(task, 5)).return_code == 0
         assert owner.acquire(blocking=False)
         owner.release()
         record = manager.store.get(run.id)
@@ -127,13 +129,14 @@ def test_cancelled_async_run_keeps_file_ownership_until_callback_returns(tmp_pat
             assert record.file_state == RunFileState.POSTPROCESSED
             assert run.result.return_code == 0
         else:
-            assert record.file_state == RunFileState.FAILED
+            assert record.state.value == "cancelled"
+            assert not record.is_active
             assert run.backend_id is None
 
     asyncio.run(scenario())
 
 
-def test_cancelled_result_capture_preserves_completed_files(tmp_path, monkeypatch):
+def test_slow_result_capture_preserves_completed_files(tmp_path, monkeypatch):
     from kkrunner.runs import run as run_module
 
     entered, release = Event(), Event()
@@ -155,16 +158,17 @@ def test_cancelled_result_capture_preserves_completed_files(tmp_path, monkeypatc
     )
 
     async def scenario():
-        task = asyncio.create_task(run.run_async())
+        task = asyncio.create_task(asyncio.to_thread(run.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            task.cancel()
-            await asyncio.sleep(0)
+            owner = manager.store.observation_lock(run.record)
+            assert not owner.acquire(blocking=False)
             assert not task.done()
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+        assert (await asyncio.wait_for(task, 5)).return_code == 0
+        assert owner.acquire(blocking=False)
+        owner.release()
         assert manager.store.get(run.id).file_state == RunFileState.DONE
         assert run.result.return_code == 0
 
@@ -172,8 +176,7 @@ def test_cancelled_result_capture_preserves_completed_files(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("explicit_cancel", [False, True])
-def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch, memory, explicit_cancel):
+def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch, memory):
     from kkrunner import RunStore, RunState
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
@@ -199,13 +202,10 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
     )
 
     async def scenario():
-        task = asyncio.create_task(run.run_async())
+        task = asyncio.create_task(asyncio.to_thread(run.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            if explicit_cancel:
-                await asyncio.wrap_future(run.cancel())
-            else:
-                task.cancel()
+            await asyncio.wrap_future(run.cancel())
             await asyncio.sleep(0)
             assert not task.done()
         finally:
@@ -215,7 +215,7 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
         record = manager.store.get(run.id)
         assert not record.is_active
         assert record.execution.backend_id is None
-        assert record.state == (RunState.CANCELLED if explicit_cancel else RunState.NEW)
+        assert record.state == RunState.CANCELLED
         assert run.record == record
         assert run.record.store is manager.store
         assert not (tmp_path / "out").exists()
@@ -257,20 +257,17 @@ def test_slow_terminal_commit_does_not_block_another_run(tmp_path, monkeypatch, 
     monkeypatch.setattr(first, "_set_file_state", publish)
 
     async def scenario():
-        task = asyncio.create_task(first.run_async())
+        task = asyncio.create_task(asyncio.to_thread(first.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             owner = manager.store.observation_lock(first.record)
             assert not owner.acquire(blocking=False)
-            task.cancel()
-            await asyncio.sleep(0)
             assert not task.done()
-            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
             assert not owner.acquire(blocking=False)
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+        assert (await asyncio.wait_for(task, 5)).return_code == 0
         assert manager.store.get(first.id).file_state == RunFileState.DONE
         assert first.result.return_code == 0
         assert owner.acquire(blocking=False)
@@ -314,11 +311,11 @@ def test_slow_native_commit_does_not_block_control_or_another_run(tmp_path, monk
     monkeypatch.setattr(first, "_record_native", publish)
 
     async def scenario():
-        task = asyncio.create_task(first.run_async())
+        task = asyncio.create_task(asyncio.to_thread(first.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             first.stop_observation()
-            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
             assert not task.done()
         finally:
             release.set()
@@ -330,14 +327,14 @@ def test_slow_native_commit_does_not_block_control_or_another_run(tmp_path, monk
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_cancelled_submission_commit_does_not_launch_or_block_other_run(tmp_path, monkeypatch, memory):
+def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_path, monkeypatch, memory):
     from kkrunner import RunState, RunStore
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
     client = ExecutionClient(DirectBackend)
     first = client.create_run(
         ExecutionSpec(
-            (sys.executable, "-c", "print('unexpected')"),
+            (sys.executable, "-c", "import time; time.sleep(20)"),
             file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
         ),
         tracked=manager,
@@ -357,33 +354,25 @@ def test_cancelled_submission_commit_does_not_launch_or_block_other_run(tmp_path
             assert release.wait(10)
             original(prelaunch)
 
-    async def unexpected(*args, **kwargs):
-        pytest.fail("A cancelled submission boundary must not start a producer")
-
     monkeypatch.setattr(first, "_begin_native_submission", begin)
-    monkeypatch.setattr(first._binding, "submit", unexpected)
 
     async def scenario():
-        task = asyncio.create_task(first.run_async())
+        task = asyncio.create_task(asyncio.to_thread(first.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             cancellation = first.cancel()
             assert not cancellation.done()
-            task.cancel()
-            await asyncio.sleep(0)
             assert not task.done()
-            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
             assert not (tmp_path / "first.out").exists()
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(task, 5)
         await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
         record = manager.store.get(first.id)
         assert record.state == RunState.CANCELLED
         assert not record.is_active
-        assert record.execution.backend_id is None
-        assert not (tmp_path / "first.out").exists()
+        assert record.execution.backend_id is not None
         assert record == first.record
         owner = manager.store.observation_lock(record)
         assert owner.acquire(blocking=False)
@@ -427,10 +416,10 @@ def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, 
     monkeypatch.setattr(availability, name, slow)
 
     async def scenario():
-        task = asyncio.create_task(first.run_async())
+        task = asyncio.create_task(asyncio.to_thread(first.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
             assert not task.done()
         finally:
             release.set()
@@ -476,7 +465,7 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
         return True
 
     async def scenario():
-        task = asyncio.create_task(run.run_async())
+        task = asyncio.create_task(asyncio.to_thread(run.run))
         try:
             assert await asyncio.to_thread(reserving.wait, 5)
             assert await asyncio.wait_for(run_on_client_loop(ping), 3)
@@ -526,23 +515,19 @@ def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
         return True
 
     async def scenario():
-        task = asyncio.create_task(run.wait_async())
+        task = asyncio.create_task(asyncio.to_thread(run.wait))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not owner.acquire(blocking=False)
             assert await asyncio.wait_for(run_on_client_loop(ping), 3)
-            task.cancel()
-            await asyncio.sleep(0)
             assert not task.done()
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
+        assert (await asyncio.wait_for(task, 5)).return_code == 0
         assert owner.acquire(blocking=False)
         owner.release()
 
     with monkeypatch.context() as patch:
         patch.setattr(manager.store, "get", slow_get)
         asyncio.run(scenario())
-    # The interrupted setup never began observation or consumed the files.
-    assert run.wait().return_code == 0
+    assert run.result.return_code == 0

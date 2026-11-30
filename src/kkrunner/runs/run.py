@@ -33,7 +33,7 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
 from kkrunner.support.async_utils import finish_blocking, run_blocking
 from kkrunner.support.client_loop import (
-    run_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
+    run_on_client_loop_sync, schedule_on_client_loop,
 )
 
 
@@ -301,7 +301,7 @@ class Run:
             "stderr_offset": 0 if starting or stderr is not None else None,
         }
 
-    async def _finish_async(self, *, request=None, handles=(), on_submitted=None, local_io=None, follow_options=None):
+    def _finish(self, *, request=None, handles=(), on_submitted=None, local_io=None, follow_options=None):
         """Observe execution once, then independently finalize its files."""
         receipt = None
         pending = None
@@ -317,7 +317,7 @@ class Run:
             except BaseException as exc:
                 self._exception = exc
                 if self._observation_lock is not None:
-                    await run_blocking(self._release_observation)
+                    self._release_observation()
                 raise
 
         async def mark_accepted():
@@ -331,8 +331,8 @@ class Run:
             # Fresh execution still owns its live call and must drain it.
             if observe:
                 try:
-                    await self._execute_native(
-                        request=request, on_submitted=mark_accepted if request is not None else None,
+                    run_on_client_loop_sync(
+                        self._execute_native, request=request, on_submitted=mark_accepted if request is not None else None,
                         local_io=local_io, follow_options=follow_options,
                     )
                 except BaseException as exc:
@@ -344,9 +344,7 @@ class Run:
             close_error = None
             if handles:
                 try:
-                    _, interrupted = await finish_blocking(_close_distinct, handles)
-                    if interrupted is not None and self._exception is None:
-                        self._exception = interrupted
+                    _close_distinct(handles)
                 except Exception as exc:
                     close_error = exc
             # Native observation commits facts before returning. Use one snapshot for
@@ -361,7 +359,7 @@ class Run:
                 elif record.file_state == RunFileState.POSTPROCESSED:
                     pending = ProcessingPending("Another observer processed this Run")
                 else:
-                    self.result = await run_blocking(captured_outcome, record.files, record)
+                    self.result = captured_outcome(record.files, record)
                 return
             if not record.state.is_terminal:
                 if self._exception is None:
@@ -371,7 +369,7 @@ class Run:
             if close_error is not None and not record.file_state.is_finalizing:
                 if self._exception is None:
                     self._exception = close_error
-                receipt, _ = await finish_blocking(self._publish_completion, **self._failed_files(close_error))
+                receipt = self._publish_completion(**self._failed_files(close_error))
                 return
             if record.file_state == RunFileState.WAITING:
                 pending = ProcessingPending("Backend output is still being published")
@@ -381,34 +379,30 @@ class Run:
                 return
 
             if record.file_state != RunFileState.READY:
-                fields, error = await collect_result_files(
-                    record, close_error=close_error, publish_progress=self._set_file_state,
+                fields, error = run_on_client_loop_sync(
+                    collect_result_files, record, close_error=close_error, publish_progress=self._set_file_state,
                 )
-                receipt, interrupted = await finish_blocking(self._complete_collection, fields, error)
-                if interrupted is not None and self._exception is None:
-                    self._exception = interrupted
-                if receipt is None or receipt.file_state != RunFileState.READY or interrupted is not None:
+                receipt = self._complete_collection(fields, error)
+                if receipt is None or receipt.file_state != RunFileState.READY:
                     return
             else:
                 receipt = record
             if self._process_result is None and self.state != RunState.CANCELLED:
                 pending = ProcessingPending("Postprocessing requires a client callback")
                 return
-            receipt, interrupted = await finish_blocking(self._complete_processing)
-            if interrupted is not None and self._exception is None:
-                self._exception = interrupted
+            receipt = self._complete_processing()
         except BaseException as exc:
             if not accepted:
-                if await run_blocking(self._finish_failed_submission, exc, handles=handles):
+                if self._finish_failed_submission(exc, handles=handles):
                     raise self._exception from exc
                 raise
             self._exception = exc
             if self.state.is_terminal and self._record.is_active:
                 # Interrupted collection already published any partial progress.
-                receipt, _ = await finish_blocking(self._publish_completion, **self._failed_files(exc))
+                receipt = self._publish_completion(**self._failed_files(exc))
         finally:
             if accepted:
-                await self._settle_async(receipt, pending=pending)
+                self._settle(receipt, pending=pending)
 
     def _complete_collection(self, fields, error):
         """Consume and publish the collection result while still owning the files."""
@@ -460,10 +454,10 @@ class Run:
                 self._exception = exc
             return None
 
-    async def _settle_async(self, receipt, *, pending=None):
+    def _settle(self, receipt, *, pending=None):
         if self._observation_lock is not None:
             try:
-                await run_blocking(self._release_observation)
+                self._release_observation()
             except BaseException as exc:
                 if self._exception is None:
                     self._exception = exc
@@ -472,7 +466,7 @@ class Run:
         # already captured files for processing.
         if receipt is not None:
             try:
-                await acknowledge_receipts(receipt, result=True, client=self.client)
+                run_on_client_loop_sync(acknowledge_receipts, receipt, result=True, client=self.client)
             except BaseException as exc:
                 if self._exception is None:
                     self._exception = exc
@@ -481,29 +475,19 @@ class Run:
             self._exception = pending
         try:
             if self.callback is not None:
-                await run_blocking(self.callback, self.result)
+                self.callback(self.result)
         except Exception:
             import logging
             logging.getLogger(__name__).exception("Completion observer failed")
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
-        return run_on_client_loop_sync(
-            self._submit_only, validate_inputs=validate_inputs, on_submitted=on_submitted,
-        )
-
-    async def submit_async(self, *, validate_inputs=None, on_submitted=None):
-        return await run_on_client_loop(
-            self._submit_only, validate_inputs=validate_inputs, on_submitted=on_submitted,
-        )
-
-    async def _submit_only(self, *, validate_inputs=None, on_submitted=None):
         if not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("This execution requires run() or run_async()")
-        await self._submit_impl(validate_inputs, observe=False, on_submitted=on_submitted)
+            raise UnsupportedCapability("This execution requires run()")
+        self._submit_impl(validate_inputs, observe=False, on_submitted=on_submitted)
 
-    async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
+    def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         # The caller serializes lifecycle entry and close(). Cancellation
         # can publish a new immutable record, but does not consume staging.
         record = self._record
@@ -528,7 +512,7 @@ class Run:
                                   mapping=mapping)
             del mapping
             if manager is not None:
-                directory, files = await session.submission_footprint_async()
+                directory, files = run_on_client_loop_sync(session.submission_footprint_async)
                 record = self._record
                 if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -539,16 +523,14 @@ class Run:
                     execution=replace(record.execution, directory=directory),
                 )
                 # Keep staging ownership from the instant the reservation becomes visible.
-                await run_blocking(self._claim_observation)
-                # The worker must adopt its committed reservation before async
-                # cancellation can unwind the caller and release ownership.
-                await manager._reserve_recovering(partial(self._reserve_submission, proposed))
+                self._claim_observation()
+                manager._reserve_sync(partial(self._reserve_submission, proposed))
             else:
                 self._set_file_state(RunFileState.PREPROCESSING)
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
-                await run_blocking(self._preprocess)
+                self._preprocess()
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # The active submission owns output handles from the first file use.
@@ -557,8 +539,8 @@ class Run:
                 if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
             # Only disk-backed history requires a durability barrier.
-            request = await session.prepare_submission_async(
-                spec=self._spec,
+            request = run_on_client_loop_sync(
+                session.prepare_submission_async, spec=self._spec,
                 allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
@@ -568,7 +550,7 @@ class Run:
                     self._record = replace(self._record, execution=replace(
                         self._record.execution, directory=session.working_directory,
                     ))
-            await run_blocking(self._set_file_state, RunFileState.PREPROCESSING, files=session.files)
+            self._set_file_state(RunFileState.PREPROCESSING, files=session.files)
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -579,7 +561,7 @@ class Run:
                     # Remote producers never borrow client output handles.
                     closing, handles = handles, ()
                     if closing:
-                        await run_blocking(_close_distinct, closing)
+                        _close_distinct(closing)
                 elif hasattr(self.client.backend.implementation, "stream"):
                     from kkrunner.client.execution_request import local_call_io
 
@@ -590,7 +572,7 @@ class Run:
             except Exception as exc:
                 raise SubmissionNotStarted(str(exc)) from exc
             if validate_inputs is not None:
-                await run_blocking(validate_inputs, self.files)
+                validate_inputs(self.files)
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before submission")
 
@@ -606,25 +588,25 @@ class Run:
                         logging.getLogger(__name__).exception("Submission observer failed")
 
             if not observe:
-                await self._execute_native(
-                    request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
+                run_on_client_loop_sync(
+                    self._execute_native, request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
                 closing, handles = handles, ()
                 if closing:
-                    await run_blocking(_close_distinct, closing)
+                    _close_distinct(closing)
                 if self._observation_lock is not None:
-                    await run_blocking(self._release_observation)
+                    self._release_observation()
         except BaseException as exc:
             files = self.files if session is None else session.files
-            if await run_blocking(self._finish_failed_submission, exc, files=files, handles=handles):
+            if self._finish_failed_submission(exc, files=files, handles=handles):
                 raise self._exception from exc
             raise
         if observe:
             # From here the observation owns cleanup, including a rejected
             # native submission. Do not catch its errors as staging failures.
-            await self._finish_async(request=request, handles=handles, on_submitted=accepted,
-                                     local_io=local_io, follow_options=follow_options)
+            self._finish(request=request, handles=handles, on_submitted=accepted,
+                         local_io=local_io, follow_options=follow_options)
 
     def _reserve_submission(self, proposed):
         """Reserve and adopt the resulting record in the same blocking operation."""
@@ -702,42 +684,20 @@ class Run:
 
     def wait(self):
         """Observe and finalize an already submitted execution."""
-        return run_on_client_loop_sync(self._wait)
-
-    async def wait_async(self):
-        return await run_on_client_loop(self._wait)
-
-    async def _wait(self):
         if self.backend_id is None:
             raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
         # this handle's resources. Only the owner may proceed.
         if self.manager is not None:
-            try:
-                await run_blocking(self._claim_observation)
-            except asyncio.CancelledError:
-                if self._observation_lock is not None:
-                    await run_blocking(self._release_observation)
-                raise
-        await self._finish_async()
+            self._claim_observation()
+        self._finish()
         return self._result_or_raise()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
-        """Execute and wait for completion without starting a per-Run loop."""
-        return run_on_client_loop_sync(
-            self._run, validate_inputs=validate_inputs, on_submitted=on_submitted,
-        )
-
-    async def run_async(self, *, validate_inputs=None, on_submitted=None):
-        """Stage, observe and finalize on the internal client loop."""
-        return await run_on_client_loop(
-            self._run, validate_inputs=validate_inputs, on_submitted=on_submitted,
-        )
-
-    async def _run(self, *, validate_inputs=None, on_submitted=None):
+        """Execute and wait in the calling thread."""
         if self.backend_id is not None:
-            return await self._wait()
-        await self._submit_impl(validate_inputs, on_submitted=on_submitted)
+            return self.wait()
+        self._submit_impl(validate_inputs, on_submitted=on_submitted)
         return self._result_or_raise()
 
     def refresh(self):
@@ -884,7 +844,7 @@ class Run:
         """Submit or observe, committing native facts to the owning RunRecord."""
         if submit_only and not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("This execution requires run() or run_async()")
+            raise UnsupportedCapability("This execution requires run()")
         with self._control_lock:
             if self._native_active:
                 raise RuntimeError("Run already has an active caller")

@@ -220,8 +220,8 @@ These four properties describe different aspects of a job:
 - **Waiting:** `run()` executes and waits in your calling thread.
   `submit()` starts an independent (detached) execution without monitoring it.
   `wait()` explicitly observes and finalizes an accepted job. For attached
-  Direct execution use `run()`, or `await run.run_async()` in your own
-  asyncio loop. GUI applications can call `run()` in their own worker.
+  Direct execution use `run()`. GUI and asyncio applications can call it in
+  their own worker thread; use `Run.cancel()` for native cancellation.
   A standalone detached Direct submission releases its live connection;
   the exit code is not recoverable through a later observation.
 - **Detachment:** the job keeps running when your Python session exits.

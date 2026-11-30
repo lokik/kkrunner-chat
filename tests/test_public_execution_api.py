@@ -214,9 +214,7 @@ def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     assert outcome.error_file == run.files.stderr.local_path == str(tmp_path / "stderr.log")
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_run_callbacks_use_internal_loop_and_workers(tmp_path, asynchronous):
-    import asyncio
+def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
     import threading
     seen = []
     caller = threading.current_thread()
@@ -236,23 +234,14 @@ def test_run_callbacks_use_internal_loop_and_workers(tmp_path, asynchronous):
         process_result=process, output_listener=output,
     )
     accepted = []
-    if asynchronous:
-        async def drive():
-            def submitted(current):
-                assert current.backend_id is not None
-                accepted.append(current)
-
-            return await run.run_async(on_submitted=submitted)
-        result = asyncio.run(drive())
-    else:
-        result = run.run(on_submitted=accepted.append)
+    result = run.run(on_submitted=accepted.append)
 
     assert result.return_code == 0
     assert "".join(seen) == "caller\n"
     assert accepted == [run]
     assert run.result == result
     assert threads['output'] is not caller
-    assert threads['process'] is not caller
+    assert threads['process'] is caller
     assert threads['output'] is not threads['process']
 
 
@@ -424,7 +413,7 @@ def test_tracked_async_receipts_use_internal_loop(tmp_path, monkeypatch):
             return await original(name, *args, **kwargs)
 
         monkeypatch.setattr(client, "_invoke", invoke)
-        return await run.run_async()
+        return await asyncio.to_thread(run.run)
 
     assert asyncio.run(exercise()).return_code == 0
     assert receipts == ["acknowledge_submission", "acknowledge"]
@@ -485,7 +474,7 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
         monkeypatch.setattr(client, "status", forbid_sync)
         monkeypatch.setattr(client, "recover_submission", forbid_sync)
         monkeypatch.setattr(manager, "refresh", forbid_sync)
-        return await run.run_async()
+        return await asyncio.to_thread(run.run)
 
     assert asyncio.run(exercise()).return_code == 0
     assert manager.store.get(old.id).state is kkrunner.RunState.FINISHED

@@ -170,19 +170,14 @@ def test_supervised_job_never_owns_client_manifest(tmp_path):
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("entrypoint", ["run", "run_async"])
-def test_single_submission_path_with_and_without_store(tmp_path, tracked, entrypoint):
+def test_single_submission_path_with_and_without_store(tmp_path, tracked):
     manager = RunManager(RunStore(tmp_path / "stored"))
     spec = ExecutionSpec(
         (sys.executable, "-c", "print('finished')"),
         file_plan=FilePlan(output_file=str(tmp_path / "out.txt"), directory=str(tmp_path)),
     )
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=manager if tracked else False)
-    if entrypoint == "run_async":
-        import asyncio
-        result = asyncio.run(run.run_async())
-    else:
-        result = run.run()
+    result = run.run()
     assert result.return_code == 0
     assert run.backend_id is not None
     assert run.state == RunState.FINISHED
@@ -438,7 +433,7 @@ def test_detached_direct_accepts_named_open_files(tmp_path, operation):
         if operation == "submit":
             run.submit()
             assert out.closed and err.closed
-            asyncio.run(asyncio.wait_for(run.wait_async(), timeout=5))
+            asyncio.run(asyncio.wait_for(asyncio.to_thread(run.wait), timeout=5))
         else:
             assert run.run().return_code == 0
         assert run.state == RunState.FINISHED
@@ -471,7 +466,7 @@ def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monk
         run.submit()
         assert len(children) == 1
         assert run.backend_id.startswith("direct:")
-        asyncio.run(asyncio.wait_for(run.wait_async(), timeout=5))
+        asyncio.run(asyncio.wait_for(asyncio.to_thread(run.wait), timeout=5))
         assert run.state == RunState.FINISHED
     finally:
         for child in children:
@@ -500,10 +495,10 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
                 requests.append(current.cancel())
 
             if operation == "submit":
-                await asyncio.wait_for(run.submit_async(on_submitted=accepted), 5)
-                result = await asyncio.wait_for(run.wait_async(), 5)
+                await asyncio.wait_for(asyncio.to_thread(run.submit, on_submitted=accepted), 5)
+                result = await asyncio.wait_for(asyncio.to_thread(run.wait), 5)
             else:
-                result = await asyncio.wait_for(run.run_async(on_submitted=accepted), 5)
+                result = await asyncio.wait_for(asyncio.to_thread(run.run, on_submitted=accepted), 5)
             assert len(requests) == 1
             reply = await asyncio.wait_for(asyncio.wrap_future(requests[0]), 5)
             assert reply.state == RunState.CANCELLED

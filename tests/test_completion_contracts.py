@@ -160,7 +160,7 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
         pytest.fail("Confirmed cancellation needs no backend observation")
 
     monkeypatch.setattr(run, "_execute_native", unexpected)
-    asyncio.run(run._finish_async())
+    run._finish()
 
     assert run.exception is None
     assert run.result.state == RunState.CANCELLED
@@ -587,7 +587,7 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
     if not fresh:
         finalized()
 
-    asyncio.run(run._finish_async(request={} if fresh else None))
+    run._finish(request={} if fresh else None)
 
     assert native_calls == ([True] if fresh else [])
     assert notified == [run.result]
@@ -1378,7 +1378,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 
     monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
     run.callback = notify
-    asyncio.run(run._settle_async(receipt, pending=pending))
+    run._settle(receipt, pending=pending)
 
     assert run.record == manager.store.get(run.id)
     assert run.file_state == (RunFileState.DONE if publish_error else RunFileState.READY)
@@ -1453,7 +1453,7 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
         raise close_error
 
     monkeypatch.setattr(run, "_execute_native", observe)
-    asyncio.run(run._finish_async(handles=(SimpleNamespace(close=close),)))
+    run._finish(handles=(SimpleNamespace(close=close),))
 
     assert closed == [True]
     assert run.exception is (original if observation_fails else close_error)
