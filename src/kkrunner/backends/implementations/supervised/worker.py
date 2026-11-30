@@ -95,8 +95,8 @@ async def _run(spec):
     streams = SupervisorStreams(
         spec.get("output_file"),
         spec.get("error_file"),
-        detached=spec.get("detached", True),
     )
+    detached = spec["detached"]
     outcome = status_reply(RunState.FAILED, _LAUNCH_FAILURE_RETURN_CODE,
                            failure_phase=FailurePhase.LAUNCH)
     file_error = None
@@ -108,14 +108,16 @@ async def _run(spec):
         try:
             if "initial_follower_fd" in spec:
                 initial_socket = socket.socket(fileno=spec["initial_follower_fd"])
-            elif not streams.detached:
+            elif not detached:
                 raise ValueError("Attached supervisor requires an initial observer")
             await streams.start(spec["socket_path"])
             # From here, the worker owns terminal publication and cleanup.
             active = Path(streams.socket_path).with_name("active")
             _set_active_state(active, status_reply(RunState.RUNNING))
             if initial_socket is not None:
-                await streams.attach_initial(initial_socket, output=spec.get("initial_output", True))
+                await streams.attach_initial(
+                    initial_socket, owner=not detached, output=spec.get("initial_output", True),
+                )
                 initial_socket = None  # The asyncio stream now owns the socket.
             os.write(int(spec["ready_fd"]), b"1")
         finally:
