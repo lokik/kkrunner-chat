@@ -299,23 +299,38 @@ class FileManifest:
 
     def output_excluded(self, path, *, remote=False):
         """Exclude input/cache namespaces and uncollected outputs from output globs."""
+        return self._output_exclusion(remote=remote)(path)
+
+    def _output_exclusion(self, *, remote=False):
+        """Resolve the protected namespace once for one discovery pass."""
+        import os
         from kkrunner.files.paths import declaration_matches, local_path_identities
 
-        candidates = None
+        exact = set()
+        other = []
         for entry in chain(self.input_entries, self.cache_entries,
                            (entry for entry in self.outputs if not entry.collect)):
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
                 continue
-            if candidates is None:
-                candidates = (path,) if remote else local_path_identities(path)
             identities = (declared,) if remote else local_path_identities(declared)
             pattern = self.is_pattern(entry)
-            if any(declaration_matches(candidate, identity, pattern=pattern,
-                                       directory=entry.kind == "directory")
-                   for identity in identities for candidate in candidates):
+            directory = entry.kind == "directory"
+            if pattern or directory:
+                other.extend((identity, pattern, directory) for identity in identities)
+            else:
+                exact.update(os.path.normpath(identity) for identity in identities)
+
+        def excluded(path):
+            if not exact and not other:
+                return False
+            candidates = (path,) if remote else local_path_identities(path)
+            if any(os.path.normpath(candidate) in exact for candidate in candidates):
                 return True
-        return False
+            return any(declaration_matches(candidate, identity, pattern=pattern, directory=directory)
+                       for identity, pattern, directory in other for candidate in candidates)
+
+        return excluded
 
     @property
     def cache_entries(self):

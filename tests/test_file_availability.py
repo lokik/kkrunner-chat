@@ -640,16 +640,22 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
         outputs=(FileEntry(first), FileEntry(second), FileEntry(exact)),
         caches=(CacheEntry(FileEntry(cache_first)), CacheEntry(FileEntry(cache_second))),
     )
+    from kkrunner.files import paths
+
     checked = []
-    original = FileManifest.output_excluded
+    original = paths.local_path_identities
 
-    def observe(self, path, *, remote=False):
-        checked.append(path)
-        return original(self, path, remote=remote)
+    def observe(path):
+        checked.append(str(path))
+        return original(path)
 
-    monkeypatch.setattr(FileManifest, "output_excluded", observe)
+    monkeypatch.setattr(paths, "local_path_identities", observe)
     found = discover_local_files(manifest, include_streams=False)
-    assert sorted(checked) == sorted([failed, exact, protected, *outputs])
+    # Each declaration is resolved once, even with overlapping output globs.
+    # The protected exact file is also observed once as an output candidate.
+    assert sorted(checked) == sorted([
+        protected, cache_first, cache_second, failed, exact, protected, *outputs,
+    ])
     assert found.stdout == manifest.stdout
     assert [entry.local_path for entry in found.outputs] == [first, second, exact, *outputs]
     assert all(entry.availability_state == "available" for entry in found.outputs)
