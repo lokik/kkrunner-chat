@@ -96,18 +96,19 @@ class FileSession:
                 )
                 pattern = manifest.is_pattern(entry)
                 if pattern:
-                    if entry.local_path not in expanded:
+                    pattern_path = entry.local_path if self.is_local else entry.remote_path
+                    if pattern_path not in expanded:
                         if self.is_local:
-                            expanded[entry.local_path] = tuple(
+                            expanded[pattern_path] = tuple(
                                 replace(entry, local_path=path, availability_state="available")
                                 for path in expand_local_candidates(entry.local_path)
                                 if os.path.isfile(path)
                             )
                         else:
-                            expanded[entry.local_path] = self.context.expand_input(
+                            expanded[pattern_path] = self.context.expand_input(
                                 entry, manifest.mapping.remote_root,
                             )
-                    members = expanded[entry.local_path]
+                    members = expanded[pattern_path]
                     if not self.is_local and required and not members:
                         raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
                 else:
