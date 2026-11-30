@@ -452,7 +452,7 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
 
 
 @pytest.mark.parametrize("processing", [False, True])
-def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, processing):
+def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeypatch, processing):
     from kkrunner import MemoryRunStore
     from kkrunner.execution import FailurePhase, ExecutionStatus
     from kkrunner.runs import DuplicateSubmissionError
@@ -475,13 +475,13 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, process
                                                     else FailurePhase.DOWNLOAD),
                                 file_message="interrupted")
     writer = manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))))
-    with store.observation_lock(writer):
-        competing = manager.reserve(writer, preprocessing=True)
-        with pytest.raises(DuplicateSubmissionError) as error:
-            if processing:
-                manager.retry_postprocessing(failed, lambda _: pytest.fail("unexpected processor"))
-            else:
-                manager.collect_files(failed)
-        assert error.value.conflicts == (competing,)
-        assert store.get(failed.id) == failed
-        assert store.get(competing.id) == competing
+    competing = manager.reserve(writer, preprocessing=True)
+    monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
+    with pytest.raises(DuplicateSubmissionError) as error:
+        if processing:
+            manager.retry_postprocessing(failed, lambda _: pytest.fail("unexpected processor"))
+        else:
+            manager.collect_files(failed)
+    assert error.value.conflicts == (competing,)
+    assert store.get(failed.id) == failed
+    assert store.get(competing.id) == competing

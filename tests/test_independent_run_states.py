@@ -744,7 +744,7 @@ def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tr
 
 
 @pytest.mark.parametrize("processing_required", [False, True])
-def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeypatch, processing_required):
+def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, monkeypatch, processing_required):
     from kkrunner.backends import BackendConfig
     from kkrunner.files import FileManifest, FileEntry
 
@@ -762,11 +762,16 @@ def test_reservation_recovers_local_collection_without_backend(tmp_path, monkeyp
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
     competing = manager.new_record(directory=tmp_path, files=manifest)
 
+    with pytest.raises(DuplicateSubmissionError):
+        manager.reserve(competing)
+    assert manager.store.get(record.id) == record
+
+    manager.refresh((record,))
     if processing_required:
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(competing, recover_conflicts=True)
+            manager.reserve(competing)
     else:
-        reserved = manager.reserve(competing, recover_conflicts=True)
+        reserved = manager.reserve(competing)
         assert reserved.state == RunState.SUBMITTING
 
     saved = manager.store.get(record.id)
