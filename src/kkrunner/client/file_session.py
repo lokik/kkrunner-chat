@@ -142,8 +142,7 @@ class FileSession:
         # A disjoint directory does not affect pending regular-file work.
         # Flush only when the directory and a pending path overlap.
         regular = {}
-        targets = tuple(plan)
-        for index, (target, declaration) in enumerate(plan.items()):
+        for target, declaration in plan.items():
             entry, required, _, _ = declaration
             if entry.kind == "file":
                 regular[target] = declaration
@@ -152,33 +151,28 @@ class FileSession:
             if any(directory in PurePosixPath(path).parents
                    or PurePosixPath(path) in directory.parents
                    for path in regular):
-                used.update(await self._stage_regular_inputs(regular, remote_root))
+                await self._stage_regular_inputs(regular, remote_root, used)
                 regular.clear()
             exists, transferred, digest = await self._stage_directory(entry, required=required)
             if transferred:
-                # A published tree replaces any earlier member observation.
+                # Publication invalidates observations of containing trees
+                # and of members replaced by this tree.
                 for path, previous_digest in used.items():
-                    if previous_digest is not None and directory in PurePosixPath(path).parents:
+                    if previous_digest is not None and (
+                        directory in PurePosixPath(path).parents
+                        or PurePosixPath(path) in directory.parents
+                    ):
                         used[path] = None
             if exists:
-                # A subsequent overlapping declaration may replace a member
-                # or a containing tree. Only retain an unaffected observation.
-                if digest is not None and any(
-                    directory in PurePosixPath(path).parents
-                    or PurePosixPath(path) in directory.parents
-                    for path in targets[index + 1:]
-                ):
-                    digest = None
                 used[target] = digest
         if regular:
-            used.update(await self._stage_regular_inputs(regular, remote_root))
+            await self._stage_regular_inputs(regular, remote_root, used)
         return {target: used[target] for target in plan if target in used}
 
-    async def _stage_regular_inputs(self, plan, remote_root):
+    async def _stage_regular_inputs(self, plan, remote_root, used):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.context.input_files
         transport = self.context.target
-        used = {}
         local_values = {}
         queries = {False: [], True: []}
         for target, (entry, required, is_input, _) in plan.items():
@@ -223,6 +217,11 @@ class FileSession:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
                 continue
             if policy.should_transfer(local_value, remote_value):
+                # Only a transfer, not a retained overlapping declaration,
+                # invalidates an earlier containing directory digest.
+                for parent in PurePosixPath(target).parents:
+                    if str(parent) in used:
+                        used[str(parent)] = None
                 if batch:
                     uploads.append((source, target))
                     used[target] = None
@@ -236,7 +235,6 @@ class FileSession:
                 uploads, source_directory=self.context.local_root,
                 destination_directory=remote_root,
             ))
-        return used
 
     async def _stage_directory(self, entry, *, required):
         """Apply the input transfer policy to complete directory contents."""

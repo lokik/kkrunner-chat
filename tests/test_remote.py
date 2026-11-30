@@ -1350,8 +1350,8 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
         session.close()
 
 
-@pytest.mark.parametrize("later_child", (False, True))
-def test_retained_input_directory_digest_is_reused_only_without_later_overlap(tmp_path, later_child):
+@pytest.mark.parametrize("later_child", ("absent", "retained", "changed"))
+def test_retained_input_directory_digest_is_invalidated_only_by_transfer(tmp_path, later_child):
     from kkrunner import FileSpec
     from kkrunner.files.queries import directory_digest, directory_digests
 
@@ -1366,14 +1366,14 @@ def test_retained_input_directory_digest_is_reused_only_without_later_overlap(tm
             result = await super().call(operation, *args, **kwargs)
             if operation.resolve() is directory_digest:
                 calls.append((args[0],))
-                if later_child:
+                if later_child == "changed":
                     (local / "tree" / "child.dat").write_text("changed")
             elif operation.resolve() is directory_digests:
                 calls.append(tuple(args[0]))
             return result
 
     inputs = (FileSpec("tree", kind="directory"),)
-    if later_child:
+    if later_child != "absent":
         inputs += ("tree/child.dat",)
     session = _executor(Target()).file_session(ExecutionSpec(
         ("unused",), directory=local, input_files=inputs,
@@ -1382,9 +1382,9 @@ def test_retained_input_directory_digest_is_reused_only_without_later_overlap(tm
     try:
         asyncio.run(session.prepare_submission_async(sync=False))
         target = str(remote / "tree")
-        assert calls == [(target,)] * (2 if later_child else 1)
+        assert calls == [(target,)] * (2 if later_child == "changed" else 1)
         assert session.files.input_version(local / "tree").digest == directory_digest(remote / "tree")
-        assert (remote / "tree" / "child.dat").read_text() == ("changed" if later_child else "same")
+        assert (remote / "tree" / "child.dat").read_text() == ("changed" if later_child == "changed" else "same")
     finally:
         session.close()
 
