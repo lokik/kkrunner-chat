@@ -12,7 +12,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.staging import StagingSpec
-from kkrunner.support.async_utils import run_coro_sync as _run_sync
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 class ExecutionClient:
@@ -161,7 +161,7 @@ class ExecutionClient:
         return await self._acknowledge(execution, "acknowledge", execution.backend_id)
 
     def status(self, *executions):
-        return _run_sync(self.status_async(*executions))
+        return run_on_client_loop_sync(self.status_async, *executions)
 
     async def status_async(self, *executions):
         """Query each distinct native job once, returning facts in caller order."""
@@ -177,7 +177,7 @@ class ExecutionClient:
         return tuple(observed[identity] for identity in identities)
 
     def cancel(self, execution):
-        return _run_sync(self.cancel_async(execution))
+        return run_on_client_loop_sync(self.cancel_async, execution)
 
     async def cancel_async(self, execution):
         """Cancel an accepted job using its persisted native reference.

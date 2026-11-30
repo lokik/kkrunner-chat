@@ -119,3 +119,34 @@ def test_nested_synchronous_client_loop_call_is_rejected():
             run_on_client_loop_sync(inner)
 
     run_on_client_loop_sync(work)
+
+
+def test_sync_client_and_file_adapters_share_run_loop(monkeypatch):
+    from kkrunner.client import ExecutionClient
+    from kkrunner.client.file_access import FileAccess
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    client = ExecutionClient()
+    access = FileAccess(client.target)
+    loops = []
+
+    async def inspect(*args, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        return args, kwargs
+
+    monkeypatch.setattr(client, "status_async", inspect)
+    monkeypatch.setattr(client, "cancel_async", inspect)
+    monkeypatch.setattr(access, "_remote_cleanup", inspect)
+
+    async def get_loop():
+        return asyncio.get_running_loop()
+
+    shared = run_on_client_loop_sync(get_loop)
+    assert client.status("one", "two") == (("one", "two"), {})
+    assert client.cancel("one") == (("one",), {})
+    assert access.inspect_remote_files("run", ["path"]) == (("run", ["path"]), {})
+    expected = {"path": "digest"}
+    assert access.delete_remote_files("run", expected) == (
+        ("run", ("path",)), {"expected": expected},
+    )
+    assert loops == [shared] * 4

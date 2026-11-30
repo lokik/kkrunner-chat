@@ -12,7 +12,7 @@ from kkrunner.files.manifest import FileEntry
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
 from kkrunner.files import transport
-from kkrunner.support.async_utils import run_coro_sync as _run_sync
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 class FileAccess:
@@ -54,7 +54,7 @@ class FileAccess:
                 root = FileContext(self.target, files.mapping).local_root
                 path = root / relative_local_path(path, root)
             return local_snapshot(path, destination=destination)
-        return _run_sync(self._snapshot_file(files, path, entry, destination))
+        return run_on_client_loop_sync(self._snapshot_file, files, path, entry, destination)
 
     def resolve_result_files(self, run, files):
         """Map requested literal paths without observing the remote files."""
@@ -120,8 +120,8 @@ class FileAccess:
 
     def inspect_remote_files(self, run, paths):
         """Retrieve exact remote file identities for a deletion confirmation."""
-        return _run_sync(self._remote_cleanup(run, paths))
+        return run_on_client_loop_sync(self._remote_cleanup, run, paths)
 
     def delete_remote_files(self, run, expected):
         """Delete explicitly approved files, reporting per-file failures."""
-        return _run_sync(self._remote_cleanup(run, tuple(expected), expected=expected))
+        return run_on_client_loop_sync(self._remote_cleanup, run, tuple(expected), expected=expected)
