@@ -157,9 +157,11 @@ class RunManager:
                 status, = await client.status_async(attached.execution)
             else:
                 status = decode_job_status(observation)
-            recovered, acknowledge = await self._record_observation_owned(attached, status)
-        if acknowledge:
-            await run_files.acknowledge_receipts(recovered, result=True, client=client)
+            recovered = attached.update_native(status)
+            if not self._collection_pending(recovered):
+                return recovered
+            recovered = await self._collect_observed_files_owned(recovered)
+        await run_files.acknowledge_receipts(recovered, result=True, client=client)
         return recovered
 
     def recover_preprocessing(self, record):
@@ -389,7 +391,7 @@ class RunManager:
         with self._observation_scope(record) as current:
             if current is None:
                 return record
-            if not current.file_state.is_finalizing or not current.state.is_terminal:
+            if not self._collection_pending(current):
                 return current
             return self._publish_collection(current, collection_fields(current))
 
@@ -413,28 +415,27 @@ class RunManager:
         current = self._history_reference(record).update_native(status)
         return self._apply_file_observation(current)
 
-    async def _observe_async(self, record, status, *, client, retrieve_ended=False):
-        """Own file collection only until its changes have been committed."""
-        current = record.update_native(status)
-        with self._observation_scope(current) as owned:
-            if owned is None:
-                return current
-            current, acknowledge = await self._collect_observed_files_owned(
-                owned, retrieve_ended=retrieve_ended,
-            )
-        if acknowledge:
-            await run_files.acknowledge_receipts(current, result=True, client=client)
+    @staticmethod
+    def _collection_pending(record):
+        return record.state.is_terminal and record.file_state.is_finalizing
+
+    async def _collect_observation_async(self, record, *, client=None, retrieve_ended=False, read_busy=True):
+        """Collect a newly confirmed result and acknowledge it outside ownership."""
+        if not record.file_state.is_finalizing:
+            return record
+        with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
+            if not owned:
+                return record if latest is None else latest
+            if (not self._collection_pending(latest)
+                    or (client is None and not latest.execution.target.available
+                        and latest.file_failure_phase != FailurePhase.OUTPUT)):
+                return latest
+            current = await self._collect_observed_files_owned(latest, retrieve_ended=retrieve_ended)
+        await run_files.acknowledge_receipts(current, result=True, client=client, client_for=self.client_for)
         return current
 
-    async def _record_observation_owned(self, record, status, *, retrieve_ended=False):
-        """Apply supplied facts and collect files, returning whether receipt cleanup is due."""
-        current = record.update_native(status)
-        return await self._collect_observed_files_owned(current, retrieve_ended=retrieve_ended)
-
     async def _collect_observed_files_owned(self, record, *, retrieve_ended=False):
-        """Finalize recorded producer evidence without another native observation."""
-        if not record.file_state.is_finalizing or not record.state.is_terminal:
-            return record, False
+        """Collect confirmed terminal output under the caller's file ownership."""
         def publish_progress(**fields):
             nonlocal record
             record = record.update_files(**fields)
@@ -442,8 +443,7 @@ class RunManager:
         fields, _ = await collect_result_files(
             record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
         )
-        current = self._publish_collection(record, fields)
-        return current, not current.file_state.is_finalizing
+        return self._publish_collection(record, fields)
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal execution facts without querying the backend."""
@@ -456,12 +456,12 @@ class RunManager:
         with self._history_edit(record) as current:
             if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
-            updated, acknowledge = await self._record_observation_owned(
-                current, status, retrieve_ended=True,
-            )
-        if acknowledge:
-            await run_files.acknowledge_receipts(updated, result=True, client_for=self.client_for)
-        return updated
+            current = current.update_native(status)
+            if not self._collection_pending(current):
+                return current
+            current = await self._collect_observed_files_owned(current, retrieve_ended=True)
+        await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
+        return current
 
     async def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
@@ -505,11 +505,8 @@ class RunManager:
                 current = await self._reopen_download_owned_async(current)
             if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            current, acknowledge = await self._collect_observed_files_owned(
-                current, retrieve_ended=True,
-            )
-        if acknowledge:
-            await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
+            current = await self._collect_observed_files_owned(current, retrieve_ended=True)
+        await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
         return current
 
     async def _claim_processing_retry_async(self, record):
@@ -593,16 +590,9 @@ class RunManager:
             if record.state.is_terminal and record.file_state.is_finalizing:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
-                with self._try_file_ownership(record) as (latest, owned):
-                    acknowledge = False
-                    if (owned and latest.file_state.is_finalizing
-                            and (latest.file_failure_phase == FailurePhase.OUTPUT or latest.execution.target.available)):
-                        latest, acknowledge = await self._collect_observed_files_owned(
-                            latest, retrieve_ended=retrieve_ended,
-                        )
-                    current[key] = latest
-                if acknowledge:
-                    await run_files.acknowledge_receipts(latest, result=True, client_for=self.client_for)
+                current[key] = await self._collect_observation_async(
+                    record, retrieve_ended=retrieve_ended,
+                )
                 continue
             if not record.execution.available:
                 continue
@@ -629,8 +619,9 @@ class RunManager:
             if len(statuses) != len(group):
                 raise RuntimeError("Target returned wrong number of run statuses")
             for key, status in zip(group, statuses):
-                current[key] = await self._observe_async(
-                    current[key], status, client=client, retrieve_ended=retrieve_ended,
+                current[key] = await self._collect_observation_async(
+                    current[key].update_native(status), client=client,
+                    retrieve_ended=retrieve_ended, read_busy=False,
                 )
         return tuple(current[key] for key in keys if key in current)
 

@@ -371,6 +371,14 @@ def test_recovered_completion_reuses_client_for_both_receipts(tmp_path, monkeypa
         ("acknowledge", "recovered-job"),
     ]
 
+    # Repeated completion, collection and stale refresh must not contact the
+    # backend again merely because the already collected result is eligible.
+    assert manager.complete(recovered, ExecutionStatus(RunState.FINISHED, return_code=0)) == recovered
+    assert manager.collect_files(recovered.id) == recovered
+    assert manager.refresh((record,)) == (recovered,)
+    assert clients == [record.id]
+    assert len(acknowledgements) == 2
+
 
 @pytest.mark.parametrize("ack_error", [None, OSError, ValueError])
 @pytest.mark.parametrize("tracked", [False, True])
