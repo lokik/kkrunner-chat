@@ -107,8 +107,13 @@ are synchronous functions and must not require a particular caller thread.
 Cancellation of the async operation waits for any executing callback before
 releasing its file reservation or application resources. A completed result
 processing attempt publishes its actual outcome even if the async caller
-was cancelled while the processor was running. Output listeners still run
-on the observation path and must return promptly.
+was cancelled while the processor was running. All Run lifecycle operations
+use one lazy process-local client asyncio loop, also used by Slurm polling.
+The synchronous API waits directly for that loop; the asynchronous API
+awaits its result from any caller loop. No per-Run event loop is created.
+Output listeners still run on the observation path and must return promptly.
+Do not call synchronous Run lifecycle methods from an output listener on
+the internal loop. Use an application thread for such work.
 Native execution facts and producer publication evidence are held only in
 the RunRecord.
 ``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed

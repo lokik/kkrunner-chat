@@ -1006,7 +1006,9 @@ def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_p
             assert (await asyncio.wrap_future(first)).state == RunState.CANCELLED
             assert run.record == manager.store.get(run.id)
 
-    asyncio.run(scenario())
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    run_on_client_loop_sync(scenario)
     assert calls == [run.id]
     assert run.state == RunState.CANCELLED
 
