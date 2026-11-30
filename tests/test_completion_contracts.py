@@ -120,7 +120,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
     async def observe(*args, **kwargs):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def unexpected_collection(*args, **kwargs):
@@ -137,7 +137,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
     assert saved.files.stdout.availability_state == "failed"
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
 
 
 def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monkeypatch):
@@ -204,7 +204,7 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
     def fail(**kwargs):
         raise failure
 
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     monkeypatch.setattr(run, "_configure_observation", fail)
     with pytest.raises(OSError) as first:
         run.wait()
@@ -485,7 +485,7 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
     close_calls = []
 
     def failed_cleanup():
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         close_calls.append(True)
         raise OSError("cleanup also failed")
 
@@ -493,7 +493,7 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
     run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
 
     async def failed_submit(*args, **kwargs):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         raise original
 
     monkeypatch.setattr(run._binding, "submit", failed_submit)
@@ -1039,16 +1039,15 @@ def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_pat
     run._exception = original
 
     def close():
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         raise OSError("stream close failed")
 
-    run._file_session = SimpleNamespace(close=close)
-    asyncio.run(run._settle_async(None))
+    asyncio.run(run._settle_async(None, handles=(SimpleNamespace(close=close),)))
     assert run.exception is original
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.DISCOVERY
     assert run.record.file_message == "stream close failed"
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
 
 
 @pytest.mark.parametrize("operation", ["run", "submit"])

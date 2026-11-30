@@ -390,10 +390,10 @@ def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(
     monkeypatch.setattr(FileSession, "close", unexpected)
     run = manager.attach(record, client=client)
     monkeypatch.setattr(type(run), "_configure_observation", fail)
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     with pytest.raises(OSError, match="observer configuration failed"):
         run.wait()
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     lock = store.observation_lock(record)
     assert lock.acquire(blocking=False)
     lock.release()

@@ -106,7 +106,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
     attached = open_native_run(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
-    assert attached._file_session is None
+    assert not hasattr(attached, "_file_session")
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)

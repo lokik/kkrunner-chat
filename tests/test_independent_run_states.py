@@ -446,7 +446,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
 
     async def finalize(session, status, **kwargs):
         # A collection policy can skip an output even when a local path exists.
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         session._files = capture_result_files(
             session.files.with_file_availabilities({str(output): ("skipped", None)}), require_outputs=False,
         )
@@ -515,7 +515,7 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     spec = ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
                          output_file="out")
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=manager, detached=True)
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     sessions = []
     original_init = FileSession.__init__
 
@@ -525,7 +525,7 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
 
     monkeypatch.setattr(FileSession, "__init__", initialize)
     run.submit()
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert len(sessions) == 1 and sessions[0]() is None
     assert run.spec is spec
     opened = []
@@ -539,7 +539,7 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     monkeypatch.setattr(FileSession, "from_attachment", staticmethod(open_session))
     assert run.wait().return_code == 0
     assert len(opened) == 1
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert (tmp_path / "out").read_text() == "output\n"
     assert run.spec is spec
     assert (run.files.output_versions[0].digest is not None) == tracked
@@ -573,7 +573,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
         run.record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.COLLECTING, files=manifest,
     )
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     opened = []
     original_open = FileSession.from_attachment
 
@@ -588,7 +588,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
         stream.write("not part of this collection")
     run.wait()
     assert opened == [saved.files]
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     completed = first.store.get(run.id)
     assert completed.file_state == RunFileState.DONE
     assert {str(version.path) for version in completed.files.output_versions} == {original}
@@ -1203,7 +1203,7 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     )
     if detached:
         run.submit()
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
 
     released = []
     take = FileSession.take_output_handles
@@ -1215,7 +1215,7 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     monkeypatch.setattr(FileSession, "take_output_handles", counted_take)
 
     async def interrupted(session, status, **kwargs):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         assert status.state is RunState.FINISHED
         session._files = session.files.with_file_availabilities({str(output): ("available", None)})
         raise asyncio.CancelledError("collection interrupted")
@@ -1236,7 +1236,7 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     assert run.file_state is RunFileState.FAILED
     assert run.file_failure_phase is FailurePhase.FILES
     assert run.files.stdout.availability_state == "available"
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert len(released) == int(not detached)
     if tracked:
         assert manager.store.get(run.id).files == run.files

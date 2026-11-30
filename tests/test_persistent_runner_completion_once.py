@@ -194,7 +194,7 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     entered, release = Event(), Event()
     from kkrunner.client.file_session import FileSession
 
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     finalize = FileSession.finalize_async
 
     async def blocked_finalize(session, status, **kwargs):

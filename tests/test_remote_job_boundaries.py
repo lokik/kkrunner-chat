@@ -234,7 +234,7 @@ class _Files:
         self.events.append("close")
 
 
-def _run_with_job(job, files=None, **options):
+def _run_with_job(job, files=None, *, monkeypatch=None, **options):
     from kkrunner.client import ExecutionClient
 
     client = ExecutionClient(target="cluster" if isinstance(files, _Files) else None)
@@ -247,6 +247,17 @@ def _run_with_job(job, files=None, **options):
         initial_status = ExecutionStatus(job.state, return_code=job.return_code,
                                          failure_phase=job.failure_phase, message=job.failure_message)
     spec = ExecutionSpec(("true",), directory=files.working_directory.local) if backend_id is None else None
+    if isinstance(files, _Files):
+        from kkrunner.client.file_session import FileSession
+
+        async def prepare(session, **kwargs):
+            return await files.prepare_submission_async(**kwargs)
+
+        def close(session):
+            files.close()
+
+        monkeypatch.setattr(FileSession, "prepare_submission_async", prepare)
+        monkeypatch.setattr(FileSession, "close", close)
     return native_run(job, files, client=client, initial_status=initial_status,
                backend_id=backend_id, spec=spec, **options)
 
@@ -293,7 +304,7 @@ def _restore_fake_files(monkeypatch, run, staging, tmp_path):
     from kkrunner.client.file_session import FileSession
 
     def restore(cls, target, execution, manifest):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         assert target is run.execution.target
         assert execution.directory == staging.working_directory
         assert manifest == run.record.files
@@ -310,11 +321,11 @@ def test_run_synchronizes_before_postprocessing(tmp_path, monkeypatch):
     events = []
     files = _Files(tmp_path, events)
     def process(outcome):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         events.append("process")
         return outcome.return_code
 
-    run = _run_with_job(_FinishedExecution(events), files, process_result=process)
+    run = _run_with_job(_FinishedExecution(events), files, monkeypatch=monkeypatch, process_result=process)
     _restore_fake_files(monkeypatch, run, files, tmp_path)
     assert run.run() == 0
     assert run.state == RunState.FINISHED
@@ -330,7 +341,7 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeyp
     events = []
     job = _FinishedExecution(events)
     files = _Files(tmp_path, events, error=OSError("download unavailable"))
-    run = _run_with_job(job, files)
+    run = _run_with_job(job, files, monkeypatch=monkeypatch)
     _restore_fake_files(monkeypatch, run, files, tmp_path)
     with pytest.raises(OSError, match="download unavailable"):
         run.run()
@@ -342,7 +353,7 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeyp
     assert events[-1] == "sync"
     assert events.count("close") == 1
 
-def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
+def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path, monkeypatch):
     from kkrunner.runs.base import SubmissionNotStarted
 
     events = []
@@ -350,7 +361,7 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     job = _FinishedExecution(events)
     def fail_preparation(*args, **kwargs):
         raise ValueError("invalid mapped files")
-    run = _run_with_job(job, files)
+    run = _run_with_job(job, files, monkeypatch=monkeypatch)
     run._configure_observation = fail_preparation
     with pytest.raises(SubmissionNotStarted, match="invalid mapped files"):
         run.run()
@@ -358,7 +369,7 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     assert run.file_state == RunFileState.FAILED
     assert "submit" not in events
     assert events == ["stage", "close"]
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert run.files.stdout.availability_state == "skipped"
 
 
@@ -457,8 +468,8 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     # The original producer may have been attached; this historical observer
     # never owns that process lifetime.
     execution = ExecutionBinding(BackendConfig("kkrunner"), target)
-    files = FileSession(FileContext(target, None), None, files=FileManifest(),
-                        directory=WorkingDirectory(str(tmp_path)))
+    files = FileSession(FileContext(target, None), FileManifest(),
+                        WorkingDirectory(str(tmp_path)))
     job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=ExecutionStatus(RunState.RUNNING))
@@ -1004,7 +1015,7 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
     monkeypatch.setattr(FileSession, "__init__", counted)
 
     def postprocess(outcome):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         return outcome
 
     run = ExecutionClient(DirectBackend).create_run(
@@ -1012,8 +1023,9 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
         process_result=postprocess if process else None,
     )
     observed = []
-    assert run.run(on_submitted=lambda run: observed.append((run._file_session, sessions[0]()))).return_code == 0
-    assert observed == [(None, None)]
-    assert run._file_session is None
+    assert run.run(on_submitted=lambda run: observed.append(sessions[0]())).return_code == 0
+    assert observed == [None]
+    assert not hasattr(run, "_file_session")
+    assert not hasattr(run, "_output_handles")
     assert len(sessions) == 2
     assert (tmp_path / "out").read_text() == "output\n"

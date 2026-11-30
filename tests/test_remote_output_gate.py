@@ -15,7 +15,7 @@ from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.targets import LocalTarget
-from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.runs.base import FailurePhase
 from kkrunner.runs.model import WorkingDirectory
 
@@ -81,7 +81,10 @@ def _run(tmp_path, state=RunState.FINISHED):
     remote.write_bytes(b"streamed\n")
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), output_file=destination, directory=tmp_path)
-    files = FileManifest(stdout=FileEntry(str(destination), str(remote), availability_state="pending"))
+    files = FileManifest(
+        stdout=FileEntry(str(destination), str(remote), availability_state="pending"),
+        mapping=FileMapping(str(tmp_path), str(tmp_path)),
+    )
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
     execution = ExecutionBinding(
@@ -104,13 +107,13 @@ def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
     assert transport.follow_calls == 1
 
 
-def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp_path):
+def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp_path, monkeypatch):
     run, _, destination = _run(tmp_path, RunState.UNKNOWN)
 
-    async def fail_sync(required):
+    async def fail_sync(*args, **kwargs):
         raise AssertionError("Unknown execution must not download results")
 
-    run._file_session._collect_remote_results = fail_sync
+    monkeypatch.setattr(FileSession, "_collect_remote_results", fail_sync)
     outcome = run.wait()
     assert outcome.output_file == str(destination)
     assert run.state == RunState.UNKNOWN
@@ -125,13 +128,13 @@ def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp
         (RunState.CANCELLED, None),
     ],
 )
-def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, expected_phase):
+def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, expected_phase, monkeypatch):
     run, _, _ = _run(tmp_path, state)
 
-    async def unavailable(required):
+    async def unavailable(*args, **kwargs):
         raise OSError("download unavailable")
 
-    run._file_session._collect_remote_results = unavailable
+    monkeypatch.setattr(FileSession, "_collect_remote_results", unavailable)
     from kkrunner import RunFileState
     with pytest.raises(OSError, match="download unavailable"):
         run.wait()
@@ -147,10 +150,12 @@ def test_file_finalization_owns_pending_artifact_failures(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     run, _, destination = _run(tmp_path)
-    session = run._file_session
+    session = FileSession.from_attachment(run.execution.target, run.execution, run.files)
     (tmp_path / "authoritative.out").unlink()
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    asyncio.run(session.discover_async(status))
     with pytest.raises(FileNotFoundError, match="was not created"):
-        asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        asyncio.run(session.finalize_async(status))
     assert session.files.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 

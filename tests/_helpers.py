@@ -36,12 +36,11 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    run = Run(execution, client=client, record=record, spec=spec,
-              initial_status=initial_status, **options)
-    # Native-operation tests may start after explicit staging or inject a
-    # filesystem double. This is not a production construction mode.
-    run._file_session = files
-    return run
+    from kkrunner.client.file_context import FileContext
+
+    context = None if spec is None else FileContext(client.target, spec.staging)
+    return Run(execution, client=client, record=record, spec=spec,
+               staging_context=context, initial_status=initial_status, **options)
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):
