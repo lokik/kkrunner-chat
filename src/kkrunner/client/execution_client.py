@@ -72,17 +72,14 @@ class ExecutionClient:
 
     async def _run_one_shot(self, runner):
         """Consume the receipt when the convenience call returns only a result."""
-        from kkrunner.runs.files import receipt_ready_to_acknowledge
+        from kkrunner.runs.files import acknowledge_result_best_effort, receipt_ready_to_acknowledge
 
         try:
             return await runner.run_async()
         finally:
             execution = runner.execution
             if execution.backend_id is not None and receipt_ready_to_acknowledge(runner):
-                try:
-                    await self.acknowledge_async(execution)
-                except (OSError, SubprocessError, RuntimeError, ValueError):
-                    pass
+                await acknowledge_result_best_effort(self, execution)
 
     def submit(
         self, argv, *, directory=".", input_file=None, output_file=None,

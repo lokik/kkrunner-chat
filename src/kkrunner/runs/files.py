@@ -28,6 +28,14 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD or run.files.remote_patterns_resolved is False
 
 
+async def acknowledge_result_best_effort(client, execution):
+    """Receipt cleanup must not replace the already committed outcome."""
+    try:
+        return await client.acknowledge_async(execution)
+    except (OSError, SubprocessError, RuntimeError, ValueError):
+        return False
+
+
 def _missing_result_files(result_files, *, include_outputs=True):
     # Submission captures inputs independently of terminal output capture.
     # Historical restoration consumes concrete identities only. Pattern
