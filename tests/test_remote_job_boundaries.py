@@ -531,7 +531,8 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
 
 
 @pytest.mark.parametrize("delivered", [0, 2, 6])
-def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delivered):
+@pytest.mark.parametrize("initially_enabled", [False, True])
+def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, initially_enabled):
     import asyncio
     from kkrunner.backends import PsijBackend
     from kkrunner.client.backend_execution import ExecutionBinding
@@ -546,7 +547,7 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
         async def follow(self, operation, identity, on_output, *, subscription=None, **options):
             if operation.backend is not None:
                 calls.append("native wait")
-                assert not subscription.enabled
+                assert subscription.enabled is initially_enabled
                 subscription.set(True)
                 assert options["stdout_offset"] == 0
                 if delivered:
@@ -566,7 +567,7 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
             seen = []
             status, error = await binding.observe(
                 "test", lambda data, kind: seen.append((kind, data)),
-                output_requested=OutputSubscription(False), follow_options=options, detached=True,
+                output_requested=OutputSubscription(initially_enabled), follow_options=options, detached=True,
             )
             assert error is None
             assert status.return_code == 0
@@ -1034,3 +1035,47 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
     assert not hasattr(run, "_output_handles")
     assert len(sessions) == 2
     assert (tmp_path / "out").read_text() == "output\n"
+
+
+@pytest.mark.parametrize("drained", [None, False, True])
+@pytest.mark.parametrize("requested", [False, True])
+def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested):
+    import asyncio
+    from kkrunner.backends import configured_backend
+    from kkrunner.client.backend_execution import ExecutionBinding
+    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.targets import LocalTarget
+
+    path = tmp_path / "out"
+    path.write_bytes(b"saved")
+    calls = []
+
+    class Call:
+        async def wait(self, subscription):
+            facts = {"state": "finished", "return_code": 0}
+            if drained is not None:
+                facts["output_drained"] = drained
+            return facts
+
+    class Target(LocalTarget):
+        async def follow(self, operation, identity, on_output, **options):
+            calls.append(operation)
+            return await super().follow(operation, identity, on_output, **options)
+
+    async def exercise():
+        binding = ExecutionBinding(configured_backend("kkrunner"), Target())
+        binding._call = Call()
+        seen = []
+        status, error = await binding.observe(
+            "saved", lambda data, kind: seen.append(data), detached=True,
+            follow_options=dict(stdout_path=str(path), stderr_path=None,
+                                stdout_offset=0, stderr_offset=None),
+            output_requested=OutputSubscription(requested),
+        )
+        assert status.return_code == 0
+        assert error is None
+        replay = requested and drained is not True
+        assert len(calls) == int(replay)
+        assert b"".join(seen) == (b"saved" if replay else b"")
+
+    asyncio.run(exercise())

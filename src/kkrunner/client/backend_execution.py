@@ -150,10 +150,11 @@ class ExecutionBinding:
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
             return status, OSError(facts["output_error"])
-        # A late request can cross the terminal frame. Complete named-stream
-        # replay from the bytes already delivered, without another backend wait.
+        # A subscription can cross the terminal frame, including a fast
+        # submission that completes before the live follower starts. Replay
+        # named streams only when their delivery has not been confirmed.
         if (output_requested is not None and output_requested.enabled
-                and output_requested.enabled_late and status.state.is_terminal
+                and status.state.is_terminal
                 and facts.get("output_drained") is not True
                 and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
             if follow_options["stdout_path"] or follow_options["stderr_path"]:
