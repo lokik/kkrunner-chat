@@ -411,3 +411,61 @@ def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, 
         assert first.file_state == RunFileState.DONE
 
     asyncio.run(scenario())
+
+
+def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from kkrunner import RunState
+    from kkrunner.support.client_loop import run_on_client_loop
+
+    manager = RunManager(MemoryRunStore())
+    client = ExecutionClient(DirectBackend)
+    run = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('unexpected')"),
+                      directory=tmp_path, output_file="cancelled.out"),
+        tracked=manager,
+        preprocess=lambda: pytest.fail("A cancelled reservation must not enter preprocessing"),
+    )
+    entered, release, reserving = Event(), Event(), Event()
+    publish = run._record_native
+    reserve = manager.reserve
+
+    def slow_cancel(status, **kwargs):
+        if status.state == RunState.CANCELLED:
+            entered.set()
+            assert release.wait(10)
+        return publish(status, **kwargs)
+
+    def reserve_attempt(*args, **kwargs):
+        reserving.set()
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(run, "_record_native", slow_cancel)
+    monkeypatch.setattr(manager, "reserve", reserve_attempt)
+
+    async def ping():
+        return True
+
+    async def scenario():
+        task = asyncio.create_task(run.run_async())
+        try:
+            assert await asyncio.to_thread(reserving.wait, 5)
+            assert await asyncio.wait_for(run_on_client_loop(ping), 3)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cancellation = pool.submit(run.cancel)
+        try:
+            assert entered.wait(5)
+            asyncio.run(scenario())
+        finally:
+            release.set()
+        cancellation.result(timeout=5).result(timeout=5)
+    assert run.state == RunState.CANCELLED
+    assert run.record == manager.store.get(run.id)
+    assert not run.record.is_active
+    assert run.backend_id is None
