@@ -1366,7 +1366,8 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
             assert (destination / "data").read_text() == "local"
 
 
-def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(tmp_path):
+@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING))
+def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(tmp_path, policy):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
@@ -1389,18 +1390,26 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
         ("unused",), directory=local,
         input_files=("part-a.dat", "part-*.dat"),
         cache_files=("part-a*.dat", "cache.dat"),
-        staging=_launch(local, remote),
+        staging=_launch(local, remote, input_files=policy),
     )
     session = _executor(target).file_session(spec)
     try:
         request = asyncio.run(session.prepare_submission_async(sync=False))
-        assert sorted(destination.name for _, destination in target.uploads) == sorted(names)
+        expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
+        assert sorted(destination.name for _, destination in target.uploads) == sorted(expected_uploads)
         assert set(request["protected_files"]) == {str(remote / name) for name in names}
         assert {version.path.name for version in session.files.input_versions} == set(names[:2])
-        comparisons = [item for item in target.queries if item[2] and item[3] == 0]
+        comparisons = [item for item in target.queries if item[1] is None]
         assert len(comparisons) == 1
         assert set(comparisons[0][0]) == {str(remote / name) for name in names}
-        assert all((remote / name).read_text() == "new " + name for name in names)
+        expected_digests = (
+            {str(remote / name): len("new " + name) for name in names}
+            if policy == FileSyncPolicy.CHANGED else
+            dict.fromkeys(str(remote / name) for name in names[:2])
+        )
+        assert comparisons[0][2] == expected_digests
+        prefix = "new " if policy == FileSyncPolicy.CHANGED else "old "
+        assert all((remote / name).read_text() == prefix + name for name in names)
     finally:
         session.close()
 

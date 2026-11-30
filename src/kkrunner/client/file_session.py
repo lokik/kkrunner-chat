@@ -189,7 +189,7 @@ class FileSession:
         policy = self.context.input_files
         transport = self.context.target
         local_values = {}
-        queries = {False: [], True: []}
+        paths = []
         conditional = {}
         for target, item in group.items():
             entry, required, is_input = item.entry, item.required, item.is_input
@@ -202,23 +202,24 @@ class FileSession:
                     raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
             # CHANGED can decide from unequal lengths without reading the
             # old remote bytes. A remote-only input still needs provenance.
-            if policy == FileSyncPolicy.CHANGED:
-                queries[False].append(target)
-                if value is not None or is_input:
-                    conditional[target] = None if value is None else value[0]
-            else:
-                queries[is_input].append(target)
+            paths.append(target)
+            if policy == FileSyncPolicy.CHANGED and value is not None:
+                conditional[target] = value[0]
+            elif is_input:
+                conditional[target] = None
 
         remote_files = {}
-        for digest, paths in queries.items():
-            if paths:
-                observed = await transport.query_files(
-                    paths, digest=conditional if policy == FileSyncPolicy.CHANGED else digest,
-                )
-                remote_files.update(
-                    (item["path"], item) for item in observed
-                    if item["status"] == "ok" and item["type"] == "file"
-                )
+        if paths:
+            digest = conditional
+            if policy != FileSyncPolicy.CHANGED:
+                digest = len(conditional) == len(paths)
+                if conditional and not digest:
+                    digest = conditional
+            observed = await transport.query_files(paths, digest=digest)
+            remote_files = {
+                item["path"]: item for item in observed
+                if item["status"] == "ok" and item["type"] == "file"
+            }
 
         uploads = []
         for target, item in group.items():
