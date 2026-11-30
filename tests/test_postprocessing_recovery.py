@@ -112,7 +112,7 @@ def test_result_processor_failure_is_postprocessing_failure(tmp_path):
     assert record.finished_at is not None
 
 @pytest.mark.parametrize("processor", [None, 42])
-def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
+def test_retry_without_processor_preserves_failed_result(tmp_path, processor, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -136,6 +136,10 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor):
         manager.retry_postprocessing(failed, processor)
     assert manager.store.get(failed.id) == failed
     assert not manager.store.runs(active=True)
+    def unexpected_loop(*args, **kwargs):
+        pytest.fail("Local postprocessing retry must not start an event loop")
+
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync", unexpected_loop)
     assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     completed = manager.store.get(failed.id)
     assert completed.file_state == RunFileState.POSTPROCESSED

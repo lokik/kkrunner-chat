@@ -258,9 +258,7 @@ class RunManager:
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""
         if recover_conflicts:
-            return run_on_client_loop_sync(
-                self._reserve_recovering, partial(self.reserve, record, preprocessing=preprocessing),
-            )
+            return self._reserve_sync(partial(self.reserve, record, preprocessing=preprocessing))
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
         if self.store is None:
@@ -346,8 +344,15 @@ class RunManager:
             return False
         return not record.execution.backend.implementation.independent_outcome
 
-    async def _reserve_recovering(self, attempt):
-        """Explicit higher-level policy: recover abandoned conflicts outside reservation locks."""
+    def _reserve_sync(self, attempt):
+        """Reserve on the calling thread; use async only for actual recovery."""
+        try:
+            return attempt()
+        except DuplicateSubmissionError as conflict:
+            return run_on_client_loop_sync(self._reserve_recovering, attempt, conflict=conflict)
+
+    async def _reserve_recovering(self, attempt, *, conflict=None):
+        """Recover abandoned conflicts outside reservation locks."""
         def check():
             try:
                 return attempt(), None
@@ -358,19 +363,21 @@ class RunManager:
 
         attempted_refresh = set()
         while True:
-            reserved, conflict_error = await run_blocking(check)
-            if conflict_error is None:
-                return reserved
+            if conflict is None:
+                reserved, conflict = await run_blocking(check)
+                if conflict is None:
+                    return reserved
             refreshable = tuple(
-                conflict for conflict in conflict_error.conflicts
-                if isinstance(conflict, RunRecord)
-                and conflict.key not in attempted_refresh
-                and self._can_recover_conflict(conflict)
+                item for item in conflict.conflicts
+                if isinstance(item, RunRecord)
+                and item.key not in attempted_refresh
+                and self._can_recover_conflict(item)
             )
             if not refreshable:
-                raise conflict_error
-            attempted_refresh.update(conflict.key for conflict in refreshable)
+                raise conflict
+            attempted_refresh.update(item.key for item in refreshable)
             await self.refresh_async(refreshable)
+            conflict = None
 
     def _claim_client_files(self, record, *, required=True, busy_error=None):
         """Claim the store's file ownership without waiting for another client."""
@@ -491,20 +498,17 @@ class RunManager:
         await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
         return current
 
-    async def _reactivate_file_reservation(self, record, file_state, *, files=None):
+    def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
         stores = self._reservation_stores(record=record)
 
-        def activate():
-            def update(latest):
-                candidate = latest._with_files(file_state=file_state, files=files)
-                self._check_conflicts(candidate, stores)
-                return candidate
+        def update(latest):
+            candidate = latest._with_files(file_state=file_state, files=files)
+            self._check_conflicts(candidate, stores)
+            return candidate
 
-            with self._reservation_locks(stores):
-                return record.update(update)
-
-        return await self._reserve_recovering(activate)
+        with self._reservation_locks(stores):
+            return record.update(update)
 
     async def _reopen_download_owned_async(self, current):
         """Restore the reservation under the existing file ownership lock."""
@@ -516,9 +520,10 @@ class RunManager:
                 or current.files.captured_at is not None):
             raise ValueError("Only failed downloads of ended jobs can be retried")
         # File ownership keeps the manifest stable while reserving.
-        return await self._reactivate_file_reservation(
+        return await self._reserve_recovering(partial(
+            self._reactivate_file_reservation,
             current, RunFileState.COLLECTING, files=current.files.retry_failed_files(),
-        )
+        ))
 
     def collect_files(self, run):
         """Finish confirmed output collection, including an explicit download retry.
@@ -555,9 +560,9 @@ class RunManager:
             else:
                 check_processing(record, retry=True)
                 try:
-                    claimed = run_on_client_loop_sync(
+                    claimed = self._reserve_sync(partial(
                         self._reactivate_file_reservation, record, RunFileState.POSTPROCESSING,
-                    )
+                    ))
                     verify_processing_files(claimed)
                 except BaseException:
                     # An interrupted waiter may have lost the return value of
