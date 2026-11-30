@@ -1172,7 +1172,7 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
     paths = {str(path): (str(tmp_path / ("local-" + path.name)), kind)
              for path, kind in ((first, "directory"), (regular, "file"),
                                 (missing, "directory"), (second, "directory"))}
-    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True, False)
+    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True)
             for remote, (local, kind) in paths.items()}
     _, versions = asyncio.run(session._capture_staged_files(
         session.files, plan, dict.fromkeys(paths), sync=False,

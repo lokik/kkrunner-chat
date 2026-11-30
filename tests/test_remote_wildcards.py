@@ -295,7 +295,7 @@ def test_remote_collects_exact_cache_created_during_run(tmp_path):
     assert entries[str(cache_file)].availability_state == "available"
 
 
-def test_wildcard_sync_uses_one_exact_batch_in_each_direction(tmp_path):
+def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
     from pathlib import Path
     from .test_remote import _OperationLoopbackTransport
 
@@ -314,15 +314,20 @@ def test_wildcard_sync_uses_one_exact_batch_in_each_direction(tmp_path):
     workdir.mkdir(parents=True)
     for name in ("tau-one.dat", "tau-two.dat"):
         (workdir / name).write_text(name)
+    (workdir / "explicit.dat").write_text("explicit")
     executor, spec, _, remote_root = _text_run(
-        tmp_path, Observed(), declared_cache_files=(workdir / "tau-*.dat",),
+        tmp_path, Observed(), declared_input_files=(workdir / "explicit.dat",),
+        declared_cache_files=(workdir / "tau-*.dat",),
         code="from pathlib import Path; [p.write_text('updated') for p in Path('.').glob('tau-*.dat')]",
     )
     _processed_run(executor, spec).run()
     names = ("tau-one.dat", "tau-two.dat")
     expected = {(workdir / name, remote_root / "calculation" / name) for name in names}
     assert [kind for kind, _ in batches] == ["put", "get"]
-    assert {tuple(map(Path, pair)) for pair in batches[0][1]} == expected
+    assert {tuple(map(Path, pair)) for pair in batches[0][1]} == expected | {
+        (workdir / name, remote_root / "calculation" / name)
+        for name in ("input.txt", "explicit.dat")
+    }
     assert {tuple(map(Path, pair)) for pair in batches[1][1]} == {(remote, local) for local, remote in expected}
     assert all((workdir / name).read_text() == "updated" for name in names)
 

@@ -79,8 +79,8 @@ class FileSession:
         """Freeze input and cache members once, after preprocessing.
 
         The ordered mapping is keyed by execution pathname. Requiredness
-        is combined across overlapping declarations; the first declaration
-        determines delivery grouping, never the identity of the file.
+        is combined across overlapping declarations. Declaration syntax no
+        longer determines delivery grouping.
         """
         plan = {}
         expanded = {}
@@ -117,12 +117,12 @@ class FileSession:
                     path = member.local_path if self.is_local else member.remote_path
                     previous = plan.get(path)
                     if previous is None:
-                        plan[path] = (member, required, role == "input", pattern)
+                        plan[path] = (member, required, role == "input")
                         continue
-                    first, mandatory, is_input, batch = previous
+                    first, mandatory, is_input = previous
                     if first.local_path != member.local_path or first.kind != member.kind:
                         raise ValueError(f"Input target collision: {path}")
-                    plan[path] = (first, mandatory or required, is_input or role == "input", batch)
+                    plan[path] = (first, mandatory or required, is_input or role == "input")
         return plan
 
     async def _stage_inputs(self, plan, remote_root):
@@ -130,7 +130,7 @@ class FileSession:
         policy = self.context.input_files
         used = {}
         if policy == FileSyncPolicy.NEVER:
-            for target, (entry, required, _, _) in plan.items():
+            for target, (entry, required, _) in plan.items():
                 if not self.context.transfers_files:
                     # Local named inputs retain their existing missing-file
                     # contract; shared remote inputs require local presence.
@@ -149,7 +149,7 @@ class FileSession:
         # Flush only when the directory and a pending path overlap.
         regular = {}
         for target, declaration in plan.items():
-            entry, required, _, _ = declaration
+            entry, required, _ = declaration
             if entry.kind == "file":
                 regular[target] = declaration
                 continue
@@ -181,7 +181,7 @@ class FileSession:
         transport = self.context.target
         local_values = {}
         queries = {False: [], True: []}
-        for target, (entry, required, is_input, _) in plan.items():
+        for target, (entry, required, is_input) in plan.items():
             value = local_file_signature(entry.local_path)
             local_values[target] = value
             if policy == FileSyncPolicy.ALWAYS:
@@ -203,7 +203,7 @@ class FileSession:
                 )
 
         uploads = []
-        for target, (entry, required, _, batch) in plan.items():
+        for target, (entry, required, _) in plan.items():
             source = entry.local_path
             local_value = local_values[target]
             remote = remote_files.get(target)
@@ -228,11 +228,10 @@ class FileSession:
                 for parent in PurePosixPath(target).parents:
                     if str(parent) in used:
                         used[str(parent)] = None
-                if batch:
-                    uploads.append((source, target))
-                    used[target] = None
-                else:
-                    used[target] = await transport.put_file(source, target)
+                # Exact declarations may use a local alias. The mapped
+                # root and the archive transfer still confine its source.
+                uploads.append((os.path.realpath(source), target))
+                used[target] = None
             else:
                 used[target] = remote.get("digest") if remote is not None else None
 
@@ -632,7 +631,7 @@ class FileSession:
         from kkrunner.support.durability import fsync_directory, sync_file_data
 
         directories = set()
-        for entry, _, is_input, _ in plan.values():
+        for entry, _, is_input in plan.values():
             if is_input and entry.kind == "file" and os.path.isfile(entry.local_path):
                 sync_file_data(entry.local_path)
                 directories.add(os.path.dirname(entry.local_path))
