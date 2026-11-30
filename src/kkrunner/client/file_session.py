@@ -21,7 +21,7 @@ from kkrunner.files.manifest import (
 )
 from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
 from kkrunner.files.queries import (
-    checked_files, discover_members, ensure_directories, local_file_signature, query_files,
+    checked_files, discover_members, ensure_directories, query_files,
 )
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -287,7 +287,7 @@ class FileSession:
         if policy == FileSyncPolicy.ALWAYS:
             candidates = {}
             for target, entry in group.items():
-                if local_file_signature(entry.local_path) is not None:
+                if _local_stat(entry.local_path, regular_only=True) is not None:
                     uploads.append((entry.local_path, target))
                 elif not entry.optional:
                     raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
@@ -308,9 +308,9 @@ class FileSession:
                 local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
             else:
                 remote_value = None if remote is None else remote["size"]
-                signature = (local_file_signature(source)
-                             if policy == FileSyncPolicy.MISSING and remote is None else None)
-                local_value = None if signature is None else signature[0]
+                info = (_local_stat(source, regular_only=True)
+                        if policy == FileSyncPolicy.MISSING and remote is None else None)
+                local_value = None if info is None else info.st_size
             if local_value is None and remote_value is None:
                 if not entry.optional:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
@@ -394,7 +394,7 @@ class FileSession:
             local = entry.local_path
             if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
                     or kind == "cache" and policy == FileSyncPolicy.MISSING
-                    and local_file_signature(local) is not None):
+                    and _local_stat(local, regular_only=True) is not None):
                 mark(local, "skipped")
                 continue
             candidates[entry.remote_path] = entry

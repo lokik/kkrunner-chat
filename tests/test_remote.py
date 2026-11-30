@@ -2012,7 +2012,7 @@ def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, mo
     if remote_exists:
         create(destination, "remote")
     observations = []
-    helper = "local_file_signature"
+    helper = "_local_stat"
     original = getattr(file_session, helper)
     member = source / "data" if kind == "directory" else source
 
