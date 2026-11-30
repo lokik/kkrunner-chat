@@ -521,6 +521,8 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked):
     assert run.wait().return_code == 0
     assert (tmp_path / "out").read_text() == "output\n"
     assert run.spec is spec
+    assert (run.files.output_versions[0].digest is not None) == tracked
+    assert run.files.output_versions[0].is_current()
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path):
