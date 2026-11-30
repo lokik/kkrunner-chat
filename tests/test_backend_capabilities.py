@@ -174,7 +174,7 @@ def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
 @pytest.mark.parametrize("backend", (DirectBackend, PsijBackend, SlurmBackend))
 def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monkeypatch, tmp_path):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.runs.files import acknowledge_receipts, acknowledge_submission_receipt
+    from kkrunner.runs.files import acknowledge_receipts
     from types import SimpleNamespace
 
     client = ExecutionClient(backend, target=SshTarget("invalid.invalid"))
@@ -187,10 +187,10 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
     monkeypatch.setattr(type(client.target), "call", unexpected)
     monkeypatch.setattr(type(client.target), "call_async", unexpected)
     assert client.acknowledge(execution) is False
-    assert asyncio.run(client.acknowledge_submission_async(execution)) is False
+    assert client.acknowledge_submission(execution) is False
     record = SimpleNamespace(execution=execution)
     assert acknowledge_receipts(record, submission=True, result=True, client_for=unexpected) is False
-    asyncio.run(acknowledge_submission_receipt(record, client))
+    assert acknowledge_receipts(record, submission=True, client=client) is False
 
 
 @pytest.mark.parametrize("options", ({"executor_name": ""}, {"url": ""}))

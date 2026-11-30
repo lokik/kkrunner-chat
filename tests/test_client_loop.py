@@ -121,13 +121,12 @@ def test_nested_synchronous_client_loop_call_is_rejected():
     run_on_client_loop_sync(work)
 
 
-def test_sync_native_client_uses_caller_thread_and_remote_cleanup_shares_run_loop(monkeypatch, tmp_path):
+def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.client.file_access import FileAccess
     from kkrunner.files.manifest import FileEntry, FileManifest
     from kkrunner.files.queries import remote_file_cleanup
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
+    from threading import get_ident
     from types import SimpleNamespace
     from kkrunner.execution import RunState
 
@@ -140,30 +139,26 @@ def test_sync_native_client_uses_caller_thread_and_remote_cleanup_shares_run_loo
     record = SimpleNamespace(execution=execution, files=FileManifest(
         outputs=(FileEntry(remote_path=remote),),
     ))
-    loops = []
+    caller = get_ident()
+    timeouts = []
 
-    async def call_async(target, operation, paths, *, expected, kinds):
-        loops.append(asyncio.get_running_loop())
-        assert operation.resolve() is remote_file_cleanup
-        assert paths == (remote,)
-        assert kinds == {remote: "file"}
-        return operation.resolve()(paths, expected=expected, kinds=kinds)
-
-    def call(target, operation, argument):
+    def call(target, operation, argument, **kwargs):
+        assert get_ident() == caller
         with pytest.raises(RuntimeError, match="no running event loop"):
             asyncio.get_running_loop()
         if operation.method == "status":
             return [{"state": "running"} for _ in argument]
-        assert operation.method == "cancel"
-        return {"state": "cancelled"}
+        if operation.method == "cancel":
+            return {"state": "cancelled"}
+        assert operation.resolve() is remote_file_cleanup
+        assert argument == (remote,)
+        assert kwargs["kinds"] == {remote: "file"}
+        timeouts.append(kwargs.pop("rpc_timeout"))
+        return operation.resolve()(argument, **kwargs)
 
     monkeypatch.setattr(type(client.target), "call", call)
-    monkeypatch.setattr(type(client.target), "call_async", call_async)
-
-    async def get_loop():
-        return asyncio.get_running_loop()
-
-    shared = run_on_client_loop_sync(get_loop)
+    monkeypatch.setattr(type(client.target), "call_async",
+                        lambda *a, **k: pytest.fail("Standalone RPC must not enter the loop"))
     assert client.status(execution)[0].state is RunState.RUNNING
     assert client.cancel(execution).state is RunState.CANCELLED
     preview, = access.inspect_remote_files(record, [remote])
@@ -174,7 +169,7 @@ def test_sync_native_client_uses_caller_thread_and_remote_cleanup_shares_run_loo
     deleted, = access.delete_remote_files(record, expected)
     assert deleted["status"] == "deleted"
     assert not path.exists()
-    assert loops == [shared] * 2
+    assert timeouts == [15, 45]
 
 
 def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypatch):

@@ -54,7 +54,7 @@ class _Executor(ExecutionClient):
     def __init__(self):
         super().__init__(SupervisedBackend)
 
-    async def acknowledge_submission_async(self, record):
+    def acknowledge_submission(self, record):
         return False
 
     def create_run(self, spec, **kwargs):

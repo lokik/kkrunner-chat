@@ -122,7 +122,7 @@ def drive_native(job, *, request=None, submit_only=False):
     from functools import partial
     from kkrunner.client.execution_request import local_call_io
 
-    local_io = (partial(local_call_io, job.spec, job.execution.directory)
+    local_io = (partial(local_call_io, job.spec.file_plan, job.execution.directory)
                 if request is not None and job.spec is not None and job.client.target.is_local
                 and hasattr(job.client.backend.implementation, "stream") else None)
     job._execute_native(request=request, submit_only=submit_only, local_io=local_io,

@@ -293,15 +293,11 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
                      initial_status=ExecutionStatus(RunState.RUNNING))
         job = result
 
-        async def wait(**kwargs):
+        def wait(**kwargs):
             result._record_native(status)
 
-        async def acknowledge(record, **kwargs):
-            pass
-
         monkeypatch.setattr(job, "_execute_native", wait)
-        if manager is not None:
-            monkeypatch.setattr(manager, "_acknowledge_receipts_async", acknowledge)
+        monkeypatch.setattr(client, "acknowledge", lambda execution: False)
         with pytest.raises(OSError, match="publisher lost"):
             result.wait()
     assert result.state == RunState.FINISHED
