@@ -23,14 +23,28 @@ class FileContext:
         self.filesystem_id = staging.filesystem_id
         self.shared_filesystem = staging.shared_filesystem
         self.transfers_files = self.target.transfers_files(shared_filesystem=self.shared_filesystem)
-        self.local_root = Path(staging.local_root or (Path("/") if self.target.is_local else Path.home())).expanduser().resolve()
-        self.remote_root = None if staging.remote_root is None else os.fspath(staging.remote_root)
+        if isinstance(staging, FileMapping):
+            # A recorded mapping is an established namespace, not a new
+            # staging request. Do not silently adopt a retargeted local root.
+            self.local_root = Path(staging.local_root)
+            if self.local_root.resolve() != self.local_root:
+                raise ValueError(f"Recorded local root is no longer canonical: {self.local_root}")
+            self.remote_root = staging.remote_root
+            if not posixpath.isabs(self.remote_root):
+                raise ValueError(f"Recorded remote root must be absolute: {self.remote_root}")
+        else:
+            self.local_root = Path(
+                staging.local_root or (Path("/") if self.target.is_local else Path.home())
+            ).expanduser().resolve()
+            self.remote_root = staging.remote_root
         self.input_files = FileSyncPolicy(staging.input_sync) if self.transfers_files else FileSyncPolicy.NEVER
         self.output_files = FileSyncPolicy(staging.output_sync) if self.transfers_files else FileSyncPolicy.NEVER
 
     async def _resolved_remote_root(self):
         root = self.remote_root if self.remote_root is not None else "~"
-        if not posixpath.isabs(root) and root != "~" and not root.startswith("~/"):
+        if posixpath.isabs(root):
+            return posixpath.normpath(root)
+        if root != "~" and not root.startswith("~/"):
             root = "~/" + root
         return await self.target.resolve_path(root)
 

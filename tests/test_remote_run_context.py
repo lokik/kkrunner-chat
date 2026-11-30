@@ -293,3 +293,33 @@ def test_file_context_rejects_retargeted_canonical_root(tmp_path):
     for remote in ("/remote/file", "/remote"):
         with pytest.raises(ValueError, match="outside mapped root"):
             context._unmap_path(remote, "/remote")
+
+
+def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypatch):
+    from kkrunner.files.manifest import FileMapping
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A recorded absolute root needs no target path resolution")
+
+    monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
+    local = tmp_path.resolve()
+    context = FileContext(SshTarget("cluster"), FileMapping(local, "/remote"))
+    assert context.local_root == local
+    assert asyncio.run(context._resolved_remote_root()) == "/remote"
+
+
+def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
+    from kkrunner.files.manifest import FileMapping
+
+    root, outside = tmp_path / "workspace", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    target = SshTarget("cluster")
+    context = FileContext(target, StagingSpec(local_root=root, remote_root="/remote"))
+    mapping = FileMapping(context.local_root, "/remote")
+    root.rmdir()
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
+        FileContext(target, mapping)
+    # A new staging request may intentionally choose the same alias.
+    assert FileContext(target, StagingSpec(local_root=root)).local_root == outside.resolve()
