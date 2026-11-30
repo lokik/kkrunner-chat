@@ -163,13 +163,12 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
     )
     calls = []
 
-    async def call(self, operation, identities):
-        calls.append((operation.method, identities))
-        assert operation.method == "status"
+    def status(identities):
+        calls.append(("status", identities))
         assert identities == ["first", "second"]
         return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
 
-    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
     facts = client.status(first, second, first, second)
     assert [status.state for status in facts] == [
         RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.UNKNOWN,
@@ -308,8 +307,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
                                   backend_id="opaque", backend=client.backend)
 
-    async def call(target, operation, identities):
-        assert operation.method == "status"
+    def status(identities):
         assert identities == ["opaque"]
         if failure == "transport":
             raise OSError("disconnected")
@@ -321,7 +319,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
             return [{"state": "not-a-state"}]
         return []
 
-    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
     from kkrunner import ExecutionSpec
 
     run = native_run(ExecutionBinding(client.backend, client.target), client=client,
