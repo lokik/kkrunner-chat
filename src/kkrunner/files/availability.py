@@ -240,21 +240,17 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             yield entry
 
     caches = tuple(resolved_entries("cache", files.caches))
-    if remote:
-        # Attach the pre-launch observation to the selected member. Keep
-        # remote-only paths that disappeared for later cache cleanup.
-        baselines = {entry.remote_path: entry.remote_baseline for entry in files.caches
-                     if entry.remote_baseline is not None}
-        selected = {entry.remote_path for entry in caches
-                    if entry.local_path is not None and entry.kind != "pattern"}
-        caches = tuple(
-            replace(entry, remote_baseline=baselines[entry.remote_path])
-            if entry.local_path is not None and entry.kind != "pattern"
-            and entry.remote_path in baselines else entry
-            for entry in caches
-            if entry.local_path is not None or entry.remote_path not in selected
-        )
-    return replace(files, outputs=tuple(resolved_entries("output", files.outputs)), caches=caches)
+    if remote and files.initial_caches:
+        # Consume the initial cache observations at the result boundary.
+        # Paths no longer present remain known for explicit remote cleanup.
+        initial = {entry.remote_path: entry for entry in files.initial_caches}
+        def with_baseline(entry):
+            before = initial.pop(entry.remote_path, None) if entry.kind in ("file", "directory") else None
+            return entry if before is None else replace(entry, remote_baseline=before.remote_baseline)
+
+        caches = (*map(with_baseline, caches), *initial.values())
+    return replace(files, outputs=tuple(resolved_entries("output", files.outputs)),
+                   caches=caches, initial_caches=() if remote else files.initial_caches)
 
 
 def result_discovery_plan(files, *, remote=False, include_streams=True):

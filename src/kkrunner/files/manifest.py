@@ -181,6 +181,9 @@ class FileManifest:
     mapping: Optional[FileMapping] = None
     # None before input materialization; () is a resolved empty set.
     input_members: Optional[tuple[FileEntry, ...]] = None
+    # Concrete target cache observations made before the producer starts.
+    # Consumed when result discovery commits its concrete cache members.
+    initial_caches: tuple[FileEntry, ...] = ()
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
     input: Optional[FileEntry] = None
@@ -293,6 +296,7 @@ class FileManifest:
     def __post_init__(self):
         for name, cls in (
             ("inputs", FileEntry), ("outputs", FileEntry), ("caches", FileEntry),
+            ("initial_caches", FileEntry),
         ):
             items = getattr(self, name)
             if type(items) is tuple and all(isinstance(item, cls) for item in items):
@@ -311,6 +315,10 @@ class FileManifest:
         if self.input_members is not None and any(entry.kind not in ("file", "directory")
                                                   for entry in self.input_members):
             raise ValueError("Materialized inputs require literal file or directory entries")
+        if any(entry.local_path is not None or entry.remote_path is None
+               or entry.kind not in ("file", "directory") or entry.remote_baseline is None
+               for entry in self.initial_caches):
+            raise ValueError("Initial cache observations require concrete target paths and baselines")
         for name in ("input", "stdout", "stderr", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):
@@ -519,7 +527,11 @@ class FileManifest:
         path. Callers that need a namespace rather than collected results
         must see both sides of every entry.
         """
-        return (*self.input_entries, *self.outputs, *self.caches, *self.stream_entries)
+        entries = (*self.input_entries, *self.outputs, *self.caches, *self.stream_entries)
+        if not self.initial_caches:
+            return entries
+        known = {entry.remote_path for entry in entries if entry.kind != "pattern"}
+        return (*entries, *(entry for entry in self.initial_caches if entry.remote_path not in known))
 
     @property
     def concrete_entries(self):

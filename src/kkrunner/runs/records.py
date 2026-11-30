@@ -26,7 +26,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 5
+_RUN_RECORD_SCHEMA_VERSION = 6
 
 
 class ActiveRunDeletionError(RuntimeError):

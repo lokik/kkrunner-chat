@@ -327,7 +327,7 @@ class FileSession:
                 signatures[path] = tuple(item["fingerprint"])
             elif item["type"] == "directory" and tree_members.get(path) == "directory":
                 signatures[path] = ("directory",)
-        return set(exact), signatures, present
+        return signatures, present
 
     def _remote_result_entries(self):
         """Group transferable declarations, excluding remote-only cache observations."""
@@ -560,7 +560,7 @@ class FileSession:
                                     sync, digest_inputs=True):
         """Publish concrete input members separately from their declarations."""
         inputs = {target: entry for target, entry in plan.items() if target in input_targets}
-        caches = manifest.caches
+        initial_caches = ()
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
@@ -569,7 +569,7 @@ class FileSession:
                 sync=sync, digest_regular_files=digest_inputs,
             )
         else:
-            capture_caches = bool(caches) and self.context.output_files != FileSyncPolicy.NEVER
+            capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
             digest_paths = [target for target in inputs if target in digest_targets and target not in digests]
             # NEVER suppresses transfer, not observation of the materialized
             # set. A named input may be absent without blocking execution.
@@ -577,16 +577,13 @@ class FileSession:
             observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
                                  if verify else digest_paths)
             if capture_caches:
-                exact, signatures, present = await self._cache_observations(
+                signatures, present = await self._cache_observations(
                     manifest, plan, observation_paths, digest_paths, digests,
                 )
-                caches = (
-                    *(replace(entry, remote_baseline=signatures.get(entry.remote_path))
-                      if entry.remote_path in exact and entry.kind != "pattern" else entry
-                      for entry in caches),
-                    *(FileEntry(remote_path=remote, remote_baseline=before,
-                                kind="directory" if before == ("directory",) else "file")
-                      for remote, before in signatures.items() if remote not in exact),
+                initial_caches = tuple(
+                    FileEntry(remote_path=remote, remote_baseline=before,
+                              kind="directory" if before == ("directory",) else "file")
+                    for remote, before in signatures.items()
                 )
             elif observation_paths:
                 digest = (True if len(digest_paths) == len(observation_paths)
@@ -617,7 +614,7 @@ class FileSession:
                                 version=captured.get(os.path.abspath(entry.local_path))
                                 if entry.local_path is not None else None)
                         for entry in inputs.values())
-        return replace(manifest, input_members=members, caches=caches)
+        return replace(manifest, input_members=members, initial_caches=initial_caches)
 
     def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
@@ -712,11 +709,11 @@ class FileSession:
                 from kkrunner.files.availability import record_result_patterns, result_discovery_plan
 
                 _, patterns, requests = result_discovery_plan(manifest, remote=True)
-                if requests:
+                if requests or manifest.initial_caches:
                     root = manifest.mapping.remote_root
                     discovered = dict(zip(requests, await self.context.target.call(
                         Operation.standalone(discover_members), requests, root=root,
-                    )))
+                    ))) if requests else {}
                     self._files = record_result_patterns(
                         manifest, ((role, entry, discovered[request])
                                    for role, entry, request in patterns),
@@ -733,9 +730,10 @@ class FileSession:
     async def finalize_async(self, status, *, sync=True, digest_regular_files=True):
         """Collect the previously selected files; never expand declarations."""
         self._check_finalization(status)
-        if not self.files_are_local and any(
-                entry.kind in ("pattern", "tree")
-                for _, entries in self._remote_result_entries() for entry in entries):
+        if not self.files_are_local and (
+                self._files.initial_caches or any(
+                    entry.kind in ("pattern", "tree")
+                    for _, entries in self._remote_result_entries() for entry in entries)):
             raise ValueError("File collection requires a concrete result manifest")
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
