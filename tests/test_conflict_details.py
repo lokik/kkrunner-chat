@@ -378,7 +378,7 @@ assert filesystem_namespace(remote) == ("ssh", "cluster")
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
 
 
-def test_captured_file_references_preserve_literal_aliases_and_latest_kind(tmp_path):
+def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     from dataclasses import replace
 
     from kkrunner import RunFileState, RunState
@@ -393,19 +393,14 @@ def test_captured_file_references_preserve_literal_aliases_and_latest_kind(tmp_p
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
-            input_versions=(FileVersion(alias, None), FileVersion(literal, None)),
-            output_versions=(FileVersion(alias, None, kind="directory"),),
+            inputs=(FileEntry(literal, discovered=True, version=FileVersion(literal, None)),),
+            outputs=(FileEntry(alias, discovered=True, kind="directory", availability_state="available"),),
             captured_at="2026-11-29T12:00:00+00:00",
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
-    assert record.files.versions_by_path == {
-        str(alias): record.files.output_versions[0],
-        str(literal): record.files.input_versions[1],
-    }
-    assert tuple(str(version.path) for version in record.files.all_versions) == tuple(
-        sorted((str(alias), str(literal)))
-    )
+    assert record.files.versions_by_path == {str(literal): record.files.input_versions[0]}
+    assert tuple(str(version.path) for version in record.files.all_versions) == (str(literal),)
     assert referenced_paths(record, remote=False) == {
         FileReference(str(alias), directory=True),
         FileReference(str(actual), directory=True),

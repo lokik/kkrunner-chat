@@ -21,7 +21,7 @@ class FileAvailabilityState(str, Enum):
 
 @dataclass(frozen=True)
 class FileEntry:
-    """Declared filesystem entry; legacy records default to a regular file."""
+    """One file declaration or concrete member with its captured identity."""
 
     local_path: Optional[str] = None
     remote_path: Optional[str] = None
@@ -33,6 +33,7 @@ class FileEntry:
     kind: str = "file"
     collect: bool = True
     write: bool = False
+    version: Optional[FileVersion] = None
 
     def __post_init__(self):
         import os
@@ -63,6 +64,14 @@ class FileEntry:
             object.__setattr__(self, "availability_state", availability.value)
         if self.availability_message is not None and self.availability_state != FileAvailabilityState.FAILED:
             raise ValueError("An availability error belongs to a failed file")
+        if self.version is not None:
+            if isinstance(self.version, dict):
+                object.__setattr__(self, "version", FileVersion(**self.version))
+            if not isinstance(self.version, FileVersion):
+                raise TypeError("FileEntry.version must be a FileVersion or None")
+            if (self.kind != "file" or self.local_path is None
+                    or os.path.abspath(self.local_path) != os.path.abspath(self.version.path)):
+                raise ValueError("A file version must identify its concrete local file")
 
 
     def is_pattern(self):
@@ -172,7 +181,6 @@ class FileManifest:
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
-    input_versions: tuple[FileVersion, ...] = ()
     output_versions: tuple[FileVersion, ...] = ()
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
@@ -283,7 +291,7 @@ class FileManifest:
     def __post_init__(self):
         for name, cls in (
             ("inputs", FileEntry), ("outputs", FileEntry), ("caches", FileEntry),
-            ("input_versions", FileVersion), ("output_versions", FileVersion),
+            ("output_versions", FileVersion),
         ):
             items = getattr(self, name)
             if type(items) is tuple and all(isinstance(item, cls) for item in items):
@@ -416,10 +424,13 @@ class FileManifest:
             # Immutable historical evidence: an old runner must not replace
             # the captured digests with its uncaptured in-memory manifest.
             return self
-        if self.input_versions and self.input_versions is not requested.input_versions:
-            # The committed pre-launch observation owns input provenance.
-            # A result update cannot replace it, even with an equal version.
-            return replace(requested, input_versions=self.input_versions)
+        if (self.input is not requested.input or self.inputs is not requested.inputs
+                or self.stdin is not requested.stdin) and any(
+                    entry.version is not None for entry in self.input_entries
+                ):
+            # Staging owns both the selected input paths and their identities.
+            # Result publication must not replace either, even with equal facts.
+            return replace(requested, input=self.input, inputs=self.inputs, stdin=self.stdin)
         return requested
 
     def skip_pending_files(self):
@@ -517,13 +528,22 @@ class FileManifest:
     def input_files(self):
         return tuple(dict.fromkeys(entry.local_path for entry in self.input_entries if entry.local_path is not None))
 
+    @property
+    def input_versions(self):
+        """Read-only view of the captured identities owned by the input entries."""
+        versions = {}
+        for entry in self.input_entries:
+            if entry.version is not None:
+                versions.setdefault(entry.version.path, entry.version)
+        return tuple(versions.values())
+
     def input_version(self, path):
         """Return the first pre-launch version matching a normalized local pathname."""
         import os
 
         normalized = os.path.abspath(os.path.expanduser(path))
-        return next((item for item in self.input_versions
-                     if os.path.abspath(item.path) == normalized), None)
+        return next((entry.version for entry in self.input_entries
+                     if entry.version is not None and os.path.abspath(entry.version.path) == normalized), None)
 
     @property
     def output_files(self):

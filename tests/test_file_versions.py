@@ -142,14 +142,14 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
     path = tmp_path / "input"
     path.write_bytes(b"input")
     original = FileVersion.capture(path)
-    saved = FileManifest(input=FileEntry(str(path)), input_versions=(original,))
+    saved = FileManifest(input=FileEntry(str(path), version=original))
     requested = replace(saved, outputs=(FileEntry(str(tmp_path / "output")),))
     assert saved.merge_result(requested) is requested
 
     # Equal but independently reconstructed versions are not the owner.
-    reconstructed = replace(requested, input_versions=(replace(original),))
+    reconstructed = replace(requested, input=replace(saved.input, version=replace(original)))
     assert reconstructed.input_versions == saved.input_versions
-    assert saved.merge_result(reconstructed).input_versions is saved.input_versions
+    assert saved.merge_result(reconstructed).input is saved.input
 
     # Equal contents do not imply an equal original stat observation.
     info = path.stat()
@@ -157,12 +157,12 @@ def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_pa
     later = FileVersion.capture(path)
     assert later == original
     assert later.fingerprint != original.fingerprint
-    changed = replace(requested, input_versions=(later,))
+    changed = replace(requested, input=replace(saved.input, version=later))
     merged = saved.merge_result(changed)
     assert merged.input_versions[0].fingerprint == original.fingerprint
     assert merged.outputs == requested.outputs
 
-    missing = replace(requested, input_versions=())
+    missing = replace(requested, input=None)
     assert saved.merge_result(missing).input_versions == (original,)
 
 
@@ -321,7 +321,7 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
 
 
 def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, monkeypatch):
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FileEntry, FileManifest
 
     source = tmp_path / "input.dat"
     source.write_bytes(b"first")
@@ -332,7 +332,7 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
     second = FileVersion.capture(source, require_digest=True)
     alias = tmp_path / "alias.dat"
     alias.symlink_to(source)
-    files = FileManifest(input_versions=(first, second))
+    files = FileManifest(inputs=tuple(FileEntry(v.path, version=v) for v in (first, second)))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
@@ -343,20 +343,20 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
 
 def test_result_merge_never_compares_committed_input_versions(tmp_path, monkeypatch):
     from dataclasses import replace
-    from kkrunner.files.manifest import FileManifest
+    from kkrunner.files.manifest import FileEntry, FileManifest
 
     path = tmp_path / "input"
     path.write_bytes(b"input")
     original = FileVersion.capture(path)
-    saved = FileManifest(input_versions=(original,))
-    requested = replace(saved, input_versions=(replace(original),))
+    saved = FileManifest(inputs=(FileEntry(path, version=original),))
+    requested = replace(saved, inputs=(replace(saved.inputs[0], version=replace(original)),))
 
     def unexpected(*args):
         pytest.fail("Result publication must not compare input provenance")
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     merged = saved.merge_result(requested)
-    assert merged.input_versions is saved.input_versions
+    assert merged.inputs is saved.inputs
     assert FileManifest().merge_result(requested) is requested
 
 
@@ -430,3 +430,23 @@ def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeyp
         assert captured.output_versions[0] is version
         assert captured.output_versions[0].is_current()
     assert files.captured_at is None
+
+
+def test_input_version_is_owned_by_its_concrete_file(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest
+
+    path = tmp_path / "input[1]"
+    path.write_text("input")
+    version = FileVersion.capture(path)
+    entry = FileEntry(path, discovered=True, version=version)
+    files = FileManifest(inputs=(entry,), stdin=entry)
+    assert files.input_versions == (version,)
+    assert files.input_version(path) is version
+    with pytest.raises(ValueError, match="concrete local file"):
+        FileEntry(tmp_path / "other", version=version)
+    with pytest.raises(ValueError, match="concrete local file"):
+        FileEntry(path, kind="directory", version=version)
+    with pytest.raises(ValueError, match="concrete local file"):
+        FileEntry(remote_path="/remote/input", version=version)
+    with pytest.raises(TypeError):
+        FileManifest(input_versions=(version,))

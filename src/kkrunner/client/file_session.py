@@ -650,18 +650,24 @@ class FileSession:
 
         selected = {item.entry.local_path: item.entry for item in inputs.values()}
 
-        def presence(entry):
-            if entry is None or entry.kind != "directory":
+        captured_versions = {os.path.abspath(version.path): version for version in versions}
+
+        def capture(entry):
+            if entry is None or manifest.is_pattern(entry):
                 return entry
-            return replace(entry, availability_state="available" if entry.local_path in selected else "skipped")
+            if entry.kind == "directory":
+                return replace(entry, availability_state="available" if entry.local_path in selected else "skipped")
+            if entry.local_path is not None and (version := captured_versions.get(os.path.abspath(entry.local_path))) is not None:
+                return replace(entry, version=version)
+            return entry
 
         known = {entry.local_path for entry in manifest.input_entries
                  if not manifest.is_pattern(entry)}
-        members = tuple(replace(entry, availability_state="available")
+        members = tuple(capture(replace(entry, availability_state="available"))
                         for path, entry in selected.items() if path not in known)
-        return replace(manifest, input=presence(manifest.input), stdin=presence(manifest.stdin),
-                       inputs=(*map(presence, manifest.inputs), *members),
-                       caches=caches, cache_baselines=baselines, input_versions=versions)
+        return replace(manifest, input=capture(manifest.input), stdin=capture(manifest.stdin),
+                       inputs=(*map(capture, manifest.inputs), *members),
+                       caches=caches, cache_baselines=baselines)
 
     def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
