@@ -459,7 +459,10 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
             assert entered.wait(5)
             assert run.record.state == RunState.SUBMITTING
             assert run._native_active
-            cancelled = run.cancel()
+            with monkeypatch.context() as patch:
+                patch.setattr("kkrunner.runs.run.schedule_on_client_loop",
+                              lambda *args, **kwargs: pytest.fail("Acceptance owns cancellation dispatch"))
+                cancelled = run.cancel()
             assert not cancelled.done()
         finally:
             release.set()
@@ -675,7 +678,11 @@ def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monk
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert job.state == RunState.NEW
-            cancellation = job.cancel()
+            with monkeypatch.context() as patch:
+                patch.setattr("kkrunner.runs.run.schedule_on_client_loop",
+                              lambda *args, **kwargs: pytest.fail("No native identity to dispatch"))
+                cancellation = job.cancel()
+                assert job.cancel() is cancellation
             assert not cancellation.done()
             assert not execution.entered.is_set()
         finally:

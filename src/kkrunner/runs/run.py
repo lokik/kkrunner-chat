@@ -1011,10 +1011,12 @@ class Run:
                 return future
             self._cancel_future = future
             if self._native_active or self.state != RunState.NEW:
-                if not self._native_active and self.record.execution.backend_id is None:
-                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
-                else:
+                if self.record.execution.backend_id is not None:
                     schedule_on_client_loop(self._ensure_cancel_task)
+                elif not self._native_active:
+                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
+                # An active submission without an identity owns dispatch when
+                # acceptance arrives, or settles the undispatched request on exit.
                 return future
         # The request is already visible to the native scope. Publish its
         # local decision without holding the observer control lock.
