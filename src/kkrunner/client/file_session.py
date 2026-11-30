@@ -117,7 +117,7 @@ class FileSession:
             required = role == "input" and (
                 entry is manifest.input or entry is manifest.stdin or not entry.optional
             )
-            if syntax == "file":
+            if syntax in ("file", "directory_entry"):
                 members = {pathname(entry): entry}
                 local_paths, remote_paths = (), ()
             else:
@@ -355,27 +355,26 @@ class FileSession:
             raise OSError(self._files.availability_message or "Remote pattern discovery failed")
         if state is True:
             return  # The concrete plan was already frozen.
-        patterns = [(kind, entry) for kind, entries in self._remote_result_entries()
-                    for entry in entries if self._files.is_pattern(entry)
-                    or entry.kind == "directory" and not entry.discovered]
+        manifest = self._files
+        patterns = [(kind, entry, syntax) for kind, entries in self._remote_result_entries()
+                    for entry in entries
+                    if (syntax := manifest.discovery_kind(entry)) in ("pattern", "directory")]
         if not patterns:
             return
         from kkrunner.files.availability import record_result_patterns
 
-        manifest = self._files
         try:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
             requests = list(dict.fromkeys(
-                (entry.remote_path, manifest.discovery_kind(entry)) for _, entry in patterns
+                (entry.remote_path, syntax) for _, entry, syntax in patterns
             ))
             discovered = dict(zip(requests, await self.context.target.call(
                 Operation.standalone(discover_members), requests, root=root,
             )))
             observations = []
-            for kind, declaration in patterns:
+            for kind, declaration, syntax in patterns:
                 pattern = declaration.remote_path
-                syntax = manifest.discovery_kind(declaration)
                 matches = discovered[pattern, syntax]
                 if not matches and kind == "output" and required and not declaration.optional:
                     reason = ("pattern did not match any files" if syntax == "pattern" else

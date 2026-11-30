@@ -318,8 +318,12 @@ class FileManifest:
         return entry.is_pattern() and entry not in (self.input, self.stdin, self.stdout, self.stderr)
 
     def discovery_kind(self, entry):
-        """Syntax of a declaration, distinct from the type of its members."""
-        return "pattern" if self.is_pattern(entry) else entry.kind
+        """A recursive declaration or an exact filesystem entry."""
+        if self.is_pattern(entry):
+            return "pattern"
+        if entry.kind == "directory" and entry.discovered:
+            return "directory_entry"
+        return entry.kind
 
     def output_excluded(self, path, *, remote=False):
         """Exclude input/cache namespaces and uncollected outputs from output globs."""
