@@ -607,48 +607,61 @@ class FileSession:
         return False, version if local_digest == remote_digest else None
 
     async def _capture_staged_files(self, manifest, plan, *, sync, digest_inputs=True):
-        """Complete the receipts of selected inputs and capture cache baselines."""
+        """Freeze the selected inputs and their provenance in one manifest."""
         inputs = {target: item for target, item in plan.items() if item.is_input}
+        caches, baselines = manifest.caches, manifest.cache_baselines
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
             # Both local and shared staging have already selected the exact
             # members. The capture owns durability and strict validation.
-            return manifest.caches, manifest.cache_baselines, snapshot_paths(
+            versions = snapshot_paths(
                 {os.path.abspath(item.entry.local_path)
                  for item in inputs.values()
                  if item.entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
             )
+        else:
+            capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
+            files = [target for target, item in inputs.items()
+                     if item.entry.kind == "file" and item.digest is None
+                     and self._needs_input_digest(item, digest_inputs)]
+            if capture_caches:
+                exact, signatures = await self._cache_observations(manifest, plan, files)
+            elif files:
+                observed = await file_transport.query_target_files(self.context.target, files, digest=True)
+                for item in observed:
+                    if "digest" in item:
+                        inputs[item["path"]].digest = item["digest"]
 
-        capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
-        files = [target for target, item in inputs.items()
-                 if item.entry.kind == "file" and item.digest is None
-                 and self._needs_input_digest(item, digest_inputs)]
-        if capture_caches:
-            exact, signatures = await self._cache_observations(manifest, plan, files)
-        elif files:
-            observed = await file_transport.query_target_files(self.context.target, files, digest=True)
-            for item in observed:
-                if "digest" in item:
-                    inputs[item["path"]].digest = item["digest"]
+            if capture_caches:
+                baselines = signatures
+                caches = (
+                    *caches,
+                    *(FileEntry(remote_path=remote,
+                                kind="directory" if before == ("directory",) else "file")
+                      for remote, before in baselines.items() if remote not in exact),
+                )
 
-        caches = manifest.caches
-        baselines = manifest.cache_baselines
-        if capture_caches:
-            baselines = signatures
-            caches = (
-                *caches,
-                *(FileEntry(remote_path=remote,
-                            kind="directory" if before == ("directory",) else "file")
-                  for remote, before in baselines.items() if remote not in exact),
+            versions = tuple(
+                FileVersion(item.entry.local_path, fingerprint=None, digest=item.digest)
+                for item in inputs.values() if item.entry.kind == "file" and item.digest is not None
             )
 
-        versions = tuple(
-            FileVersion(item.entry.local_path, fingerprint=None, digest=item.digest)
-            for item in inputs.values() if item.entry.kind == "file" and item.digest is not None
-        )
-        return caches, baselines, versions
+        selected = {item.entry.local_path: item.entry for item in inputs.values()}
+
+        def presence(entry):
+            if entry is None or entry.kind != "directory":
+                return entry
+            return replace(entry, availability_state="available" if entry.local_path in selected else "skipped")
+
+        known = {entry.local_path for entry in manifest.input_entries
+                 if not manifest.is_pattern(entry)}
+        members = tuple(replace(entry, availability_state="available")
+                        for path, entry in selected.items() if path not in known)
+        return replace(manifest, input=presence(manifest.input), stdin=presence(manifest.stdin),
+                       inputs=(*map(presence, manifest.inputs), *members),
+                       caches=caches, cache_baselines=baselines, input_versions=versions)
 
     def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
@@ -713,7 +726,7 @@ class FileSession:
             plan = await self._stage_inputs(
                 plan, remote_root, digest_inputs=digest_inputs,
             )
-            caches, baselines, versions = await self._capture_staged_files(
+            captured = await self._capture_staged_files(
                 manifest, plan, sync=sync, digest_inputs=digest_inputs,
             )
             if not self.is_local:
@@ -721,22 +734,7 @@ class FileSession:
                     spec, directory, manifest,
                     staged_paths={target: item.entry.local_path for target, item in plan.items()},
                 )
-            selected = {item.entry.local_path: item.entry for item in plan.values()
-                        if item.is_input}
-
-            def presence(entry):
-                if entry is None or entry.kind != "directory":
-                    return entry
-                return replace(entry, availability_state="available" if entry.local_path in selected else "skipped")
-
-            known = {entry.local_path for entry in manifest.input_entries
-                     if not manifest.is_pattern(entry)}
-            members = tuple(replace(entry, availability_state="available")
-                            for path, entry in selected.items()
-                            if path not in known)
-            self._files = replace(manifest, input=presence(manifest.input), stdin=presence(manifest.stdin),
-                                  inputs=(*map(presence, manifest.inputs), *members),
-                                  caches=caches, cache_baselines=baselines, input_versions=versions)
+            self._files = captured
             return request
         except Exception as exc:
             # Preserve local validation errors; remote preparation reports
