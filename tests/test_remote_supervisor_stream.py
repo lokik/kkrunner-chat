@@ -383,6 +383,58 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
     asyncio.run(run())
 
 
+def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeypatch):
+    import socket
+
+    async def run():
+        streams = _streams()
+        await streams.start(_socket_path())
+        client, supervisor = socket.socketpair()
+        await streams.attach_initial(supervisor, owner=True)
+        reader, writer = await asyncio.open_unix_connection(sock=client)
+        follower = next(iter(_registered(streams)))
+        draining = asyncio.Event()
+        release = asyncio.Event()
+        original = asyncio.StreamWriter.drain
+
+        async def drain(stream):
+            if stream is follower.writer:
+                draining.set()
+                await release.wait()
+            await original(stream)
+
+        monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
+        finishing = None
+        try:
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
+            finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
+            await asyncio.wait_for(draining.wait(), 2)
+            writer.close()
+            await writer.wait_closed()
+
+            async def wait_disconnected():
+                while not follower.writer.is_closing():
+                    await asyncio.sleep(0)
+                # Allow the control reader's completion callback to run.
+                await asyncio.sleep(0)
+
+            await asyncio.wait_for(wait_disconnected(), 2)
+            release.set()
+            await asyncio.wait_for(finishing, 2)
+            assert not streams.stop_requested.done()
+            assert not streams._connections
+        finally:
+            release.set()
+            writer.close()
+            await writer.wait_closed()
+            if finishing is None:
+                await streams.finish()
+            else:
+                await asyncio.gather(finishing, return_exceptions=True)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("persist_streams", (False, True))
 def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, persist_streams):
 

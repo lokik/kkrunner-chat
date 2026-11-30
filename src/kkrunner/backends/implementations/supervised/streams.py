@@ -299,15 +299,14 @@ class SupervisorStreams:
             def on_disconnect(task):
                 if task.cancelled():
                     return
-                if follower.owner:
-                    self.request_stop()
-                # EOF also releases a writer blocked in drain().
+                # Release the handler even if it is blocked in drain().
+                # Its finally block decides whether the owner still needs to stop execution.
                 writer.transport.abort()
                 follower.wake.set()
 
             disconnect_watch.add_done_callback(on_disconnect)
             while True:
-                if disconnect_watch is not None and disconnect_watch.done():
+                if disconnect_watch.done():
                     return
                 kind = next((kind for kind, offset in follower.offsets.items()
                              if offset < self.channels[kind].size), None) if follower.enabled else None
