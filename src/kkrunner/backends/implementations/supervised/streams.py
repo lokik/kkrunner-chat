@@ -98,7 +98,7 @@ class SupervisorStreams:
         channel = self.channels[kind]
         offset = channel.size
         if channel.spool is not None:
-            if os.pwrite(channel.spool.fileno(), data, offset) != len(data):
+            if channel.spool.write(data) != len(data):
                 raise OSError("Incomplete process output write")
         channel.size += len(data)
         wire = None
