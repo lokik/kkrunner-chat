@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import warnings
+from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 
@@ -269,96 +270,89 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     socket_dir = None
     process = None
     committed = False
-    start_fd = release_fd = ready_read_fd = ready_write_fd = None
-    try:
-        # IPC creation belongs inside the launch cleanup boundary.
-        socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
-        socket_path = os.path.join(socket_dir, "socket")
-        worker_spec = {
-            "argv": execution["argv"],
-            "directory": os.fspath(directory),
-            "stdin": execution["stdin"],
-            "output_file": output_path,
-            "error_file": error_path,
-            "receipt_id": receipt_id,
-            "socket_path": socket_path,
-            "detached": request["detached"],
-        }
-        if initial_follower is not None:
-            worker_spec["initial_follower_fd"] = initial_follower.fileno()
-            worker_spec["initial_output"] = initial_output
-        env = os.environ.copy()
-        env["KKRunner_RUN_ID"] = run_id
-
-        start_fd, release_fd = os.pipe()
-        ready_read_fd, ready_write_fd = os.pipe()
-        worker_spec.update(start_fd=start_fd, ready_fd=ready_write_fd)
-        env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
+    with ExitStack() as parent_fds:
         try:
-            process = subprocess.Popen(
-                [sys.executable, "-m", "kkrunner.backends.implementations.supervised.worker"],
-                cwd=directory,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=env,
-                start_new_session=True,
-                close_fds=True,
-                pass_fds=(start_fd, ready_write_fd) + (() if initial_follower is None else (initial_follower.fileno(),)),
-            )
-        finally:
-            # Close the inherited descriptors in the launching process.
-            if initial_follower is not None:
-                initial_follower.close()
-            # Close write ends before awaiting the supervisor handshake.
-            if start_fd is not None:
-                fd, start_fd = start_fd, None
-                os.close(fd)
-            if ready_write_fd is not None:
-                fd, ready_write_fd = ready_write_fd, None
-                os.close(fd)
-
-        identity = ProcessIdentity.read(process.pid)
-        if identity is None:
-            raise SubmissionNotStarted("Unable to verify the started remote process identity")
-        remote_id = encode_handle(
-            {
-                "kind": "kkrunner",
-                "identity": identity.to_dict(),
-                "receipt_id": receipt_id,
-                "socket_path": socket_path,
-            }
-        )
-
-        # Only a caller with a submission key can recover a lost acceptance
-        # reply. The backend handle and outcome receipt do not depend on it.
-        if request.get("detached") and submission_key is not None:
-            mailbox.publish_submission(run_id, {
-                "remote_id": remote_id,
+            # IPC creation belongs inside the launch cleanup boundary.
+            socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
+            socket_path = os.path.join(socket_dir, "socket")
+            worker_spec = {
+                "argv": execution["argv"],
                 "directory": os.fspath(directory),
+                "stdin": execution["stdin"],
                 "output_file": output_path,
                 "error_file": error_path,
-            })
-            committed = True
+                "receipt_id": receipt_id,
+                "socket_path": socket_path,
+                "detached": request["detached"],
+            }
+            if initial_follower is not None:
+                worker_spec["initial_follower_fd"] = initial_follower.fileno()
+                worker_spec["initial_output"] = initial_output
+            env = os.environ.copy()
+            env["KKRunner_RUN_ID"] = run_id
 
-        os.write(release_fd, b"1")
-        committed = True
-        if os.read(ready_read_fd, 1) != b"1":
-            raise RuntimeError("Remote supervisor did not create its follow socket")
-    except BaseException as exc:
-        if not committed and process is not None:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if not committed and socket_dir is not None:
-            shutil.rmtree(socket_dir, ignore_errors=True)
-        if isinstance(exc, OSError) and not committed:
-            raise SubmissionNotStarted(str(exc)) from exc
-        raise
-    finally:
-        for cleanup_fd in (start_fd, release_fd, ready_read_fd, ready_write_fd):
-            if cleanup_fd is not None:
-                os.close(cleanup_fd)
+            with ExitStack() as inherited_fds:
+                if initial_follower is not None:
+                    inherited_fds.callback(initial_follower.close)
+                start_fd, release_fd = os.pipe()
+                inherited_fds.callback(os.close, start_fd)
+                parent_fds.callback(os.close, release_fd)
+                ready_read_fd, ready_write_fd = os.pipe()
+                parent_fds.callback(os.close, ready_read_fd)
+                inherited_fds.callback(os.close, ready_write_fd)
+                worker_spec.update(start_fd=start_fd, ready_fd=ready_write_fd)
+                env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "kkrunner.backends.implementations.supervised.worker"],
+                    cwd=directory,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env=env,
+                    start_new_session=True,
+                    close_fds=True,
+                    pass_fds=(start_fd, ready_write_fd) + (() if initial_follower is None else (initial_follower.fileno(),)),
+                )
+            # The child owns its inherited endpoints; only the parent ends
+            # remain open for the release/readiness handshake.
+
+            identity = ProcessIdentity.read(process.pid)
+            if identity is None:
+                raise SubmissionNotStarted("Unable to verify the started remote process identity")
+            remote_id = encode_handle(
+                {
+                    "kind": "kkrunner",
+                    "identity": identity.to_dict(),
+                    "receipt_id": receipt_id,
+                    "socket_path": socket_path,
+                }
+            )
+
+            # Only a caller with a submission key can recover a lost acceptance
+            # reply. The backend handle and outcome receipt do not depend on it.
+            if request.get("detached") and submission_key is not None:
+                mailbox.publish_submission(run_id, {
+                    "remote_id": remote_id,
+                    "directory": os.fspath(directory),
+                    "output_file": output_path,
+                    "error_file": error_path,
+                })
+                committed = True
+
+            os.write(release_fd, b"1")
+            committed = True
+            if os.read(ready_read_fd, 1) != b"1":
+                raise RuntimeError("Remote supervisor did not create its follow socket")
+        except BaseException as exc:
+            if not committed and process is not None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if not committed and socket_dir is not None:
+                shutil.rmtree(socket_dir, ignore_errors=True)
+            if isinstance(exc, OSError) and not committed:
+                raise SubmissionNotStarted(str(exc)) from exc
+            raise
 
     return {**status_reply(RunState.RUNNING), "remote_id": remote_id}, stream_paths(output_path, error_path)
