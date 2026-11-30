@@ -135,8 +135,10 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
     async def unexpected(*args, **kwargs):
         raise AssertionError("No transfer or remote discovery expected")
 
-    monkeypatch.setattr(SshTarget, "expand_files", unexpected)
-    monkeypatch.setattr(SshTarget, "get_file", unexpected)
+    from kkrunner.files import transport as file_transport
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+    monkeypatch.setattr(file_transport, "get_file", unexpected)
     for target, mapping in (
         (LocalTarget(), None),
         (SshTarget("cluster"), FileMapping(str(tmp_path), "/work", shared_filesystem=True)),

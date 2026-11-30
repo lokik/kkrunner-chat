@@ -29,11 +29,8 @@ class SharedMount(LocalTarget):
     async def call(self, *args, **kwargs):
         pytest.fail("Shared files must not be hashed remotely")
 
-    async def put_file(self, *args, **kwargs):
-        pytest.fail("Unexpected upload")
-
-    async def get_file(self, *args, **kwargs):
-        pytest.fail("Unexpected download")
+    async def call_stream(self, *args, **kwargs):
+        pytest.fail("Shared files must not be transferred")
 
 
 def test_shared_filesystem_staging_and_finalization(tmp_path):
