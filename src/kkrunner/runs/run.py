@@ -339,14 +339,14 @@ class Run:
                     record, session=self._file_session,
                     on_resolved=persist_plan,
                 )
+                # Collection consumes stream ownership even when it fails.
+                # Retain only the classified manifest until it is committed.
+                self._file_session = None
                 completion = fields
                 state = fields["file_state"]
                 if state == RunFileState.FAILED:
                     self._exception = error if error is not None else OSError(fields["file_message"])
                     return
-                # Successful collection has closed the streams. Keep only the
-                # classified manifest, including until READY is committed.
-                self._file_session = None
                 if state == RunFileState.DONE:
                     self.result = captured_outcome(fields["files"], self._record)
                     return

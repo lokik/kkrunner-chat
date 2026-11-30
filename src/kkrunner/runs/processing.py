@@ -72,19 +72,17 @@ async def collect_result_files(record, *, session=None, on_resolved=None,
         )
 
     fields = classify(files)
-    if fields["file_state"] != RunFileState.COLLECTING:
-        # Even when no collection I/O is needed, a live session must release
-        # its streams before processing or publishing completion.
-        if session is not None:
-            try:
-                session.close()
-            except Exception as exc:
-                if status.file_error is not None:
-                    # A stream-close error cannot replace the producer error.
-                    return fields, OSError(status.file_error)
-                return classify(files.fail_pending_files(str(exc)), exc), exc
-        return fields, None
-    if transfers and not retrieve_ended:
+    # Release the supplied session's streams before any collection or
+    # completion. A lazily restored session never owns application streams.
+    if session is not None:
+        try:
+            session.close()
+        except Exception as exc:
+            if status.file_error is not None:
+                # A stream-close error cannot replace the producer error.
+                return fields, OSError(status.file_error)
+            return classify(files.fail_pending_files(str(exc)), exc), exc
+    if fields["file_state"] != RunFileState.COLLECTING or (transfers and not retrieve_ended):
         return fields, None
 
     error = None

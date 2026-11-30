@@ -238,3 +238,24 @@ def test_failed_new_output_replacement_leaves_original_artifact(tmp_path, monkey
         open_new_output(path)
     assert path.read_bytes() == b"old"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_file_collection_requires_closed_output_handles(tmp_path):
+    path = tmp_path / "out"
+    output = _TrackedOutput(str(path))
+    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
+    session = ExecutionClient().file_session(spec)
+    asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
+    path.write_text("result")
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+
+    manifest = session.files
+    with pytest.raises(RuntimeError, match="requires closed output handles"):
+        asyncio.run(session.finalize_async(status))
+    assert session.files is manifest
+    assert output.close_calls == 0
+
+    session.close()
+    result = asyncio.run(session.finalize_async(status))
+    assert result.captured_at is not None
+    assert output.close_calls == 1
