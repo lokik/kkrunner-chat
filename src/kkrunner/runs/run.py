@@ -23,7 +23,6 @@ from kkrunner.files.streams import _close_distinct
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.runs.base import (
     ExecutionOutcome,
-    ExecutionResources,
     SubmissionNotStarted,
 )
 from kkrunner.runs.files import acknowledge_receipts
@@ -51,15 +50,13 @@ class Run:
     before invoking it; untracked runs do not participate in conflict checking.
     Its writes must be declared as writable inputs or outputs in ExecutionSpec.
 
-    owned_resources transfers additional application resources to this Run.
-    They outlive file finalization and postprocessing. When the client stops
-    observing without confirmed completion, it closes handles without deleting
-    files potentially still needed by the backend or a future observer.
+    Application files and working directories remain caller-owned. A Run
+    releases only I/O handles acquired by its own execution operations.
     """
 
     def __init__(
         self, execution, *, client, record, manager=None, spec=None,
-        process_result=None, callback=None, owned_resources=None,
+        process_result=None, callback=None,
         preprocess=None, observation_lock=None,
         initial_status=None, output_listener=None, staging_context=None,
     ):
@@ -67,9 +64,6 @@ class Run:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
             raise ValueError("Result processing was not declared in RunRecord")
-        if owned_resources is not None and not isinstance(owned_resources, ExecutionResources):
-            raise TypeError("owned_resources must be ExecutionResources or None")
-        self._owned_resources = owned_resources
         self._staging_context = staging_context
         self._spec = spec
         self.client = client
@@ -102,7 +96,7 @@ class Run:
     @classmethod
     def create(
         cls, spec, *, target=None, backend=None, tracked=False, detached=None, process_result=None,
-        callback=None, output_listener=None, owned_resources=None, preprocess=None,
+        callback=None, output_listener=None, preprocess=None,
         metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Create an unstarted Run using a new execution client."""
@@ -111,7 +105,7 @@ class Run:
         return cls._create(
             ExecutionClient(backend, target=target), spec,
             tracked=tracked, detached=detached, process_result=process_result,
-            callback=callback, output_listener=output_listener, owned_resources=owned_resources,
+            callback=callback, output_listener=output_listener,
             preprocess=preprocess, metadata=metadata, processing_required=processing_required,
             run_id=run_id, project_id=project_id,
         )
@@ -119,7 +113,7 @@ class Run:
     @classmethod
     def _create(
         cls, client, spec, *, tracked=False, detached=None, process_result=None,
-        callback=None, output_listener=None, owned_resources=None, preprocess=None,
+        callback=None, output_listener=None, preprocess=None,
         metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Assemble a new Run through one path, with optional tracking."""
@@ -177,7 +171,7 @@ class Run:
             execution, client=client, manager=manager, record=record, spec=spec,
             staging_context=context,
             process_result=process_result, callback=callback,
-            owned_resources=owned_resources, preprocess=preprocess,
+            preprocess=preprocess,
             output_listener=output_listener,
         )
 
@@ -298,7 +292,7 @@ class Run:
                     follow_options = self._configure_observation()
             except BaseException as exc:
                 self._exception = exc
-                self._release_file_ownership(suppress_errors=True)
+                self._release_file_ownership()
                 raise
         else:
             record = self._record
@@ -419,7 +413,7 @@ class Run:
                 await self._settle_async(completion, handles=handles, pending=pending)
 
     async def _settle_async(self, completion, *, handles=(), pending=None):
-        """Release resources, publish completion, and then release file ownership."""
+        """Close owned streams, publish completion, then release file ownership."""
         receipt = None
         try:
             with self._end_file_ownership(handles) as close_error:
@@ -646,11 +640,7 @@ class Run:
 
     @contextmanager
     def _end_file_ownership(self, handles):
-        """Close streams, allow a final record commit, then release resources and ownership.
-
-        The caller decides how a stream-close failure affects its operation.
-        A completion commit may consume the resources before releasing the reservation.
-        """
+        """Close owned streams and release the reservation after the final commit."""
         try:
             try:
                 _close_distinct(handles)
@@ -660,14 +650,11 @@ class Run:
                 close_error = None
             yield close_error
         finally:
-            self._release_file_ownership(suppress_errors=True)
+            self._release_file_ownership()
 
-    def _release_file_ownership(self, *, preserve=True, suppress_errors=False):
+    def _release_file_ownership(self):
         self._staging_context = None
-        try:
-            self._release_resources(preserve=preserve, suppress_errors=suppress_errors)
-        finally:
-            self._release_observation()
+        self._release_observation()
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
@@ -679,26 +666,9 @@ class Run:
         if lock is not None:
             lock.release()
 
-    def _release_resources(self, *, preserve=False, suppress_errors=False):
-        """Consume this Run's application resource ownership."""
-        resources, self._owned_resources = self._owned_resources, None
-        if resources is not None:
-            resources.close(suppress_errors=suppress_errors, detach=preserve)
-
     def _persist_completion(self, record, *, file_state, files=None,
                             file_failure_phase=None, file_message=None):
-        """Release resources and publish file completion, retaining the first error."""
-        preserve = record.store is not None and (
-            record.durable or file_failure_phase in (FailurePhase.DOWNLOAD, FailurePhase.POSTPROCESSING)
-        )
-        cleanup_error = None
-        try:
-            self._release_resources(preserve=preserve,
-                                    suppress_errors=(file_state == RunFileState.FAILED
-                                                     or (record.store is None and self.exception is not None)))
-        except BaseException as exc:
-            cleanup_error = exc
-            file_state, file_failure_phase, file_message = RunFileState.FAILED, FailurePhase.FILES, str(exc)
+        """Publish the classified file outcome while the caller owns the reservation."""
         with self._lock:
             if record.store is None:
                 record = self._record
@@ -707,8 +677,7 @@ class Run:
                 file_failure_phase=file_failure_phase, file_message=file_message,
             )
         if self._exception is None and self._record.file_state == RunFileState.FAILED:
-            self._exception = (cleanup_error if cleanup_error is not None else
-                               OSError(self._record.file_message or "Run file processing failed"))
+            self._exception = OSError(self._record.file_message or "Run file processing failed")
 
     def _result_or_raise(self):
         if self._exception is not None:
@@ -759,7 +728,7 @@ class Run:
 
     def close(self):
         """Release unused client resources; the caller owns operation lifetime."""
-        self._release_file_ownership(preserve=self.backend_id is not None)
+        self._release_file_ownership()
 
     @property
     def _has_output_listeners(self):

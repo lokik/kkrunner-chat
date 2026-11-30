@@ -335,42 +335,6 @@ def test_live_exit_code_refines_confirmed_cancellation(tmp_path, monkeypatch):
     assert manager.store.get(run.id).return_code == 0
 
 
-def test_application_cleanup_does_not_hold_native_lock(tmp_path):
-    from kkrunner.runs.base import ExecutionResources
-
-    run, job, manager, _ = _run(tmp_path)
-    checked = []
-
-    def inspect():
-        assert job.record.observed_status().state == RunState.FINISHED
-        return run.refresh()
-
-    # The durable path detaches application resources rather than deleting
-    # their files; the detach callback must also remain outside the lock.
-    def detach():
-        from threading import Thread
-        from concurrent.futures import Future
-
-        result = Future()
-
-        def worker():
-            try:
-                result.set_result(inspect())
-            except BaseException as exc:
-                result.set_exception(exc)
-
-        thread = Thread(target=worker, daemon=True)
-        thread.start()
-        checked.append(result.result(timeout=5))
-        thread.join(5)
-
-    run._owned_resources = ExecutionResources(on_detach=detach)
-    job.finish(RunState.FINISHED)
-    assert run.wait().state == RunState.FINISHED
-    assert checked == [RunState.FINISHED]
-    assert manager.store.get(run.id).file_state == RunFileState.DONE
-
-
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
     run, job, manager, _ = _run(tmp_path)
     job._execute_native = Run._execute_native.__get__(job)
@@ -394,27 +358,10 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
     assert saved.file_state == RunFileState.WAITING
 
 
-def test_manifest_merge_failure_releases_resources_and_reservation(tmp_path, monkeypatch):
-    from kkrunner.runs.base import ExecutionResources
-
+def test_manifest_merge_failure_releases_reservation_and_preserves_files(tmp_path, monkeypatch):
     run, job, manager, _ = _run(tmp_path, output_file="out")
     output = tmp_path / "out"
     output.write_text("result")
-    released = []
-
-    def detach():
-        lock = manager.store.observation_lock(run.record)
-        acquired = lock.acquire(blocking=False)
-        if acquired:
-            lock.release()
-        released.append((acquired, manager.store.get(run.id).file_state))
-
-    class Resource:
-        def close(self):
-            output.unlink()
-
-    resources = ExecutionResources(Resource(), on_detach=detach)
-    run._owned_resources = resources
     job.finish(RunState.FINISHED)
     merge = FileManifest.merge_result
 
@@ -427,8 +374,6 @@ def test_manifest_merge_failure_releases_resources_and_reservation(tmp_path, mon
     with pytest.raises(OSError, match="manifest merge failed"):
         run.wait()
 
-    assert resources.closed
-    assert released == [(False, RunFileState.COLLECTING)]
     assert output.read_text() == "result"
     assert manager.store.get(run.id).file_state == RunFileState.COLLECTING
     lock = manager.store.observation_lock(run.record)

@@ -36,7 +36,7 @@ class ExecutionClient:
 
     def create_run(
         self, spec, *, tracked=False, detached=None, process_result=None,
-        callback=None, output_listener=None, owned_resources=None, preprocess=None,
+        callback=None, output_listener=None, preprocess=None,
         metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Create an unstarted Run using this configured client."""
@@ -45,7 +45,7 @@ class ExecutionClient:
         return Run._create(
             self, spec,
             tracked=tracked, detached=detached, process_result=process_result,
-            callback=callback, output_listener=output_listener, owned_resources=owned_resources,
+            callback=callback, output_listener=output_listener,
             preprocess=preprocess, metadata=metadata, processing_required=processing_required,
             run_id=run_id, project_id=project_id,
         )

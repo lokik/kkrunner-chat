@@ -187,11 +187,7 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
 
 
 def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_path, monkeypatch):
-    from kkrunner.runs.base import ExecutionResources
-
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    released = []
-    run._owned_resources = ExecutionResources(on_detach=lambda: released.append(True))
 
     async def submit(*args, **kwargs):
         return "native-1", ExecutionStatus(RunState.RUNNING)
@@ -209,14 +205,12 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
     with pytest.raises(OSError) as first:
         run.wait()
     assert first.value is failure
-    assert released == [True]
     assert manager.store.get(run.id).state is RunState.RUNNING
     owner = manager.store.observation_lock(run.record)
     assert owner.acquire(blocking=False)
     owner.release()
     assert run.exception is failure
     run.close()
-    assert released == [True]
 
 
 def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
@@ -546,13 +540,10 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
         assert manager.collect_files(failed).file_state == RunFileState.DONE
 
 
-def test_uncertain_submission_relinquishes_application_resources(tmp_path, monkeypatch):
-    from kkrunner.runs.base import ExecutionResources
-
+def test_uncertain_submission_preserves_application_files(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    calls = []
-    resources = ExecutionResources(on_detach=lambda: calls.append("detached"))
-    run._owned_resources = resources
+    path = tmp_path / "application-input"
+    path.write_text("input")
 
     async def accepted_but_reply_lost(*args, **kwargs):
         from kkrunner.backends.contracts import ObservationUnavailable
@@ -561,19 +552,14 @@ def test_uncertain_submission_relinquishes_application_resources(tmp_path, monke
     monkeypatch.setattr(run._binding, "submit", accepted_but_reply_lost)
     with pytest.raises(OSError, match="lost reply"):
         run.submit()
-    assert calls == ["detached"]
-    assert resources.closed
     assert manager.store.get(run.id).state == RunState.UNKNOWN
+    run.close()
+    assert path.read_text() == "input"
 
 
 @pytest.mark.parametrize("failure", ["prepare_record", "persist"])
-def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_path, monkeypatch, failure):
-    from kkrunner.runs.base import ExecutionResources
-
+def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    calls = []
-    resources = ExecutionResources(on_detach=lambda: calls.append("detach"))
-    run._owned_resources = resources
     record = manager.reserve(run.record, preprocessing=True)
     path = tmp_path / "out"
     path.write_text("answer")
@@ -588,15 +574,12 @@ def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_p
         monkeypatch.setattr(manager.store, "update", fail)
     with pytest.raises(OSError, match="history unavailable"):
         run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
-    assert calls == ["detach"]
-    assert resources.closed
     assert path.read_text() == "answer"
 
 
 @pytest.mark.parametrize("tracked", [False, True])
 def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_path, monkeypatch, tracked):
     from kkrunner import ExecutionSpec
-    from kkrunner.runs.base import ExecutionResources
 
     if tracked:
         run, manager = _tracked_test_run(tmp_path, monkeypatch)
@@ -619,18 +602,9 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
         calls.append(requested)
         return merge(self, requested)
 
-    def cleanup():
-        assert not calls, "Reconcile files only against the record after cleanup"
-        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        if tracked:
-            manager.store.reassign_project(record.id, "new-project", expected_project_id=None)
-
-    class Resource:
-        def close(self):
-            cleanup()
-
-    run._owned_resources = (ExecutionResources(on_detach=cleanup) if tracked
-                            else ExecutionResources(Resource()))
+    run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    if tracked:
+        manager.store.reassign_project(record.id, "new-project", expected_project_id=None)
     monkeypatch.setattr(FileManifest, "merge_result", counted)
     if tracked:
         with manager.store.observation_lock(record):
@@ -1050,37 +1024,3 @@ def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_pat
     assert not hasattr(run, "_file_session")
 
 
-@pytest.mark.parametrize("operation", ["run", "submit"])
-def test_failed_submission_retains_native_error_after_resource_cleanup_failure(tmp_path, monkeypatch, operation):
-    from kkrunner import ExecutionSpec, MemoryRunStore
-    from kkrunner.runs.base import ExecutionResources, SubmissionNotStarted
-    from kkrunner.execution import FailurePhase
-
-    original = SubmissionNotStarted("submission rejected")
-    calls = []
-
-    class Resource:
-        def close(self):
-            calls.append(True)
-            raise OSError("resource cleanup failed")
-
-    manager = RunManager(MemoryRunStore())
-    run = ExecutionClient(SupervisedBackend).create_run(
-        ExecutionSpec(("instant",), directory=tmp_path), tracked=manager,
-        owned_resources=ExecutionResources(Resource()),
-    )
-
-    async def reject(*args, **kwargs):
-        raise original
-
-    monkeypatch.setattr(run._binding, "submit", reject)
-    with pytest.raises(SubmissionNotStarted) as caught:
-        getattr(run, operation)()
-    assert caught.value is run.exception is original
-    assert calls == [True]
-    saved = manager.store.get(run.id)
-    assert saved.state == RunState.FAILED
-    assert saved.failure_phase == FailurePhase.SUBMISSION
-    assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.FILES
-    assert saved.file_message == "resource cleanup failed"

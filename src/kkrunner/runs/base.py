@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from threading import Lock
 from typing import Any, Optional, Sequence
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
 from kkrunner.client.staging import StagingSpec
 from kkrunner.execution import FailurePhase, MpiSpec, RunState
 from kkrunner.files.file_spec import FileSpec
-from kkrunner.files.streams import _close_distinct
 
 
 @dataclass
@@ -30,42 +28,6 @@ class ExecutionOutcome:
         output, error = files.stream_paths()
         return cls(input_file=files.input_file, output_file=output, error_file=error,
                    return_code=status.return_code, state=status.state)
-
-
-class ExecutionResources:
-    """Application resources with idempotent close() transferred to a Run.
-
-    Ordinary resources can be closed when observation ends. Applications whose
-    cleanup deletes working files must supply a detach callback that closes
-    client handles but leaves the working files intact. Durable runs use this
-    non-destructive release even on completion so historical files survive.
-    """
-
-    def __init__(self, *resources, on_detach=None):
-        self._resources = tuple(resources)
-        self._on_detach = on_detach
-        self._lock = Lock()
-
-    @property
-    def closed(self):
-        with self._lock:
-            return self._resources is None
-
-    def close(self, *, suppress_errors=False, detach=False):
-        with self._lock:
-            resources, self._resources = self._resources, None
-            if resources is None:
-                return
-            on_detach, self._on_detach = self._on_detach, None
-
-        if detach and on_detach is not None:
-            try:
-                on_detach()
-            except BaseException:
-                if not suppress_errors:
-                    raise
-        else:
-            _close_distinct(resources, suppress_errors=suppress_errors)
 
 
 def _pathlike(value):
