@@ -918,15 +918,15 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     named = FileEntry(stream)
     files = FileManifest(stdout=named, stderr=named,
                          outputs=(FileEntry(member), *(FileEntry(path) for path in patterns)))
-    original = availability.os.path.isfile
+    original = availability.os.stat
     calls = []
 
-    def observe(path):
+    def observe(path, *args, **kwargs):
         if str(path) in (str(stream), str(member)):
             calls.append(str(path))
-        return original(path)
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(availability.os.path, "isfile", observe)
+    monkeypatch.setattr(availability.os, "stat", observe)
     found = discover_local_files(files)
     assert calls == [str(stream), str(member)]
     assert found.availability_state == "available"

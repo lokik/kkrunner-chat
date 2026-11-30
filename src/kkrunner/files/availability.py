@@ -10,9 +10,10 @@ import os
 import stat
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import cache
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-from kkrunner.files.manifest import CacheEntry, FileEntry
+from kkrunner.files.manifest import CacheEntry
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path
 from kkrunner.files.queries import discover_members
@@ -153,7 +154,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     }
     member_kinds = {entry.local_path: entry.kind for entry in files.result_files
                     if entry.local_path is not None and not files.is_pattern(entry)}
-    mapped = {}
+    map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
     membership = {(kind, pattern): members
@@ -176,25 +177,18 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 if excluded[path]:
                     continue
             collected = True
-            if is_directory and remote:
-                # A recorded directory may have an explicit remote name.
-                # Preserve its local root, not the global inverse mapping.
-                import posixpath
-                relative = posixpath.relpath(path, declaration.remote_path)
-                if relative == ".." or relative.startswith("../"):
-                    raise ValueError(f"Directory member outside declaration: {path}")
-                local = os.path.normpath(os.path.join(pattern, relative))
-            else:
-                if path not in mapped:
-                    mapped[path] = os.fspath(remote_to_local(path)) if remote else path
-                local = mapped[path]
+            member = declaration.discovered_member(
+                path, member_kind, remote=remote, map_other=map_other,
+            )
+            local = member.local_path
             previous_kind = member_kinds.setdefault(local, member_kind)
             if previous_kind != member_kind:
                 raise ValueError(f"Conflicting result member kinds: {local}")
             if local not in known:
                 state = "pending" if remote else "available"
-                member = FileEntry(local_path=local, remote_path=path if remote else None,
-                                   availability_state=state, source_pattern=pattern, kind=member_kind)
+                # Result-member requiredness is decided by its declaration.
+                member = replace(member, availability_state=state, availability_message=None,
+                                 optional=False, write=False)
                 known[local] = state
                 concrete[kind, local] = path
                 if kind == "output":

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import stat
 from dataclasses import dataclass, replace
-
+from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from kkrunner.client.execution_request import target_request
@@ -103,57 +103,59 @@ class FileSession:
             Operation.standalone(discover_members), list(remote_requests), root=remote_root,
         ))) if remote_requests else {}
 
+        @cache
+        def map_target(path):
+            return str(PurePosixPath(remote_root).joinpath(
+                *Path(path).relative_to(self.context.local_root).parts,
+            ))
+
+        map_other = None if self.is_local else map_target
+        map_source = partial(self.context._unmap_path, remote_root=remote_root)
+
         plan = {}
         for role, entry, syntax in declarations:
             required = role == "input" and (
                 entry is manifest.input or entry is manifest.stdin or not entry.optional
             )
-            if entry.kind == "directory":
-                local_members = local.get((entry.local_path, syntax), ())
-                remote_members = remote.get((entry.remote_path, syntax), ())
-                if required and not self.is_local and (
-                        not (local_members or remote_members)
-                        or policy == FileSyncPolicy.ALWAYS and not local_members):
-                    raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
-                members_by_name = {}
-                remote_names, local_names = set(), set()
-                for items, root, on_target in (
-                    (local_members, entry.local_path, False),
-                    (remote_members, entry.remote_path, True),
-                ):
-                    for path, kind in items:
-                        relative = PurePosixPath(path).relative_to(root)
-                        previous = members_by_name.setdefault(relative, kind)
-                        if previous != kind:
-                            raise ValueError(f"Conflicting input member kinds: {path}")
-                        (remote_names if on_target else local_names).add(relative)
-                members = tuple(replace(
-                    entry, local_path=os.path.join(entry.local_path, *name.parts),
-                    remote_path=None if self.is_local else str(PurePosixPath(entry.remote_path).joinpath(*name.parts)),
-                    kind=kind, source_pattern=entry.local_path if name.parts else None,
-                ) for name, kind in members_by_name.items())
-            elif syntax == "pattern":
-                members = tuple(replace(
-                    entry, local_path=path,
-                    remote_path=None if self.is_local else str(PurePosixPath(remote_root).joinpath(
-                        *Path(path).relative_to(self.context.local_root).parts)),
-                    availability_state="available" if self.is_local else entry.availability_state,
-                    source_pattern=entry.local_path,
-                ) for path, _ in local[patterns[pathname(entry)]])
-                if not self.is_local and required and not members:
-                    raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+            if syntax == "file":
+                members = {pathname(entry): entry}
+                local_paths, remote_paths = (), ()
             else:
-                members = (entry,)
-            for member in members:
-                path = pathname(member)
-                member_required = required
-                selected = False
-                if entry.kind == "directory":
-                    relative = PurePosixPath(member.local_path).relative_to(entry.local_path)
-                    selected = member.kind == "directory" and relative in remote_names
-                    if separate and policy == FileSyncPolicy.ALWAYS and relative in remote_names:
-                        # Destination-only members remain in the calculation namespace.
-                        member_required = required and relative in local_names
+                request = patterns[pathname(entry)] if syntax == "pattern" else (entry.local_path, syntax)
+                local_members = local.get(request, ())
+                remote_members = remote.get((entry.remote_path, syntax), ())
+                if required and not self.is_local:
+                    if syntax == "directory" and (
+                            not (local_members or remote_members)
+                            or policy == FileSyncPolicy.ALWAYS and not local_members):
+                        raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
+                    if syntax == "pattern" and not local_members:
+                        raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+
+                members = {}
+                local_paths, remote_paths = set(), set()
+                for observed, on_target, paths in (
+                    (local_members, False, local_paths), (remote_members, True, remote_paths),
+                ):
+                    for observed_path, kind in observed:
+                        member = entry.discovered_member(
+                            observed_path, kind, remote=on_target,
+                            map_other=map_source if on_target else map_other,
+                        )
+                        if syntax == "pattern" and self.is_local:
+                            member = replace(member, availability_state="available")
+                        path = pathname(member)
+                        first = members.setdefault(path, member)
+                        if first.local_path != member.local_path or first.kind != member.kind:
+                            raise ValueError(f"Conflicting input member kinds or paths: {path}")
+                        paths.add(path)
+            for path, member in members.items():
+                selected = member.kind == "directory" and path in remote_paths
+                # Destination-only directory members survive ALWAYS as well.
+                member_required = required and not (
+                    separate and policy == FileSyncPolicy.ALWAYS
+                    and path in remote_paths and path not in local_paths
+                )
                 previous = plan.get(path)
                 if previous is None:
                     plan[path] = _StagedInput(member, member_required, role == "input", selected=selected)
