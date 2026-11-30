@@ -19,7 +19,7 @@ def record_facts(record, *, status=None):
     }
 
 
-async def status_record(record):
+def status_record(record):
     """Observe native status without modifying history or collecting files.
 
     Use recorded facts when the execution is terminal, not submitted, or
@@ -32,9 +32,10 @@ async def status_record(record):
         return record_facts(record)
     from kkrunner.backends.contracts import decode_job_status
     from kkrunner.client.backend_execution import query_native_status
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
-    reply, = await query_native_status(
-        execution.backend.implementation, execution.target, [execution.backend_id],
+    reply, = run_on_client_loop_sync(
+        query_native_status, execution.backend.implementation, execution.target, [execution.backend_id],
     )
     return record_facts(record, status=decode_job_status(reply))
 
