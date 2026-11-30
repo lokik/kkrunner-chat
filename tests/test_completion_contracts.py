@@ -1390,7 +1390,8 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 
 @pytest.mark.parametrize("committed", [False, True])
 @pytest.mark.parametrize("historical", [False, True])
-def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, committed, historical):
+@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, committed, historical, error_type):
     from kkrunner import ExecutionSpec
     from kkrunner.client.file_session import FileSession
     from kkrunner.runs.records import RunRecord
@@ -1404,7 +1405,7 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
         record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
 
-    failure = OSError("discovery checkpoint uncertain")
+    failure = error_type("discovery checkpoint uncertain")
     original = RunRecord.update_files
     writes = []
 
@@ -1423,7 +1424,7 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
     monkeypatch.setattr(FileSession, "finalize_async", finalize)
-    with pytest.raises(OSError) as caught:
+    with pytest.raises(error_type) as caught:
         if historical:
             manager.collect_files(record)
         else:
