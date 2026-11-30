@@ -309,23 +309,24 @@ class SupervisorStreams:
             while True:
                 if disconnect_watch is not None and disconnect_watch.done():
                     return
-                if follower.enabled and any(
-                    offset < self.channels[kind].size for kind, offset in follower.offsets.items()
-                ):
+                kind = next((kind for kind, offset in follower.offsets.items()
+                             if offset < self.channels[kind].size), None) if follower.enabled else None
+                if kind is not None:
                     await writer.drain()
                     if not follower.enabled:
                         continue
-                    for kind, offset in follower.offsets.items():
-                        channel = self.channels[kind]
-                        if offset < channel.size:
-                            if channel.spool is None:
-                                raise ConnectionError("Follower output is no longer available")
-                            data = os.pread(channel.spool.fileno(), min(_CHUNK, channel.size - offset), offset)
-                            if not data:
-                                raise RuntimeError("Supervisor spool truncated")
-                            writer.write(frame(kind, offset, data))
-                            follower.offsets[kind] += len(data)
-                            break
+                    # Control messages can change a live-only cursor during drain.
+                    channel = self.channels[kind]
+                    offset = follower.offsets[kind]
+                    if offset >= channel.size:
+                        continue
+                    if channel.spool is None:
+                        raise ConnectionError("Follower output is no longer available")
+                    data = os.pread(channel.spool.fileno(), min(_CHUNK, channel.size - offset), offset)
+                    if not data:
+                        raise RuntimeError("Supervisor spool truncated")
+                    writer.write(frame(kind, offset, data))
+                    follower.offsets[kind] += len(data)
                     continue
                 if self._terminal is not None:
                     # Observation facts belong to this connection, not the
