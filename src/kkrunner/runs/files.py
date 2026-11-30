@@ -11,7 +11,7 @@ import stat
 from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
-from kkrunner.files.manifest import FileAvailabilityState
+from kkrunner.files.manifest import FileAvailabilityState, InputFiles
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files import transport
@@ -155,15 +155,31 @@ def retrieve_result_files(record, *, reserve):
 
     access = FileAccess(record.execution.target)
 
-    # Order only this consumer's digest selection: distinct captured path
-    # spellings can normalize alike, and the final one takes precedence.
-    digests = {os.path.abspath(path): version.digest
-               for path, version in sorted(record.files.versions_by_path.items())}
+    # Select identities directly from their owners. For one normalized
+    # pathname the greatest recorded spelling wins; for identical spellings
+    # retain the first input but let the final output supersede it.
+    files = record.files
+    versions = {}
+    if isinstance(files.inputs, InputFiles):
+        for entry in files.inputs.entries:
+            if (version := entry.version) is not None:
+                path = os.path.abspath(version.path)
+                previous = versions.get(path)
+                if previous is None or str(version.path) > str(previous.path):
+                    versions[path] = version
+
+    outputs = files.collected_output_entries
+    for entry in outputs:
+        if (version := entry.version) is not None:
+            path = os.path.abspath(version.path)
+            previous = versions.get(path)
+            if previous is None or str(version.path) >= str(previous.path):
+                versions[path] = version
+
     # Only concrete regular results have availability to update after a
     # historical transfer. Expressions and their diagnostics are not paths.
-    result_paths = {entry.local_path
-                    for _, entries in record.files.result_entry_groups() for entry in entries
-                    if entry.kind == "file"}
+    result_paths = {entry.local_path for entry in (*outputs, *files.caches)
+                    if entry.collect and entry.kind == "file" and entry.local_path is not None}
 
     # Each destination has one transfer, one agreed digest and all its
     # requested aliases. Reserve all mapped requests before attempting I/O
@@ -188,9 +204,10 @@ def retrieve_result_files(record, *, reserve):
             raise ValueError(f"Different historical sources map to {entry.local_path}")
         # Every alias of the canonical destination must enforce its digest.
         for key in (path, entry.local_path):
-            digest = digests.get(os.path.abspath(key))
-            if digest is None:
+            version = versions.get(os.path.abspath(key))
+            if version is None or version.digest is None:
                 continue
+            digest = version.digest
             if expected_digest is not None and expected_digest != digest:
                 raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
             expected_digest = digest

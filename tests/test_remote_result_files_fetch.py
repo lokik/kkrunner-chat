@@ -2035,7 +2035,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
 
 
 @pytest.mark.parametrize("remote_content", ("input", "output"))
-def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remote_content):
+def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remote_content, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -2061,6 +2061,10 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
     ))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
+    def unexpected(self):
+        pytest.fail("Historical retrieval must not reconstruct the version projection")
+
+    monkeypatch.setattr(FileManifest, "versions_by_path", property(unexpected))
     restored = manager.retrieve_result_files(record)
     if remote_content == "output":
         assert path.read_text() == "output"
