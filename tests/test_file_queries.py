@@ -712,7 +712,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     }
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
-    captured = file_session_module._materialize_inputs(session.target, 
+    captured = file_session_module._materialize_inputs(session.target,
         session.files, plan, set(plan), sync=False,
     )
     assert [operation for operation, _ in calls] == [queries.query_files]
@@ -804,7 +804,7 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     for path in paths[:-1]:
         from pathlib import Path
         Path(path).write_bytes(b"data")
-    result = query_target_files(factory(), 
+    result = query_target_files(factory(),
         paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
     )
     assert [item["path"] for item in result] == paths
