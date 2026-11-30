@@ -517,3 +517,43 @@ def test_close_all_retires_each_registered_target(loopback):
     finally:
         for target in targets:
             target.close()
+
+
+@pytest.mark.parametrize("source", ["pass", "print('wrong greeting', flush=True)"])
+def test_failed_session_handshake_reaps_worker(monkeypatch, source):
+    monkeypatch.setattr(sessions, "WORKER_SOURCE", source)
+    processes = []
+    original = sessions.subprocess.Popen
+
+    def start(*args, **kwargs):
+        process = original(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(sessions.subprocess, "Popen", start)
+    with pytest.raises(ConnectionError, match="Remote Python session did not start"):
+        sessions._Session(LoopbackTransport())
+    assert len(processes) == 1
+    assert processes[0].poll() is not None
+
+
+def test_cancelled_session_handshake_reaps_worker(monkeypatch):
+    from concurrent.futures import CancelledError
+    from threading import Event
+
+    monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
+    processes = []
+    original = sessions.subprocess.Popen
+
+    def start(*args, **kwargs):
+        process = original(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(sessions.subprocess, "Popen", start)
+    cancelled = Event()
+    cancelled.set()
+    with pytest.raises(CancelledError):
+        sessions._Session(LoopbackTransport(), cancelled)
+    assert len(processes) == 1
+    assert processes[0].poll() is not None
