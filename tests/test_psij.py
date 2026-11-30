@@ -18,7 +18,7 @@ from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.backends.implementations.psij import backend as operations
 from kkrunner.backends.implementations.psij.submission import prepare_job
 from kkrunner.backends.support.scheduler import prepare_outputs
-from kkrunner.backends.implementations.psij.support import psij_status
+from kkrunner.backends.implementations.psij.backend import psij_status
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -140,7 +140,7 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
     calls = []
 
     def attach(ref):
-        calls.append(ref)
+        calls.append(decode_handle(ref, expected_kind="psij"))
         return native
 
     monkeypatch.setattr(operations, "_attach_job", attach)
@@ -283,7 +283,6 @@ def test_psij_output_preparation_preserves_cache_and_cleans_stale_results(tmp_pa
 
 @pytest.mark.parametrize("immediate", [False, True])
 def test_cancel_observes_existing_native_job(monkeypatch, immediate):
-    from kkrunner.backends.implementations.psij import support
 
     native = NativeJob()
     native.update("ACTIVE")
@@ -296,12 +295,11 @@ def test_cancel_observes_existing_native_job(monkeypatch, immediate):
             native.update("CANCELED", 1)
 
     def attach(identity):
-        attachments.append(identity["native_id"])
+        attachments.append(decode_handle(identity, expected_kind="psij")["native_id"])
         return native
 
     monkeypatch.setattr(native, "cancel", cancel)
     monkeypatch.setattr(operations, "_attach_job", attach)
-    monkeypatch.setattr(support, "_attach_job", attach)
     facts = PsijBackend.cancel(handle("pbs-1", "pbs"))
     assert cancelled == [True]
     assert attachments == ["pbs-1"]
@@ -315,12 +313,12 @@ def test_target_follow_reads_scheduler_files_only_on_request(monkeypatch, tmp_pa
     stdout.write_bytes(b"hello\n")
     native = NativeJob()
     native.update("COMPLETED", 0)
-    monkeypatch.setattr("kkrunner.backends.implementations.psij.support._attach_job", lambda identity: native)
+    monkeypatch.setattr("kkrunner.backends.implementations.psij.backend._attach_job", lambda identity: native)
     out, err = io.BytesIO(), io.BytesIO()
     if not output:
         def unexpected(*args, **kwargs):
             pytest.fail("A status-only wait must not open a file tail")
-        monkeypatch.setattr("kkrunner.backends.implementations.psij.support.follow_growing_files", unexpected)
+        monkeypatch.setattr("kkrunner.backends.implementations.psij.backend.follow_growing_files", unexpected)
     async def observe():
         return await PsijBackend.follow(
             handle(executor_name="pbs"), out, err, stdout_path=str(stdout),
@@ -339,7 +337,6 @@ def test_psij_backend_is_not_a_client_session():
 
 
 def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch, tmp_path):
-    from kkrunner.backends.implementations.psij import support
 
     async def exercise():
         native = NativeJob()
@@ -351,7 +348,7 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
         stdout = tmp_path / "stdout"
         stdout.write_bytes(b"first\n")
         control = asyncio.StreamReader()
-        original = support.follow_growing_files
+        original = operations.follow_growing_files
 
         def attach(identity):
             attachments.append(identity)
@@ -370,8 +367,8 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
                 received.set()
                 return count
 
-        monkeypatch.setattr(support, "_attach_job", attach)
-        monkeypatch.setattr(support, "follow_growing_files", tail)
+        monkeypatch.setattr(operations, "_attach_job", attach)
+        monkeypatch.setattr(operations, "follow_growing_files", tail)
         out = Sink()
         task = asyncio.create_task(PsijBackend.follow(
             handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(stdout),
@@ -401,7 +398,6 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
 
 
 def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypatch, tmp_path):
-    from kkrunner.backends.implementations.psij import support
 
     async def check():
         native = NativeJob()
@@ -410,7 +406,7 @@ def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypa
         received = asyncio.Event()
         attempts = []
         attachments = []
-        original = support.follow_growing_files
+        original = operations.follow_growing_files
         path = tmp_path / "out"
         path.write_bytes(b"output")
 
@@ -431,8 +427,8 @@ def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypa
                 received.set()
                 return count
 
-        monkeypatch.setattr(support, "_attach_job", attach)
-        monkeypatch.setattr(support, "follow_growing_files", tail)
+        monkeypatch.setattr(operations, "_attach_job", attach)
+        monkeypatch.setattr(operations, "follow_growing_files", tail)
         control = asyncio.StreamReader()
         out = Sink()
         task = asyncio.create_task(PsijBackend.follow(
@@ -460,16 +456,15 @@ def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypa
 
 @pytest.mark.parametrize("executor_name, url", [("pbs", None), ("slurm", None), ("slurm", "remote")])
 def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url):
-    from kkrunner.backends.implementations.psij import support
     async def observe():
         native = NativeJob()
         native.update("COMPLETED", 7, "native failure")
-        monkeypatch.setattr(support, "_attach_job", lambda identity: native)
+        monkeypatch.setattr(operations, "_attach_job", lambda identity: native)
 
         def unexpected(*args, **kwargs):
             pytest.fail("Native terminal callback already supplies authoritative status")
 
-        monkeypatch.setattr(support.asyncio, "to_thread", unexpected)
+        monkeypatch.setattr(operations.asyncio, "to_thread", unexpected)
         return await PsijBackend.follow(
             handle(executor_name=executor_name, url=url), io.BytesIO(), io.BytesIO(),
             output=False,
@@ -484,11 +479,10 @@ def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(m
 
 @pytest.mark.parametrize("controlled", [False, True])
 def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp_path, controlled):
-    from kkrunner.backends.implementations.psij import support
 
     native = NativeJob()
     native.update("COMPLETED", 7, "native failure")
-    monkeypatch.setattr(support, "_attach_job", lambda identity: native)
+    monkeypatch.setattr(operations, "_attach_job", lambda identity: native)
     path = tmp_path / "stdout"
     path.write_bytes(b"output")
 
@@ -546,7 +540,6 @@ def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdi
 
 
 def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
-    from kkrunner.backends.implementations.psij import support
 
     async def exercise():
         registered = asyncio.Event()
@@ -558,7 +551,7 @@ def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
 
         native = Job()
         native.update("ACTIVE")
-        monkeypatch.setattr(support, "_attach_job", lambda _: native)
+        monkeypatch.setattr(operations, "_attach_job", lambda _: native)
         task = asyncio.create_task(PsijBackend.follow(
             handle(), io.BytesIO(), io.BytesIO(), output=False,
         ))
@@ -605,3 +598,36 @@ def test_schedulers_share_terminal_outcome_policy(psij_state, slurm_state, code,
     )
     assert psij_status(NativeStatus(psij_state, code)) == facts
     assert scheduler._facts(slurm_state, raw) == facts
+
+
+@pytest.mark.parametrize("operation", ["status", "cancel", "follow"])
+def test_psij_operations_share_validated_native_attachment(monkeypatch, operation):
+    executor = NativeExecutor()
+    calls = []
+
+    def create(options):
+        calls.append(options)
+        return PSIJ, executor
+
+    monkeypatch.setattr(operations, "_create_executor", create)
+    original_attach = executor.attach
+
+    def attach(job, native_id):
+        original_attach(job, native_id)
+        job.update("COMPLETED", 0)
+
+    monkeypatch.setattr(executor, "attach", attach)
+
+    def invoke(identity):
+        if operation == "follow":
+            return asyncio.run(PsijBackend.follow(identity, io.BytesIO(), io.BytesIO(), output=False))
+        return getattr(PsijBackend, operation)(identity)
+
+    with pytest.raises(ValueError):
+        invoke("not-a-valid-handle")
+    assert calls == []
+    facts = invoke(handle("pbs-123", "pbs", "remote"))
+    assert calls == [{"kind": "psij", "native_id": "pbs-123", "executor_name": "pbs", "url": "remote"}]
+    assert len(executor.attached) == 1
+    assert executor.attached[0][1] == "pbs-123"
+    assert facts["state"] == ("cancelled" if operation == "cancel" else "finished")
