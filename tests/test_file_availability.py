@@ -1056,11 +1056,13 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
     from kkrunner.files.availability import record_result_patterns
 
     local = tmp_path / "local"
-    declaration = FileEntry(local, "/remote/cache", kind="tree",
-                            remote_baseline=("directory",))
+    declaration = FileEntry(local, "/remote/cache", kind="tree")
+    root = FileEntry(remote_path="/remote/cache", kind="directory", remote_baseline=("directory",))
     existing = FileEntry(remote_path="/remote/cache/kept", remote_baseline=(1, 2))
     disappeared = FileEntry(remote_path="/remote/cache/gone", remote_baseline=(3, 4))
-    files = FileManifest(caches=(declaration, existing, disappeared))
+    files = FileManifest(caches=(declaration,), initial_caches=(root, existing, disappeared))
+    assert files.caches == (declaration,)
+    assert set(files.concrete_entries) == {declaration, existing, disappeared}
     result = record_result_patterns(
         files, [("cache", declaration, [("/remote/cache", "directory"),
                                        ("/remote/cache/kept", kind),
@@ -1068,6 +1070,7 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
         remote_to_local=lambda path: local / path.rsplit("/", 1)[-1],
     )
     by_path = {entry.remote_path: entry for entry in result.caches}
+    assert not result.initial_caches
     assert len(result.caches) == len(by_path) == 4
     assert by_path[existing.remote_path].local_path == str(local / "kept")
     assert by_path[existing.remote_path].remote_baseline == existing.remote_baseline
@@ -1103,3 +1106,18 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
         assert output.kind == "pattern"
         assert output.availability_state == "failed"
         assert found.availability_state == "failed"
+
+
+
+def test_exact_cache_baseline_is_consumed_without_expansion(tmp_path):
+    from dataclasses import replace
+    from kkrunner.files.availability import record_result_patterns
+
+    declaration = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat")
+    initial = FileEntry(remote_path=declaration.remote_path, remote_baseline=(1, 2))
+    files = FileManifest(caches=(declaration,), initial_caches=(initial,))
+    assert files.caches[0].remote_baseline is None
+    assert files.concrete_entries == (declaration,)
+    result = record_result_patterns(files, (), remote_to_local=lambda path: tmp_path / "cache.dat")
+    assert result.initial_caches == ()
+    assert result.caches == (replace(declaration, remote_baseline=initial.remote_baseline),)
