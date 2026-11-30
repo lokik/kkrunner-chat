@@ -218,12 +218,12 @@ class Job:
                 if on_submitted is not None:
                     await on_submitted()
             before = self._run.record
-            # A cancellation queued during submission must survive a request
-            # to detach observation before the observer is created.
-            self._ensure_cancel_task(starting=True)
-            if submit_only:
-                return
             with self._lock:
+                # Dispatch queued cancellation and register the observer atomically.
+                # A detached or submit-only call still dispatches queued requests.
+                self._ensure_cancel_task(starting=True)
+                if submit_only:
+                    return
                 detached = self._observation_stopped.is_set() and self.execution.can_stop_observation
                 if not detached:
                     self._observer = asyncio.create_task(self.execution.observe(
@@ -232,7 +232,6 @@ class Job:
             if detached:
                 self._observation_lost("Observation detached", before=before)
                 return
-            self._ensure_cancel_task()
             try:
                 status, output_error = await self._observer
             except asyncio.CancelledError as exc:

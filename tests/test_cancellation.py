@@ -164,13 +164,14 @@ def test_close_excludes_prelaunch_cancellation_cleanup(tmp_path):
     assert calls == ["close"]
 
 
-def test_cancel_during_submit_is_dispatched_after_submission():
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_cancel_during_submit_is_dispatched_after_submission(submit_only):
     job, execution, request = _controlled_job()
     errors = []
 
     def submit():
         try:
-            drive_native(job, request=request)
+            drive_native(job, request=request, submit_only=submit_only)
         except BaseException as exc:
             errors.append(exc)
 
@@ -187,9 +188,14 @@ def test_cancel_during_submit_is_dispatched_after_submission():
     assert not thread.is_alive()
     assert not errors
     assert future.result(timeout=5) is None
-    assert job.state is RunState.CANCELLED
-    assert job.cancel().result(timeout=5) is None
     assert execution.cancel_calls == 1
+    assert execution.observation_calls == (0 if submit_only else 1)
+    if submit_only:
+        assert job.state is RunState.QUEUED
+    else:
+        assert job.state is RunState.CANCELLED
+        assert job.cancel().result(timeout=5) is None
+        assert execution.cancel_calls == 1
 
 
 def test_cancel_started_run_does_not_close_owned_resources_before_monitor_finishes():
