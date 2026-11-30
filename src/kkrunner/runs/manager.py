@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager, contextmanager, ExitStack
 from dataclasses import replace
+from functools import partial
 from threading import RLock
 
 from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
@@ -240,7 +241,7 @@ class RunManager:
         """Reserve atomically; optionally request a separate conflict recovery first."""
         if recover_conflicts:
             return run_on_client_loop_sync(
-                self.reserve_async, record, preprocessing=preprocessing, recover_conflicts=True,
+                self._reserve_recovering, partial(self.reserve, record, preprocessing=preprocessing),
             )
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
@@ -270,15 +271,6 @@ class RunManager:
                 replace(record, state=state, file_state=file_state, updated_at=_now(),
                         project_id=project_id, store=self.store),
             )
-
-
-    async def reserve_async(self, record, *, preprocessing=False, recover_conflicts=False):
-        def attempt():
-            return self.reserve(record, preprocessing=preprocessing)
-
-        if recover_conflicts:
-            return await self._reserve_recovering(attempt)
-        return await run_blocking(attempt)
 
     @contextmanager
     def file_mutation(self, entries, *, remote_of=None):

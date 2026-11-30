@@ -1,6 +1,7 @@
 """History I/O must not monopolize an asyncio loop or abandon file ownership."""
 
 import asyncio
+from functools import partial
 from threading import Event
 
 import pytest
@@ -112,7 +113,7 @@ def test_native_cancellation_publication_finishes_before_async_waiter_returns(tm
     asyncio.run(scenario())
 
 
-def test_reservation_wait_does_not_block_loop(tmp_path, monkeypatch):
+def test_reservation_recovery_wait_does_not_block_loop(tmp_path, monkeypatch):
     manager = RunManager(MemoryRunStore())
     record = manager.new_record(directory=tmp_path)
     entered, release = Event(), Event()
@@ -126,7 +127,9 @@ def test_reservation_wait_does_not_block_loop(tmp_path, monkeypatch):
     monkeypatch.setattr(manager.store, "save", save)
 
     async def scenario():
-        task = asyncio.create_task(manager.reserve_async(record, preprocessing=True))
+        task = asyncio.create_task(manager._reserve_recovering(
+            partial(manager.reserve, record, preprocessing=True),
+        ))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not task.done()
@@ -162,8 +165,8 @@ def test_cancelled_conflict_check_does_not_start_recovery(tmp_path, monkeypatch)
     monkeypatch.setattr(manager, "refresh_async", recover)
 
     async def scenario():
-        task = asyncio.create_task(manager.reserve_async(
-            record, preprocessing=True, recover_conflicts=True,
+        task = asyncio.create_task(manager._reserve_recovering(
+            partial(manager.reserve, record, preprocessing=True),
         ))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
