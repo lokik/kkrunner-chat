@@ -582,3 +582,34 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     assert completed.update_files(file_state=RunFileState.POSTPROCESSED) == completed
     if storage != "local":
         assert store.get(record.id) == completed
+
+
+@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
+def test_record_transition_validation_is_independent_of_storage(tmp_path, storage):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.records import RunRecord
+
+    record = RunRecord.new(directory=tmp_path)
+    if storage != "local":
+        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+        record = store.save(record)
+    seen = []
+
+    def invalid(latest):
+        seen.append(latest)
+        return replace(latest, project_id="unapproved")
+
+    with pytest.raises(ValueError, match="persistent identity or metadata"):
+        record.update(invalid)
+    assert seen == [record]
+    if storage != "local":
+        assert store.get(record.id) == record
+
+    def unchanged(latest):
+        seen.append(latest)
+        return latest
+
+    assert record.update(unchanged) == record
+    assert seen == [record, record]
+    if storage != "local":
+        assert store.get(record.id) == record

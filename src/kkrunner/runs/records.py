@@ -176,8 +176,13 @@ class RunRecord:
         """Apply one transition locally or atomically in the owning store."""
         if self.store is not None:
             return self.store.update(self, updater)
+        return self._apply_update(updater)
+
+    def _apply_update(self, updater):
+        """Apply and validate a transition against the authoritative snapshot."""
         updated = updater(self)
-        validate_update(self, updated)
+        if updated is not self:
+            validate_update(self, updated)
         return updated
 
     def update_native(self, status, *, before=None, backend_id=None):
@@ -526,11 +531,10 @@ class RunStore:
             previous_path = self._path_for_id(record.id)
             latest = self._decode(previous_path)
             validate_record_identity(latest, record)
-            updated = updater(latest)
+            updated = latest._apply_update(updater)
             if updated is latest:
                 self._finish_move(previous_path, self._path(latest))
                 return latest
-            validate_update(latest, updated)
             return self._write_unlocked(updated, previous_path=previous_path)
 
     def reassign_project(
