@@ -386,7 +386,7 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path, 
     ],
 )
 def test_local_run_keeps_backend_outcome_despite_observation_failure(
-    backend_state, expected_state, expected_phase,
+    backend_state, expected_state, expected_phase, caplog,
 ):
     """The authoritative backend result is independent of lost live output."""
     observed = []
@@ -401,7 +401,7 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
     assert run.failure_phase is expected_phase
     if backend_state is RunState.FINISHED:
         assert run.exception is None
-        assert run._output_error is delivery_error
+        assert any("local FOLLOW stream interrupted" in message for message in caplog.messages)
         assert run.result.return_code == 0
 
 
@@ -417,7 +417,7 @@ def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow
     assert observed == ["wait", "processed"]
 
 
-def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
+def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
 
@@ -439,7 +439,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
     run = _run_with_job(job, files)
     run.wait()
     assert run.state is RunState.FINISHED
-    assert run._output_error is not None
+    assert any("FOLLOW stream truncated" in message for message in caplog.messages)
     assert all(entry.availability_state == "available" for entry in run.files.result_files)
 
 
@@ -585,7 +585,7 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
 
 
 @pytest.mark.parametrize("reply", [None, {"state": "unknown"}, {"state": "finished", "return_code": None}])
-def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply, monkeypatch):
+def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply, monkeypatch, caplog):
     from kkrunner.backends import DirectBackend
     from kkrunner.client.backend_execution import ExecutionBinding
 
@@ -608,14 +608,14 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
     if reply is None:
-        assert isinstance(job._output_error, OSError)
+        assert "Output observation interrupted: output connection lost" in caplog.messages
 
 
 @pytest.mark.parametrize("initial", [
     ExecutionStatus(RunState.RUNNING),
     ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),
 ])
-def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
+def test_failed_follow_observes_native_publication_once(initial, monkeypatch, caplog):
     execution = _BackendExecution()
     job = native_run(execution, backend_id="existing", initial_status=initial, detached=True)
     queried = []
@@ -642,7 +642,7 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
     assert result.state is RunState.FINISHED
     assert result.return_code == 0
     assert result.file_state == RunFileState.DISCOVERING
-    assert str(job._output_error) == "follow connection lost"
+    assert "Output observation interrupted: follow connection lost" in caplog.messages
 
 
 def test_late_cancel_reply_does_not_replace_observed_outcome():

@@ -125,7 +125,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
 @pytest.mark.parametrize("monitor_fails,finish_fails", [
     (True, False), (False, True), (True, True),
 ])
-def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_fails, finish_fails):
+def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, caplog, monitor_fails, finish_fails):
     """Output decoder closure runs even when backend observation fails."""
     calls = []
     errors = (asyncio.CancelledError("observation interrupted"), OSError("decoder failed"))
@@ -154,11 +154,10 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, monitor_
         assert result.state is RunState.FINISHED
         assert result is job.record
     assert calls == ["observe", "finish"]
-    if finish_fails:
-        assert job._output_error is errors[1]
+    assert ("Output decoder cleanup failed: decoder failed" in caplog.messages) is finish_fails
 
 
-def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, monkeypatch):
+def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, monkeypatch, caplog):
     """A failed output decoder must not replace a confirmed backend outcome."""
     error = OSError("output decoder failed")
     job = _managed_job()
@@ -176,7 +175,28 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0
     assert job.record.observed_status().failure_phase is None
-    assert job._output_error is error
+    assert "Output decoder cleanup failed: output decoder failed" in caplog.messages
+
+
+def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monkeypatch, caplog):
+    job = _managed_job()
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+
+    async def finished(*args, **kwargs):
+        return status, OSError("delivery interrupted")
+
+    async def close_binding():
+        raise OSError("close interrupted")
+
+    monkeypatch.setattr(job._binding, "observe", finished)
+    monkeypatch.setattr(job._binding, "close", close_binding)
+    result = drive_native(job)
+    assert result is job.record
+    assert result.state is RunState.FINISHED
+    assert result.return_code == 0
+    assert result.failure_phase is None
+    assert "Output delivery failed: delivery interrupted" in caplog.messages
+    assert "Backend observation cleanup failed: close interrupted" in caplog.messages
 
 
 def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):

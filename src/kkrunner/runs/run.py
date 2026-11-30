@@ -7,6 +7,7 @@ postprocessing.  RunRecord is the authority for committed execution and file fac
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from concurrent.futures import Future
 from dataclasses import replace
@@ -37,6 +38,9 @@ from kkrunner.support.async_utils import finish_blocking, run_blocking
 from kkrunner.support.client_loop import (
     run_on_client_loop_sync, schedule_on_client_loop,
 )
+
+
+_logger = logging.getLogger(__name__)
 
 
 class Run:
@@ -95,7 +99,6 @@ class Run:
             output_listener, on_subscription_change=self._output_listeners_changed,
         )
         self._output_requested = None
-        self._output_error = None
         if initial_status is not None:
             self._record_native(initial_status)
 
@@ -823,7 +826,6 @@ class Run:
             await run_blocking(self._observation_lost, "Observation detached", before=before)
             return
         except Exception as exc:
-            self._output_error = self._output_error or exc
             queried = self.record
             observed = queried.observed_status()
             if (queried.execution.backend_id is not None
@@ -836,11 +838,14 @@ class Run:
                     await run_blocking(self._record_native, status, before=queried)
             if not self.state.is_terminal:
                 await finish_blocking(self._observation_lost, str(exc), before=before)
+            else:
+                _logger.warning("Output observation interrupted: %s", exc)
             return
         except BaseException as exc:
             await finish_blocking(self._observation_lost, str(exc), before=before)
             raise
-        self._output_error = self._output_error or output_error
+        if output_error is not None:
+            _logger.warning("Output delivery failed: %s", output_error)
         if not status.state.is_terminal and not self.state.is_terminal:
             status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                              message=status.message or "Observation ended without terminal backend status")
@@ -907,7 +912,7 @@ class Run:
                     try:
                         await self._binding.close()
                     except BaseException as exc:
-                        self._output_error = self._output_error or exc
+                        _logger.warning("Backend observation cleanup failed: %s", exc)
             completed = True
         finally:
             if not submit_only or not completed:
@@ -915,7 +920,7 @@ class Run:
                     if not self._observation_stopped.is_set():
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
-                    self._output_error = self._output_error or exc
+                    _logger.warning("Output decoder cleanup failed: %s", exc)
             with self._control_lock:
                 self._native_active = False
                 future = self._cancel_future if self._cancel_task is None else None
