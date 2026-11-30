@@ -158,17 +158,24 @@ class RunManager:
             if recovery is None:
                 return record
 
-            # The saved declaration already owns the target directory and stream
-            # paths. Persist only the recovered identity before querying status.
-            attached = await run_blocking(record.update, lambda latest: _changed_record(
-                latest, execution=latest.execution.submitted(recovery["remote_id"]),
-            ))
-            await run_files.acknowledge_receipts(attached, submission=True, client=client)
-            if (observation := recovery.get("status")) is None:
-                status, = await client.status_async(attached.execution)
-            else:
-                status = decode_job_status(observation)
-            recovered = await run_blocking(attached.update_native, status)
+            backend_id = recovery["remote_id"]
+            status = None
+            try:
+                if (observation := recovery.get("status")) is not None:
+                    status = decode_job_status(observation)
+            finally:
+                # A valid receipt establishes identity even without a valid
+                # status. Persist it before ACK or any further backend query.
+                if status is None:
+                    recovered = await run_blocking(record.update, lambda latest: _changed_record(
+                        latest, execution=latest.execution.submitted(backend_id),
+                    ))
+                else:
+                    recovered = await run_blocking(record.update_native, status, backend_id=backend_id)
+                await run_files.acknowledge_receipts(recovered, submission=True, client=client)
+            if status is None:
+                status, = await client.status_async(recovered.execution)
+                recovered = await run_blocking(recovered.update_native, status)
             if not self._collection_pending(recovered):
                 return recovered
             recovered = await self._collect_observed_files_owned(recovered)

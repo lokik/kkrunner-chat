@@ -108,6 +108,8 @@ class ExecutionStatus:
         object.__setattr__(self, "state", state)
         if type(self.output_pending) is not bool or (self.output_pending and not state.is_terminal):
             raise ValueError("Pending output requires a confirmed native exit")
+        if self.message is not None and not isinstance(self.message, str):
+            raise TypeError("ExecutionStatus.message must be a string or None")
         if self.file_error is not None and not isinstance(self.file_error, str):
             raise TypeError("file_error must be a string or None")
         if self.failure_phase is not None and not isinstance(self.failure_phase, FailurePhase):
