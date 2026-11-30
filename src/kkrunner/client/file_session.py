@@ -135,7 +135,15 @@ class FileSession:
                     previous.is_input |= role == "input"
         return plan
 
-    async def _stage_inputs(self, plan, remote_root):
+    def _needs_regular_input_digest(self, item, digest_regular_files):
+        # The named main input is also part of the immediate ExecutionOutcome.
+        # Its target contents must match the local copy even without history.
+        primary = self._files.input
+        return item.is_input and (digest_regular_files or (
+            primary is not None and primary.local_path == item.entry.local_path
+        ))
+
+    async def _stage_inputs(self, plan, remote_root, *, digest_regular_files=True):
         """Apply one staging policy to all concrete input and cache files."""
         policy = self.context.input_files
         if policy == FileSyncPolicy.NEVER:
@@ -167,7 +175,9 @@ class FileSession:
             if any(directory in PurePosixPath(path).parents
                    or PurePosixPath(path) in directory.parents
                    for path in regular):
-                await self._stage_regular_inputs(regular, remote_root, plan)
+                await self._stage_regular_inputs(
+                    regular, remote_root, plan, digest_regular_files=digest_regular_files,
+                )
                 regular.clear()
             exists, transferred, digest = await self._stage_directory(entry, required=required)
             if transferred:
@@ -182,9 +192,11 @@ class FileSession:
             declaration.selected = exists
             declaration.digest = digest
         if regular:
-            await self._stage_regular_inputs(regular, remote_root, plan)
+            await self._stage_regular_inputs(
+                regular, remote_root, plan, digest_regular_files=digest_regular_files,
+            )
 
-    async def _stage_regular_inputs(self, group, remote_root, plan):
+    async def _stage_regular_inputs(self, group, remote_root, plan, *, digest_regular_files=True):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.context.input_files
         transport = self.context.target
@@ -192,7 +204,8 @@ class FileSession:
         paths = []
         conditional = {}
         for target, item in group.items():
-            entry, required, is_input = item.entry, item.required, item.is_input
+            entry, required = item.entry, item.required
+            needs_digest = self._needs_regular_input_digest(item, digest_regular_files)
             value = local_file_signature(entry.local_path)
             local_values[target] = value
             if policy == FileSyncPolicy.ALWAYS:
@@ -201,11 +214,12 @@ class FileSession:
                 if required:
                     raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
             # CHANGED can decide from unequal lengths without reading the
-            # old remote bytes. A remote-only input still needs provenance.
+            # old remote bytes. A remote-only input needs a digest only
+            # when history or the immediate outcome consumes its identity.
             paths.append(target)
             if policy == FileSyncPolicy.CHANGED and value is not None:
                 conditional[target] = value[0]
-            elif is_input:
+            elif needs_digest:
                 conditional[target] = None
 
         remote_files = {}
@@ -706,7 +720,8 @@ class FileSession:
             exact, signatures, cache_directories = await self._cache_observations(manifest)
         transport = self.context.target
         files = [target for target, item in inputs.items()
-                 if item.entry.kind == "file" and item.digest is None]
+                 if item.entry.kind == "file" and item.digest is None
+                 and self._needs_regular_input_digest(item, digest_regular_files)]
         if files:
             observed = await transport.query_files(files, digest=True)
             for item in observed:
@@ -812,7 +827,9 @@ class FileSession:
             if sync and self.context.transfers_files:
                 self._sync_upload_sources(plan)
             remote_root = None if self.is_local else manifest.mapping.remote_root
-            await self._stage_inputs(plan, remote_root)
+            await self._stage_inputs(
+                plan, remote_root, digest_regular_files=digest_regular_files,
+            )
             caches, versions = await self._capture_staged_files(
                 manifest, plan, sync=sync, digest_regular_files=digest_regular_files,
             )

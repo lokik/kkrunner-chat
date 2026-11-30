@@ -1741,3 +1741,51 @@ def test_new_cache_directory_still_compares_existing_local_tree(tmp_path):
         FileEntry(local, remote, kind="directory"), kind="cache", required=False, before={},
     ))
     assert calls == [str(remote)]
+
+
+@pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
+def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monkeypatch, policy):
+    from kkrunner import FileSpec
+    from kkrunner.files import queries
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    primary, auxiliary, remote_only = "main.dat", "aux.dat", "remote-only.dat"
+    (local / primary).write_text("same")
+    (remote / primary).write_text("same")
+    (local / auxiliary).write_text("new")
+    (remote / auxiliary).write_text("old")
+    (remote / remote_only).write_text("existing")
+    original = queries.file_digest
+    hashed = []
+
+    def observe(path, **kwargs):
+        hashed.append(Path(path).name)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(queries, "file_digest", observe)
+    run = _executor().create_run(ExecutionSpec(
+        (sys.executable, "-c", "from pathlib import Path; "
+         "assert Path('remote-only.dat').read_text() == 'existing'"),
+        directory=local, input_file=primary,
+        input_files=(auxiliary, FileSpec(remote_only, optional=True)),
+        staging=_launch(local, remote, input_files=policy),
+    ), tracked=False)
+    outcome = run.run()
+    assert outcome.return_code == 0
+    assert outcome.input_file == str(local / primary)
+    assert run.files.input_version(local / primary).digest == original(remote / primary)
+    assert run.files.input_version(local / remote_only) is None
+    if policy in (FileSyncPolicy.CHANGED, FileSyncPolicy.ALWAYS):
+        assert (remote / auxiliary).read_text() == "new"
+        assert run.files.input_version(local / auxiliary).digest == original(remote / auxiliary)
+    else:
+        assert (remote / auxiliary).read_text() == "old"
+        assert run.files.input_version(local / auxiliary) is None
+    assert sorted(hashed) == sorted({
+        FileSyncPolicy.ALWAYS: [],
+        FileSyncPolicy.CHANGED: [primary, auxiliary],
+        FileSyncPolicy.MISSING: [primary],
+        FileSyncPolicy.NEVER: [primary],
+    }[policy])
