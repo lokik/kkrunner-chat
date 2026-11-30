@@ -164,7 +164,7 @@ def test_sync_history_adapters_share_client_loop(monkeypatch):
         return args, kwargs
 
     for name in ("complete", "collect_files", "reconcile_acknowledgements",
-                 "refresh", "cancel"):
+                 "refresh"):
         monkeypatch.setattr(manager, name + "_async", inspect)
 
     async def get_loop():
@@ -177,8 +177,7 @@ def test_sync_history_adapters_share_client_loop(monkeypatch):
     assert manager.refresh(("record",), retrieve_ended=True) == (
         (("record",),), {"on_error": None, "retrieve_ended": True},
     )
-    assert manager.cancel("record") == (("record",), {})
-    assert loops == [shared] * 5
+    assert loops == [shared] * 4
 
 
 def test_async_native_client_operations_share_run_loop_and_forward_cancellation(monkeypatch):

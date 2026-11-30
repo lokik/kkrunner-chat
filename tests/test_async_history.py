@@ -293,3 +293,64 @@ def test_history_cancel_publishes_file_failure_only_without_live_owner(tmp_path,
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_sync_cancel_terminal_history_never_enters_client_loop(tmp_path, monkeypatch, memory):
+    from threading import get_ident
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    current = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    caller = get_ident()
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        assert get_ident() == caller
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Terminal cancellation needs no event loop"))
+    assert manager.cancel(record) == current
+    assert reads == [record.id]
+
+
+def test_sync_cancel_resolves_once_before_native_client_loop(tmp_path, monkeypatch):
+    from threading import get_ident
+    from kkrunner.client import backend_execution
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("native-job"))
+    caller = get_ident()
+    get = store.get
+    reads = []
+
+    async def get_loop():
+        return asyncio.get_running_loop()
+
+    shared = run_on_client_loop_sync(get_loop)
+
+    def read(run_id):
+        reads.append((run_id, get_ident()))
+        return get(run_id)
+
+    async def cancel(backend, target, backend_id):
+        assert asyncio.get_running_loop() is shared
+        assert backend_id == "native-job"
+        assert reads == [(record.id, caller)]
+        return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    result = manager.cancel(record.id)
+    assert result.state == RunState.CANCELLED
+    assert result.file_state == RunFileState.WAITING
+    assert get(record.id) == result
