@@ -45,45 +45,50 @@ class _Waiters:
                     ids = list(dict.fromkeys(item[0] for item in self.pending.values()))
                     # Keep one batch for the whole target. Deferring individual
                     # jobs would not save the shared squeue query.
+                    was_queued = all(observed.get(identity) == RunState.QUEUED for identity in ids)
                     if all(identity in observed for identity in ids):
                         elapsed = monotonic() - last_query
-                        all_queued = all(observed[identity][0] == RunState.QUEUED for identity in ids)
                         all_active = all(
-                            observed[identity][0] != RunState.UNKNOWN and recent is not None and recent()
+                            observed[identity] != RunState.UNKNOWN and recent is not None and recent()
                             for identity, _, recent in self.pending.values()
                         )
-                        if elapsed < (max_delay if all_active else queued_delay if all_queued else 0):
+                        if elapsed < (max_delay if all_active else queued_delay if was_queued else 0):
                             _condition.wait_for(lambda: not self.pending, timeout=_POLL_INTERVAL)
                             continue
-                was_queued = bool(observed) and all(state == RunState.QUEUED for state, _ in observed.values())
                 try:
                     replies = asyncio.run(self.target.call(
                         Operation.for_backend(SlurmBackend, "status_many"), ids,
                     ))
                     if len(replies) != len(ids):
                         raise ValueError("Slurm status batch cardinality mismatch")
-                    observed = {key: (RunState(reply["state"]), reply) for key, reply in zip(ids, replies)}
+                    replies = dict(zip(ids, replies))
+                    observed = {key: RunState(reply["state"]) for key, reply in replies.items()}
                 except Exception as exc:
-                    observed = {key: (RunState.UNKNOWN, status_reply(RunState.UNKNOWN, error=str(exc)))
-                                for key in ids}
+                    observed = dict.fromkeys(ids, RunState.UNKNOWN)
+                    replies = {key: status_reply(RunState.UNKNOWN, error=str(exc)) for key in ids}
                 last_query = monotonic()
                 queued_delay = (
                     min(queued_delay * 2, max_delay)
-                    if was_queued and all(state == RunState.QUEUED for state, _ in observed.values())
+                    if was_queued and all(state == RunState.QUEUED for state in observed.values())
                     else _POLL_INTERVAL
                 )
                 with _condition:
                     for future, (identity, unknown, recent) in list(self.pending.items()):
                         if identity not in observed:
                             continue
-                        state, reply = observed[identity]
+                        state = observed[identity]
                         unknown = unknown + 1 if state == RunState.UNKNOWN else 0
                         if state.is_terminal or unknown >= 2:
                             self.pending.pop(future)
                             if future.set_running_or_notify_cancel():
-                                future.set_result(reply)
+                                future.set_result(replies[identity])
                         else:
                             self.pending[future] = (identity, unknown, recent)
+                    # Only the previous states of remaining waiters inform
+                    # backoff. Completed replies have already been delivered.
+                    observed = {identity: observed[identity] for identity, _, _ in self.pending.values()
+                                if identity in observed}
+                    del replies
                     if not self.pending:
                         del _groups[self.target]
                         return
