@@ -1,6 +1,7 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
 from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 import asyncio
 from threading import Event, Thread
@@ -212,7 +213,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
             if observation is not None:
                 await observation
 
-    asyncio.run(scenario())
+    run_on_client_loop_sync(scenario)
 
 
 
@@ -394,7 +395,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         assert closed == [True]
         assert job.state == RunState.CANCELLED
 
-    asyncio.run(scenario())
+    run_on_client_loop_sync(scenario)
 
 
 def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
@@ -569,7 +570,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
         assert run._cancel_task is None
         assert run._loop is None
 
-    asyncio.run(scenario())
+    run_on_client_loop_sync(scenario)
 
 
 
@@ -584,7 +585,7 @@ def test_queued_cancel_does_not_contact_backend_after_native_completion():
         assert run.state is RunState.FINISHED
         assert run.return_code == 0
 
-    asyncio.run(exercise())
+    run_on_client_loop_sync(exercise)
 
 
 def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):

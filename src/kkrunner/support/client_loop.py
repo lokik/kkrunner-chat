@@ -130,3 +130,34 @@ async def run_on_client_loop(function, /, *args, **kwargs):
         wrapped.exception()
         raise interrupted
     return wrapped.result()
+
+
+def run_on_client_loop_sync(function, /, *args, **kwargs):
+    """Wait for an operation on the client loop without constructing a caller loop."""
+    loop = _client_loop()
+    try:
+        current = asyncio.get_running_loop()
+    except RuntimeError:
+        current = None
+    if current is loop:
+        raise RuntimeError("Use the async API inside the KKRunner client loop")
+    future, cancel = _submit(loop, function, args, kwargs)
+    try:
+        return future.result()
+    except KeyboardInterrupt:
+        if not future.done():
+            cancel()
+            # A caller interrupt must not release ownership before the
+            # internal operation has finished its cancellation cleanup.
+            while not future.done():
+                try:
+                    future.result()
+                except BaseException:
+                    pass
+        raise
+
+
+def submit_on_client_loop(function, /, *args, **kwargs):
+    """Schedule an independent operation and expose its actual completion."""
+    future, _ = _submit(_client_loop(), function, args, kwargs)
+    return future

@@ -32,7 +32,10 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
-from kkrunner.support.async_utils import finish_blocking, run_blocking, run_coro_sync
+from kkrunner.support.async_utils import finish_blocking, run_blocking
+from kkrunner.support.client_loop import (
+    run_on_client_loop, run_on_client_loop_sync, submit_on_client_loop,
+)
 
 
 class Run:
@@ -497,11 +500,16 @@ class Run:
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
-        return run_coro_sync(self.submit_async(
-            validate_inputs=validate_inputs, on_submitted=on_submitted,
-        ))
+        return run_on_client_loop_sync(
+            self._submit_only, validate_inputs=validate_inputs, on_submitted=on_submitted,
+        )
 
     async def submit_async(self, *, validate_inputs=None, on_submitted=None):
+        return await run_on_client_loop(
+            self._submit_only, validate_inputs=validate_inputs, on_submitted=on_submitted,
+        )
+
+    async def _submit_only(self, *, validate_inputs=None, on_submitted=None):
         if not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
@@ -698,10 +706,13 @@ class Run:
         return self.result
 
     def wait(self):
-        """Observe and finalize an already submitted execution in this thread."""
-        return run_coro_sync(self.wait_async())
+        """Observe and finalize an already submitted execution."""
+        return run_on_client_loop_sync(self._wait)
 
     async def wait_async(self):
+        return await run_on_client_loop(self._wait)
+
+    async def _wait(self):
         if self.backend_id is None:
             raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
@@ -715,15 +726,20 @@ class Run:
         return self._result_or_raise()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
-        """Execute in the caller's thread, without starting client monitors."""
-        return run_coro_sync(self.run_async(
-            validate_inputs=validate_inputs, on_submitted=on_submitted,
-        ))
+        """Execute and wait for completion without starting a per-Run loop."""
+        return run_on_client_loop_sync(
+            self._run, validate_inputs=validate_inputs, on_submitted=on_submitted,
+        )
 
     async def run_async(self, *, validate_inputs=None, on_submitted=None):
-        """Stage, observe and finalize in the caller's asyncio loop."""
+        """Stage, observe and finalize on the internal client loop."""
+        return await run_on_client_loop(
+            self._run, validate_inputs=validate_inputs, on_submitted=on_submitted,
+        )
+
+    async def _run(self, *, validate_inputs=None, on_submitted=None):
         if self.backend_id is not None:
-            return await self.wait_async()
+            return await self._wait()
         await self._submit_impl(validate_inputs, on_submitted=on_submitted)
         return self._result_or_raise()
 
@@ -1005,7 +1021,7 @@ class Run:
                 self._record = self.manager._apply_file_observation(record)
 
     def cancel(self):
-        """Cancel in the active caller loop, or synchronously when idle."""
+        """Request cancellation and return a future for the committed result."""
         with self._control_lock:
             future = self._cancel_future
             if future is not None and not future.done():
@@ -1037,20 +1053,13 @@ class Run:
             self._cancel_task = future  # dispatched outside the observation loop
 
         try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            try:
-                future.set_result(run_coro_sync(self._cancel_and_publish()))
-            except BaseException as exc:
-                future.set_exception(exc)
-            finally:
-                with self._control_lock:
-                    if self._cancel_future is future:
-                        self._cancel_task = None
-        else:
-            task = loop.create_task(self._cancel_and_publish())
+            task = submit_on_client_loop(self._cancel_and_publish)
+        except BaseException as exc:
             with self._control_lock:
-                self._cancel_task = task
+                if self._cancel_future is future:
+                    self._cancel_task = None
+            future.set_exception(exc)
+        else:
             task.add_done_callback(lambda task: self._cancel_completed(task, future))
         return future
 

@@ -71,3 +71,51 @@ def test_client_loop_survives_base_exception_and_allows_nested_async_call():
         assert a is not asyncio.get_running_loop()
 
     asyncio.run(scenario())
+
+
+def test_public_runs_reuse_one_internal_loop_for_sync_and_async_callers(tmp_path, monkeypatch):
+    import sys
+    from kkrunner import ExecutionSpec
+    from kkrunner.backends import DirectBackend
+    from kkrunner.client import ExecutionClient
+
+    client = ExecutionClient(DirectBackend)
+    runs = [client.create_run(ExecutionSpec(
+        (sys.executable, "-c", "print('done')"),
+        directory=tmp_path, output_file=f"{n}.out",
+    )) for n in range(3)]
+    loops = []
+
+    for run in runs:
+        original = run._binding.submit
+
+        async def submit(*args, original=original, **kwargs):
+            loops.append(asyncio.get_running_loop())
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(run._binding, "submit", submit)
+
+    async def scenario():
+        caller = asyncio.get_running_loop()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            sync_result = pool.submit(runs[0].run)
+            results = await asyncio.gather(runs[1].run_async(), runs[2].run_async())
+            assert sync_result.result(timeout=5).return_code == 0
+        assert all(result.return_code == 0 for result in results)
+        assert len(loops) == 3 and all(loop is loops[0] for loop in loops)
+        assert loops[0] is not caller
+
+    asyncio.run(scenario())
+
+
+def test_nested_synchronous_client_loop_call_is_rejected():
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    async def inner():
+        return None
+
+    async def work():
+        with pytest.raises(RuntimeError, match="Use the async API"):
+            run_on_client_loop_sync(inner)
+
+    run_on_client_loop_sync(work)
