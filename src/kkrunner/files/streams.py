@@ -80,6 +80,7 @@ async def deliver_output(sink, data):
     sink.flush()
 
 
+@portable
 def _close_distinct(resources, *, suppress_errors=False):
     """Close distinct resources with an idempotent close() contract."""
     seen = set()

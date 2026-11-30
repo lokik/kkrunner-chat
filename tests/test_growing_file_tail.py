@@ -1289,3 +1289,28 @@ def test_file_subscription_rejects_incomplete_or_extra_cursor_map(offsets):
             {"state": "finished"}, {"out": None}, {"out": io.BytesIO()},
             offsets, None, output=False, poll_interval=.2,
         ))
+
+
+def test_close_output_sources_retires_all_distinct_handles_after_error():
+    closed = []
+
+    class Source:
+        def __init__(self, kind, error=None):
+            self.kind = kind
+            self.error = error
+
+        def close(self):
+            closed.append(self.kind)
+            if self.error is not None:
+                raise self.error
+
+    first = Source("out", OSError("first close failed"))
+    second = Source("err", OSError("second close failed"))
+    last = Source("last")
+    opened = {"out": first, "err": second, "alias": first, "last": last}
+    with pytest.raises(OSError, match="first close failed"):
+        close_output_sources(opened)
+    assert closed == ["out", "err", "last"]
+    assert not opened
+    close_output_sources(opened)
+    assert closed == ["out", "err", "last"]
