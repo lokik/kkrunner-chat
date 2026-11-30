@@ -1626,3 +1626,35 @@ def test_archive_receiver_does_not_hash_unselected_uploads(tmp_path, monkeypatch
     result = receive_and_publish_archive(destination, stream=archive, names=["first", "second"], digest=["second"])
     assert result == {"first": None, "second": original(b"payload").hexdigest()}
     assert hashes == [True]
+
+
+def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatch):
+    from .transfer_helpers import LoopbackFileTransfer
+    from kkrunner.files.transfer import send_archive, receive_and_publish_archive
+
+    source, remote, destination = (tmp_path / name for name in ("source", "remote", "destination"))
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+    observed = []
+    original = LoopbackFileTransfer.call_stream
+
+    async def call_stream(self, operation, *args, **kwargs):
+        observed.append(operation.resolve())
+        return await original(self, operation, *args, **kwargs)
+
+    monkeypatch.setattr(LoopbackFileTransfer, "call_stream", call_stream)
+    target = LoopbackFileTransfer()
+
+    async def check():
+        uploaded = await target.put_files(("file",), source, remote)
+        assert uploaded == {str(remote / "file"): hashlib.sha256(b"payload").hexdigest()}
+        downloaded = await target.get_files(("file",), remote, destination)
+        version = downloaded[str(destination / "file")]
+        assert version.digest == uploaded[str(remote / "file")]
+        assert version.is_current()
+        assert version.path.read_bytes() == b"payload"
+        with pytest.raises(FileNotFoundError):
+            await target.get_files(("missing",), remote, destination)
+
+    asyncio.run(check())
+    assert observed == [receive_and_publish_archive, send_archive, send_archive]

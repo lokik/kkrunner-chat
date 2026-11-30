@@ -2056,27 +2056,36 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
 @pytest.mark.parametrize("digest", [False, True])
 def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch, policy, digest):
     from kkrunner.execution import ExecutionStatus
-    from kkrunner.files import versions
-    from . import transfer_helpers
+    import hashlib
+    from kkrunner.files import transport, versions
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
     calls = []
     hashes = []
-    original = transfer_helpers.file_digest
+    original = transport.receive_archive
+    sha256 = hashlib.sha256
 
     class Target(_OperationLoopbackTransport):
         async def get_files(self, files, source_directory, destination_directory, **kwargs):
             calls.append(kwargs["digest"])
             return await super().get_files(files, source_directory, destination_directory, **kwargs)
 
-    def observe(path, **kwargs):
-        hashes.append(path)
-        return original(path, **kwargs)
+    def observe(*args, **kwargs):
+        def new_hash(*args, **kwargs):
+            hashes.append("archive")
+            return sha256(*args, **kwargs)
 
-    monkeypatch.setattr(transfer_helpers, "file_digest", observe)
-    monkeypatch.setattr(versions, "file_digest", observe)
+        with monkeypatch.context() as patch:
+            patch.setattr(hashlib, "sha256", new_hash)
+            return original(*args, **kwargs)
+
+    def unexpected_rehash(*args, **kwargs):
+        pytest.fail("A received file must not be hashed again during capture")
+
+    monkeypatch.setattr(transport, "receive_archive", observe)
+    monkeypatch.setattr(versions, "file_digest", unexpected_rehash)
     spec = ExecutionSpec(
         ("unused",), directory=local, output_files=("result.dat", "part-*.dat"),
         staging=_launch(local, remote, output_files=policy),
