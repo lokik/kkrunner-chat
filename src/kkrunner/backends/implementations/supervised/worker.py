@@ -18,7 +18,7 @@ from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import process_exit_reply, status_reply
-from kkrunner.backends.support.process import start_piped_process, stop_process_group
+from kkrunner.backends.support.process import collect_piped_process, start_piped_process, stop_process_group
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
 _LAUNCH_FAILURE_RETURN_CODE = 127
@@ -52,6 +52,7 @@ async def _run(spec, remote_id):
     file_error = None
     output_error = None
     process = None
+    owns_pipes = False
     initial_socket = None
     active = Path(spec["socket_path"]).with_name("active")
     exited = asyncio.get_running_loop().create_future()
@@ -94,62 +95,24 @@ async def _run(spec, remote_id):
                     stdin.close()
                 except OSError as exc:
                     file_error = f"Failed to close process input: {exc}"
-        cancelled = False
-
         def report_output_error(exc):
             nonlocal output_error
             if output_error is None:
                 output_error = exc
                 streams.request_stop()
 
-        async def pump(source, kind):
-            discard = False
-            try:
-                while data := await source.read(_CHUNK):
-                    if discard:
-                        continue
-                    try:
-                        await streams.publish(kind, data)
-                    except Exception as exc:
-                        report_output_error(exc)
-                        # Keep draining this pipe while the process group stops.
-                        discard = True
-            except (Exception, asyncio.CancelledError) as exc:
-                # A failed read cannot be drained by retrying the same reader.
-                report_output_error(exc)
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
+        def native_exit(code, stopped):
+            nonlocal outcome
+            outcome = process_exit_reply(code, cancelled=stopped and output_error is None)
+            _set_active_state(active, dict(outcome, output_pending=True))
 
-        pumps = [asyncio.create_task(pump(process.stdout, "out"))]
-        if process.stderr is not None:
-            pumps.append(asyncio.create_task(pump(process.stderr, "err")))
-        async def finish_output():
-            await exited
-            facts = process_exit_reply(process.returncode, cancelled=cancelled)
-            _set_active_state(active, dict(facts, output_pending=True))
-            await asyncio.gather(*pumps, return_exceptions=True)
-            return facts
-
-        completion = asyncio.create_task(finish_output())
-        try:
-            done, _ = await asyncio.wait(
-                [completion, streams.stop_requested], return_when=asyncio.FIRST_COMPLETED,
-            )
-            if completion not in done:
-                # Native termination is independent of draining the pipes.
-                # Attached live-only output can finish draining afterwards.
-                if not exited.done() and output_error is None:
-                    cancelled = True
-                await stop_process_group(process.pid, exited)
-            outcome = await completion
-        finally:
-            tasks = [completion, *pumps]
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+        owns_pipes = True
+        await collect_piped_process(
+            process, exited, streams.stop_requested, streams.publish,
+            on_exit=native_exit, on_output_error=report_output_error, chunk_size=_CHUNK,
+        )
     except Exception as exc:
-        if process is not None and process.returncode is None:
+        if process is not None and process.returncode is None and not owns_pipes:
             await stop_process_group(process.pid, exited)
         outcome = status_reply(
             RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,

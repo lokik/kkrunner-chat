@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from kkrunner.backends.support.process import start_piped_process, stop_process_group
+from kkrunner.backends.support.process import collect_piped_process, start_piped_process, stop_process_group
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
@@ -120,5 +120,89 @@ def test_piped_process_reports_native_exit_before_descendant_closes_pipe(tmp_pat
             finally:
                 await stop_process_group(process.pid, exited, timeout=0.05)
                 await process.wait()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("record_error", [False, True])
+def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_error):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        exited, stop = loop.create_future(), loop.create_future()
+        process = await start_piped_process(
+            [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+        )
+        errors, signals, facts = [], [], []
+        killpg = os.killpg
+
+        def signal_group(pid, sig):
+            signals.append(sig)
+            return killpg(pid, sig)
+
+        monkeypatch.setattr(os, "killpg", signal_group)
+
+        async def emit(kind, data):
+            raise OSError("broken output")
+
+        def output_error(error):
+            errors.append(error)
+            if not stop.done():
+                stop.set_result(None)
+
+        try:
+            collecting = collect_piped_process(
+                process, exited, stop, emit,
+                on_exit=lambda code, stopped: facts.append((code, stopped)),
+                on_output_error=output_error if record_error else None,
+            )
+            if record_error:
+                assert await asyncio.wait_for(collecting, 5) != 0
+                assert len(errors) == 1
+                assert facts == [(process.returncode, True)]
+            else:
+                with pytest.raises(OSError, match="broken output"):
+                    await asyncio.wait_for(collecting, 5)
+            assert exited.done()
+            assert process.returncode is not None
+            assert signals.count(signal.SIGTERM) == 1
+        finally:
+            if process.returncode is None:
+                await stop_process_group(process.pid, exited)
+            await process.wait()
+
+    asyncio.run(exercise())
+
+
+def test_owned_pipes_publish_exit_before_drain(tmp_path):
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        exited, stop = loop.create_future(), loop.create_future()
+        published, release = asyncio.Event(), asyncio.Event()
+        process = await start_piped_process(
+            [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(7)"],
+            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+        )
+        received = {}
+
+        async def emit(kind, data):
+            await release.wait()
+            received[kind] = received.get(kind, b"") + data
+
+        def native_exit(code, stopped):
+            assert (code, stopped) == (7, False)
+            published.set()
+
+        task = asyncio.create_task(collect_piped_process(
+            process, exited, stop, emit, on_exit=native_exit,
+        ))
+        try:
+            await asyncio.wait_for(published.wait(), 5)
+            assert not task.done()
+            assert not received
+        finally:
+            release.set()
+            assert await asyncio.wait_for(task, 5) == 7
+        assert received == {"out": b"out\n", "err": b"err\n"}
 
     asyncio.run(exercise())

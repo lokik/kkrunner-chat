@@ -147,3 +147,71 @@ async def start_piped_process(argv, *, cwd, stdin, exited, merge_stderr=False, l
         start_new_session=True,
     )
     return asyncio.subprocess.Process(transport, protocol, loop)
+
+
+@portable
+@depends_on(stop_process_group)
+async def collect_piped_process(process, exited, stop_requested, emit, *,
+                                on_exit=None, on_output_error=None, chunk_size=65536):
+    """Own the two pipe readers, native exit and at most one group stop.
+
+    The caller owns the control channel and supplies its stop request.
+    Report native exit before draining descendants' remaining output.
+    Without an output-error handler, a failed pipe or sink fails execution;
+    a supervisor can instead record the error and drain surviving pipes.
+    """
+    import asyncio
+
+    async def pump(source, kind):
+        discard = False
+        try:
+            while data := await source.read(chunk_size):
+                if not discard:
+                    try:
+                        await emit(kind, data)
+                    except Exception as exc:
+                        if on_output_error is None:
+                            raise
+                        on_output_error(exc)
+                        discard = True
+        except (Exception, asyncio.CancelledError) as exc:
+            if on_output_error is None:
+                raise
+            on_output_error(exc)
+
+    pumps = []
+    stopping = None
+    try:
+        for kind, source in (("out", process.stdout), ("err", process.stderr)):
+            if source is not None:
+                pumps.append(asyncio.create_task(pump(source, kind)))
+        pending = {exited, stop_requested, *pumps}
+        while pending - {stop_requested}:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            if exited in done:
+                exited.result()
+                if on_exit is not None:
+                    on_exit(process.returncode, stopping is not None)
+            for task in pumps:
+                if task in done:
+                    task.result()
+            if stop_requested in done and pending:
+                stop_requested.result()
+                stopping = asyncio.create_task(stop_process_group(process.pid, exited))
+                pending.add(stopping)
+            if stopping in done:
+                stopping.result()
+        return process.returncode
+    except BaseException:
+        # Keep draining during termination. Native exit is independent of
+        # pipe EOF, even if a failed reader left a full pipe behind.
+        if stopping is None and (not exited.done() or any(not task.done() for task in pumps)):
+            stopping = asyncio.create_task(stop_process_group(process.pid, exited))
+        if stopping is not None:
+            await asyncio.shield(stopping)
+        raise
+    finally:
+        for task in pumps:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
