@@ -27,7 +27,7 @@ def _run(native_id, *, backend="psij", submission_key=None):
     )
 
 
-def test_remote_endpoint_status_queries_opaque_handles_in_one_batch():
+def test_remote_endpoint_status_queries_opaque_handles_in_one_batch(monkeypatch):
     executor = ExecutionClient("psij", target=SshTarget("cluster"))
     calls = []
     replies = {
@@ -39,11 +39,11 @@ def test_remote_endpoint_status_queries_opaque_handles_in_one_batch():
         },
     }
 
-    async def request(action, *args, **kwargs):
-        calls.append((action, args, kwargs))
+    async def request(self, operation, *args, **kwargs):
+        calls.append((operation.method, args, kwargs))
         return [replies[identity] for identity in args[0]]
 
-    executor._invoke = request
+    monkeypatch.setattr(SshTarget, "call", request)
     statuses = executor.status(*(_run(ref).execution for ref in ("job-1", "job-2")))
     assert calls == [("status", (["job-1", "job-2"],), {})]
     assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
@@ -51,15 +51,15 @@ def test_remote_endpoint_status_queries_opaque_handles_in_one_batch():
     assert "missing executable" in statuses[1].message
 
 
-def test_remote_terminal_status_does_not_claim_client_completion():
+def test_remote_terminal_status_does_not_claim_client_completion(monkeypatch):
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     calls = []
 
-    async def request(action, *args, **kwargs):
-        calls.append((action, args, kwargs))
+    async def request(self, operation, *args, **kwargs):
+        calls.append((operation.method, args, kwargs))
         return [{"state": "finished", "return_code": 0}]
 
-    executor._invoke = request
+    monkeypatch.setattr(SshTarget, "call", request)
     (status,) = executor.status(_run("opaque-process", backend="kkrunner").execution)
     assert status.state == RunState.FINISHED
     assert calls == [("status", (["opaque-process"],), {})]
@@ -116,15 +116,15 @@ def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch)
         ({"state": "unknown"}, RunState.UNKNOWN),
     ],
 )
-def test_status_reports_backend_facts_without_claiming_client_transfer(facts, expected_state):
+def test_status_reports_backend_facts_without_claiming_client_transfer(facts, expected_state, monkeypatch):
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
 
-    async def request(action, *args, **kwargs):
-        assert action == "status"
+    async def request(self, operation, *args, **kwargs):
+        assert operation.method == "status"
         assert args == (["opaque-job"],)
         return [dict(facts)]
 
-    executor._invoke = request
+    monkeypatch.setattr(SshTarget, "call", request)
     (status,) = executor.status(_run("opaque-job", backend="kkrunner").execution)
     assert status.state == expected_state
     assert status.return_code == facts.get("return_code")
@@ -172,3 +172,35 @@ def test_read_only_terminal_status_does_not_query_backend(monkeypatch):
     assert facts["state"] == "finished"
     assert facts["return_code"] == 0
     assert facts["file_state"] == record.file_state.value
+
+
+def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
+    from kkrunner.client import slurm
+    from kkrunner.runs.observation import status_record
+
+    monkeypatch.setattr(slurm, "_INITIAL_BATCH_DELAY", 0.1)
+    executor = ExecutionClient("slurm", target=SshTarget("cluster"))
+    from tests.test_slurm import handle
+
+    first = _run(handle("1"), backend="slurm")
+    second = _run(handle("2"), backend="slurm")
+    calls = []
+
+    async def request(self, operation, identities):
+        assert operation.method == "status"
+        calls.append(set(identities))
+        return [{"state": "finished", "return_code": 0} for _ in identities]
+
+    monkeypatch.setattr(SshTarget, "call", request)
+
+    async def exercise():
+        polled, explicit, historical = await asyncio.gather(
+            slurm.wait_slurm(executor.target, first.execution.backend_id),
+            executor.status_async(second.execution, first.execution, second.execution),
+            status_record(first),
+        )
+        assert polled["state"] == historical["state"] == "finished"
+        assert [status.state for status in explicit] == [RunState.FINISHED] * 3
+
+    asyncio.run(asyncio.wait_for(exercise(), 3))
+    assert calls == [{first.execution.backend_id, second.execution.backend_id}]

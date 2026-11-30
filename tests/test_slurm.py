@@ -970,3 +970,114 @@ def test_failed_slurm_observation_setup_does_not_start_native_wait(monkeypatch):
         asyncio.run(waits.follow_slurm(
             Target(), handle(), lambda *_: None, stdout_path="stdout",
         ))
+
+
+def test_explicit_slurm_status_returns_first_unknown_without_waiting(monkeypatch):
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
+    calls = []
+    target = LocalTarget()
+    identity = handle()
+
+    async def call(self, operation, ids):
+        calls.append(ids)
+        state = RunState.UNKNOWN if len(calls) == 1 else RunState.FINISHED
+        return [status_reply(state) for _ in ids]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+
+    async def exercise():
+        waiter = asyncio.create_task(waits.wait_slurm(target, identity))
+        explicit = await waits.status_slurm(target, [identity, identity])
+        assert [reply["state"] for reply in explicit] == ["unknown", "unknown"]
+        assert (await waiter)["state"] == "finished"
+
+    asyncio.run(asyncio.wait_for(exercise(), 3))
+    assert calls == [[identity], [identity]]
+    assert target not in waits._groups
+
+
+def test_explicit_status_wakes_backoff_without_using_cached_facts(monkeypatch):
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 60)
+    target = LocalTarget()
+    identity = handle()
+    calls = []
+
+    async def call(self, operation, ids):
+        calls.append(ids)
+        return [status_reply(RunState.QUEUED if len(calls) == 1 else RunState.FINISHED) for _ in ids]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+
+    paused = threading.Event()
+    original_pause = waits._Waiters._pause
+
+    async def pause(self, delay):
+        paused.set()
+        await original_pause(self, delay)
+
+    monkeypatch.setattr(waits._Waiters, "_pause", pause)
+
+    async def exercise():
+        waiter = asyncio.create_task(waits.wait_slurm(target, identity))
+        try:
+            assert await asyncio.to_thread(paused.wait, 2)
+            replies = await waits.status_slurm(target, [identity])
+            assert replies[0]["state"] == "finished"
+            assert (await waiter)["state"] == "finished"
+        finally:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(exercise(), 3))
+    assert calls == [[identity], [identity]]
+    assert target not in waits._groups
+
+
+def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independent(monkeypatch):
+    from kkrunner.support.client_loop import run_on_client_loop
+
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    target = LocalTarget()
+    identity = handle()
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    async def call(self, operation, ids):
+        calls.append(ids)
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return [status_reply(RunState.FINISHED, 0) for _ in ids]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+
+    async def all_registered():
+        while len(waits._groups[target].pending) != 3:
+            await asyncio.sleep(0.001)
+
+    async def exercise():
+        waiter = asyncio.create_task(waits.wait_slurm(target, identity))
+        requests = []
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            requests = [asyncio.create_task(waits.status_slurm(target, [identity])) for _ in range(2)]
+            await run_on_client_loop(all_registered)
+            with pytest.raises(ValueError, match="Invalid remote execution id"):
+                await waits.status_slurm(target, ["corrupt-handle"])
+            requests[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await requests[0]
+            assert not waiter.done() and not requests[1].done()
+            release.set()
+            assert (await waiter)["state"] == "finished"
+            assert (await requests[1])[0]["state"] == "finished"
+        finally:
+            release.set()
+            for task in [waiter, *requests]:
+                task.cancel()
+            await asyncio.gather(waiter, *requests, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(exercise(), 5))
+    assert calls == [[identity]]
+    assert target not in waits._groups

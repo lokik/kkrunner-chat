@@ -2,12 +2,10 @@
 
 import asyncio
 import os
-from functools import partial
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.streams import select_stream_paths
 from kkrunner.support.growing_file_tail import close_output_sources, follow_growing_files
-from kkrunner.targets.contracts import Operation
 
 
 def record_facts(record, *, status=None):
@@ -33,11 +31,10 @@ async def status_record(record):
     if execution.backend_id is None or not execution.available:
         return record_facts(record)
     from kkrunner.backends.contracts import decode_job_status
-    from kkrunner.client.backend_execution import query_status_replies
+    from kkrunner.client.backend_execution import query_native_status
 
-    reply, = await query_status_replies(
-        partial(execution.target.call, Operation.for_backend(execution.backend.implementation, "status")),
-        [execution.backend_id],
+    reply, = await query_native_status(
+        execution.backend.implementation, execution.target, [execution.backend_id],
     )
     return record_facts(record, status=decode_job_status(reply))
 

@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from functools import partial
-
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
-from kkrunner.client.backend_execution import cancel_native, query_status_replies
+from kkrunner.client.backend_execution import cancel_native, query_native_status
 from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
@@ -172,7 +170,7 @@ class ExecutionClient:
 
         identities = [execution.backend_id for execution in executions]
         unique = list(dict.fromkeys(identities))
-        replies = await query_status_replies(partial(self._invoke, "status"), unique)
+        replies = await query_native_status(self.backend.implementation, self.target, unique)
         observed = dict(zip(unique, map(decode_job_status, replies)))
         return tuple(observed[identity] for identity in identities)
 

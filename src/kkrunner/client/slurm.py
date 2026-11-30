@@ -1,7 +1,8 @@
 """Shared, demand-driven Slurm waits on the internal client event loop.
 
 A polling task exists only while a target has waiters or an outstanding
-query. It never observes or copies files.
+query. Explicit status requests participate in the same batch, without
+waiting for a terminal state. It never observes or copies files.
 """
 from __future__ import annotations
 
@@ -52,12 +53,15 @@ class _Waiters:
         queued_delay = _POLL_INTERVAL
         max_delay = 5 * _POLL_INTERVAL
         try:
-            await self._pause(_INITIAL_BATCH_DELAY)
+            # Keep the initial coalescing window even when a status request
+            # arrives; explicit requests wake only subsequent polling delays.
+            await asyncio.sleep(_INITIAL_BATCH_DELAY)
             while self.pending:
                 ids = list(dict.fromkeys(item[0] for item in self.pending.values()))
                 # Deferring individual jobs would not save the shared squeue query.
                 was_queued = all(observed.get(identity) == RunState.QUEUED for identity in ids)
-                if all(identity in observed for identity in ids):
+                if (all(unknown is not None for _, unknown, _ in self.pending.values())
+                        and all(identity in observed for identity in ids)):
                     elapsed = monotonic() - last_query
                     all_active = all(
                         observed[identity] != RunState.UNKNOWN and recent is not None and recent()
@@ -92,8 +96,9 @@ class _Waiters:
                     if identity not in observed:
                         continue
                     state = observed[identity]
-                    unknown = unknown + 1 if state == RunState.UNKNOWN else 0
-                    if state.is_terminal or unknown >= 2:
+                    if unknown is not None:
+                        unknown = unknown + 1 if state == RunState.UNKNOWN else 0
+                    if unknown is None or state.is_terminal or unknown >= 2:
                         self.pending.pop(future)
                         if not future.done():
                             future.set_result(replies[identity])
@@ -102,7 +107,8 @@ class _Waiters:
                 observed = {identity: observed[identity] for identity, _, _ in self.pending.values()
                             if identity in observed}
                 del replies
-                await self._pause(_POLL_INTERVAL)
+                if all(unknown is not None for _, unknown, _ in self.pending.values()):
+                    await self._pause(_POLL_INTERVAL)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
@@ -121,8 +127,11 @@ class _Waiters:
             self.pending.clear()
 
 
-async def _wait_slurm(target, identity, recent_output):
-    future = asyncio.get_running_loop().create_future()
+async def _observe_slurm(target, identities, unknown, recent_output=None):
+    if not identities:
+        return []
+    loop = asyncio.get_running_loop()
+    futures = [loop.create_future() for _ in identities]
     group = _groups.get(target)
     if group is None:
         group = _Waiters(target)
@@ -133,17 +142,35 @@ async def _wait_slurm(target, identity, recent_output):
             coroutine.close()
             raise
         _groups[target] = group
-    group.pending[future] = (identity, 0, recent_output)
+    # None denotes a single observation; an integer counts consecutive
+    # unknown results for a completion waiter.
+    group.pending.update((future, (identity, unknown, recent_output))
+                         for future, identity in zip(futures, identities))
+    if unknown is None:
+        group.idle.set()
     try:
-        return await future
+        return await asyncio.gather(*futures)
     finally:
-        group.pending.pop(future, None)
+        for future in futures:
+            group.pending.pop(future, None)
         if not group.pending:
             group.idle.set()
 
 
+async def status_slurm(target, identities):
+    """Request fresh facts, joining an outstanding poll where possible."""
+    if not identities:
+        return []
+    # Reject corrupt historical identities before they can invalidate a
+    # shared batch containing unrelated live executions.
+    for identity in identities:
+        decode_handle(identity, expected_kind="slurm")
+    return await run_on_client_loop(_observe_slurm, target, identities, None)
+
+
 async def wait_slurm(target, identity, *, recent_output=None):
-    return await run_on_client_loop(_wait_slurm, target, identity, recent_output)
+    facts, = await run_on_client_loop(_observe_slurm, target, [identity], 0, recent_output)
+    return facts
 
 
 async def follow_slurm(target, identity, on_output, *, subscription=None, **options):
