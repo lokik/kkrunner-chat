@@ -836,39 +836,32 @@ class Run:
                 self._observe_native, before, follow_options=follow_options,
             )
             reply = completed.result()
-        except asyncio.CancelledError as exc:
-            stopped = self._observation_stopped.is_set()
+        except BaseException as exc:
+            recover = isinstance(exc, Exception)
+            stopped = isinstance(exc, asyncio.CancelledError) and self._observation_stopped.is_set()
+            if recover:
+                # A failed connection may still have a confirmed native
+                # result. Never query after terminal output publication.
+                queried = self.record
+                observed = queried.observed_status()
+                if (queried.execution.backend_id is not None
+                        and (not observed.state.is_terminal or observed.output_pending)):
+                    try:
+                        status = self._binding.status(queried.execution.backend_id)
+                    except Exception:
+                        status = None
+                    if status is not None and (status.state.is_terminal or status.file_error is not None):
+                        publication_interrupt = self._record_received(status, before=queried)
+                        interrupted = interrupted or publication_interrupt
             if not self.state.is_terminal:
                 self._observation_lost("Observation detached" if stopped else str(exc), before=before)
-            if interrupted is not None:
-                raise interrupted from exc
-            if not stopped:
-                raise
-            return
-        except Exception as exc:
-            queried = self.record
-            observed = queried.observed_status()
-            if (queried.execution.backend_id is not None
-                    and (not observed.state.is_terminal or observed.output_pending)):
-                try:
-                    status = self._binding.status(queried.execution.backend_id)
-                except Exception:
-                    status = None
-                if status is not None and (status.state.is_terminal or status.file_error is not None):
-                    publication_interrupt = self._record_received(status, before=queried)
-                    if publication_interrupt is not None:
-                        raise publication_interrupt
-            if not self.state.is_terminal:
-                self._observation_lost(str(exc), before=before)
-            else:
+            elif recover:
                 _logger.warning("Output observation interrupted: %s", exc)
             if interrupted is not None:
                 raise interrupted from exc
+            if not (recover or stopped):
+                raise
             return
-        except BaseException as exc:
-            if not self.state.is_terminal:
-                self._observation_lost(str(exc), before=before)
-            raise
 
         if reply is None:
             if not self.state.is_terminal:
@@ -881,8 +874,7 @@ class Run:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
             publication_interrupt = self._record_received(status, before=before)
-            if publication_interrupt is not None:
-                raise publication_interrupt
+            interrupted = interrupted or publication_interrupt
         if interrupted is not None:
             raise interrupted
 
