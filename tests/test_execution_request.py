@@ -913,3 +913,49 @@ def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
     output, = found.outputs
     assert output.local_path == str(member)
     assert output.kind == "file"
+
+
+
+def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files import FileManifest
+    from kkrunner.files.availability import discover_local_files, prepare_target_outputs
+
+    literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
+    spec = ExecutionSpec(("true",), directory=tmp_path, output_files=(
+        FileSpec(literal), FileSpec(literal, kind="pattern"),
+    ))
+    request = local_execution_request(spec)
+    assert request["output_declarations"] == [[str(literal), "file"], [str(literal), "pattern"]]
+    for path in (literal, member):
+        path.write_text("stale")
+    prepare_target_outputs(request)
+    assert not literal.exists() and not member.exists()
+    for path in (literal, member):
+        path.write_text("result")
+    found = discover_local_files(FileManifest.from_spec(spec))
+    assert {entry.local_path for entry in found.outputs} == {str(literal), str(member)}
+    assert all(entry.kind == "file" for entry in found.outputs)
+    assert found.availability_state == "available"
+
+
+def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files import FileManifest
+    from kkrunner.files.availability import discover_local_files, prepare_target_outputs
+
+    literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
+    literal.write_text("input")
+    member.write_text("stale")
+    spec = ExecutionSpec(("true",), directory=tmp_path, input_file=literal,
+                         output_files=(FileSpec(literal, kind="pattern"),))
+    request = local_execution_request(spec)
+    prepare_target_outputs(request)
+    assert literal.read_text() == "input"
+    assert not member.exists()
+    member.write_text("result")
+    found = discover_local_files(FileManifest.from_spec(spec))
+    assert found.input.local_path == str(literal)
+    output, = found.outputs
+    assert output.local_path == str(member)
+    assert output.availability_state == "available"

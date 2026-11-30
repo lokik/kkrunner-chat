@@ -81,6 +81,11 @@ class FileEntry:
         """Whether the entry itself declares a glob, independently of its role."""
         return self.kind == "pattern"
 
+    def _local_identity(self):
+        # A pattern is an expression, not a filesystem pathname. Files and
+        # directory roots, on the other hand, occupy the same namespace.
+        return self.local_path, self.is_pattern()
+
 
     def discovered_member(self, path, kind, *, remote=False, map_other=None):
         """Map one discovered member, retaining literal names and declaration semantics.
@@ -233,39 +238,43 @@ class FileManifest:
                 continue
             if not entry.collect:
                 raise ValueError("collect=False is only supported for output_files")
-            path = entry.local_path
-            previous = inputs.get(path)
+            key = entry._local_identity()
+            previous = inputs.get(key)
             if previous is not None:
                 if previous.optional != entry.optional:
-                    raise ValueError(f"Conflicting optionality for file {path}: the same input cannot be both required and optional")
+                    raise ValueError(f"Conflicting optionality for file {entry.local_path}: the same input cannot be both required and optional")
                 if previous.kind != entry.kind:
-                    raise ValueError(f"Conflicting file kinds for input {path}")
+                    raise ValueError(f"Conflicting file kinds for input {entry.local_path}")
                 entry = replace(entry, write=previous.write or entry.write)
-            inputs[path] = entry
+            inputs[key] = entry
 
         for value in (spec.output_file, spec.error_file):
             if isinstance(value, FileSpec) and not value.collect:
                 raise ValueError("collect=False is not supported for output streams")
         stdout = declared_entry(spec.output_file, stream=True)
         stderr = declared_entry(spec.error_file, stream=True)
-        stream_paths = {entry.local_path for entry in (stdout, stderr) if entry is not None}
+        stream_keys = {entry._local_identity() for entry in (stdout, stderr) if entry is not None}
 
         outputs = {}
         for value in spec.output_files:
             entry = declared_entry(value, required=True, result=True)
-            if entry is None or (entry.kind == "file" and entry.local_path in stream_paths):
+            if entry is None:
                 continue
-            path = entry.local_path
-            if path in outputs:
-                raise ValueError(f"Duplicate file declaration: output {path}")
-            outputs[path] = entry
+            key = entry._local_identity()
+            if key in stream_keys:
+                if entry.kind == "file":
+                    continue
+                raise ValueError(f"Duplicate file declaration: output stream collision {entry.local_path}")
+            if key in outputs:
+                raise ValueError(f"Duplicate file declaration: output {entry.local_path}")
+            outputs[key] = entry
 
         stdin = declared_entry(spec.stdin, literal=True)
-        read_paths = set(inputs)
+        read_keys = set(inputs)
         if stdin is not None:
-            read_paths.add(stdin.local_path)
-        write_paths = outputs.keys() | stream_paths
-        if read_paths & write_paths:
+            read_keys.add(stdin._local_identity())
+        write_keys = outputs.keys() | stream_keys
+        if read_keys & write_keys:
             raise ValueError("Duplicate file declaration: input/output collision")
 
         caches = {}
@@ -275,14 +284,12 @@ class FileManifest:
                 continue
             if not entry.collect:
                 raise ValueError("collect=False is only supported for output_files")
-            path = entry.local_path
-            if path in caches:
-                raise ValueError(f"Duplicate file declaration: cache {path}")
-            if path in read_paths or path in write_paths:
-                raise ValueError(f"Duplicate file declaration: cache collision {path}")
-            caches[path] = entry
+            key = entry._local_identity()
+            if key in caches or key in read_keys or key in write_keys:
+                raise ValueError(f"Duplicate file declaration: cache {entry.local_path}")
+            caches[key] = entry
         return cls(
-            input=None if primary is None else inputs.pop(primary.local_path),
+            input=None if primary is None else inputs.pop(primary._local_identity()),
             inputs=tuple(inputs.values()),
             outputs=tuple(outputs.values()),
             caches=tuple(caches.values()),
@@ -384,7 +391,7 @@ class FileManifest:
     @property
     def result_files(self):
         """Output streams, outputs and caches, deduplicated by concrete or pattern identity."""
-        unique = {(entry.local_path, self.is_pattern(entry)): entry
+        unique = {entry._local_identity(): entry
                   for _, entries in self.result_entry_groups() for entry in entries
                   if entry.local_path is not None}
         return tuple(unique.values())
