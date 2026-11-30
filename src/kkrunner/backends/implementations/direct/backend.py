@@ -343,13 +343,22 @@ class DirectBackend(Backend):
                         stop()
                     raise
                 finally:
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    if stopping is not None:
-                        await finish_owned_task(stopping)
-                        if detached and child.returncode is None:
-                            await wait_detached_process(child)
+                    async def cleanup():
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        if stopping is not None:
+                            await stopping
+                            if detached and child.returncode is None:
+                                await wait_detached_process(child)
+
+                    if tasks or stopping is not None:
+                        retirement = asyncio.create_task(cleanup())
+                        try:
+                            await asyncio.shield(retirement)
+                        except asyncio.CancelledError:
+                            await finish_owned_task(retirement)
+                            raise
 
         try:
             # Resolve the selected command on its execution host before touching outputs.
