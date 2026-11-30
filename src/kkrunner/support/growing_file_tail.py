@@ -285,7 +285,7 @@ async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interv
 @portable
 @depends_on(follow_polled_files, close_output_sources)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
-                                    output, poll_interval, reader=None, cancel=None, complete=None):
+                                    output, poll_interval, reader=None, cancel=None):
     """Wait for native completion independently of an optional file reader.
 
     The reader is created only for an active subscription. It is stopped
@@ -294,7 +294,8 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     descriptors are retained across pauses; no reading or watching takes
     place while unsubscribed. The completion
     awaitable owns the backend's native wait (or already contains its result);
-    this operation owns the wait.
+    this operation owns the wait. None selects client-supplied completion
+    through the control channel; the observation then owns its completion future.
     A Direct execution can also provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
@@ -304,7 +305,12 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     if reader is None:
         reader = follow_polled_files
 
-    waiting = asyncio.ensure_future(completion)
+    if completion is None:
+        if control is None:
+            raise ValueError("Client-managed completion requires a control channel")
+        waiting = asyncio.get_running_loop().create_future()
+    else:
+        waiting = asyncio.ensure_future(completion)
     controls = tail = stop = None
     drained = False
     output_error = None
@@ -362,11 +368,11 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                 if command == b"cancel" and cancel is not None:
                     if not waiting.done():
                         cancel()
-                elif command.startswith(b"complete ") and complete is not None:
+                elif command.startswith(b"complete ") and completion is None:
                     import json
                     if waiting.done():
                         raise ValueError("Duplicate observation completion")
-                    complete(json.loads(command[9:]))
+                    waiting.set_result(json.loads(command[9:]))
                 elif command == b"follow":
                     output = True
                     if tail is None and not drained:
@@ -396,11 +402,11 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 @portable
 @depends_on(observe_file_subscription)
 async def controlled_named_files(paths, sinks, offsets, completion, poll_interval, *, output, control,
-                                 complete=None, reader=None):
-    """Observe files while awaiting the caller's native completion coroutine."""
+                                 reader=None):
+    """Observe files while awaiting native or client-managed completion."""
     facts, drained, error = await observe_file_subscription(
         completion, paths, sinks, offsets, control, output=output, poll_interval=poll_interval,
-        complete=complete, reader=reader,
+        reader=reader,
     )
     if control is not None or error is not None:
         facts = dict(facts)
