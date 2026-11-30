@@ -1,7 +1,7 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
 from kkrunner import FilePlan
-from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation
+from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
 import asyncio
@@ -80,6 +80,7 @@ class _ControlledExecution:
     def status(self, backend_id):
         return self.native_status
 
+    @live_cancel
     async def cancel(self, backend_id, *, detached):
         self.cancel_calls += 1
         self.cancelled.set()
@@ -204,6 +205,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails, mo
         observing.set()
         return await original_observe(*args, **kwargs)
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         execution.cancel_calls += 1
         if execution.cancel_calls == 1:
@@ -255,6 +257,7 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
     attempts = []
     caller = get_ident()
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         assert backend_id == "job-1"
         assert get_ident() != caller
@@ -292,6 +295,7 @@ def test_cancel_reply_uses_native_observation_merge(newer_observation):
     run = job
     run._record_native(ExecutionStatus(RunState.UNKNOWN))
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         if newer_observation:
             run._record_native(ExecutionStatus(RunState.RUNNING))
@@ -379,6 +383,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
     entered, release, observed = Event(), Event(), Event()
     closed = []
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
@@ -540,6 +545,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_c
     closed = []
     original_wait = run_module.wait
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
@@ -616,6 +622,7 @@ def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
     def unexpected(_):
         pytest.fail("Cancellation must use the committed record")
 
+    @live_cancel
     async def cancel(identity, *, detached):
         assert identity == before.execution.backend_id
         assert detached is before.detached
@@ -718,6 +725,7 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
     entered, release, observed = Event(), Event(), Event()
     closed = []
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
@@ -884,6 +892,7 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only,
     job, execution, request = _controlled_job()
     events = []
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         execution.cancel_calls += 1
         execution.cancelled.set()

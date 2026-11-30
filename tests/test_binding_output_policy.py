@@ -88,7 +88,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
                 assert options["observe_only"]
                 return Call()
 
-            async def call_async(self, operation, identity):
+            def call(self, operation, identity):
                 calls.append((operation.method, identity))
                 return {"state": "cancelled", "return_code": -15}
 
@@ -97,8 +97,9 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
         identity, _, interrupted = binding.submit(
             {}, lambda *_: None, detached=detached, follow_options=options,
         )
-        status = run_on_client_loop_sync(binding.cancel, identity, detached=detached)
         assert interrupted is None
+        status, error, interrupted = binding.cancel(identity, detached=detached)
+        assert error is interrupted is None
         assert calls == [("cancel", "accepted")]
         assert status.state is RunState.CANCELLED
         assert status.return_code == -15
@@ -165,20 +166,27 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure(transp
         cls = LocalCall if transport == "local" else SshCall
         call = cls.__new__(cls)
         _Call.__init__(call)
-        call._send_control = AsyncMock(side_effect=OSError("control closed"))
+        entered = asyncio.Event()
+
+        async def fail_control(*args):
+            entered.set()
+            raise OSError("control closed")
+
+        call._send_control = AsyncMock(side_effect=fail_control)
         call.close = AsyncMock()
         call._task = asyncio.get_running_loop().create_future()
         binding = ExecutionBinding(configured_backend("direct"), object())
         binding._call = call
-        cancel = asyncio.create_task(binding.cancel("accepted", detached=True))
+        cancel = asyncio.create_task(asyncio.to_thread(binding.cancel, "accepted", detached=True))
         try:
-            await asyncio.sleep(0)
+            await asyncio.wait_for(entered.wait(), 5)
             call._send_control.assert_awaited_once_with(b"cancel")
             call.close.assert_not_awaited()
             assert not cancel.done()
             assert not call._task.done()
             call._task.set_result({"state": "finished", "return_code": 0})
-            status = await cancel
+            status, error, interrupted = await cancel
+            assert error is interrupted is None
             assert status.state is RunState.FINISHED
             assert status.return_code == 0
             call.close.assert_not_awaited()
@@ -189,7 +197,7 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure(transp
             await binding.close()
         call.close.assert_awaited_once_with()
 
-    asyncio.run(exercise())
+    run_on_client_loop_sync(exercise)
 
 
 @pytest.mark.parametrize("observe_only", [False, True])
@@ -208,7 +216,7 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
                 calls.append("control")
 
         class Target:
-            async def call_async(self, operation, identity):
+            def call(self, operation, identity):
                 calls.append((operation.method, identity))
                 return {"state": "cancelled"}
 
@@ -226,7 +234,8 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
         )
         assert status.state is RunState.FINISHED
         assert error is None
-        await binding.cancel("accepted", detached=False)
+        _, error, interrupted = await asyncio.to_thread(binding.cancel, "accepted", detached=False)
+        assert error is interrupted is None
         assert calls == ([("cancel", "accepted")] if observe_only else ["control"])
 
     asyncio.run(exercise())

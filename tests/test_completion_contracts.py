@@ -7,6 +7,8 @@ from subprocess import CalledProcessError
 
 from unittest.mock import AsyncMock, Mock
 
+from tests._helpers import live_cancel
+
 import pytest
 
 from ._helpers import save_snapshot
@@ -1173,6 +1175,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     assert run.files is run.record.files
     observed = []
 
+    @live_cancel
     async def cancel(identity, *, detached):
         observed.append(identity)
         return ExecutionStatus(RunState.CANCELLED)
@@ -1191,6 +1194,7 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
     def submit(*args, **kwargs):
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
+    @live_cancel
     async def cancel(identity, *, detached):
         assert identity == "native-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)
@@ -1246,6 +1250,7 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
             raise OSError("file publication failed")
         return original(record)
 
+    @live_cancel
     async def cancel(identity, *, detached):
         assert identity == "native-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)

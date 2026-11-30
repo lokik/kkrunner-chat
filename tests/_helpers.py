@@ -3,6 +3,23 @@
 import asyncio
 
 
+def live_cancel(function):
+    """Test double for a process-owning live cancellation operation."""
+    from functools import wraps
+
+    @wraps(function)
+    def cancel(*args, **kwargs):
+        from kkrunner.support.client_loop import wait_on_client_loop
+
+        completed, interrupted = wait_on_client_loop(
+            function, *args, cancel_on_interrupt=False, **kwargs,
+        )
+        error = completed.exception()
+        return (completed.result() if error is None else None), error, interrupted
+
+    return cancel
+
+
 def dated_id(name=None, created_at=None):
     from datetime import datetime, timezone
     from uuid import uuid4
