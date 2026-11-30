@@ -262,3 +262,49 @@ def test_slow_terminal_commit_does_not_block_another_run(tmp_path, monkeypatch, 
         owner.release()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stage", ["accepted", "terminal"])
+def test_slow_native_commit_does_not_block_control_or_another_run(tmp_path, monkeypatch, stage):
+    from kkrunner import RunState
+
+    manager = RunManager(MemoryRunStore())
+    client = ExecutionClient(DirectBackend)
+    first = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('first')"),
+                      directory=tmp_path, output_file="first.out"),
+        tracked=manager,
+    )
+    second = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('second')"),
+                      directory=tmp_path, output_file="second.out"),
+    )
+    entered, release = Event(), Event()
+    original = first._record_native
+
+    def publish(status, **kwargs):
+        block = (kwargs.get("backend_id") is not None if stage == "accepted"
+                 else status.state.is_terminal and kwargs.get("backend_id") is None)
+        if block:
+            with first._lock:
+                entered.set()
+                assert release.wait(10)
+                return original(status, **kwargs)
+        return original(status, **kwargs)
+
+    monkeypatch.setattr(first, "_record_native", publish)
+
+    async def scenario():
+        task = asyncio.create_task(first.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            first.stop_observation()
+            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert not task.done()
+        finally:
+            release.set()
+        result = await asyncio.wait_for(task, 5)
+        assert result.return_code == 0
+        assert first.state == RunState.FINISHED
+
+    asyncio.run(scenario())

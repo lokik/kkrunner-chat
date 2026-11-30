@@ -603,3 +603,47 @@ def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
     monkeypatch.setattr(type(run), "detached", property(unexpected))
     monkeypatch.setattr(execution, "cancel", cancel)
     assert run.cancel().result(timeout=5).state is RunState.CANCELLED
+
+
+def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkeypatch):
+    job, execution, request = _controlled_job()
+    execution.release.set()
+    entered, release = Event(), Event()
+    original = job._record_native
+    notifications = []
+
+    def publish(status, **kwargs):
+        if kwargs.get("backend_id") is not None:
+            entered.set()
+            assert release.wait(5)
+        return original(status, **kwargs)
+
+    async def accepted():
+        notifications.append(job.backend_id)
+
+    async def close():
+        assert execution.cancel_calls == 1
+
+    monkeypatch.setattr(job, "_record_native", publish)
+    monkeypatch.setattr(execution, "close", close)
+
+    async def scenario():
+        task = asyncio.create_task(job._execute_native(
+            request=request, on_submitted=accepted, follow_options=native_observation(job),
+        ))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            cancellation = job.cancel()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
+        assert notifications == ["job-1"]
+        assert job.backend_id == "job-1"
+        assert execution.observation_calls == 0
+
+    asyncio.run(scenario())
