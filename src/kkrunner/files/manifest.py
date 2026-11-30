@@ -384,37 +384,47 @@ class FileManifest:
 
     def skip_pending_files(self):
         """Skip unresolved files without retracting already published files."""
-        return self._map_result_files(
+        return self.map_entries(
             lambda item: replace(item, availability_state="skipped", availability_message=None)
-            if item.availability_state in (None, "pending") else item
+            if item.availability_state in (None, "pending") else item,
+            results_only=True,
         )
 
     def retry_failed_files(self):
         """Reopen failed transfers without retracting published files."""
         if self.remote_patterns_resolved is False:
             return self  # A failed discovery is not a retryable transfer.
-        return self._map_result_files(
+        return self.map_entries(
             lambda item: replace(item, availability_state="pending", availability_message=None)
-            if item.availability_state == "failed" else item
+            if item.availability_state == "failed" else item,
+            results_only=True,
         )
 
     def fail_pending_files(self, message):
         """Mark unresolved files failed without retracting published files."""
-        return self._map_result_files(
+        return self.map_entries(
             lambda item: replace(item, availability_state="failed", availability_message=message)
-            if item.availability_state in (None, "pending") else item
+            if item.availability_state in (None, "pending") else item,
+            results_only=True,
         )
 
-    def _map_result_files(self, transform):
-        stdout = None if self.stdout is None else transform(self.stdout)
-        stderr = None if self.stderr is None else transform(self.stderr)
-        outputs = tuple(transform(x) if x.collect else x for x in self.outputs)
-        caches = tuple(x if (file := transform(x.file)) is x.file else replace(x, file=file)
-                       for x in self.caches)
-        if (stdout == self.stdout and stderr == self.stderr
-                and outputs == self.outputs and caches == self.caches):
-            return self
-        return replace(self, stdout=stdout, stderr=stderr, outputs=outputs, caches=caches)
+    def map_entries(self, transform, *, results_only=False, mapping=None):
+        """Transform entries without losing their roles or cache baselines."""
+        def mapped(entry):
+            return None if entry is None else transform(entry)
+
+        changes = dict(
+            stdout=mapped(self.stdout), stderr=mapped(self.stderr),
+            outputs=tuple(mapped(x) if not results_only or x.collect else x for x in self.outputs),
+            caches=tuple(x if (file := mapped(x.file)) is x.file else replace(x, file=file)
+                         for x in self.caches),
+        )
+        if not results_only:
+            changes.update(input=mapped(self.input), stdin=mapped(self.stdin),
+                           inputs=tuple(mapped(x) for x in self.inputs))
+        if mapping is not None:
+            changes["mapping"] = mapping
+        return self if all(getattr(self, name) == value for name, value in changes.items()) else replace(self, **changes)
 
     def with_file_availabilities(self, changes):
         """Update known file paths together in one manifest pass."""
@@ -429,7 +439,7 @@ class FileManifest:
                 return entry
             return replace(entry, availability_state=state, availability_message=message)
 
-        return self._map_result_files(update)
+        return self.map_entries(update, results_only=True)
 
     @property
     def input_file(self):

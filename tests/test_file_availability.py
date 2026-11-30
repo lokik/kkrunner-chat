@@ -879,3 +879,32 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     found = discover_local_files(files)
     assert calls == [str(stream), str(member)]
     assert found.outputs[0].availability_state == "failed"
+
+
+def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifacts(tmp_path):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client import StagingSpec
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
+    files = FileManifest(input=entry("main"), inputs=(entry("input"),), stdin=entry("stdin"),
+                         stdout=entry("stdout"), stderr=entry("stderr"),
+                         outputs=(entry("output"), entry("scratch", collect=False)),
+                         caches=(CacheEntry(entry("cache"), before=(10, 20)),
+                                 CacheEntry(FileEntry(remote_path=remote / "remote-only"), before=(30, 40))))
+    context = FileContext(_OperationLoopbackTransport(), StagingSpec(local_root=local, remote_root=remote))
+    mapped = asyncio.run(context.map_manifest(files))
+    assert tuple(item.remote_path for item in mapped.entries) == tuple(
+        item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
+        for item in files.entries
+    )
+    assert tuple(cache.before for cache in mapped.caches) == ((10, 20), (30, 40))
+    skipped = mapped.skip_pending_files()
+    assert skipped.input_entries == mapped.input_entries
+    assert skipped.outputs[1] == mapped.outputs[1]
+    assert all(item.availability_state == "skipped" for item in skipped.result_files)
+    assert skipped.mapping == mapped.mapping
+    assert skipped.skip_pending_files() is skipped
