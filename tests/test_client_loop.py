@@ -122,9 +122,11 @@ def test_nested_synchronous_client_loop_call_is_rejected():
     run_on_client_loop_sync(work)
 
 
-def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(monkeypatch):
+def test_sync_native_client_uses_caller_thread_and_remote_cleanup_shares_run_loop(monkeypatch, tmp_path):
     from kkrunner.client import ExecutionClient
     from kkrunner.client.file_access import FileAccess
+    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.files.queries import remote_file_cleanup
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
     from types import SimpleNamespace
@@ -133,11 +135,20 @@ def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(
     client = ExecutionClient(target="example")
     access = FileAccess(client.target)
     execution = SimpleNamespace(target=client.target, backend=client.backend, backend_id="job")
+    path = tmp_path / "output"
+    path.write_text("result")
+    remote = str(path)
+    record = SimpleNamespace(execution=execution, files=FileManifest(
+        outputs=(FileEntry(remote_path=remote),),
+    ))
     loops = []
 
-    async def inspect(*args, **kwargs):
+    async def call_async(target, operation, paths, *, expected, kinds):
         loops.append(asyncio.get_running_loop())
-        return args, kwargs
+        assert operation.resolve() is remote_file_cleanup
+        assert paths == (remote,)
+        assert kinds == {remote: "file"}
+        return operation.resolve()(paths, expected=expected, kinds=kinds)
 
     def call(target, operation, argument):
         with pytest.raises(RuntimeError, match="no running event loop"):
@@ -148,7 +159,7 @@ def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(
         return {"state": "cancelled"}
 
     monkeypatch.setattr(type(client.target), "call", call)
-    monkeypatch.setattr(access, "_remote_cleanup", inspect)
+    monkeypatch.setattr(type(client.target), "call_async", call_async)
 
     async def get_loop():
         return asyncio.get_running_loop()
@@ -156,11 +167,14 @@ def test_sync_native_client_uses_caller_thread_and_file_adapters_share_run_loop(
     shared = run_on_client_loop_sync(get_loop)
     assert client.status(execution)[0].state is RunState.RUNNING
     assert client.cancel(execution).state is RunState.CANCELLED
-    assert access.inspect_remote_files("run", ["path"]) == (("run", ["path"]), {})
-    expected = {"path": "digest"}
-    assert access.delete_remote_files("run", expected) == (
-        ("run", ("path",)), {"expected": expected},
-    )
+    preview, = access.inspect_remote_files(record, [remote])
+    assert preview["status"] == "ok"
+    expected = {remote: {key: preview[key] for key in (
+        "kind", "mtime_ns", "size", "device", "inode", "contents",
+    )}}
+    deleted, = access.delete_remote_files(record, expected)
+    assert deleted["status"] == "deleted"
+    assert not path.exists()
     assert loops == [shared] * 2
 
 
