@@ -202,6 +202,31 @@ def test_unmap_preserves_internal_symlink_spelling(tmp_path):
 
 
 
+def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_path, monkeypatch):
+    from kkrunner.files.manifest import FileEntry, FileManifest
+
+    directory = tmp_path / "work"
+    directory.mkdir()
+    context = FileContext(SshTarget("cluster"), StagingSpec(
+        local_root=tmp_path, remote_root="/remote",
+    ))
+    files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
+    session = FileSession(context, None, files=files, local_directory=directory)
+    original = context._map_path
+    calls = []
+
+    def map_path(path, root):
+        calls.append(path)
+        return original(path, root)
+
+    monkeypatch.setattr(context, "_map_path", map_path)
+    footprint, mapped = asyncio.run(session.submission_footprint_async())
+    assert footprint.target == "/remote/work"
+    assert mapped.inputs[0].remote_path == footprint.target
+    assert asyncio.run(session.submission_footprint_async()) == (footprint, mapped)
+    assert calls == [str(directory)]
+
+
 def test_local_submission_ignores_remote_mapping(tmp_path):
     from kkrunner import ExecutionSpec
     from kkrunner.targets import LocalTarget

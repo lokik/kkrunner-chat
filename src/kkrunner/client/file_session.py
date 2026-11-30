@@ -735,14 +735,9 @@ class FileSession:
     async def submission_footprint_async(self):
         """Resolve names once, without creating or transferring files."""
         if self._remote_directory is None:
-            if self.is_local:
-                self._remote_directory = os.path.abspath(self._local_directory)
-            else:
-                manifest = await self.context.map_manifest(self._files)
-                self._remote_directory = self.context._map_path(
-                    self._local_directory, manifest.mapping.remote_root,
-                )
-                self._files = manifest
+            self._files, self._remote_directory = await self.context.map_footprint(
+                self._files, self._local_directory,
+            )
         return self.working_directory, self._files
 
     async def prepare_submission_async(self, *, sync=True):
