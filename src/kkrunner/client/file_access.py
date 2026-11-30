@@ -57,13 +57,13 @@ class FileAccess:
             return local_snapshot(path, destination=destination)
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 
-    async def resolve_result_groups_async(self, run, files):
-        """Resolve concrete path pairs or an I/O failure per requested path."""
+    async def resolve_result_files_async(self, run, files):
+        """Resolve one FileEntry, None, or an I/O failure per requested path."""
         self._validate_target(run)
-        groups = {}
+        results = {}
         context = FileContext(self.target, run.files.mapping)
         if not context.transfers_files:
-            return groups  # No independent target copy exists.
+            return results  # No independent target copy exists.
         remote_root = await context._resolved_remote_root()
         declared = {
             entry.local_path: entry for entry in run.files.entries
@@ -72,7 +72,7 @@ class FileAccess:
         plans = {}
         exact = {}
         for value in files:
-            groups[value] = ()
+            results[value] = None
             try:
                 local = os.path.abspath(os.fspath(value))
                 entry = declared.get(local)
@@ -83,7 +83,7 @@ class FileAccess:
                 if posixpath.isabs(remote):
                     exact[source] = posixpath.normpath(remote)
             except (OSError, SubprocessError) as exc:
-                groups[value] = exc
+                results[value] = exc
 
         # Resolve each exact source once. If a batch fails, isolate its
         # distinct sources. Resolve remaining sources lazily and only once.
@@ -96,37 +96,33 @@ class FileAccess:
             else:
                 regular = {item["path"] for item in observed
                            if item["status"] == "ok" and item["type"] == "file"}
-                observations = {source: (path,) if path in regular else ()
+                observations = {source: path if path in regular else None
                                 for source, path in exact.items()}
         for value, (local, source) in plans.items():
             if source not in observations:
                 try:
                     observed = await self.target.query_files(source, root=remote_root)
-                    observations[source] = tuple(sorted(
-                        item["path"] for item in observed
-                        if item["status"] == "ok" and item["type"] == "file"
-                    ))
+                    regular = {item["path"] for item in observed
+                               if item["status"] == "ok" and item["type"] == "file"}
+                    if len(regular) > 1:
+                        raise ValueError(f"Ambiguous literal historical source: {source}")
+                    observations[source] = next(iter(regular), None)
                 except (OSError, SubprocessError) as exc:
                     observations[source] = exc
             observed = observations[source]
             if isinstance(observed, (OSError, SubprocessError)):
-                groups[value] = observed
+                results[value] = observed
                 continue
-            pairs = {}
+            if observed is None:
+                continue
             try:
-                for matched in observed:
-                    # Resolve the parent, but never follow or replace a final
-                    # symlink at the destination (including a dangling one).
-                    target = directory_entry_path(local)
-                    pair = FileEntry(local_path=target, remote_path=matched)
-                    previous = pairs.setdefault(target, pair)
-                    if previous.remote_path != matched:
-                        raise ValueError(f"Different historical sources map to {target}")
+                # Resolve the parent, but never follow or replace a final
+                # symlink at the destination (including a dangling one).
+                results[value] = FileEntry(local_path=directory_entry_path(local),
+                                           remote_path=observed)
             except (OSError, SubprocessError) as exc:
-                groups[value] = exc
-            else:
-                groups[value] = tuple(pairs.values())
-        return groups
+                results[value] = exc
+        return results
 
     async def download_result_file(self, entry, *, expected_digest=None):
         """Restore one file, verifying its recorded digest before publication."""
