@@ -1366,3 +1366,31 @@ def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_path, 
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("client_completion", [False, True])
+def test_file_observer_only_reads_control_while_observing(client_completion):
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    facts = {"state": "finished", "return_code": 0}
+    reads = []
+
+    class Control:
+        def readline(self):
+            assert client_completion and not reads
+            reads.append(True)
+
+            async def read():
+                return b'complete {"state":"finished","return_code":0}\n'
+
+            return read()
+
+    async def check():
+        result = await controlled_named_files(
+            None if client_completion else facts, None, None,
+            control=Control(), output=False,
+        )
+        assert result == dict(facts, output_drained=False)
+        assert len(reads) == int(client_completion)
+
+    asyncio.run(check())
