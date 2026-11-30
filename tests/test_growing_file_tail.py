@@ -6,7 +6,19 @@ from threading import Event
 
 import pytest
 
-from kkrunner.support.growing_file_tail import GrowingFileTail, follow_growing_files
+from kkrunner.support.growing_file_tail import (
+    close_output_sources, follow_growing_files, output_notifications,
+    output_sizes, read_output_chunks, wait_for_output_change,
+)
+
+
+@pytest.fixture
+def sources():
+    opened = {}
+    try:
+        yield opened
+    finally:
+        close_output_sources(opened)
 
 
 async def _follow_with_mock_scheduler(paths, on_chunk, wait, *, terminal=None, poll_interval=1.0):
@@ -25,106 +37,85 @@ async def _follow_with_mock_scheduler(paths, on_chunk, wait, *, terminal=None, p
     return result
 
 
-def test_append_and_eof(tmp_path):
-
+def test_append_and_eof(tmp_path, sources):
     async def check():
         path = tmp_path / "out"
         path.write_bytes(b"first")
-        async with GrowingFileTail({"out": path}) as tail:
-            assert list(tail.read_available()) == [("out", b"first")]
-            assert list(tail.read_available()) == []
+        paths, offsets = {"out": path}, {"out": 0}
+        with output_notifications(paths) as changed:
+            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"first")]
+            assert list(read_output_chunks(paths, offsets, sources)) == []
             path.open("ab").write(b"second")
-            await tail.wait_for_change()
-            assert list(tail.read_available()) == [("out", b"second")]
-            assert list(tail.read_available()) == []
+            await wait_for_output_change(.01, changed=changed)
+            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+            assert list(read_output_chunks(paths, offsets, sources)) == []
 
     asyncio.run(check())
 
 
-def test_missing_then_created(tmp_path):
-
+def test_missing_then_created(tmp_path, sources):
     async def check():
         path = tmp_path / "new"
-        async with GrowingFileTail({"out": path}) as tail:
-            assert list(tail.read_available()) == []
+        paths, offsets = {"out": path}, {"out": 0}
+        with output_notifications(paths) as changed:
+            assert list(read_output_chunks(paths, offsets, sources)) == []
             path.write_bytes(b"ready")
-            await tail.wait_for_change()
-            assert list(tail.read_available()) == [("out", b"ready")]
+            await wait_for_output_change(.01, changed=changed)
+            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"ready")]
 
     asyncio.run(check())
 
 
-def test_rename_keeps_offset(tmp_path):
-
-    async def check():
-        temporary = tmp_path / "launching"
-        final = tmp_path / "out"
-        temporary.write_bytes(b"abc")
-        async with GrowingFileTail({"out": temporary}) as tail:
-            assert list(tail.read_available()) == [("out", b"abc")]
-            os.replace(temporary, final)
-            with final.open("ab") as destination:
-                destination.write(b"def")
-            assert list(tail.read_available()) == [("out", b"def")]
-
-    asyncio.run(check())
+def test_rename_keeps_offset(tmp_path, sources):
+    temporary = tmp_path / "launching"
+    final = tmp_path / "out"
+    temporary.write_bytes(b"abc")
+    paths, offsets = {"out": temporary}, {"out": 0}
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"abc")]
+    os.replace(temporary, final)
+    with final.open("ab") as destination:
+        destination.write(b"def")
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"def")]
 
 
-def test_live_only_starts_at_eof(tmp_path):
-
-    async def check():
-        path = tmp_path / "out"
-        path.write_bytes(b"previous")
-        async with GrowingFileTail({"out": path}, offsets={"out": None}) as tail:
-            assert list(tail.read_available()) == []
-            with path.open("ab") as destination:
-                destination.write(b"new")
-            assert list(tail.read_available()) == [("out", b"new")]
-
-    asyncio.run(check())
+def test_live_only_starts_at_eof(tmp_path, sources):
+    path = tmp_path / "out"
+    path.write_bytes(b"previous")
+    paths, offsets = {"out": path}, {"out": None}
+    assert list(read_output_chunks(paths, offsets, sources)) == []
+    with path.open("ab") as destination:
+        destination.write(b"new")
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"new")]
 
 
-def test_bounded_chunks(tmp_path):
-
-    async def check():
-        path = tmp_path / "out"
-        path.write_bytes(b"123456")
-        async with GrowingFileTail({"out": path}, chunk_size=2) as tail:
-            assert list(tail.read_available()) == [("out", b"12")]
-            assert list(tail.read_available()) == [("out", b"34")]
-            assert list(tail.read_available()) == [("out", b"56")]
-            assert list(tail.read_available()) == []
-
-    asyncio.run(check())
+def test_bounded_chunks(tmp_path, sources):
+    path = tmp_path / "out"
+    path.write_bytes(b"123456")
+    paths, offsets = {"out": path}, {"out": 0}
+    for chunk in (b"12", b"34", b"56"):
+        assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == [("out", chunk)]
+    assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == []
 
 
-def test_replaced_path_keeps_original_inode(tmp_path):
-
-    async def check():
-        path = tmp_path / "out"
-        path.write_bytes(b"old")
-        async with GrowingFileTail({"out": path}) as tail:
-            with path.open("ab") as original:
-                assert list(tail.read_available()) == [("out", b"old")]
-                replacement = tmp_path / "replacement"
-                replacement.write_bytes(b"new content")
-                os.replace(replacement, path)
-                original.write(b" remainder")
-                original.flush()
-                assert list(tail.read_available()) == [("out", b" remainder")]
-                assert list(tail.read_available()) == []
-                assert tail.snapshot_sizes() == {"out": len(b"old remainder")}
-
-    asyncio.run(check())
+def test_replaced_path_keeps_original_inode(tmp_path, sources):
+    path = tmp_path / "out"
+    path.write_bytes(b"old")
+    paths, offsets = {"out": path}, {"out": 0}
+    with path.open("ab") as original:
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"old")]
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"new content")
+        os.replace(replacement, path)
+        original.write(b" remainder")
+        original.flush()
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b" remainder")]
+        assert list(read_output_chunks(paths, offsets, sources)) == []
+        assert output_sizes(paths, sources) == {"out": len(b"old remainder")}
 
 
 def test_invalid_fallback_interval():
-    try:
-        GrowingFileTail({"out": "/tmp/example"}, poll_interval=0)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Nonpositive poll intervals must be rejected")
+    with pytest.raises(ValueError, match="poll_interval"):
+        asyncio.run(follow_growing_files({}, lambda *_: None, lambda: None, poll_interval=0))
 
 
 def test_follow_growing_files_drains_both_channels_before_terminal(tmp_path):
@@ -701,21 +692,19 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, installed
     asyncio.run(check())
 
 
-def test_missing_parent_falls_back_to_polling_and_native_wakeup(tmp_path):
+def test_missing_parent_falls_back_to_polling_and_native_wakeup(tmp_path, sources):
     async def check():
         path = tmp_path / "not-created" / "out"
-        async with GrowingFileTail({"out": path}, poll_interval=0.01) as tail:
-            assert tail._fd is None
-            assert list(tail.read_available()) == []
+        paths, offsets = {"out": path}, {"out": 0}
+        with output_notifications(paths) as changed:
+            assert changed is None
+            assert list(read_output_chunks(paths, offsets, sources)) == []
             path.parent.mkdir()
             path.write_bytes(b"late")
-            await tail.wait_for_change()
-            assert list(tail.read_available()) == [("out", b"late")]
-            # Native completion must still wake the fallback without waiting
-            # for the next polling interval.
-            tail.poll_interval = 30
+            await wait_for_output_change(.01, changed=changed)
+            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"late")]
             finished = asyncio.get_running_loop().create_future()
-            waiter = asyncio.create_task(tail.wait_for_change(wakeup=finished))
+            waiter = asyncio.create_task(wait_for_output_change(30, wakeup=finished))
             await asyncio.sleep(0)
             finished.set_result(None)
             await asyncio.wait_for(waiter, 1)
@@ -891,12 +880,11 @@ def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
         pytest.skip("No file notification source")
 
     async def check():
-        tail = GrowingFileTail({}, poll_interval=0.01 if reason == "timeout" else 30)
-        # Exercise the wait itself without requiring a platform-specific watcher.
-        tail._fd = 0 if notifications else None
+        changed = asyncio.Event() if notifications else None
+        interval = .01 if reason == "timeout" else 30
         loop = asyncio.get_running_loop()
         wakeup, stop = loop.create_future(), loop.create_future()
-        task = asyncio.create_task(tail.wait_for_change(wakeup=wakeup, stop=stop))
+        task = asyncio.create_task(wait_for_output_change(interval, wakeup=wakeup, stop=stop, changed=changed))
         await asyncio.sleep(0)
         if reason == "cancel":
             task.cancel()
@@ -908,13 +896,14 @@ def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
             elif reason == "stop":
                 stop.set_result(None)
             elif reason == "file":
-                tail._changed.set()
+                changed.set()
             await asyncio.wait_for(task, 1)
         assert not wakeup.cancelled() and not stop.cancelled()
         assert wakeup.done() == (reason == "wakeup")
         assert stop.done() == (reason == "stop")
-        assert not tail._changed._waiters
-        assert not tail._changed.is_set()
+        if changed is not None:
+            assert not changed._waiters
+            assert not changed.is_set()
 
     asyncio.run(check())
 
@@ -1087,3 +1076,29 @@ def test_shared_reader_owns_wait_arguments(with_notification, monkeypatch):
         assert calls == [(.25, {"wakeup": wakeup, "stop": stop, "changed": changed})]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("borrowed", [False, True])
+def test_installed_reader_closes_only_owned_sources(tmp_path, monkeypatch, borrowed):
+    path = tmp_path / "out"
+    path.write_bytes(b"output")
+    opened = {}
+    closed = []
+
+    def close(sources):
+        closed.extend(sources.values())
+        close_output_sources(sources)
+
+    monkeypatch.setattr("kkrunner.support.growing_file_tail.close_output_sources", close)
+    try:
+        result = asyncio.run(follow_growing_files(
+            {"out": path}, lambda *_: None, lambda: "finished",
+            sources=opened if borrowed else None, poll_interval=.02,
+        ))
+        assert result == ("finished", True)
+        if borrowed:
+            assert not closed and not opened["out"].closed
+        else:
+            assert len(closed) == 1 and closed[0].closed
+    finally:
+        close_output_sources(opened)
