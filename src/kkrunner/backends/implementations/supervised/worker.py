@@ -101,7 +101,7 @@ async def _run(spec):
         spec.get("output_file"),
         spec.get("error_file"),
         detached=spec.get("detached", True),
-        socket_dir=spec.get("socket_dir"),
+        socket_path=spec["socket_path"],
     )
     outcome = status_reply(RunState.FAILED, _LAUNCH_FAILURE_RETURN_CODE,
                            failure_phase=FailurePhase.LAUNCH)
@@ -124,11 +124,11 @@ async def _run(spec):
             if initial_socket is not None:
                 await streams.attach_initial(initial_socket, output=spec.get("initial_output", True))
                 initial_socket = None  # The asyncio stream now owns the socket.
-            os.write(int(spec["socket_fd"]), (streams.socket_path + "\n").encode())
+            os.write(int(spec["ready_fd"]), b"1")
         finally:
             # Closing the handshake FD also wakes a waiting parent when the
             # supervisor cannot create its FOLLOW socket.
-            os.close(int(spec["socket_fd"]))
+            os.close(int(spec["ready_fd"]))
         if streams.stop_requested.is_set():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]

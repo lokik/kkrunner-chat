@@ -1,3 +1,4 @@
+from pathlib import Path
 """Regression tests for the transient supervisor FOLLOW service."""
 
 import asyncio
@@ -497,7 +498,7 @@ def test_supervisor_start_closes_streams_and_directory_on_socket_bind_error(tmp_
         assert all((handle.closed for handle in streams._spools.values()))
         assert streams._server is None
         assert not (tmp_path / "out").is_dir()
-        assert not __import__("os").path.exists(streams._socket_dir)
+        assert not Path(streams.socket_path).parent.exists()
 
     asyncio.run(check())
 
@@ -517,7 +518,7 @@ def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypat
         assert streams._spools["out"].closed
         assert streams._server is not None
         assert not streams._server.is_serving()
-        assert not __import__("os").path.exists(streams._socket_dir)
+        assert not Path(streams.socket_path).parent.exists()
 
     asyncio.run(check())
 
@@ -547,7 +548,7 @@ def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, mo
         assert raised.value is startup_error
         assert raised.value.__cause__ is cleanup_error
         assert streams._spools["out"].closed
-        assert not os.path.exists(streams._socket_dir)
+        assert not os.path.exists(os.path.dirname(streams.socket_path))
 
     asyncio.run(check())
 
