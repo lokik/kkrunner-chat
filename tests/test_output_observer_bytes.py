@@ -130,7 +130,8 @@ def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monke
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        job._loop = asyncio.get_running_loop()
+        job._native_active = True
+        loop = asyncio.get_running_loop()
         subscription = job._output_requested = OutputSubscription(False)
         changes = []
         original_set = subscription.set
@@ -165,7 +166,9 @@ def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monke
         job._observed_output(b"ignored", "out")
         assert changes == [True, False]
 
-    asyncio.run(exercise())
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    run_on_client_loop_sync(exercise)
 
 
 def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
@@ -174,7 +177,8 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        job._loop = asyncio.get_running_loop()
+        job._native_active = True
+        loop = asyncio.get_running_loop()
         subscription = job._output_requested = OutputSubscription(False)
         changes = []
 
@@ -187,7 +191,7 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
         original_set = subscription.set
 
         def record(enabled):
-            assert asyncio.get_running_loop() is job._loop
+            assert asyncio.get_running_loop() is loop
             changes.append(enabled)
             original_set(enabled)
 
@@ -202,7 +206,9 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
             await asyncio.sleep(0)
             assert changes == expected
 
-    asyncio.run(exercise())
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    run_on_client_loop_sync(exercise)
 
 
 def test_output_delivery_reuses_registration_snapshot(monkeypatch):

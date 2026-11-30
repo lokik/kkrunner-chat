@@ -167,7 +167,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run._loop is None
+    assert not run._native_active
 
 
 @pytest.mark.parametrize("conflict", ["mixed_input_optionality", "duplicate_output", "duplicate_cache"])

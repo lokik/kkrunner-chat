@@ -99,7 +99,9 @@ def test_inflight_submission_reports_one_client_status(tmp_path):
         assert job.state == job.record.observed_status().state == RunState.QUEUED
         assert job.backend_id == "opaque-job"
 
-    asyncio.run(exercise())
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    run_on_client_loop_sync(exercise)
 
 
 def test_backend_job_status_excludes_download_and_processing(tmp_path):
@@ -661,7 +663,9 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         assert _refresh(job) == job.record.observed_status()
         assert job.record.return_code == 0
 
-    asyncio.run(scenario())
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    run_on_client_loop_sync(scenario)
 
 
 @pytest.mark.parametrize("detached", [False, True])

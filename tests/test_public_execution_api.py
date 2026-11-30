@@ -206,18 +206,20 @@ def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_caller_driven_run_does_not_create_monitor_threads(tmp_path, asynchronous):
+def test_run_callbacks_use_internal_loop_and_workers(tmp_path, asynchronous):
     import asyncio
     import threading
     seen = []
     caller = threading.current_thread()
 
+    threads = {}
+
     def output(text, kind):
-        assert threading.current_thread() is caller
+        threads["output"] = threading.current_thread()
         seen.append(text)
 
     def process(outcome):
-        assert threading.current_thread() is caller
+        threads["process"] = threading.current_thread()
         return outcome
 
     run = ExecutionClient().create_run(
@@ -227,10 +229,7 @@ def test_caller_driven_run_does_not_create_monitor_threads(tmp_path, asynchronou
     accepted = []
     if asynchronous:
         async def drive():
-            loop = asyncio.get_running_loop()
-
             def submitted(current):
-                assert asyncio.get_running_loop() is loop
                 assert current.backend_id is not None
                 accepted.append(current)
 
@@ -242,7 +241,10 @@ def test_caller_driven_run_does_not_create_monitor_threads(tmp_path, asynchronou
     assert result.return_code == 0
     assert "".join(seen) == "caller\n"
     assert accepted == [run]
-    assert run.wait() == result
+    assert run.result == result
+    assert threads['output'] is not caller
+    assert threads['process'] is not caller
+    assert threads['output'] is not threads['process']
 
 
 def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
@@ -372,7 +374,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     assert (tmp_path / "out").read_text() == "42\n"
 
 
-def test_tracked_async_receipts_use_callers_loop(tmp_path, monkeypatch):
+def test_tracked_async_receipts_use_internal_loop(tmp_path, monkeypatch):
     import asyncio
     import threading
 
@@ -392,8 +394,8 @@ def test_tracked_async_receipts_use_callers_loop(tmp_path, monkeypatch):
 
         async def invoke(name, *args, **kwargs):
             if name in ("acknowledge_submission", "acknowledge"):
-                assert asyncio.get_running_loop() is loop
-                assert threading.current_thread() is caller
+                assert asyncio.get_running_loop() is not loop
+                assert threading.current_thread() is not caller
                 record = manager.store.get(run.id)
                 assert record.execution.backend_id is not None
                 if name == "acknowledge":
@@ -443,7 +445,7 @@ def test_async_run_recovers_conflicting_reservation_on_its_own_loop(
         loop = asyncio.get_running_loop()
 
         async def invoke(name, *args, **kwargs):
-            assert asyncio.get_running_loop() is loop
+            assert asyncio.get_running_loop() is not loop
             if name == "recover" and args[0] == "old-submission":
                 operations.append(name)
                 return {"remote_id": "old-native", "directory": str(tmp_path)}
