@@ -587,13 +587,13 @@ class FileManifest:
     @property
     def versions_by_path(self):
         """Final captured version per literal path, without sorting."""
-        return {str(item.path): item
-                for item in chain(self.input_versions, self.output_versions)}
-
-    @property
-    def all_versions(self):
-        by_path = self.versions_by_path
-        return tuple(by_path[key] for key in sorted(by_path))
+        versions = {}
+        for entry in self.input_members or ():
+            if entry.version is not None:
+                versions.setdefault(str(entry.version.path), entry.version)
+        versions.update((str(entry.version.path), entry.version)
+                        for entry in self.collected_output_entries if entry.version is not None)
+        return versions
 
     @property
     def state(self):

@@ -135,11 +135,11 @@ async def retrieve_result_files(record, *, reserve):
 
     access = FileAccess(record.execution.target)
 
-    # The manifest supplies final versions in sorted pathname order.
-    # Preserve that precedence even when distinct spellings normalize alike.
-    digests = {os.path.abspath(version.path): version.digest
-               for version in record.files.all_versions}
-    # Input identity is tracked by input_versions, not output availability.
+    # Order only this consumer's digest selection: distinct captured path
+    # spellings can normalize alike, and the final one takes precedence.
+    digests = {os.path.abspath(path): version.digest
+               for path, version in sorted(record.files.versions_by_path.items())}
+    # Input identity belongs to materialized inputs, not output availability.
     result_paths = {entry.local_path for entry in record.files.result_files}
 
     # Each destination has one transfer, one agreed digest and all its

@@ -480,6 +480,40 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     assert captured.with_output_versions((updated,)).stdout.version is updated
 
 
+
+def test_final_version_index_reads_concrete_entries_without_projections(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry, FileManifest
+
+    source = tmp_path / "source"
+    shared = tmp_path / "shared"
+    output = tmp_path / "output"
+
+    def entry(path, digest):
+        return FileEntry(path, version=FileVersion(path, None, digest))
+
+    first = entry(source, "first")
+    later_input = entry(source, "later-input")
+    before = entry(shared, "before")
+    stream = entry(shared, "stream")
+    after = entry(shared, "after")
+    result = entry(output, "result")
+    files = FileManifest(
+        input_members=(first, later_input, before),
+        stdout=stream, outputs=(result, after),
+    )
+
+    def unexpected(self):
+        pytest.fail("The final index must not construct role-specific projections")
+
+    monkeypatch.setattr(FileManifest, "input_versions", property(unexpected))
+    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
+    versions = files.versions_by_path
+    assert versions.keys() == {str(source), str(shared), str(output)}
+    assert versions[str(source)] is first.version
+    assert versions[str(shared)] is after.version
+    assert versions[str(output)] is result.version
+
+
 @pytest.mark.parametrize("digest", [False, True])
 def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeypatch, digest):
     from kkrunner.files import FileEntry, FileManifest, versions
