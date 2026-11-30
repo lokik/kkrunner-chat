@@ -12,7 +12,7 @@ from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
-@pytest.mark.parametrize("schema_version", [0, 1, 2, 4, 5])
+@pytest.mark.parametrize("schema_version", [0, 1, 2, 3, 5])
 def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
@@ -53,7 +53,9 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     )
     path = tmp_path / "input.dat"
     path.write_text("input")
-    record = replace(record, files=FileManifest(inputs=(FileEntry(path, version=FileVersion.capture(path)),)))
+    cache = FileEntry(remote_path="/remote/cache", remote_baseline=(1, 2, 3, 4, 5, 6))
+    record = replace(record, files=FileManifest(inputs=(FileEntry(path, version=FileVersion.capture(path)),),
+                                               caches=(cache,)))
     saved = store.save(record)
     data = saved.to_dict()
     assert "store" not in data
@@ -61,12 +63,14 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert data["execution"]["transport"] == record.execution.target.to_dict()
     assert "input_versions" not in data["files"]
     assert "output_versions" not in data["files"]
+    assert "cache_baselines" not in data["files"]
+    assert data["files"]["caches"][0]["remote_baseline"] == cache.remote_baseline
     assert data["files"]["inputs"][0]["version"]["path"] == str(path)
     assert data["files"]["inputs"][0]["version"]["digest"] == record.files.input_versions[0].digest
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 3
+    assert loaded.schema_version == 4
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (

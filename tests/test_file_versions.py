@@ -361,6 +361,7 @@ def test_result_merge_never_compares_committed_input_versions(tmp_path, monkeypa
 
 @pytest.mark.parametrize("failure", ["none", "transfer", "capture"])
 def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure):
+    from dataclasses import replace
     from kkrunner.files.manifest import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
@@ -377,8 +378,9 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     baselines = {"/remote/cache.dat": (1, 2, 3, 4, 5, 6),
                  "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
                  "/remote/tree": ("directory",)}
+    caches = tuple(replace(entry, remote_baseline=baselines.get(entry.remote_path)) for entry in caches)
     files = FileManifest(stdout=FileEntry(output, availability_state="available", version=version),
-                         caches=caches, cache_baselines=baselines)
+                         caches=caches)
     if failure == "transfer":
         files = files.with_file_availabilities({
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
@@ -392,14 +394,16 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         completed = snapshot_result_files(files, sync=False)
         assert completed.captured_at is not None
         assert completed.output_versions == (version,)
-        assert completed.caches == files.caches
-        assert completed.result_files == files.result_files
-        assert completed.concrete_entries == files.concrete_entries
-        assert not completed.cache_baselines
+        assert completed.caches == tuple(replace(entry, remote_baseline=None) for entry in files.caches)
+        assert not any(entry.remote_baseline is not None for entry in completed.caches)
+        assert [(entry.local_path, entry.remote_path) for entry in completed.concrete_entries] == [
+            (entry.local_path, entry.remote_path) for entry in files.concrete_entries
+        ]
         assert snapshot_result_files(completed, sync=False) is completed
 
     assert files.captured_at is None
-    assert files.cache_baselines == baselines
+    assert {entry.remote_path: entry.remote_baseline for entry in files.caches
+            if entry.remote_baseline is not None} == baselines
 
 
 @pytest.mark.parametrize("changed", [False, True])

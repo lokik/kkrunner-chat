@@ -59,13 +59,12 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         ),
         mapping=FileMapping(str(local), str(remote)),
         caches=(
-            entry("cache.dat"),
+            entry("cache.dat", remote_baseline=(2, 3)),
             entry("restart-*.pot", kind="pattern"),
             entry("restart-a.pot"),
-            FileEntry(remote_path=str(remote / "remote-only.dat")),
+            FileEntry(remote_path=str(remote / "remote-only.dat"), remote_baseline=(5, 7)),
             FileEntry(str(local / "local-only-cache.dat")),
         ),
-        cache_baselines={str(remote / "cache.dat"): (2, 3), str(remote / "remote-only.dat"): (5, 7)},
     )
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     context = FileContext(endpoint.target, StagingSpec(local_root=local, remote_root=remote))
@@ -87,8 +86,8 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
     try:
         assert runner.working_directory is run.execution.directory
         assert runner.files == files
-        assert runner.files.cache_baselines == {str(remote / "cache.dat"): (2, 3),
-                                                str(remote / "remote-only.dat"): (5, 7)}
+        assert runner.files.caches[0].remote_baseline == (2, 3)
+        assert runner.files.caches[3].remote_baseline == (5, 7)
     finally:
         runner.close()
 

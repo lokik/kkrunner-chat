@@ -603,9 +603,9 @@ def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
 
 def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baseline(tmp_path):
     stream = FileEntry(tmp_path / "out", availability_state="available")
-    cache = FileEntry(tmp_path / "cache", "/remote/cache", availability_state="available")
-    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,),
-                         cache_baselines={"/remote/cache": (10, 20)})
+    cache = FileEntry(tmp_path / "cache", "/remote/cache", availability_state="available",
+                      remote_baseline=(10, 20))
+    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,))
     assert files.skip_pending_files() is files
     assert files.fail_pending_files("irrelevant") is files
     assert files.retry_failed_files() is files
@@ -615,7 +615,7 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert updated.stdout.availability_state == updated.stderr.availability_state == "failed"
     assert updated.stdout.availability_message == updated.stderr.availability_message == "error"
     assert updated.caches[0] is cache
-    assert updated.cache_baselines == files.cache_baselines == {"/remote/cache": (10, 20)}
+    assert updated.caches[0].remote_baseline == (10, 20)
     assert files.stdout.availability_state == "available"
 
 
@@ -947,16 +947,16 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     files = FileManifest(input=entry("main"), inputs=(entry("input"),), stdin=entry("stdin"),
                          stdout=entry("stdout"), stderr=entry("stderr"),
                          outputs=(entry("output"), entry("scratch", collect=False)),
-                         caches=(entry("cache"), FileEntry(remote_path=remote / "remote-only")),
-                         cache_baselines={str(remote / "cache"): (10, 20),
-                                          str(remote / "remote-only"): (30, 40)})
+                         caches=(entry("cache", remote_path=remote / "cache", remote_baseline=(10, 20)),
+                                 FileEntry(remote_path=remote / "remote-only", remote_baseline=(30, 40))))
     context = FileContext(_OperationLoopbackTransport(), StagingSpec(local_root=local, remote_root=remote))
-    mapped = asyncio.run(context.map_manifest(files))
+    from kkrunner.runs.model import WorkingDirectory
+    mapped, _ = asyncio.run(context.map_footprint(files, WorkingDirectory(str(local))))
     assert tuple(item.remote_path for item in mapped.entries) == tuple(
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
         for item in files.entries
     )
-    assert mapped.cache_baselines == files.cache_baselines
+    assert tuple(item.remote_baseline for item in mapped.caches) == ((10, 20), (30, 40))
     skipped = mapped.skip_pending_files()
     assert skipped.input_entries == mapped.input_entries
     assert skipped.outputs[1] == mapped.outputs[1]
@@ -1057,3 +1057,30 @@ def test_resolved_directory_root_is_a_concrete_member(tmp_path):
                                          *(entry for entry in resolved.outputs if entry != directory)))
     checked = discover_local_files(pending)
     assert checked == resolved
+
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(tmp_path, kind):
+    from kkrunner.files.availability import record_result_patterns
+
+    local = tmp_path / "local"
+    declaration = FileEntry(local, "/remote/cache", kind="tree",
+                            remote_baseline=("directory",))
+    existing = FileEntry(remote_path="/remote/cache/kept", remote_baseline=(1, 2))
+    disappeared = FileEntry(remote_path="/remote/cache/gone", remote_baseline=(3, 4))
+    files = FileManifest(caches=(declaration, existing, disappeared))
+    result = record_result_patterns(
+        files, [("cache", declaration, [("/remote/cache", "directory"),
+                                       ("/remote/cache/kept", kind),
+                                       ("/remote/cache/new", "file")])],
+        remote_to_local=lambda path: local / path.rsplit("/", 1)[-1],
+    )
+    by_path = {entry.remote_path: entry for entry in result.caches}
+    assert len(result.caches) == len(by_path) == 4
+    assert by_path[existing.remote_path].local_path == str(local / "kept")
+    assert by_path[existing.remote_path].remote_baseline == existing.remote_baseline
+    assert by_path[existing.remote_path].kind == kind
+    assert by_path[disappeared.remote_path] is disappeared
+    assert by_path["/remote/cache/new"].remote_baseline is None
+    assert by_path["/remote/cache"].remote_baseline == ("directory",)

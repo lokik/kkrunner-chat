@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import chain
 from typing import Optional
@@ -32,6 +32,8 @@ class FileEntry:
     collect: bool = True
     write: bool = False
     version: Optional[FileVersion] = None
+    # Pre-launch observation of this cache's target pathname, not local provenance.
+    remote_baseline: Optional[tuple] = None
 
     def __post_init__(self):
         import os
@@ -59,6 +61,10 @@ class FileEntry:
             object.__setattr__(self, "availability_state", availability.value)
         if self.availability_message is not None and self.availability_state != FileAvailabilityState.FAILED:
             raise ValueError("An availability error belongs to a failed file")
+        if self.remote_baseline is not None:
+            if self.remote_path is None:
+                raise ValueError("A remote baseline requires a remote path")
+            object.__setattr__(self, "remote_baseline", tuple(self.remote_baseline))
         if self.version is not None:
             if isinstance(self.version, dict):
                 object.__setattr__(self, "version", FileVersion(**self.version))
@@ -102,7 +108,7 @@ class FileEntry:
             other = map_other(path) if map_other is not None else None
         local, target = (other, path) if remote else (path, other)
         return replace(self, local_path=local, remote_path=target,
-                       kind=kind)
+                       kind=kind, remote_baseline=None)
 
 
 class FileSyncPolicy(str, Enum):
@@ -174,8 +180,6 @@ class FileManifest:
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
     input: Optional[FileEntry] = None
-    # Pre-launch target metadata, keyed by concrete remote pathname.
-    cache_baselines: dict[str, tuple] = field(default_factory=dict, hash=False)
 
     @classmethod
     def from_spec(cls, spec, *, directory=None):
@@ -292,10 +296,6 @@ class FileManifest:
                 self, name,
                 tuple(item if isinstance(item, cls) else cls(**item) for item in items),
             )
-        if any(type(value) is not tuple for value in self.cache_baselines.values()):
-            object.__setattr__(self, "cache_baselines", {
-                path: tuple(value) for path, value in self.cache_baselines.items()
-            })
         for name in ("input", "stdout", "stderr", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):

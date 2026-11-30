@@ -241,8 +241,22 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 entry = replace(entry, optional=False)
             yield entry
 
-    return replace(files, outputs=tuple(resolved_entries("output", files.outputs)),
-                   caches=tuple(resolved_entries("cache", files.caches)))
+    caches = tuple(resolved_entries("cache", files.caches))
+    if remote:
+        # Attach the pre-launch observation to the selected member. Keep
+        # remote-only paths that disappeared for later cache cleanup.
+        baselines = {entry.remote_path: entry.remote_baseline for entry in files.caches
+                     if entry.remote_baseline is not None}
+        selected = {entry.remote_path for entry in caches
+                    if entry.local_path is not None and entry.kind != "pattern"}
+        caches = tuple(
+            replace(entry, remote_baseline=baselines[entry.remote_path])
+            if entry.local_path is not None and entry.kind != "pattern"
+            and entry.remote_path in baselines else entry
+            for entry in caches
+            if entry.local_path is not None or entry.remote_path not in selected
+        )
+    return replace(files, outputs=tuple(resolved_entries("output", files.outputs)), caches=caches)
 
 
 def result_discovery_plan(files, *, remote=False, include_streams=True):
@@ -392,6 +406,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         result_files.with_output_versions(versions),
         # Baselines are needed only until collection succeeds. Keep the
         # exact cache namespace (including remote-only paths) for deletion.
-        cache_baselines={},
+        caches=tuple(replace(entry, remote_baseline=None) if entry.remote_baseline is not None else entry
+                     for entry in result_files.caches),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )
