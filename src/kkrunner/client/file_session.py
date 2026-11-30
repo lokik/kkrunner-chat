@@ -247,37 +247,35 @@ class FileSession:
                 del plan[target]
         return plan, input_targets.intersection(plan)
 
-    def _input_digest_targets(self, plan, input_targets, digest_inputs):
+    def _input_digests(self, plan, input_targets, digest_inputs):
         # The named main input is also part of the immediate ExecutionOutcome.
         # Its target contents must match the local copy even without history.
         primary = self._files.input
-        return {target for target, entry in plan.items() if target in input_targets
-                and entry.kind == "file" and (digest_inputs or (
-                    primary is not None and (primary.local_path == entry.local_path or
-                        primary.kind in ("tree", "directory") and Path(entry.local_path).is_relative_to(primary.local_path))
-                ))}
+        # A None value is an outstanding digest request; a concrete value is
+        # evidence already obtained during staging or comparison.
+        return dict.fromkeys(target for target, entry in plan.items() if target in input_targets
+                             and entry.kind == "file" and (digest_inputs or (
+                                 primary is not None and (primary.local_path == entry.local_path or
+                                     primary.kind in ("tree", "directory") and Path(entry.local_path).is_relative_to(primary.local_path))
+                             )))
 
-    def _stage_inputs(self, plan, remote_root, digest_targets):
-        """Materialize concrete paths in place and return observed digests."""
+    def _stage_inputs(self, plan, remote_root, digests):
+        """Materialize concrete paths and update their digest evidence in place."""
         if self.input_policy == FileSyncPolicy.NEVER:
-            return {}
+            return
 
         directories = [target for target, entry in plan.items() if entry.kind == "directory"]
         if directories:
             self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
         regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
-        if not regular:
-            return {}
-        missing, digests = self._stage_regular_inputs(regular, remote_root, digest_targets)
-        for target in missing:
+        for target in self._stage_regular_inputs(regular, remote_root, digests):
             del plan[target]
-        return digests
 
-    def _stage_regular_inputs(self, group, remote_root, digest_targets):
+    def _stage_regular_inputs(self, group, remote_root, digests):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.input_policy
         transport = self.target
-        uploads, missing, digests = [], [], {}
+        uploads, missing = [], []
         candidates = group
         if policy == FileSyncPolicy.ALWAYS:
             candidates = {}
@@ -292,7 +290,7 @@ class FileSession:
         observed, local_info = _observe_file_pairs(
             transport, candidates,
             local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
-            digest_paths=digest_targets,
+            digest_paths=digests,
         )
         for target, entry in candidates.items():
             source = entry.local_path
@@ -305,6 +303,7 @@ class FileSession:
                 if not entry.optional:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
                 missing.append(target)
+                digests.pop(target, None)
                 continue
             if policy.should_transfer(local_value, remote_value):
                 uploads.append((source, target))
@@ -318,11 +317,11 @@ class FileSession:
                 [(os.path.realpath(source), target) for source, target in uploads],
                 source_directory=self.local_root,
                 destination_directory=remote_root,
-                digest=[target for _, target in uploads if target in digest_targets],
+                digest=[target for _, target in uploads if target in digests],
             )
             digests.update((target, digest) for target, digest in received.items()
                            if target in group and digest is not None)
-        return missing, digests
+        return missing
 
     def _cache_observations(self, manifest, plan, observation_paths, digest_paths, digests):
         """Capture cache metadata and remaining input digests in one observation."""
@@ -532,7 +531,7 @@ class FileSession:
         finally:
             self._files = manifest.publish_results(availability=availability, versions=versions)
 
-    def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
+    def _capture_staged_files(self, manifest, plan, input_targets, digests, *,
                                     sync, digest_inputs=True):
         """Publish concrete input members separately from their declarations."""
         inputs = {target: entry for target, entry in plan.items() if target in input_targets}
@@ -551,7 +550,7 @@ class FileSession:
         else:
             capture_caches = bool(manifest.caches) and self.output_policy != FileSyncPolicy.NEVER
             digest_paths = [target for target in inputs
-                            if target in digest_targets and target not in digests]
+                            if target in digests and digests[target] is None]
             # NEVER suppresses transfer, not observation of the materialized
             # set. A named input may be absent without blocking execution.
             verify = self.input_policy == FileSyncPolicy.NEVER
@@ -583,9 +582,10 @@ class FileSession:
                 for target in observation_paths:
                     if target not in present:
                         del plan[target]
+                        digests.pop(target, None)
             selected = (
                 (entry, FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
-                 if entry.kind == "file" and target in digests else None)
+                 if entry.kind == "file" and digests.get(target) is not None else None)
                 for target, entry in inputs.items() if target in plan
             )
 
@@ -659,10 +659,10 @@ class FileSession:
 
             plan, input_targets = self._resolve_inputs(manifest)
             remote_root = None if self.is_local else manifest.mapping.remote_root
-            digest_targets = self._input_digest_targets(plan, input_targets, digest_inputs)
-            digests = self._stage_inputs(plan, remote_root, digest_targets)
+            digests = self._input_digests(plan, input_targets, digest_inputs)
+            self._stage_inputs(plan, remote_root, digests)
             captured = self._capture_staged_files(
-                manifest, plan, input_targets, digest_targets, digests,
+                manifest, plan, input_targets, digests,
                 sync=sync, digest_inputs=digest_inputs,
             )
             request = target_request(

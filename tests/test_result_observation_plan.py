@@ -105,7 +105,8 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     )
 
 
-def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("request_digests", [False, True])
+def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monkeypatch, request_digests):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
@@ -132,7 +133,8 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
-    missing, digests = session._stage_regular_inputs(entries, remote, set(entries))
+    digests = dict.fromkeys(entries) if request_digests else {}
+    missing = session._stage_regular_inputs(entries, remote, digests)
     assert not missing
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
@@ -159,9 +161,10 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
-            session._stage_regular_inputs({str(remote): entry}, tmp_path, ())
+            session._stage_regular_inputs({str(remote): entry}, tmp_path, {})
     else:
-        missing, digests = session._stage_regular_inputs({str(remote): entry}, tmp_path, ())
+        digests = {str(remote): None}
+        missing = session._stage_regular_inputs({str(remote): entry}, tmp_path, digests)
         assert missing == [str(remote)]
         assert not digests
 
@@ -198,8 +201,9 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)), None)
-    missing, digests = session._stage_regular_inputs(
-        {str(remote): entry}, tmp_path, {str(remote)},
+    digests = {str(remote): None}
+    missing = session._stage_regular_inputs(
+        {str(remote): entry}, tmp_path, digests,
     )
     assert not missing
     assert len(reads) == 2
@@ -232,7 +236,8 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), input_sync="always"), None)
-    missing, digests = session._stage_regular_inputs(group, remote, set(group))
+    digests = dict.fromkeys(group)
+    missing = session._stage_regular_inputs(group, remote, digests)
     retained = str(remote / "retained")
     absent = str(remote / "missing")
     destinations = [str(remote / name) for name in ("one", "two")]
@@ -267,7 +272,8 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy), None)
-    missing, digests = session._stage_regular_inputs({path: entry}, tmp_path, {path})
+    digests = {path: None}
+    missing = session._stage_regular_inputs({path: entry}, tmp_path, digests)
     if remote_kind == "empty":
         assert missing == []
         assert digests == {path: query_files([path], digest=True)[0]["digest"]}
@@ -354,7 +360,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     session = FileSession(SshTarget("cluster"), files, None)
     digests = {first: "a" * 64, second: "b" * 64, cache: "c" * 64}
     captured = session._capture_staged_files(
-        files, plan, {first, second}, {first, second}, digests, sync=False,
+        files, plan, {first, second}, digests, sync=False,
     )
     assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
     assert [entry.version.digest for entry in captured.inputs.entries] == [digests[first], digests[second]]
@@ -382,7 +388,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     captured = session._capture_staged_files(
-        files, plan, {present, missing}, set(), {}, sync=False,
+        files, plan, {present, missing}, {}, sync=False,
     )
     assert list(plan) == [present, cache]
     member, = captured.inputs.entries
