@@ -106,7 +106,13 @@ def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
     replacement = _record(manager, client, tmp_path)
 
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(replacement, recover_conflicts=True)
+        manager.reserve(replacement)
+    assert client.recovery_calls == []
+    assert manager.store.get(uncertain.id) == uncertain
+
+    manager.refresh((uncertain,))
+    with pytest.raises(DuplicateSubmissionError):
+        manager.reserve(replacement)
 
     stored = manager.store.get(uncertain.id)
     assert stored.state == expected_state

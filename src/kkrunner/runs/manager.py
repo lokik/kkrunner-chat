@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
-from functools import partial
 from threading import RLock
 
 from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
@@ -227,10 +226,8 @@ class RunManager:
         )
         return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
 
-    def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
-        """Reserve atomically; optionally request a separate conflict recovery first."""
-        if recover_conflicts:
-            return self._reserve_with_recovery(partial(self.reserve, record, preprocessing=preprocessing))
+    def reserve(self, record, *, preprocessing=False):
+        """Reserve atomically; raise on conflicts without refreshing other runs."""
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
         if self.store is None:
@@ -296,45 +293,6 @@ class RunManager:
             conflict_stores = () if store is None else (store,)
         with self._scoped_reservation(scope, conflict_stores=conflict_stores):
             yield
-
-    def _can_recover_conflict(self, record):
-        if record.file_state == RunFileState.PREPROCESSING:
-            return True
-        if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
-            return False  # These phases require an explicit application processor.
-        if record.state.is_terminal and record.file_state.is_finalizing:
-            # Publication is already confirmed; no native backend is needed.
-            # Recovery must not implicitly download from a separate filesystem.
-            target = record.execution.target
-            return (record.file_failure_phase == FailurePhase.OUTPUT
-                    or target.available and not requires_file_transfer(
-                        target, shared_filesystem=record.files.shared_filesystem,
-                    ))
-        if not record.execution.available:
-            return False
-        if self._needs_submission_recovery(record):
-            return True
-        if record.execution.backend_id is None:
-            return False
-        return not record.execution.backend.implementation.independent_outcome
-
-    def _reserve_with_recovery(self, attempt):
-        """Recover abandoned conflicts outside reservation locks."""
-        attempted_refresh = set()
-        while True:
-            try:
-                return attempt()
-            except DuplicateSubmissionError as conflict:
-                refreshable = tuple(
-                    item for item in conflict.conflicts
-                    if isinstance(item, RunRecord)
-                    and item.key not in attempted_refresh
-                    and self._can_recover_conflict(item)
-                )
-                if not refreshable:
-                    raise
-                attempted_refresh.update(item.key for item in refreshable)
-            self.refresh(refreshable)
 
     def _claim_client_files(self, record, *, required=True, busy_error=None):
         """Claim the store's file ownership without waiting for another client."""
@@ -459,10 +417,9 @@ class RunManager:
                 or current.files.captured_at is not None):
             raise ValueError("Only failed downloads of ended jobs can be retried")
         # File ownership keeps the manifest stable while reserving.
-        return self._reserve_with_recovery(partial(
-            self._reactivate_file_reservation,
+        return self._reactivate_file_reservation(
             current, RunFileState.COLLECTING, files=current.files.retry_failed_files(),
-        ))
+        )
 
     def collect_files(self, run):
         """Finish confirmed output collection, including an explicit download retry.
@@ -496,9 +453,7 @@ class RunManager:
             else:
                 check_processing(record)
                 try:
-                    claimed = self._reserve_with_recovery(partial(
-                        self._reactivate_file_reservation, record, RunFileState.POSTPROCESSING,
-                    ))
+                    claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
                     verify_processing_files(claimed)
                 except BaseException:
                     # An interrupted waiter may have lost the return value of

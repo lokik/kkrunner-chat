@@ -148,7 +148,7 @@ def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
         assert not memory.runs()
         assert not disk.runs()
         with pytest.raises(DuplicateSubmissionError):
-            other.reserve(reader, recover_conflicts=True)
+            other.reserve(reader)
         with pytest.raises(DuplicateSubmissionError):
             with other.preprocessing_reservation(spec.file_plan):
                 pytest.fail("Conflicting save-only operation entered")
@@ -198,7 +198,7 @@ def test_save_only_is_not_an_observable_run(tmp_path):
         assert isinstance(active, FileReservation)
         assert manager.refresh() == ()
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(proposed, recover_conflicts=True)
+            manager.reserve(proposed)
     assert not manager.conflicts(proposed)
 
 
@@ -494,7 +494,7 @@ def test_untracked_completion_keeps_one_record_without_registering(tmp_path, mon
     assert run.record.file_state == RunFileState.POSTPROCESSED
 
 
-def test_rejected_tracked_submission_remains_a_local_record(tmp_path):
+def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     spec = ExecutionSpec(
         (sys.executable, "-c", "pass"),
@@ -502,9 +502,9 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path):
     )
     existing = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan)))
     run = ExecutionClient().create_run(spec, tracked=manager)
-    with manager.store.observation_lock(existing):
-        with pytest.raises(DuplicateSubmissionError):
-            run.run()
+    monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
+    with pytest.raises(DuplicateSubmissionError):
+        run.run()
     assert run.record.store is None
     assert run.record.state == RunState.NEW
     assert run.record.file_state == RunFileState.FAILED
