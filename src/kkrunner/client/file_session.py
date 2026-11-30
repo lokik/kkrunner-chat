@@ -247,30 +247,6 @@ class FileSession:
                 del plan[target]
         return plan, input_targets.intersection(plan)
 
-    def _input_digests(self, plan, input_targets, digest_inputs):
-        # The named main input is also part of the immediate ExecutionOutcome.
-        # Its target contents must match the local copy even without history.
-        primary = self._files.input
-        # A None value is an outstanding digest request; a concrete value is
-        # evidence already obtained during staging or comparison.
-        return dict.fromkeys(target for target, entry in plan.items() if target in input_targets
-                             and entry.kind == "file" and (digest_inputs or (
-                                 primary is not None and (primary.local_path == entry.local_path or
-                                     primary.kind in ("tree", "directory") and Path(entry.local_path).is_relative_to(primary.local_path))
-                             )))
-
-    def _stage_inputs(self, plan, remote_root, digests):
-        """Materialize concrete paths and update their digest evidence in place."""
-        if self.input_policy == FileSyncPolicy.NEVER:
-            return
-
-        directories = [target for target, entry in plan.items() if entry.kind == "directory"]
-        if directories:
-            self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
-        regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
-        for target in self._stage_regular_inputs(regular, remote_root, digests):
-            del plan[target]
-
     def _stage_regular_inputs(self, group, remote_root, digests):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.input_policy
@@ -547,13 +523,34 @@ class FileSession:
         finally:
             self._files = manifest.publish_results(availability=availability, versions=versions)
 
-    def _capture_staged_files(self, manifest, plan, input_targets, digests, *,
-                                    sync, digest_inputs=True):
-        """Publish concrete input members separately from their declarations."""
-        inputs = {target: entry for target, entry in plan.items() if target in input_targets}
+    def _materialize_inputs(self, manifest, plan, input_targets, *, sync, digest_inputs=True):
+        """Stage concrete paths and capture the resulting input identities."""
+        local = self.files_are_local
+        if not local:
+            # The named main input is also part of the immediate ExecutionOutcome.
+            # None marks a requested digest until staging or observation supplies it.
+            primary = manifest.input
+            digests = dict.fromkeys(
+                target for target, entry in plan.items() if target in input_targets
+                and entry.kind == "file" and (digest_inputs or (
+                    primary is not None and (primary.local_path == entry.local_path or
+                        primary.kind in ("tree", "directory")
+                        and Path(entry.local_path).is_relative_to(primary.local_path))
+                ))
+            )
+            verify = self.input_policy == FileSyncPolicy.NEVER
+            if not verify:
+                remote_root = manifest.mapping.remote_root
+                directories = [target for target, entry in plan.items() if entry.kind == "directory"]
+                if directories:
+                    self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
+                regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
+                for target in self._stage_regular_inputs(regular, remote_root, digests):
+                    del plan[target]
 
+        inputs = {target: entry for target, entry in plan.items() if target in input_targets}
         caches = manifest.caches
-        if self.files_are_local:
+        if local:
             from kkrunner.files.availability import snapshot_paths
 
             versions = snapshot_paths(
@@ -568,7 +565,6 @@ class FileSession:
                             if target in digests and digests[target] is None]
             # NEVER suppresses transfer, not observation of the materialized
             # set. A named input may be absent without blocking execution.
-            verify = self.input_policy == FileSyncPolicy.NEVER
             observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
                                  if verify else digest_paths)
             caches, present = self._observe_staged_files(
@@ -644,11 +640,8 @@ class FileSession:
                 self.target.run(("mkdir", "-p", "--", directory.target))
 
             plan, input_targets = self._resolve_inputs(manifest)
-            remote_root = None if self.is_local else manifest.mapping.remote_root
-            digests = self._input_digests(plan, input_targets, digest_inputs)
-            self._stage_inputs(plan, remote_root, digests)
-            captured = self._capture_staged_files(
-                manifest, plan, input_targets, digests,
+            captured = self._materialize_inputs(
+                manifest, plan, input_targets,
                 sync=sync, digest_inputs=digest_inputs,
             )
             request = target_request(

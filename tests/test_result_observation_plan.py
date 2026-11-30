@@ -347,33 +347,45 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
 
 
 def test_remote_input_capture_uses_each_target_receipt(tmp_path):
-    from kkrunner.files.manifest import FileMapping
+    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
     source = local / "source"
     first, second, cache = (str(remote / name) for name in ("first", "second", "cache"))
+    for name in ("first", "second", "cache"):
+        (remote / name).write_text(name)
     plan = {first: FileEntry(source, first),
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
-    files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote))
-    session = FileSession(SshTarget("cluster"), files)
-    digests = {first: "a" * 64, second: "b" * 64, cache: "c" * 64}
-    captured = session._capture_staged_files(
-        files, plan, {first, second}, digests, sync=False,
-    )
+    files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote),
+                         input_sync="missing")
+    calls = []
+
+    class Target(_OperationLoopbackTransport):
+        def call(self, operation, *args, **kwargs):
+            calls.append(operation.function)
+            return super().call(operation, *args, **kwargs)
+
+    session = FileSession(Target(), files)
+    captured = session._materialize_inputs(files, plan, {first, second}, sync=False)
+    assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
-    assert [entry.version.digest for entry in captured.inputs.entries] == [digests[first], digests[second]]
+    assert [entry.version.digest for entry in captured.inputs.entries] == [
+        item["digest"] for item in query_files([first, second], digest=True)
+    ]
     assert all(entry.availability_state == "available" for entry in captured.inputs.entries)
     assert list(plan) == [first, second, cache]
 
 
 @pytest.mark.parametrize("with_cache", [False, True])
-def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, monkeypatch, with_cache):
-    from kkrunner.files.manifest import FileMapping
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
+@pytest.mark.parametrize("digest_inputs", [False, True])
+def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, with_cache, digest_inputs):
     from kkrunner.files.manifest import OutputDeclarations
     from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
 
     remote.mkdir()
     (remote / "present").write_text("data")
@@ -392,16 +404,17 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             return super().call(operation, *args, **kwargs)
 
     session = FileSession(Target(), files)
-    digests = {present: None, missing: None}
-    captured = session._capture_staged_files(
-        files, plan, {present, missing}, digests, sync=False,
+    captured = session._materialize_inputs(
+        files, plan, {present, missing}, sync=False, digest_inputs=digest_inputs,
     )
     assert len(calls) == 1
     assert list(plan) == [present, cache]
     member, = captured.inputs.entries
     assert member.remote_path == present
-    assert member.version.digest == query_files([present], digest=True)[0]["digest"]
-    assert digests == {present: member.version.digest}
+    if digest_inputs:
+        assert member.version.digest == query_files([present], digest=True)[0]["digest"]
+    else:
+        assert member.version is None
     if with_cache:
         assert captured.caches[0].remote_baseline == tuple(query_files([cache])[0]["fingerprint"])
     else:

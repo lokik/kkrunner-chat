@@ -701,7 +701,8 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
 
     client = ExecutionClient(target=Observed())
     staging_directory, session = client.file_session(ExecutionSpec(
-        ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote)),
+        ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote),
+                                        input_sync="never"),
     ).file_plan)
     paths = {
         str(remote / name): (str(tmp_path / name), kind)
@@ -710,9 +711,8 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     }
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
-    digests = session._input_digests(plan, set(plan), True)
-    captured = session._capture_staged_files(
-        session.files, plan, set(plan), digests, sync=False,
+    captured = session._materialize_inputs(
+        session.files, plan, set(plan), sync=False,
     )
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
