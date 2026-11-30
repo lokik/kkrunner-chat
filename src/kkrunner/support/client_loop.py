@@ -149,16 +149,3 @@ def run_on_client_loop_sync(function, /, *args, **kwargs):
         raise interrupted
     return future.result()
 
-
-def schedule_on_client_loop(callback, *, immediate=False):
-    """Dispatch a short control operation on the process-local client loop."""
-    loop = _client_loop()
-    if immediate:
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        if current is loop:
-            callback()
-            return
-    loop.call_soon_threadsafe(callback)

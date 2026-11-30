@@ -496,6 +496,8 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
                             pytest.fail("Confirmed terminal state needs no loss publication"))
     if when == "before_start":
         job.stop_observation()
+        monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop",
+                            lambda *a, **k: pytest.fail("Stopped observation needs no loop"))
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(drive_native, job)
