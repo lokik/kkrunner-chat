@@ -155,6 +155,54 @@ def test_completion_postprocesses_native_outcomes(tmp_path, return_code, expecte
     else:
         assert stored.return_code == return_code
 
+
+def test_cancelled_run_collects_without_postprocessing(tmp_path):
+    manager = _manager(tmp_path)
+    executor = _Executor()
+    processed = []
+    run = executor.create_run(
+        _spec(tmp_path), tracked=manager,
+        process_result=processed.append,
+    )
+    run.submit()
+    (tmp_path / "case.out").write_text("partial result")
+    run.cancel().result(timeout=5)
+
+    result = run.wait()
+
+    assert result.state == RunState.CANCELLED
+    assert processed == []
+    stored = manager.store.get(run.id)
+    assert stored.processing_required
+    assert stored.state == RunState.CANCELLED
+    assert stored.file_state == RunFileState.DONE
+    assert stored.files.captured_at is not None
+
+
+@pytest.mark.parametrize("file_state", [
+    RunFileState.READY, RunFileState.POSTPROCESSING, RunFileState.FAILED,
+])
+def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
+    from dataclasses import replace
+    from kkrunner.runs.processing import collection_fields
+
+    manager = _manager(tmp_path)
+    record = manager.new_record(directory=tmp_path, processing_required=True)
+    record = manager.store.save(replace(
+        record, state=RunState.CANCELLED, file_state=file_state,
+        files=capture_result_files(record.files),
+        file_failure_phase=(FailurePhase.POSTPROCESSING
+                            if file_state == RunFileState.FAILED else None),
+    ))
+    if file_state == RunFileState.READY:
+        assert collection_fields(record)["file_state"] == RunFileState.DONE
+    processed = []
+    with pytest.raises(ValueError, match="Cancelled calculations"):
+        manager.retry_postprocessing(record, processed.append)
+    assert processed == []
+    assert manager.store.get(record.id) == record
+
+
 def test_refresh_batches_status_queries(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
