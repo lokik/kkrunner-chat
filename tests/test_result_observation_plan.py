@@ -367,29 +367,42 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     assert list(plan) == [first, second, cache]
 
 
-def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_cache", [False, True])
+def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, monkeypatch, with_cache):
     from kkrunner.files.manifest import FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
+    from kkrunner.files.manifest import OutputDeclarations
+    from .test_remote import _OperationLoopbackTransport
+
     remote.mkdir()
     (remote / "present").write_text("data")
+    (remote / "cache").write_text("cache data")
     plan = {str(remote / name): FileEntry(local / name, remote / name)
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
     files = FileManifest(inputs=(plan[present], plan[missing]),
+                         outputs=OutputDeclarations(caches=(plan[cache],) if with_cache else ()),
                          mapping=FileMapping(local, remote), input_sync="never")
-    session = FileSession(SshTarget("cluster"), files)
+    calls = []
 
-    def observe(target, paths, *, digest=False):
-        assert paths == [present, missing]
-        assert digest is False
-        return query_files(paths, digest=digest)
+    class Target(_OperationLoopbackTransport):
+        def call(self, operation, *args, **kwargs):
+            calls.append((args, kwargs))
+            return super().call(operation, *args, **kwargs)
 
-    monkeypatch.setattr(transport, "query_target_files", observe)
+    session = FileSession(Target(), files)
+    digests = {present: None, missing: None}
     captured = session._capture_staged_files(
-        files, plan, {present, missing}, {}, sync=False,
+        files, plan, {present, missing}, digests, sync=False,
     )
+    assert len(calls) == 1
     assert list(plan) == [present, cache]
     member, = captured.inputs.entries
     assert member.remote_path == present
-    assert member.version is None
+    assert member.version.digest == query_files([present], digest=True)[0]["digest"]
+    assert digests == {present: member.version.digest}
+    if with_cache:
+        assert captured.caches[0].remote_baseline == tuple(query_files([cache])[0]["fingerprint"])
+    else:
+        assert captured.caches == ()
