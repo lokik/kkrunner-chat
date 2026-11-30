@@ -17,8 +17,10 @@ def _streams(stdout=None, stderr=None):
     return SupervisorStreams(stream_paths(stdout, stderr))
 
 
+@pytest.fixture
 def _socket_path():
-    return str(Path(tempfile.mkdtemp(prefix="kkrunner-test-")) / "socket")
+    with tempfile.TemporaryDirectory(prefix="kkrunner-test-") as directory:
+        yield lambda: str(Path(tempfile.mkdtemp(dir=directory)) / "socket")
 
 
 def _registered(streams):
@@ -31,7 +33,7 @@ async def _wait_registered(streams):
         await asyncio.sleep(0)
 
 
-def test_supervisor_live_replay_and_terminal(tmp_path):
+def test_supervisor_live_replay_and_terminal(tmp_path, _socket_path):
 
     async def run():
         output = tmp_path / "out"
@@ -60,7 +62,7 @@ def test_supervisor_live_replay_and_terminal(tmp_path):
     asyncio.run(run())
 
 
-def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch):
+def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _socket_path):
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def run():
@@ -106,7 +108,7 @@ def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
-def test_supervisor_follow_resumes_from_offset(tmp_path):
+def test_supervisor_follow_resumes_from_offset(tmp_path, _socket_path):
 
     async def run():
         streams = _streams(tmp_path / "out", tmp_path / "err")
@@ -130,7 +132,7 @@ def test_supervisor_follow_resumes_from_offset(tmp_path):
     asyncio.run(run())
 
 
-def test_supervisor_merged_output_uses_one_cursor(tmp_path):
+def test_supervisor_merged_output_uses_one_cursor(tmp_path, _socket_path):
 
     async def run():
         target = tmp_path / "merged"
@@ -155,7 +157,7 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path):
 
 
 @pytest.mark.parametrize("finished", [False, True])
-def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monkeypatch, finished):
+def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monkeypatch, finished, _socket_path):
     import io
     from kkrunner.backends.implementations.supervised import backend
 
@@ -252,7 +254,7 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("output", [False, True])
 @pytest.mark.parametrize("offsets", [None, {}, {"out": 0}])
-def test_supervisor_requires_complete_cursors_for_observation(tmp_path, output, offsets):
+def test_supervisor_requires_complete_cursors_for_observation(tmp_path, output, offsets, _socket_path):
     import json
     from kkrunner.backends.implementations.supervised.streams import MAGIC
 
@@ -290,7 +292,7 @@ def test_supervisor_requires_complete_cursors_for_observation(tmp_path, output, 
 
 
 @pytest.mark.parametrize("output", [None, 0, "true"])
-def test_supervisor_requires_explicit_boolean_subscription(tmp_path, output):
+def test_supervisor_requires_explicit_boolean_subscription(tmp_path, output, _socket_path):
     import json
 
     async def check():
@@ -315,7 +317,7 @@ def test_supervisor_requires_explicit_boolean_subscription(tmp_path, output):
     asyncio.run(check())
 
 
-def test_supervisor_rejects_offsets_outside_spool(tmp_path):
+def test_supervisor_rejects_offsets_outside_spool(tmp_path, _socket_path):
 
     async def run():
         streams = _streams(tmp_path / "out", tmp_path / "err")
@@ -330,7 +332,7 @@ def test_supervisor_rejects_offsets_outside_spool(tmp_path):
     asyncio.run(run())
 
 
-def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_path):
+def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_path, _socket_path):
     import socket
 
     async def run():
@@ -380,7 +382,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
     asyncio.run(run())
 
 
-def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeypatch):
+def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeypatch, _socket_path):
     import socket
 
     async def run():
@@ -433,7 +435,7 @@ def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeyp
 
 
 @pytest.mark.parametrize("persist_streams", (False, True))
-def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, persist_streams):
+def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, persist_streams, _socket_path):
 
     async def run():
         out = tmp_path / "out" if persist_streams else None
@@ -461,7 +463,7 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
     asyncio.run(run())
 
 
-def test_none_streams_live_only_without_spool_files(tmp_path):
+def test_none_streams_live_only_without_spool_files(tmp_path, _socket_path):
 
     async def run():
         streams = _streams(None, None)
@@ -488,7 +490,7 @@ def test_none_streams_live_only_without_spool_files(tmp_path):
     asyncio.run(run())
 
 
-def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path):
+def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path, _socket_path):
 
     async def run():
         streams = _streams(None, None)
@@ -510,7 +512,7 @@ def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path):
     asyncio.run(run())
 
 
-def test_supervisor_writes_declared_output_during_execution(tmp_path):
+def test_supervisor_writes_declared_output_during_execution(tmp_path, _socket_path):
 
     async def run():
         output, error = (tmp_path / "out", tmp_path / "err")
@@ -532,7 +534,7 @@ def test_supervisor_writes_declared_output_during_execution(tmp_path):
     asyncio.run(run())
 
 
-def test_terminal_drains_slow_client_and_closes_connection(tmp_path):
+def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _socket_path):
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def run():
@@ -674,7 +676,7 @@ def test_replaying_saved_channel_does_not_send_live_duplicates():
 
 
 @pytest.mark.parametrize("disconnect", [False, True])
-def test_attached_live_only_backpressure(tmp_path, disconnect):
+def test_attached_live_only_backpressure(tmp_path, disconnect, _socket_path):
     import socket
     from kkrunner.backends.implementations.supervised.streams import receive
 
@@ -718,7 +720,21 @@ def test_attached_live_only_backpressure(tmp_path, disconnect):
     asyncio.run(run())
 
 
-def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path):
+def test_supervisor_streams_never_remove_caller_owned_directory(_socket_path):
+    async def check():
+        path = Path(_socket_path())
+        sibling = path.with_name("unrelated")
+        sibling.write_text("keep")
+        streams = _streams()
+        await streams.start(str(path))
+        await streams.finish({"state": "finished", "return_code": 0})
+        assert not path.exists()
+        assert sibling.read_text() == "keep"
+
+    asyncio.run(check())
+
+
+def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path):
 
     async def check():
         out = tmp_path / "out"
@@ -730,12 +746,13 @@ def test_supervisor_start_closes_first_stream_if_second_cannot_open(tmp_path):
         assert streams.channels["out"].spool.closed
         assert streams.channels["err"].spool is None
         assert streams._server is None
-        assert not Path(streams.socket_path).parent.exists()
+        assert Path(streams.socket_path).parent.is_dir()
+        assert not Path(streams.socket_path).exists()
 
     asyncio.run(check())
 
 
-def test_supervisor_start_closes_streams_and_directory_on_socket_bind_error(tmp_path, monkeypatch):
+def test_supervisor_start_closes_streams_without_removing_directory_on_socket_bind_error(tmp_path, monkeypatch, _socket_path):
 
     async def fail_bind(*args, **kwargs):
         raise OSError("cannot bind supervisor socket")
@@ -749,12 +766,13 @@ def test_supervisor_start_closes_streams_and_directory_on_socket_bind_error(tmp_
         assert all(channel.spool.closed for channel in streams.channels.values())
         assert streams._server is None
         assert not (tmp_path / "out").is_dir()
-        assert not Path(streams.socket_path).parent.exists()
+        assert Path(streams.socket_path).parent.is_dir()
+        assert not Path(streams.socket_path).exists()
 
     asyncio.run(check())
 
 
-def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch):
+def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socket_path):
     from kkrunner.backends.implementations.supervised import streams as module
 
     def fail_chmod(path, mode):
@@ -769,12 +787,13 @@ def test_supervisor_start_closes_bound_server_if_chmod_fails(tmp_path, monkeypat
         assert streams.channels["out"].spool.closed
         assert streams._server is not None
         assert not streams._server.is_serving()
-        assert not Path(streams.socket_path).parent.exists()
+        assert Path(streams.socket_path).parent.is_dir()
+        assert not Path(streams.socket_path).exists()
 
     asyncio.run(check())
 
 
-def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, monkeypatch):
+def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, monkeypatch, _socket_path):
     """A second failure from finish() must not mask the original error."""
     import os
 
@@ -799,12 +818,13 @@ def test_supervisor_start_preserves_failure_when_cleanup_also_fails(tmp_path, mo
         assert raised.value is startup_error
         assert raised.value.__cause__ is cleanup_error
         assert streams.channels["out"].spool.closed
-        assert not os.path.exists(os.path.dirname(streams.socket_path))
+        assert os.path.isdir(os.path.dirname(streams.socket_path))
+        assert not os.path.exists(streams.socket_path)
 
     asyncio.run(check())
 
 
-def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes():
+def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_socket_path):
     async def run():
         streams = _streams()
         await streams.start(_socket_path())
@@ -819,7 +839,7 @@ def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes():
 
 
 @pytest.mark.parametrize("initial", [False, True])
-def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initial):
+def test_follow_supports_async_output_sinks_on_both_connections(tmp_path, initial, _socket_path):
     import io
     import socket
 
@@ -941,7 +961,7 @@ def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
 
 
 @pytest.mark.parametrize("detached", [False, True])
-def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detached):
+def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detached, _socket_path):
     import socket
     from kkrunner.backends.implementations.supervised.streams import receive
 
@@ -980,7 +1000,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
 
 
 @pytest.mark.parametrize("detached", [False, True])
-def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, detached):
+def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, detached, _socket_path):
     import socket
     from kkrunner.backends.implementations.supervised.streams import receive
 
@@ -1022,7 +1042,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
 
 
 @pytest.mark.parametrize("same_directory", [True, False])
-def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories(tmp_path, monkeypatch, same_directory):
+def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories(tmp_path, monkeypatch, same_directory, _socket_path):
     import os
     from kkrunner.backends.implementations.supervised import streams as module
 
@@ -1133,7 +1153,7 @@ def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path,
 
 
 @pytest.mark.parametrize("initial", [False, True])
-def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path, initial):
+def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_path, initial, _socket_path):
     import socket
 
     async def run():
@@ -1187,7 +1207,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
     asyncio.run(run())
 
 
-def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monkeypatch):
+def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monkeypatch, _socket_path):
     async def run():
         streams = _streams(tmp_path / "out", None)
         reading = asyncio.Event()
@@ -1234,7 +1254,7 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
     asyncio.run(run())
 
 
-def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, monkeypatch):
+def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, monkeypatch, _socket_path):
     import os
     import socket
 
