@@ -81,7 +81,7 @@ class _Executor(ExecutionClient):
         self.status_calls = []
         self.on_submit = None
 
-    def create_run_parts(self, spec, *, submission_key=None):
+    def create_run_parts(self, spec):
         runner = _RawRunner(on_submit=self.on_submit)
         runner.spec = spec
         self.runners.append(runner)

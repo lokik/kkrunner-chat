@@ -207,7 +207,8 @@ class Job:
                 request, self._request = self._request, None
                 try:
                     identity, status = await self.execution.submit(
-                        request, self._observed_output, output_requested=self._output_requested,
+                        dict(request, submission_key=before.execution.submission_key),
+                        self._observed_output, output_requested=self._output_requested,
                         submit_only=submit_only,
                     )
                 except SubmissionNotStarted as exc:

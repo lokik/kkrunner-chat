@@ -16,8 +16,15 @@ def native_job(execution, *, initial_status=None, client=None, files=None, backe
 
 
 def create_job_parts(client, spec, *, submission_key=None):
-    execution, files = client.create_run_parts(spec, submission_key=submission_key)
-    return native_job(execution, client=client, files=files), files
+    from dataclasses import replace
+
+    execution, files = client.create_run_parts(spec)
+    job = native_job(execution, client=client, files=files)
+    record = job._run.record
+    job._run._record = replace(
+        record, execution=replace(record.execution, submission_key=submission_key),
+    )
+    return job, files
 
 
 def prepare_native_submission(job, request, **observation):

@@ -69,7 +69,7 @@ class _Executor(ExecutionClient):
     async def acknowledge_async(self, record):
         pass
 
-    def create_run_parts(self, spec, *, submission_key=None):
+    def create_run_parts(self, spec):
         runner = _Runner()
         runner.spec = spec
         self.runners.append(runner)
@@ -136,10 +136,12 @@ def test_submitting_record_contains_submission_key_before_backend_submit(tmp_pat
     seen = []
     original_submit = backend.submit
 
-    async def submit(*args, **kwargs):
+    async def submit(request, *args, **kwargs):
         record = store.get(run.id)
+        assert request["submission_key"] == record.execution.submission_key
+        assert request["submission_key"]
         seen.append(record)
-        return await original_submit(*args, **kwargs)
+        return await original_submit(request, *args, **kwargs)
 
     backend.submit = submit
     run.submit()
