@@ -16,7 +16,6 @@ from kkrunner.backends import PsijBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.backends.implementations.psij import backend as operations
-from kkrunner.backends.implementations.psij.submission import prepare_job
 from kkrunner.backends.support.scheduler import prepare_outputs
 from kkrunner.backends.implementations.psij.backend import psij_status
 from tests._helpers import local_execution_request
@@ -95,6 +94,14 @@ def request_at(tmp_path, *, spec=None):
         spec = ExecutionSpec(("program",), directory=str(tmp_path),
                              output_file=str(tmp_path / "run.out"))
     return local_execution_request(spec)
+
+
+def submit_native(monkeypatch, request):
+    executor = NativeExecutor()
+    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    PsijBackend.submit(request)
+    job, = executor.submitted
+    return job
 
 
 def handle(native_id="123", executor_name="slurm", url=None):
@@ -219,13 +226,13 @@ def test_preparation_error_is_definitively_not_submitted(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("process_count", (None, 16))
-def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_count):
+def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_count, monkeypatch):
     spec = ExecutionSpec(
         ("serial",), mpi_argv=("parallel", "input.inp"),
         mpi=MpiSpec(required=True, autodetect=True, process_count=process_count),
         directory=str(tmp_path), stdin="input.inp",
     )
-    job = prepare_job(PSIJ, request_at(tmp_path, spec=spec))
+    job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
     native = job.spec
     assert native.executable == "parallel"
     assert native.arguments == ["input.inp"]
@@ -236,13 +243,13 @@ def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_co
         assert native.resources.process_count == process_count
 
 
-def test_mpi_stdin_can_be_disabled_independently(tmp_path):
+def test_mpi_stdin_can_be_disabled_independently(tmp_path, monkeypatch):
     spec = ExecutionSpec(
         ("serial",), mpi_argv=("parallel",),
         mpi=MpiSpec(required=True, autodetect=True, process_count=2),
         mpi_uses_stdin=False, stdin="input.inp", directory=str(tmp_path),
     )
-    native = prepare_job(PSIJ, request_at(tmp_path, spec=spec)).spec
+    native = submit_native(monkeypatch, request_at(tmp_path, spec=spec)).spec
     assert native.stdin_path is None
 
 
@@ -251,13 +258,13 @@ def test_mpi_stdin_can_be_disabled_independently(tmp_path):
     ("mpirun", 4, ["-np", "4"]),
     ("srun", 4, ["-n", "4"]),
 ])
-def test_scheduler_explicit_launcher_does_not_probe_compute_node_binary(tmp_path, launcher, count, flags):
+def test_scheduler_explicit_launcher_does_not_probe_compute_node_binary(tmp_path, launcher, count, flags, monkeypatch):
     spec = ExecutionSpec(
         ("serial",), mpi_argv=("/compute-only/programMPI", "input.inp"),
         mpi=MpiSpec(required=True, launcher=(f"/compute-only/{launcher}",), process_count=count),
         directory=str(tmp_path),
     )
-    job = prepare_job(PSIJ, request_at(tmp_path, spec=spec))
+    job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
     assert job.spec.executable == f"/compute-only/{launcher}"
     assert job.spec.arguments == [*flags, "/compute-only/programMPI", "input.inp"]
 
@@ -515,7 +522,7 @@ def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp
     (4, ("parallel",), False, True),
     (("custom-mpi",), ("parallel",), False, True),
 ])
-def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdin, expected_parallel):
+def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdin, expected_parallel, monkeypatch):
     import shlex
     from kkrunner.backends.implementations.slurm.backend import _submission
     from kkrunner.backends.support.messages import normalize_request
@@ -524,9 +531,9 @@ def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdi
         ("serial",), mpi_argv=parallel, mpi=MpiSpec.from_value(mpi),
         mpi_uses_stdin=use_stdin, stdin="input", directory=str(tmp_path),
     )
-    request = normalize_request(request_at(tmp_path, spec=spec))
-    native = prepare_job(PSIJ, request).spec
-    args, script = _submission(request, {"cluster": None}, "kkrunner:test")
+    request = request_at(tmp_path, spec=spec)
+    native = submit_native(monkeypatch, request).spec
+    args, script = _submission(normalize_request(request), {"cluster": None}, "kkrunner:test")
     expected = "parallel" if expected_parallel else "serial"
     assert [native.executable, *native.arguments][-1] == expected
     assert shlex.split(script.splitlines()[1])[-1] == expected
