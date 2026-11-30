@@ -105,9 +105,8 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
     assert entries[str(overlap)].availability_state == "available"
     assert not entries[str(overlap)].discovered
     assert entries[str(pattern)].availability_state == "available"
-    assert runner.files.result_pattern_members == (
-        ("output", str(pattern), tuple(str(workdir / f"part-{name}.dat") for name in "abc")),
-    )
+    assert {entry.local_path for entry in runner.files.outputs
+            if entry.discovered} == {str(workdir / f"part-{name}.dat") for name in "bc"}
     remote_workdir = remote_root / "calculation"
     for name in ("bands.dat", "part-a.dat", "part-b.dat", "part-c.dat"):
         assert sum((src == remote_workdir / name for src, _ in transport.downloads)) == 1
@@ -413,7 +412,9 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
     assert runner.run().return_code == 0
     assert not (workdir / "result-a.dat").exists()
     assert transport.downloads == []
-    assert all(entry.availability_state == "skipped" for entry in runner.files.outputs)
+    states = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
+    assert states[str(pattern)] == "available"  # Discovery succeeded, not collection.
+    assert states[str(workdir / "result-a.dat")] == "skipped"
 
 
 def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
@@ -438,14 +439,13 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
         outputs=(
-            FileEntry(str(pattern), str(remote / pattern.name), availability_state="pending"),
-            FileEntry(str(stale), str(remote / stale.name), discovered=True, availability_state="pending"),
+            FileEntry(str(pattern), str(remote / pattern.name), optional=True, availability_state="available"),
+            FileEntry(str(stale), str(remote / stale.name), discovered=True, optional=True,
+                      availability_state="pending"),
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
-                      discovered=True, availability_state="pending"),
+                      discovered=True, optional=True, availability_state="pending"),
         ),
         mapping=FileMapping(str(local), str(remote)), remote_patterns_resolved=True,
-        result_pattern_members=(("output", str(pattern),
-                                 (str(stale), str(local / "result-new.dat"))),),
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
@@ -733,14 +733,16 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                 asyncio.run(session._resolve_result_patterns(True, None))
             assert calls == [(pattern,)]
             assert session.files.remote_patterns_resolved is False
-            assert not session.files.result_pattern_members
+            assert not any(entry.discovered for entry in session.files.outputs)
             return
         asyncio.run(session._resolve_result_patterns(True, None))
         member = str(local / "part-one.dat")
         assert calls == [(pattern,)]
-        assert session.files.result_pattern_members == tuple(
-            ("output", path, (member,)) for path in declarations
-        )
+        concrete = [entry for entry in session.files.outputs if entry.discovered]
+        assert [entry.local_path for entry in concrete] == [member]
+        assert not concrete[0].optional
+        assert all(entry.availability_state == "available" for entry in session.files.outputs
+                   if session.files.is_pattern(entry))
         assert session.files.remote_patterns_resolved is True
         asyncio.run(session._resolve_result_patterns(True, None))
         assert calls == [(pattern,)]
@@ -814,63 +816,6 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
             ("output", (stream, stream, output)), ("cache", (cache,)),
         )
         assert not files.is_pattern(stream)
-    finally:
-        session.close()
-
-
-@pytest.mark.parametrize("invalid", ["missing-pattern", "missing-member", "directory-member",
-                                     "duplicate-pattern", "undeclared-pattern", "orphan-member"])
-def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, monkeypatch, invalid):
-    from kkrunner import RunState
-    from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.client.file_context import FileContext
-    from kkrunner.client.file_session import FileSession
-    from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
-    from kkrunner.execution import ExecutionStatus
-
-    from .test_remote import _OperationLoopbackTransport
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    pattern, child = local / "cache-*.dat", local / "cache-one.dat"
-    membership = ("cache", str(pattern), (str(child),))
-    records = {
-        "missing-pattern": (),
-        "missing-member": (("cache", str(pattern), (str(local / "absent.dat"),)),),
-        "orphan-member": (("cache", str(pattern), ()),),
-        "directory-member": (membership,),
-        "duplicate-pattern": (membership, membership),
-        "undeclared-pattern": (membership, ("cache", str(local / "other-*.dat"), ())),
-    }[invalid]
-    files = FileManifest(
-        outputs=(FileEntry(local / "result.dat", remote / "result.dat", availability_state="pending"),),
-        caches=(
-            CacheEntry(FileEntry(pattern, remote / pattern.name, availability_state="pending")),
-            CacheEntry(FileEntry(child, remote / child.name, discovered=True,
-                                 kind="directory" if invalid == "directory-member" else "file",
-                                 availability_state="pending")),
-        ),
-        mapping=FileMapping(local, remote),
-        remote_patterns_resolved=True,
-        result_pattern_members=records,
-    )
-    target = _OperationLoopbackTransport()
-
-    async def unexpected(*args, **kwargs):
-        pytest.fail("The complete frozen plan must be validated before filesystem I/O")
-
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
-    monkeypatch.setattr(file_transport, "get_file", unexpected)
-    monkeypatch.setattr(file_transport, "get_files", unexpected)
-    session = FileSession(
-        FileContext(target, files.mapping), files, WorkingDirectory(local, remote),
-    )
-    try:
-        with pytest.raises(ValueError, match="[Ff]rozen result"):
-            asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert session.files.captured_at is None
-        assert not tuple(local.iterdir())
     finally:
         session.close()
 

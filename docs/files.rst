@@ -79,6 +79,17 @@ file. The default is ``collect=True``. Output wildcards also exclude declared
 inputs and caches (including the contents of declared input/cache directories):
 these retain their own role instead of becoming result files.
 
+Output wildcards and directories are resolved once, after execution and before
+collection. Required declarations must match at discovery; files excluded by
+other declared roles are not collected. Each selected file then retains its
+own requiredness (required if any matching output declaration is required).
+A required selected file that disappears before collection is a file failure,
+not a reason to expand the wildcard again. Optional selected files and caches
+may be skipped. Retrying a failed collection uses the same concrete paths and
+retains already published files. The availability of a wildcard declaration
+records successful discovery, not the availability of its concrete members;
+inspect the individual files for collection results.
+
 Reservations
 --------------
 

@@ -134,13 +134,12 @@ def _local_availability(kind, entry, state, required):
 
 
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
-    """Turn observed wildcard or directory members into concrete entries and membership.
+    """Freeze concrete results and decide requiredness before synchronization.
 
-    Discovery on either filesystem supplies observations in declaration order.
-    A concrete file has one entry, but may belong to multiple declarations.
-    Local discovery publishes the observed files immediately; remote discovery
-    leaves them pending until synchronization. No filesystem discovery occurs
-    here, other than mapping and the declaration's exclusion policy.
+    Wildcard availability records discovery, not transfer progress. Directory
+    roots are concrete entries, and absent roots are never created. Required
+    declarations promote every selected member to required, independent of
+    declaration order. Only concrete entries participate in later collection.
     """
     remote = remote_to_local is not None
     known = {entry.local_path: entry.availability_state for entry in files.result_files}
@@ -157,12 +156,10 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
-    membership = {(kind, pattern): members
-                  for kind, pattern, members in files.result_pattern_members}
     new_outputs, new_caches, changes = [], [], {}
+    required_paths = set()
     for kind, declaration, matches in observations:
         pattern = declaration.local_path
-        members = {}
         matched = collected = False
         local_available = False
         is_directory = declaration.kind == "directory"
@@ -186,22 +183,25 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 raise ValueError(f"Conflicting result member kinds: {local}")
             if local not in known:
                 state = "pending" if remote else "available"
-                # Result-member requiredness is decided by its declaration.
                 member = replace(member, availability_state=state, availability_message=None,
-                                 optional=False, write=False)
+                                 optional=kind == "cache" or declaration.optional, write=False)
                 known[local] = state
                 concrete[kind, local] = path
                 if kind == "output":
                     new_outputs.append(member)
                 else:
                     new_caches.append(CacheEntry(member))
-            if concrete.get((kind, local)) == path:
-                members[local] = None
+            if concrete.get((kind, local)) == path and kind == "output" and not declaration.optional:
+                required_paths.add(local)
             if not remote and (known[local] == "available" or is_directory and local == pattern):
                 local_available = True
 
-        membership[kind, pattern] = tuple(members)
-        if not remote:
+        if remote:
+            # A present directory root still needs local publication. A glob
+            # has no corresponding local file and is resolved right here.
+            if not is_directory or not matched:
+                changes[pattern] = ("available" if collected else "skipped", None)
+        else:
             # Excluded matches are not missing mandatory outputs. Preserve
             # existing explicit/stream availability, never republish it here.
             state = "available" if local_available else "skipped"
@@ -211,24 +211,22 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             known[pattern] = result[0]
 
     return replace(
-        files, outputs=(*files.outputs, *new_outputs), caches=(*files.caches, *new_caches),
-        result_pattern_members=tuple((kind, pattern, members)
-                                     for (kind, pattern), members in membership.items()),
+        files, outputs=tuple(
+            replace(entry, optional=False) if entry.optional and entry.local_path in required_paths else entry
+            for entry in (*files.outputs, *new_outputs)
+        ), caches=(*files.caches, *new_caches),
     ).with_file_availabilities(changes)
 
 
 def discover_local_files(files, *, include_streams=True, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
     exact, patterns = [], []
-    frozen = {(role, path) for role, path, _ in files.result_pattern_members}
     for kind, entries in files.result_entry_groups(include_streams=include_streams):
         for entry in entries:
             if not entry.collect or entry.local_path is None or entry.discovered:
                 continue
             tree = entry.kind == "directory"
-            if tree and (kind, entry.local_path) not in frozen and entry.availability_state == "available":
-                patterns.append((kind, entry))
-            elif entry.availability_state in (None, "pending"):
+            if entry.availability_state in (None, "pending"):
                 (patterns if files.is_pattern(entry) or tree else exact).append((kind, entry))
 
     requests = list(dict.fromkeys(
@@ -250,8 +248,6 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     observations = []
     for kind, entry in patterns:
         matches = discovered[entry.local_path, files.discovery_kind(entry)]
-        if entry.kind == "directory" and entry.availability_state == "available" and not matches:
-            raise FileNotFoundError(f"Published output directory is missing: {entry.local_path}")
         observations.append((kind, entry, matches))
     return record_result_patterns(files, observations, require_outputs=require_outputs) if observations else files
 

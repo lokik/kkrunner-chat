@@ -86,10 +86,8 @@ def test_local_discovery_expands_shared_pattern_once(tmp_path, monkeypatch):
     monkeypatch.setattr(availability, "discover_members", expand)
     found = discover_local_files(files)
     assert calls == [((pattern, "pattern"),)]
-    assert found.result_pattern_members == (
-        ("output", pattern, ()),
-        ("cache", pattern, (str(path),)),
-    )
+    assert found.outputs[0].availability_state == "skipped"
+    assert found.caches[0].file.availability_state == "available"
     assert len(found.outputs) == 1
     assert found.caches[-1].file.local_path == str(path)
 
@@ -666,12 +664,8 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert [entry.file.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
     assert all(entry.file.availability_state == "available" for entry in found.caches)
     assert all(entry.file.discovered for entry in found.caches[2:])
-    assert found.result_pattern_members == (
-        ("output", first, tuple(sorted((*outputs, exact, failed)))),
-        ("output", second, tuple(outputs)),
-        ("cache", cache_first, tuple(caches)),
-        ("cache", cache_second, tuple(caches)),
-    )
+    assert {entry.local_path for entry in found.outputs if entry.discovered} == set(outputs)
+    assert {entry.file.local_path for entry in found.caches if entry.file.discovered} == set(caches)
     assert discover_local_files(found, include_streams=False) == found
 
 
@@ -930,10 +924,8 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     found = discover_local_files(files)
     assert calls == [str(stream), str(member)]
     assert found.availability_state == "available"
-    assert found.result_pattern_members == (
-        ("output", str(patterns[0]), (str(member),)),
-        ("output", str(patterns[1]), tuple(sorted((str(member), str(stream))))),
-    )
+    assert {entry.local_path for entry in found.collected_output_entries
+            if not found.is_pattern(entry)} == {str(stream), str(member)}
     # A new discovery is independent; it must observe changes again.
     member.unlink()
     calls.clear()
