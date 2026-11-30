@@ -76,9 +76,9 @@ def _missing_result_files(result_files, *, include_outputs=True):
     if include_outputs:
         outputs = result_files.collected_output_entries
         if captured:
-            paths.update(dict.fromkeys(sorted(os.fspath(entry.version.path)
-                                             for entry in outputs
-                                             if entry.version is not None), False))
+            paths.update((os.fspath(path), False) for path in sorted(
+                entry.version.path for entry in outputs if entry.version is not None
+            ))
         else:
             declarations += outputs
 
