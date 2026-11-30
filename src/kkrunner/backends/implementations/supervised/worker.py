@@ -17,7 +17,7 @@ from kkrunner.backends.implementations.supervised.mailbox import publish_outcome
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
-from kkrunner.backends.support.messages import status_reply
+from kkrunner.backends.support.messages import process_exit_reply, status_reply
 from kkrunner.backends.support.process import start_piped_process, stop_process_group
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
@@ -125,11 +125,7 @@ async def _run(spec, remote_id):
             pumps.append(asyncio.create_task(pump(process.stderr, "err")))
         async def finish_output():
             await exited
-            code = process.returncode
-            native = (RunState.CANCELLED if cancelled else
-                      RunState.FINISHED if code == 0 else RunState.FAILED)
-            facts = status_reply(native, code,
-                                 failure_phase=FailurePhase.EXECUTION if native == RunState.FAILED else None)
+            facts = process_exit_reply(process.returncode, cancelled=cancelled)
             _set_active_state(active, dict(facts, output_pending=True))
             await asyncio.gather(*pumps, return_exceptions=True)
             return facts

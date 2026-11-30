@@ -5,8 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend
-from kkrunner.backends.support.messages import status_reply
-from kkrunner.backends.support.messages import collect_statuses
+from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply
 from kkrunner.backends.support.process import prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
@@ -141,7 +140,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, start_piped_process, stop_process_group, deliver_output)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -179,8 +178,8 @@ class DirectBackend(Backend):
         output_drained = False
         mpi_warning = None
 
-        def outcome(state, code=None, *, phase=None, error=None):
-            facts = dict(status_reply(state, code, failure_phase=phase, error=error), remote_id=identity)
+        def outcome(facts):
+            facts = dict(facts, remote_id=identity)
             if mpi_warning is not None:
                 facts["mpi_warning"] = mpi_warning
             return facts
@@ -330,7 +329,7 @@ class DirectBackend(Backend):
                         except (OSError, ValueError, subprocess.CalledProcessError):
                             pass
                     if started is not None:
-                        notification = started(outcome("running"))
+                        notification = started(outcome(status_reply("running")))
                         if inspect.isawaitable(notification):
                             await notification
                     input_task = control_task = None
@@ -386,14 +385,9 @@ class DirectBackend(Backend):
             code = await execute()
         except Exception as exc:
             if identity is not None and detached:
-                return outcome("unknown", error=str(exc))
-            return outcome("failed", phase="launch" if identity is None else "execution", error=str(exc))
-        if cancelled:
-            facts = outcome("cancelled", code)
-        elif code == 0:
-            facts = outcome("finished", code)
-        else:
-            facts = outcome("failed", code, phase="execution", error=f"Process exited with status {code}")
+                return outcome(status_reply("unknown", error=str(exc)))
+            return outcome(status_reply("failed", failure_phase="launch" if identity is None else "execution", error=str(exc)))
+        facts = outcome(process_exit_reply(code, cancelled=cancelled))
         if detached:
             facts["output_drained"] = output_drained
             if observation_error is not None:

@@ -349,3 +349,23 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
                 await asyncio.to_thread(run.refresh)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("code", [0, 7, -15])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_process_exit_reply_is_shared_and_portable(code, cancelled):
+    from kkrunner.backends.support.messages import process_exit_reply
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+
+    state = "cancelled" if cancelled else "finished" if code == 0 else "failed"
+    expected = {
+        "state": state,
+        "return_code": code,
+        "failure_phase": "execution" if state == "failed" else None,
+        "error": f"Process exited with status {code}" if state == "failed" else None,
+    }
+    assert process_exit_reply(code, cancelled=cancelled) == expected
+    entry, definitions = portable_bundle(process_exit_reply)
+    namespace = {}
+    exec("".join(source for _, source in definitions), namespace)
+    assert namespace[entry](code, cancelled=cancelled) == expected
