@@ -7,7 +7,6 @@ postprocessing.  RunRecord is the authority for committed execution and file fac
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Future
 from dataclasses import replace
 from threading import RLock
 
@@ -232,6 +231,20 @@ class Run:
         with self._lock:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
+
+    def _record_cancellation(self, status):
+        """Publish cancellation facts and available file progress before resolving the request."""
+        if status is None:
+            return
+        with self._lock:
+            # Acceptance of cancellation alone is not proof of termination.
+            if status.state.is_terminal or status.file_error is not None:
+                self._record_native(status)
+            record = self._record
+            if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
+                with self.manager._observation_scope(record) as owned:
+                    if owned is not None:
+                        self._record = self.manager._apply_file_observation(owned)
 
     def _failed_files(self, phase, exc):
         self._exception = exc
@@ -751,28 +764,7 @@ class Run:
             self._release_resources(suppress_errors=True)
             self._set_file_state(RunFileState.DONE, files=self._file_session.files.skip_pending_files())
             return result
-        # Native cancellation was already committed by Job. Only independent
-        # file publication remains to be classified if no observer owns it.
-        if self.manager is None:
-            return result
-        published = Future()
-
-        def persist(source):
-            try:
-                status = source.result()
-                if status is not None and self.backend_id is not None:
-                    with self._lock:
-                        record = self._record
-                        if record.store is not None:
-                            with self.manager._observation_scope(record) as owned:
-                                if owned is not None:
-                                    self._record = self.manager._apply_file_observation(owned)
-                published.set_result(status)
-            except BaseException as exc:
-                published.set_exception(exc)
-
-        result.add_done_callback(persist)
-        return published
+        return result
 
 
 __all__ = ["Run"]

@@ -615,7 +615,7 @@ def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(t
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
     async def failed_reply(*args, **kwargs):
-        run._job._apply_status(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id="native-1")
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id="native-1")
         raise ConnectionError("reply lost after confirmed exit")
 
     monkeypatch.setattr(run._job.execution, "submit", failed_reply)
@@ -657,6 +657,61 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     monkeypatch.setattr(run._job.execution, "cancel", cancel)
     run.cancel().result()
     assert observed == ["recovered"]
+
+
+@pytest.mark.parametrize("fail_publication", [False, True])
+def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_path, monkeypatch, fail_publication):
+    import asyncio
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    job = run._job
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    monkeypatch.setattr(job.execution, "submit", submit)
+    run.submit()
+
+    calls = []
+    original = manager._apply_file_observation
+
+    def publish(record):
+        assert record.state == manager.store.get(run.id).state == RunState.CANCELLED
+        assert not job._cancel_future.done()
+        calls.append(record.id)
+        if fail_publication:
+            raise OSError("file publication failed")
+        return original(record)
+
+    monkeypatch.setattr(manager, "_apply_file_observation", publish)
+
+    async def scenario():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def cancel(identity):
+            assert identity == "native-1"
+            entered.set()
+            await release.wait()
+            return ExecutionStatus(RunState.CANCELLED, return_code=-15)
+
+        monkeypatch.setattr(job.execution, "cancel", cancel)
+        first = run.cancel()
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert run.cancel() is first is job._cancel_future
+            assert not first.done()
+        finally:
+            release.set()
+        if fail_publication:
+            with pytest.raises(OSError, match="file publication failed"):
+                await asyncio.wrap_future(first)
+        else:
+            assert (await asyncio.wrap_future(first)).state == RunState.CANCELLED
+            assert run.record == manager.store.get(run.id)
+
+    asyncio.run(scenario())
+    assert calls == [run.id]
+    assert run.state == RunState.CANCELLED
 
 
 @pytest.mark.parametrize("evidence, expected", [

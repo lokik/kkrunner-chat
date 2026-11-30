@@ -349,10 +349,7 @@ class Job:
 
     async def _cancel_and_publish(self, backend_id):
         status = await self.execution.cancel(backend_id)
-        # A cancel request can discover that execution has already ended.
-        # Acceptance of the request alone is not proof of termination.
-        if status is not None and (status.state.is_terminal or status.file_error is not None):
-            self._run._record_native(status)
+        self._run._record_cancellation(status)
         return status
 
     def cancel(self):
