@@ -1,6 +1,6 @@
 """Cancellation races at the current Job/Run ownership boundary."""
 
-from tests._helpers import native_job, native_run, prepare_native_submission, drive_native
+from tests._helpers import native_job, native_run, prepare_native_submission, drive_native, native_observation
 
 import asyncio
 from threading import Event, Thread
@@ -43,7 +43,7 @@ class _ControlledExecution:
     def configure_observation(self, *, stream_offsets, stream_paths):
         pass
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None):
         self.entered.set()
         if not await asyncio.to_thread(self.release.wait, 5):
             raise TimeoutError("test did not release submit")
@@ -53,7 +53,7 @@ class _ControlledExecution:
             raise SubmissionNotStarted("submission rejected")
         return "job-1", ExecutionStatus(RunState.QUEUED)
 
-    async def observe(self, backend_id, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None):
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
@@ -79,9 +79,7 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, *
                      backend_id="job-1" if already_running else None, **options)
     request = None
     if not already_running and prepare:
-        request = prepare_native_submission(job,
-            {"argv": ["program"]}, stream_offsets={}, stream_paths={},
-        )
+        request = prepare_native_submission(job, {"argv": ["program"]})
     return job, execution, request
 
 
@@ -241,7 +239,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
 
     execution.cancel = cancel
     async def scenario():
-        observation = asyncio.create_task(job.execute()) if observe else None
+        observation = asyncio.create_task(job.execute(follow_options=native_observation(job))) if observe else None
         try:
             if observation is not None:
                 await asyncio.sleep(0)
@@ -326,7 +324,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     job, execution, _ = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()
 
-    async def observe(backend_id, on_output, *, output_requested=None):
+    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
         return ExecutionStatus(RunState.UNKNOWN), None
 
     async def close():
@@ -423,7 +421,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
             await release.wait()
             return ExecutionStatus(RunState.CANCELLED)
 
-        async def observe(backend_id, on_output, *, output_requested=None):
+        async def observe(backend_id, on_output, *, output_requested=None, follow_options=None):
             observed.set()
             return ExecutionStatus(RunState.CANCELLED), None
 
@@ -437,7 +435,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         observation = None
         try:
             await asyncio.wait_for(entered.wait(), 5)
-            observation = asyncio.create_task(job.execute())
+            observation = asyncio.create_task(job.execute(follow_options=native_observation(job)))
             await asyncio.wait_for(observed.wait(), 5)
             assert not closed
             assert not observation.done()

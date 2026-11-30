@@ -38,7 +38,7 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
     spec = ExecutionSpec(("this-command-does-not-exist-kkrunner",), directory=str(tmp_path))
     part_job, part_files = create_job_parts(ExecutionClient(DirectBackend), spec)
     request = asyncio.run(part_files.prepare_submission_async())
-    prepare_native_submission(part_job, request, **part_files.observation())
+    prepare_native_submission(part_job, request)
     job = part_job
     with pytest.raises(SubmissionNotStarted):
         drive_native(job, request=request)

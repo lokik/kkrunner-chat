@@ -58,10 +58,6 @@ class _Execution:
         self.target = transport
         # An observer of an existing job does not own its lifetime.
         self._detached = attachment or backend.implementation.default_detached
-        self._follow_options = {
-            "stdout_offset": 0, "stderr_offset": 0,
-            "stdout_path": None, "stderr_path": None,
-        }
         self._call = None
 
     def _submission_request(self, prepared):
@@ -103,32 +99,34 @@ class _Execution:
         return self._detached
 
     def configure_observation(self, *, stream_offsets, stream_paths):
-        self._follow_options = {
+        """Return a fresh mutable replay cursor for one caller, without retaining it."""
+        return {
             "stdout_offset": stream_offsets.get("out"), "stderr_offset": stream_offsets.get("err"),
             "stdout_path": stream_paths[0], "stderr_path": stream_paths[1],
         }
 
-    def _output_receiver(self, on_output):
+    @staticmethod
+    def _output_receiver(on_output, follow_options):
         def receive(data, kind):
             key = f"std{kind}_offset"
-            offset = self._follow_options[key]
+            offset = follow_options[key]
             if offset is not None:
-                self._follow_options[key] = offset + len(data)
+                follow_options[key] = offset + len(data)
             on_output(data, kind)
         return receive
 
-    async def _open_call(self, operation, request, on_output, **options):
+    async def _open_call(self, operation, request, on_output, follow_options, **options):
         self._call = await self.target.open_call(
-            self._operation(operation), request, self._output_receiver(on_output), **options,
+            self._operation(operation), request, self._output_receiver(on_output, follow_options), **options,
         )
         return await self._call.submission()
 
-    async def observe(self, backend_id, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, follow_options, output_requested=None):
         """Return native facts and a separate, operation-local delivery error."""
         if self._call is None:
             facts = await follow_native(
                 self.backend.implementation, self.target, backend_id,
-                self._output_receiver(on_output), **self._follow_options,
+                self._output_receiver(on_output, follow_options), **follow_options,
                 subscription=output_requested,
             )
         elif output_requested is None:
@@ -144,12 +142,12 @@ class _Execution:
                 and output_requested.enabled_late and status.state.is_terminal
                 and facts.get("output_drained") is not True
                 and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
-            if self._follow_options["stdout_path"] or self._follow_options["stderr_path"]:
+            if follow_options["stdout_path"] or follow_options["stderr_path"]:
                 from kkrunner.support.growing_file_tail import replay_named_output
                 try:
                     replay = await self.target.follow(
-                        Operation.standalone(replay_named_output), facts, self._output_receiver(on_output),
-                        **self._follow_options, subscription=output_requested,
+                        Operation.standalone(replay_named_output), facts, self._output_receiver(on_output, follow_options),
+                        **follow_options, subscription=output_requested,
                     )
                 except Exception as exc:
                     return status, exc
@@ -179,9 +177,9 @@ class DirectExecution(_Execution):
     def configure_observation(self, *, stream_offsets, stream_paths):
         if any(offset not in (None, 0) for offset in stream_offsets.values()):
             raise ValueError("Session-bound execution requires empty output streams")
-        super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
+        return super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
+    async def submit(self, request, on_output, *, follow_options, output_requested=None, submit_only=False, local_io=None):
         request = self._submission_request(request)
         try:
             use_stdin = True
@@ -199,7 +197,7 @@ class DirectExecution(_Execution):
                 )
             )
             facts = await self._open_call(
-                "stream", request, on_output, output=output,
+                "stream", request, on_output, follow_options, output=output,
                 local_io=None if local_io is None else partial(
                     local_io, self._detached, use_stdin=use_stdin,
                 ),
@@ -214,10 +212,11 @@ class DirectExecution(_Execution):
             missing="Execution call ended without acceptance confirmation",
         )
 
-    async def observe(self, backend_id, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, follow_options, output_requested=None):
         # Attached Direct uses native session streams, not subscriptions.
         return await super().observe(
-            backend_id, on_output, output_requested=output_requested if self._detached else None,
+            backend_id, on_output, follow_options=follow_options,
+            output_requested=output_requested if self._detached else None,
         )
 
     async def cancel(self, backend_id):
@@ -242,11 +241,11 @@ class DirectExecution(_Execution):
 class ManagedExecution(_Execution):
     """Backend binding for independently observable supervisor/scheduler jobs."""
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
+    async def submit(self, request, on_output, *, follow_options, output_requested=None, submit_only=False, local_io=None):
         request = self._submission_request(request)
         if not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
             facts = await self._open_call(
-                "submit_and_follow", request, on_output, observe_only=True,
+                "submit_and_follow", request, on_output, follow_options, observe_only=True,
                 output=output_requested is None or output_requested.enabled,
             )
         else:

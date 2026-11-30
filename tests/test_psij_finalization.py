@@ -1,4 +1,4 @@
-from tests._helpers import native_job
+from tests._helpers import native_job, native_observation
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunState
 from kkrunner.execution import ExecutionStatus
@@ -17,7 +17,7 @@ def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
 
     execution.observe = fail
     execution.status = fail
-    asyncio.run(job.execute())
+    asyncio.run(job.execute(follow_options=native_observation(job)))
     assert isinstance(job.output_error, ValueError)
     assert job.state == RunState.UNKNOWN
     assert job._run.record.observed_status().failure_phase is None

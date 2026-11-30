@@ -270,7 +270,7 @@ class Run:
                 and self._job.has_output_listeners and record.execution.available
                 and record.execution.backend_id is not None)
 
-    async def _finish_async(self, *, request=None, on_submitted=None, local_io=None):
+    async def _finish_async(self, *, request=None, on_submitted=None, local_io=None, follow_options=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
         pending = None
@@ -279,7 +279,7 @@ class Run:
         observe = request is not None or (record.is_active and self._needs_native_observation(record))
         if request is None and observe:
             # Configuration failures remain outside the completion transaction.
-            self._job.configure_observation(**self._file_session.observation())
+            follow_options = self._job.configure_observation(**self._file_session.observation())
 
         async def mark_accepted():
             nonlocal accepted
@@ -302,7 +302,7 @@ class Run:
                 try:
                     await self._job.execute(
                         request=request, on_submitted=mark_accepted if request is not None else None,
-                        local_io=local_io,
+                        local_io=local_io, follow_options=follow_options,
                     )
                 except BaseException as exc:
                     if not accepted:
@@ -515,7 +515,7 @@ class Run:
                 if not self._file_session.is_local:
                     # Release client handles before the remote producer starts.
                     self._file_session.close()
-                self._job.configure_observation(**self._file_session.observation())
+                follow_options = self._job.configure_observation(**self._file_session.observation())
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
@@ -538,10 +538,12 @@ class Run:
 
             local_io = self._file_session.local_call_io if self._file_session.is_local else None
             if observe:
-                await self._finish_async(request=request, on_submitted=accepted, local_io=local_io)
+                await self._finish_async(request=request, on_submitted=accepted,
+                                         local_io=local_io, follow_options=follow_options)
             else:
                 await self._job.execute(
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
+                    follow_options=follow_options,
                 )
                 self._file_session.close()
                 self._file_session = None
