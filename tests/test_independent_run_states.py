@@ -825,11 +825,11 @@ def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatc
         clients.append(record.id)
         return client
 
-    async def status(*executions):
+    def status(*executions):
         assert tuple(e.backend_id for e in executions) == ("first", "second")
         return tuple(ExecutionStatus(RunState.FINISHED, return_code=0) for _ in executions)
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         record = next(r for r in records if r.execution == execution)
         assert manager.store.get(record.id).file_state == RunFileState.DONE
         lock = manager.store.observation_lock(record)
@@ -839,8 +839,8 @@ def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatc
         return True
 
     monkeypatch.setattr(manager, "client_for", client_for)
-    monkeypatch.setattr(client, "status_async", status)
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "status", status)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
 
     completed = manager.refresh(records)
     assert all(r.file_state == RunFileState.DONE for r in completed)
@@ -1009,14 +1009,14 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
     with pytest.raises(UnsupportedCapability, match="no independent status query"):
         client.status(records[0].execution)
 
-    query = client.status_async
+    query = client.status
     calls = []
 
-    async def observe(*executions):
+    def observe(*executions):
         calls.append(executions)
-        return await query(*executions)
+        return query(*executions)
 
-    monkeypatch.setattr(client, "status_async", observe)
+    monkeypatch.setattr(client, "status", observe)
     refreshed = manager.refresh(records)
     assert calls == [tuple(record.execution for record in records)]
     for before, after in zip(records, refreshed):
@@ -1049,13 +1049,12 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
 
     monkeypatch.setattr(store, "update", unexpected)
     monkeypatch.setattr(FileSession, "from_attachment", unexpected)
-    with manager._history_edit(record) as current:
+    with manager._try_file_ownership(record, required=True) as (current, _):
         assert manager._apply_file_observation(current) is current
-        result, acknowledge = asyncio.run(manager._collect_observed_files_owned(
+        result = manager._collect_observed_files_owned(
             current, retrieve_ended=False,
-        ))
+        )
         assert result is current
-        assert not acknowledge
     assert store.get(record.id) == record
 
 

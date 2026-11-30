@@ -83,13 +83,13 @@ class _Executor(ExecutionClient):
         run._binding = runner
         return run
 
-    async def acknowledge_submission_async(self, key, execution):
+    def acknowledge_submission(self, execution):
         pass
 
-    async def acknowledge_async(self, record):
+    def acknowledge(self, record):
         pass
 
-    async def status_async(self, *runs):
+    def status(self, *runs):
         self.status_calls.append(runs)
         return tuple((ExecutionStatus(RunState.RUNNING) for run in runs))
 
@@ -405,7 +405,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         return_code=0,
         files=capture_result_files(stale.files),
     )
-    status = executor.status_async
+    status = executor.status
     get = manager.store.get
     reads = []
 
@@ -413,12 +413,12 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         reads.append(run_id)
         return get(run_id)
 
-    async def query(*attachments):
+    def query(*attachments):
         assert not reads
-        return await status(*attachments)
+        return status(*attachments)
 
     monkeypatch.setattr(manager.store, "get", read)
-    monkeypatch.setattr(executor, "status_async", query)
+    monkeypatch.setattr(executor, "status", query)
     assert manager.refresh((stale,)) == (current,)
     assert executor.status_calls == [(stale.execution,)]
 
@@ -553,3 +553,30 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+def test_native_refresh_stays_on_caller_thread_without_collection(tmp_path, monkeypatch):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+
+    manager = RunManager(MemoryRunStore())
+    client = ExecutionClient(SupervisedBackend)
+    use_test_client(manager, client)
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+    ))
+    record = save_snapshot(record, state=RunState.QUEUED,
+                           execution=record.execution.submitted("native"))
+    caller = get_ident()
+
+    def status(*executions):
+        assert get_ident() == caller
+        assert executions == (record.execution,)
+        return (ExecutionStatus(RunState.RUNNING),)
+
+    monkeypatch.setattr(client, "status", status)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Native refresh needs no collection loop"))
+    current, = manager.refresh((record,))
+    assert current.state == RunState.RUNNING
+    assert manager.store.get(record.id) == current

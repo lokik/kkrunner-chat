@@ -30,14 +30,14 @@ class _Executor(ExecutionClient):
         self.status_value = status
         self.failure_phase = failure_phase
 
-    async def acknowledge_async(self, record):
+    def acknowledge(self, record):
         # This suite verifies state projection, not remote receipt transport.
         return None
 
-    async def acknowledge_submission_async(self, key, execution):
+    def acknowledge_submission(self, execution):
         return None
 
-    async def status_async(self, *runs):
+    def status(self, *runs):
         return tuple(
             ExecutionStatus(
                 state=self.status_value,
