@@ -1,4 +1,4 @@
-from tests._helpers import open_job_parts
+from tests._helpers import native_run, open_job_parts
 import asyncio
 import sys
 import time
@@ -13,7 +13,6 @@ from kkrunner.client import ExecutionClient, SshTarget, StagingSpec
 from kkrunner.files.manifest import FileManifest, FileMapping
 from kkrunner.runs.base import ExecutionSpec, RunState
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-from kkrunner.runs.run import Run
 from kkrunner.runs.records import RunRecord
 
 
@@ -58,7 +57,7 @@ def _processed(raw, client, *, backend_id, output_listener=None):
         )
 
     binding, files, status = raw
-    return Run(binding, files, client=client, process_result=process,
+    return native_run(binding, files, client=client, process_result=process,
                initial_status=status, backend_id=backend_id, output_listener=output_listener)
 
 

@@ -1,13 +1,13 @@
 """Output streams belong to FileSession, not backend Job state."""
 
-from tests._helpers import native_job, drive_native
+from tests._helpers import native_job, native_run, drive_native
 
 import asyncio
 
 import pytest
 
 from kkrunner import RunFileState
-from kkrunner import ExecutionSpec, Run, RunState
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
@@ -163,7 +163,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     asyncio.run(files.prepare_submission_async())
     from kkrunner.client.backend_execution import bind_execution
     binding = bind_execution(client.backend, client.target, attachment=True)
-    run = Run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
+    run = native_run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
     job = run._job
 
     async def finished(*args, **kwargs):

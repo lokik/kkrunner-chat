@@ -21,7 +21,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
     process_captured_outcome,
 )
-from kkrunner.runs.records import RunRecord, _changed_record
+from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
 
 
@@ -44,29 +44,13 @@ class Run:
     """
 
     def __init__(
-        self, execution, file_session, *, client, manager=None, record=None,
+        self, execution, file_session, *, client, record, manager=None,
         process_result=None, callback=None, owned_resources=None,
-        preprocess=None, detached=False, observation_lock=None,
-        initial_status=None, output_listener=None, backend_id=None,
+        preprocess=None, observation_lock=None,
+        initial_status=None, output_listener=None,
     ):
         from kkrunner.client.job import Job
 
-        if record is None:
-            if manager is not None:
-                raise ValueError("A tracked Run requires a record")
-            directory = file_session.working_directory
-            record = RunRecord.new(
-                directory=directory.local, remote_directory=directory.remote,
-                target=client.target, backend=client.backend, files=file_session.files,
-                detached=detached, processing_required=process_result is not None,
-            )
-            if backend_id is not None:
-                record = _changed_record(record, file_state=RunFileState.WAITING,
-                                         execution=record.execution.submitted(backend_id))
-                if initial_status is None:
-                    initial_status = ExecutionStatus(RunState.UNKNOWN)
-        elif backend_id is not None:
-            raise ValueError("An existing RunRecord already specifies the native identity")
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
@@ -164,7 +148,7 @@ class Run:
         execution.configure_detached(detached)
         return cls(
             execution, file_session, client=client, manager=manager, record=record,
-            process_result=process_result, callback=callback, detached=detached,
+            process_result=process_result, callback=callback,
             owned_resources=owned_resources, preprocess=preprocess,
             output_listener=output_listener,
         )

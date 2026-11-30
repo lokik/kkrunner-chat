@@ -3,28 +3,43 @@
 import asyncio
 
 
-def native_job(execution, *, initial_status=None, client=None, files=None, backend_id=None, **options):
-    """Exercise native operations on a real Run without performing file orchestration."""
-    from kkrunner import ExecutionSpec, Run
+def native_run(execution, files=None, *, client=None, record=None, initial_status=None,
+               backend_id=None, submission_key=None, detached=False, **options):
+    """Construct a test fixture around an injected native execution binding."""
+    from dataclasses import replace
+
+    from kkrunner import ExecutionSpec, Run, RunFileState, RunState
     from kkrunner.client import ExecutionClient
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.runs.records import RunRecord
 
     client = ExecutionClient() if client is None else client
     if files is None:
         files = client.file_session(ExecutionSpec(("true",)))
-    return Run(execution, files, client=client, initial_status=initial_status,
-               backend_id=backend_id, **options)._job
+    if record is None:
+        directory = files.working_directory
+        record = RunRecord.new(
+            directory=directory.local, remote_directory=directory.remote,
+            target=client.target, backend=client.backend, files=files.files,
+            detached=detached, processing_required=options.get("process_result") is not None,
+            submission_key=submission_key,
+        )
+        if backend_id is not None:
+            record = replace(record, file_state=RunFileState.WAITING,
+                             execution=record.execution.submitted(backend_id))
+            if initial_status is None:
+                initial_status = ExecutionStatus(RunState.UNKNOWN)
+    return Run(execution, files, client=client, record=record, initial_status=initial_status, **options)
+
+
+def native_job(execution, **options):
+    """Exercise native operations on a real Run without performing file orchestration."""
+    return native_run(execution, **options)._job
 
 
 def create_job_parts(client, spec, *, submission_key=None):
-    from dataclasses import replace
-
     execution, files = client.create_run_parts(spec)
-    job = native_job(execution, client=client, files=files)
-    record = job._run.record
-    job._run._record = replace(
-        record, execution=replace(record.execution, submission_key=submission_key),
-    )
-    return job, files
+    return native_job(execution, client=client, files=files, submission_key=submission_key), files
 
 
 def prepare_native_submission(job, request, **observation):

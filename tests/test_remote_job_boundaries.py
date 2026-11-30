@@ -10,9 +10,9 @@ import pytest
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
-from kkrunner import ExecutionOutcome, ExecutionSpec, Run, RunState
+from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_job, prepare_native_submission, drive_native
+from tests._helpers import native_job, native_run, prepare_native_submission, drive_native
 from kkrunner.runs.base import FailurePhase
 
 
@@ -258,7 +258,7 @@ def _run_with_job(job, files=None, **options):
         backend_id = "existing"
         initial_status = ExecutionStatus(job.state, return_code=job.return_code,
                                          failure_phase=job.failure_phase, message=job.failure_message)
-    return Run(job, files, client=client, initial_status=initial_status,
+    return native_run(job, files, client=client, initial_status=initial_status,
                backend_id=backend_id, **options)
 
 
