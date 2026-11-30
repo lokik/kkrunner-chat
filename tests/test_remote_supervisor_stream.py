@@ -1334,17 +1334,17 @@ def test_initial_named_output_is_read_from_original_spool(tmp_path, monkeypatch,
             # Even a current observer reads the bytes from the original file.
             fd = streams.channels["out"].spool.fileno()
             await streams.publish("out", b"first")
+            frames = receive(reader)
+            assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 0, b"first")
+            await streams.publish("out", b"second")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-            async def collect():
-                return [item async for item in receive(reader)]
-
-            frames = await asyncio.wait_for(collect(), 2)
-            assert frames == [
-                ("out", 0, b"first"),
-                ("terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True}),
-            ]
-            assert (tmp_path / "out").read_bytes() == b"first"
-            assert reads == [(fd, 0)]
+            assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 5, b"second")
+            assert await asyncio.wait_for(frames.__anext__(), 2) == (
+                "terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True},
+            )
+            await frames.aclose()
+            assert (tmp_path / "out").read_bytes() == b"firstsecond"
+            assert reads == [(fd, 0), (fd, 5)]
         finally:
             writer.close()
             await writer.wait_closed()

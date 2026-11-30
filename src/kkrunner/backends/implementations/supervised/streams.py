@@ -10,6 +10,7 @@ from typing import BinaryIO
 
 from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output, validate_offsets
 from kkrunner.support.durability import fsync_directory
+from kkrunner.support.growing_file_tail import read_output_chunks
 from kkrunner.remote.stream import (
     MAX_CHUNK as _CHUNK, STREAM_MAGIC, StreamProtocolError, encode_frame, read_frames,
 )
@@ -256,27 +257,24 @@ class SupervisorStreams:
                 follower.wake.set()
 
             disconnect_watch.add_done_callback(on_disconnect)
+            paths = {kind: channel.path for kind, channel in self.channels.items() if channel.path is not None}
+            sources = {kind: self.channels[kind].spool for kind in paths}
             while True:
                 if disconnect_watch.done():
                     return
-                kind = next((kind for kind, offset in follower.offsets.items()
-                             if offset < self.channels[kind].size), None) if follower.enabled else None
-                if kind is not None:
+                if follower.enabled and any(follower.offsets[kind] < self.channels[kind].size for kind in paths):
                     await writer.drain()
-                    if not follower.enabled:
+                    if not follower.enabled or disconnect_watch.done():
                         continue
-                    # Control messages can change a live-only cursor during drain.
-                    channel = self.channels[kind]
-                    offset = follower.offsets[kind]
-                    if offset >= channel.size:
-                        continue
-                    if channel.spool is None:
-                        raise ConnectionError("Follower output is no longer available")
-                    data = os.pread(channel.spool.fileno(), min(_CHUNK, channel.size - offset), offset)
-                    if not data:
+                    limits = {kind: self.channels[kind].size for kind in paths}
+                    copied = False
+                    for kind, data in read_output_chunks(
+                        paths, follower.offsets, sources, max_sizes=limits, chunk_size=_CHUNK,
+                    ):
+                        writer.write(encode_frame(kind, data, offset=follower.offsets[kind]))
+                        copied = True
+                    if not copied:
                         raise RuntimeError("Supervisor spool truncated")
-                    writer.write(encode_frame(kind, data, offset=offset))
-                    follower.offsets[kind] += len(data)
                     continue
                 if self._terminal is not None:
                     # Observation facts belong to this connection, not the
