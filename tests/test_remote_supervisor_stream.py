@@ -1,11 +1,17 @@
-from pathlib import Path
 """Regression tests for the transient supervisor FOLLOW service."""
+
+from pathlib import Path
 
 import asyncio
 
 import pytest
 
-from kkrunner.backends.implementations.supervised.streams import _HIGH, SupervisorStreams, _Follower, follow_socket, frame
+from kkrunner.backends.implementations.supervised.streams import _HIGH, SupervisorStreams, _Connection, follow_socket, frame
+
+
+def _registered(streams):
+    return [connection for connection in streams._connections.values()
+            if connection.offsets is not None]
 
 
 def test_supervisor_live_replay_and_terminal(tmp_path):
@@ -156,7 +162,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
                 assert await asyncio.wait_for(reader.readexactly(8), 2) == b"A2SFOLL1"
-                subscriber = next(iter(streams._followers))
+                subscriber = next(iter(_registered(streams)))
                 assert streams._session_follower is None
 
                 await streams.attach_initial(supervisor)
@@ -164,7 +170,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 assert await asyncio.wait_for(owner_reader.readexactly(8), 2) == b"A2SFOLL1"
                 assert streams._session_follower is not subscriber
 
-                subscriber_task = streams._connections[subscriber.writer]
+                subscriber_task = streams._connections[subscriber.writer].task
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(subscriber_task, 2)
@@ -202,13 +208,13 @@ def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, pe
                 writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
                 assert await reader.readexactly(8) == b"A2SFOLL1"
-                assert len(streams._followers) == 1
-                follower = next(iter(streams._followers))
-                task = streams._connections[follower.writer]
+                assert len(_registered(streams)) == 1
+                follower = next(iter(_registered(streams)))
+                task = streams._connections[follower.writer].task
                 writer.close()
                 await writer.wait_closed()
                 await asyncio.wait_for(task, 2)
-                assert not streams._followers
+                assert not _registered(streams)
                 assert not streams.stop_requested.is_set()
             streams.terminal({"state": "finished", "return_code": 0})
         finally:
@@ -297,7 +303,7 @@ def test_terminal_drains_slow_client_and_closes_connection(tmp_path):
         writer.write(b'{"command":"follow","offsets":{"out":0,"err":0}}\n')
         await writer.drain()
         # Wait until the observer is registered, without consuming its greeting.
-        while not streams._followers:
+        while not _registered(streams):
             await asyncio.sleep(.001)
         try:
             for _ in range(1024):
@@ -368,8 +374,8 @@ def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
         streams = SupervisorStreams("saved-stdout", "saved-stderr" if named_stderr else None)
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
-        follower = _Follower(writer, {"out": 0, "err": 0})
-        streams._followers.add(follower)
+        follower = _Connection(writer, {"out": 0, "err": 0})
+        streams._connections[follower.writer] = follower
         await streams.publish("err", b"live stderr")
         assert writer.frames == [frame("err", 0, b"live stderr")]
         assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
@@ -391,8 +397,8 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
         writer = _FakeFollowerWriter(buffered=buffered)
         if replaying:
             await streams.publish("out", b"previous stdout")
-        follower = _Follower(writer, {"out": 0, "err": 0})
-        streams._followers.add(follower)
+        follower = _Connection(writer, {"out": 0, "err": 0})
+        streams._connections[follower.writer] = follower
         await streams.publish(kind, data)
         assert writer.frames == ([] if already_full else [wire])
         assert follower.offsets[kind] == (0 if already_full else len(data))
@@ -411,8 +417,8 @@ def test_replaying_saved_channel_does_not_send_live_duplicates():
         streams = SupervisorStreams("saved-stdout", None)
         await streams.publish("out", b"previous stdout")
         writer = _FakeFollowerWriter()
-        follower = _Follower(writer, {"out": 0, "err": 0})
-        streams._followers.add(follower)
+        follower = _Connection(writer, {"out": 0, "err": 0})
+        streams._connections[follower.writer] = follower
         await streams.publish("out", b"to be replayed")
         assert writer.frames == []
         assert follower.offsets["out"] == 0
@@ -661,7 +667,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
 
         async def wait_for_unsubscribe():
             # Synchronize with the receiving event loop, not a sleep.
-            while any(follower.enabled for follower in streams._followers):
+            while any(follower.enabled for follower in _registered(streams)):
                 await asyncio.sleep(0)
 
         try:
@@ -790,8 +796,11 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
 
             await asyncio.wait_for(wait_for_pending(), 2)
             assert len(streams._connections) == 2
-            assert len(streams._followers) == 1
+            assert len(_registered(streams)) == 1
+            pending = next(c for c in streams._connections.values() if c.offsets is None)
             await streams.publish("out", b"result")
+            assert pending.offsets is None
+            assert not pending.wake.is_set()
             streams.terminal({"state": "finished", "return_code": 0})
             from kkrunner.backends.implementations.supervised.streams import _HEADER
             import json
@@ -805,7 +814,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
 
             await asyncio.wait_for(asyncio.gather(streams.finish(), drain()), 2)
             assert await asyncio.wait_for(pending_reader.read(), 2) == b""
-            assert not streams._followers
+            assert not _registered(streams)
             assert not streams._connections
         finally:
             writer.close()
@@ -898,11 +907,11 @@ def test_attached_backpressure_waits_after_distributing_to_other_followers():
                 assert other_follower.offsets["out"] == len(b"chunk")
 
         owner = Owner(buffered=_HIGH)
-        owner_follower = _Follower(owner, {"out": 0, "err": 0})
-        other_follower = _Follower(other, {"out": 0, "err": 0})
+        owner_follower = _Connection(owner, {"out": 0, "err": 0})
+        other_follower = _Connection(other, {"out": 0, "err": 0})
         streams._session_follower = owner_follower
-        # Force the owner to be visited first, independently of set order.
-        streams._followers = dict.fromkeys((owner_follower, other_follower))
+        # Force the owner to be visited first.
+        streams._connections = {f.writer: f for f in (owner_follower, other_follower)}
         await streams.publish("out", b"chunk")
         assert owner.frames == other.frames
         assert not other.transport.aborted
@@ -928,7 +937,7 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch,
 
     # The same validation applies to untrusted requests reaching the server.
     with pytest.raises(ValueError, match="Invalid out output offset"):
-        SupervisorStreams()._register_follower(None, {"out": offset, "err": None})
+        SupervisorStreams()._register_follower(_Connection(None), {"out": offset, "err": None})
 
 
 def test_supervisor_resolves_live_cursor_without_mutating_request():
@@ -937,7 +946,8 @@ def test_supervisor_resolves_live_cursor_without_mutating_request():
     requested = {"out": None, "err": 0}
     writer = _FakeFollowerWriter()
     writer.transport.set_write_buffer_limits = lambda **kwargs: None
-    follower = streams._register_follower(writer, requested)
+    follower = _Connection(writer)
+    streams._register_follower(follower, requested)
     assert requested == {"out": None, "err": 0}
     assert follower.offsets == {"out": 7, "err": 0}
 
@@ -984,9 +994,9 @@ def test_failed_follower_write_does_not_interrupt_other_followers(detached, name
 
         broken = Broken()
         healthy = _FakeFollowerWriter()
-        failed = _Follower(broken, {"out": 0, "err": 0})
-        good = _Follower(healthy, {"out": 0, "err": 0})
-        streams._followers = dict.fromkeys((failed, good))
+        failed = _Connection(broken, {"out": 0, "err": 0})
+        good = _Connection(healthy, {"out": 0, "err": 0})
+        streams._connections = {f.writer: f for f in (failed, good)}
         if not detached:
             streams._session_follower = good
         await streams.publish("out", b"chunk")
@@ -1005,8 +1015,8 @@ def test_full_named_follower_does_not_encode_unused_live_frame(monkeypatch):
     async def check():
         streams = SupervisorStreams("saved-stdout", None)
         writer = _FakeFollowerWriter(buffered=_HIGH)
-        follower = _Follower(writer, {"out": 0, "err": 0})
-        streams._followers.add(follower)
+        follower = _Connection(writer, {"out": 0, "err": 0})
+        streams._connections[follower.writer] = follower
 
         def unexpected(*args):
             pytest.fail("No observer can accept a live frame")
