@@ -376,14 +376,9 @@ class FileManifest:
             # Backend observations may carry the pre-discovery manifest.
             # They cannot discard an already decided result file set.
             return self
-        before, after = self.input_versions, requested.input_versions
-        if before and before is not after and (
-            len(before) != len(after)
-            or any(old != new or old.fingerprint != new.fingerprint
-                   for old, new in zip(before, after))
-        ):
-            # FileVersion equality compares content, not the original stat
-            # observation. Preserve that observation as well as the digest.
+        if self.input_versions and self.input_versions is not requested.input_versions:
+            # The committed pre-launch observation owns input provenance.
+            # A result update cannot replace it, even with an equal version.
             return replace(requested, input_versions=self.input_versions)
         return requested
 
