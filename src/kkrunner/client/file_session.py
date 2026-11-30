@@ -605,6 +605,11 @@ class FileSession:
             return True, None
         remote_digest = entry["digest"]
         try:
+            info = os.stat(local)
+            if stat.S_ISREG(info.st_mode) and info.st_size != entry["size"]:
+                # Different lengths prove different contents. CHANGED
+                # replaces the file; MISSING and NEVER must not publish it.
+                return policy == FileSyncPolicy.CHANGED, None
             version = FileVersion.capture(local, require_digest=True)
         except FileNotFoundError:
             version = None

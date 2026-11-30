@@ -998,6 +998,47 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
         session.close()
 
 
+@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
+def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch, policy):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import versions
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    names = ("exact.dat", "part-1.dat", "part-2.dat")
+    client = _executor(_OperationLoopbackTransport())
+    session = client.file_session(ExecutionSpec(
+        ("unused",), directory=local, output_files=("exact.dat", "part-*.dat"),
+        staging=_launch(local, remote, output_files=policy),
+    ))
+    try:
+        asyncio.run(session.prepare_submission_async(sync=False))
+        for name in names:
+            (local / name).write_text("old")
+            (remote / name).write_text("new content")
+        digest = versions.file_digest
+        hashes = []
+
+        def observe_hash(path, **kwargs):
+            assert Path(path).read_text() == "new content"
+            hashes.append(Path(path).name)
+            return digest(path, **kwargs)
+
+        monkeypatch.setattr(versions, "file_digest", observe_hash)
+        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        if policy == FileSyncPolicy.CHANGED:
+            assert sorted(hashes) == sorted(names)
+            assert {version.path.name for version in files.output_versions} == set(names)
+            assert all(version.is_current() for version in files.output_versions)
+        else:
+            assert hashes == []
+            assert files.output_versions == ()
+            assert all((local / name).read_text() == "old" for name in names)
+    finally:
+        session.close()
+
+
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
