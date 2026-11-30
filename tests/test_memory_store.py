@@ -537,9 +537,9 @@ def test_history_listing_uses_latest_state_when_run_moves_during_scan(tmp_path, 
     completed = []
 
     def observe(directory, **kwargs):
-        records = enumerate_records(directory, **kwargs)
+        records = tuple(enumerate_records(directory, **kwargs))
         if directory == reader._active_directory:
-            assert records == [running]
+            assert records == (running,)
             completed.append(save_snapshot(
                 running, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
             ))

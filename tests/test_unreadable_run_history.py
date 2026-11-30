@@ -56,6 +56,34 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
         assert [error.path for error in errors] == [path]
 
 
+@pytest.mark.parametrize("newest", [False, True])
+@pytest.mark.parametrize("active", [None, False])
+def test_history_skips_duplicate_active_and_dated_identity(tmp_path, newest, active):
+    from kkrunner import RunState, RunFileState
+    from dataclasses import replace
+
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = _record(manager, tmp_path, "duplicate")
+    finished = store.update(record, lambda current: replace(
+        current, state=RunState.FINISHED, file_state=RunFileState.DONE,
+    ))
+    historical = store._path(finished)
+    stranded = store._active_directory / historical.name
+    stranded.write_bytes(historical.read_bytes())
+    good = _record(manager, tmp_path, "good")
+    good = store.update(good, lambda current: replace(
+        current, state=RunState.FINISHED, file_state=RunFileState.DONE,
+    ))
+
+    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
+        store.runs(active=active, newest=newest)
+    errors = []
+    assert store.runs(active=active, newest=newest, on_error=errors.append) == (good,)
+    assert len(errors) == 1
+    assert stranded.read_bytes() == historical.read_bytes()
+
+
 def test_manager_refresh_skips_bad_history_only_when_explicitly_requested(tmp_path):
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
