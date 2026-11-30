@@ -624,3 +624,34 @@ def test_explicit_manifest_directory_must_be_absolute():
 
     with pytest.raises(ValueError, match="working directory must be absolute"):
         FileManifest.from_spec(ExecutionSpec(("program",)), directory="relative")
+
+
+
+def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeypatch):
+    import os
+    from kkrunner import FileSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.targets import LocalTarget
+
+    first, second = tmp_path / "part-a.dat", tmp_path / "part-b.dat"
+    for path in (first, second):
+        path.write_text("input")
+    spec = ExecutionSpec(
+        ("program",), directory=tmp_path,
+        input_files=(FileSpec("part-*.dat", optional=True), "part-a*.dat", "missing-*"),
+    )
+    session = ExecutionClient(target=LocalTarget()).file_session(spec)
+    calls = []
+    original = os.path.isfile
+
+    def observe(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(os.path, "isfile", observe)
+    plan = session._resolve_inputs(session.files)
+    assert list(plan) == [str(first), str(second)]
+    assert calls == list(plan)
+    assert plan[str(first)].required
+    assert not plan[str(second)].required
+    assert all(item.entry.availability_state == "available" for item in plan.values())
