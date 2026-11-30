@@ -187,9 +187,9 @@ async def follow_file_output(paths, emit, completion, *, offsets, sources, poll_
     def active():
         return stop is None or not stop.done()
 
-    result = limits = None
+    limits = None
     if active() and completion.done():
-        result = completion.result()
+        completion.result()  # Propagate native failure without copying its result.
         limits = output_sizes(paths, sources)
     while active():
         copied = False
@@ -202,33 +202,33 @@ async def follow_file_output(paths, emit, completion, *, offsets, sources, poll_
             copied = True
         just_completed = limits is None and completion.done()
         if just_completed:
-            result = completion.result()
+            completion.result()
             if active():
                 limits = output_sizes(paths, sources)
         if limits is not None or just_completed:
             if not active() or limits is None:
-                return result, False
+                return False
             if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
                    for kind, size in limits.items()):
-                return result, True
+                return True
             if not copied:
                 # Bytes may have appeared since the preceding read. Try the
                 # newly frozen range once before declaring it undeliverable.
                 if just_completed:
                     continue
-                return result, False
+                return False
         if copied:
             await asyncio.sleep(0)
         else:
             await wait_for_output_change(poll_interval, wakeup=completion, stop=stop, changed=changed)
-    return result, False
+    return False
 
 
 async def follow_growing_files(paths, on_chunk, completion, *, offsets=None, poll_interval=1.0,
                                stop=None, sources=None):
     """Observe growing files with filesystem notifications when available.
 
-    Return native facts and whether the requested output was drained.
+    Return whether the requested output was drained; native facts stay in completion.
     Stop cooperatively between complete read batches.
     """
     if poll_interval <= 0:
@@ -315,8 +315,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                 waiting.result()  # A failed native wait is not a reader error.
             if tail in done:
                 try:
-                    _, drained = tail.result()
-                    drained = output and drained
+                    drained = tail.result() and output
                 except Exception as exc:
                     output_error = str(exc)
                     drained = False

@@ -28,10 +28,10 @@ async def _follow_with_mock_scheduler(paths, on_chunk, wait, *, terminal=None, p
         return await terminal(native_status) if terminal is not None else native_status
 
     finished = asyncio.create_task(complete())
-    result, _ = await follow_growing_files(
+    await follow_growing_files(
         paths, on_chunk, finished, poll_interval=poll_interval,
     )
-    return result
+    return finished.result()
 
 
 def test_append_and_eof(tmp_path, sources):
@@ -128,10 +128,10 @@ def test_follow_growing_files_drains_both_channels_before_terminal(tmp_path):
         out.write_bytes(b"123456")
         err.write_bytes(b"xyz")
         observed = []
-        result, drained = await follow_growing_files(
+        drained = await follow_growing_files(
             {"out": out, "err": err}, lambda kind, data: observed.append((kind, data)), _completed("done")
         )
-        assert result == "done" and drained
+        assert drained is True
         assert observed == [("out", b"123456"), ("err", b"xyz")]
 
     asyncio.run(check())
@@ -142,10 +142,10 @@ def test_follow_growing_files_skips_undefined_channels(tmp_path):
     async def check():
         seen = []
 
-        result, drained = await follow_growing_files(
+        drained = await follow_growing_files(
             {"out": None, "err": None}, lambda kind, data: seen.append((kind, data)), _completed("done")
         )
-        assert result == "done" and drained
+        assert drained is True
         assert seen == []
         assert list(tmp_path.iterdir()) == []
 
@@ -255,8 +255,9 @@ def test_terminal_output_drain_is_bounded_when_producer_keeps_writing(tmp_path):
             if not finished.done():
                 finished.set_result("unknown")
 
-        result, drained = await asyncio.wait_for(follow_growing_files({"out": path}, on_chunk, finished, poll_interval=0.01), 3)
-        assert result == "unknown" and drained
+        drained = await asyncio.wait_for(follow_growing_files({"out": path}, on_chunk, finished, poll_interval=0.01), 3)
+        assert drained is True
+        assert finished.result() == "unknown"
         assert b"".join(received) == b"A" * (65536 * 2) + b"more data"
 
     asyncio.run(check())
@@ -304,14 +305,14 @@ def test_terminal_creates_output_after_empty_read(tmp_path):
             path.write_bytes(b"last bytes")
             return "finished"
 
-        result, drained = await asyncio.wait_for(
+        drained = await asyncio.wait_for(
             follow_growing_files(
                 {"out": path}, lambda kind, data: seen.append((kind, data)),
                 asyncio.create_task(complete()), poll_interval=0.01
             ),
             2,
         )
-        assert result == "finished" and drained
+        assert drained is True
         assert seen == [("out", b"last bytes")]
 
     asyncio.run(check())
@@ -352,7 +353,7 @@ def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkey
             {"out": path}, emit, finished, poll_interval=0.01,
         )
         if change == "remove":
-            assert await asyncio.wait_for(following, 1) == ("finished", True)
+            assert await asyncio.wait_for(following, 1) is True
             assert b"".join(seen) == b"X" * (65536 * 3)
         else:
             with pytest.raises(ValueError, match="Offset is beyond the spool"):
@@ -380,8 +381,8 @@ def test_continuous_output_yields_to_scheduler_completion(tmp_path):
             return "finished"
 
         completed = asyncio.create_task(mark_terminal())
-        result, drained = await asyncio.wait_for(follow_growing_files({"out": path}, on_chunk, completed, poll_interval=0.01), 1)
-        assert result == "finished" and drained
+        drained = await asyncio.wait_for(follow_growing_files({"out": path}, on_chunk, completed, poll_interval=0.01), 1)
+        assert drained is True
         assert len(received) < 100
 
     asyncio.run(check())
@@ -397,7 +398,7 @@ def test_completed_none_is_a_valid_completion(tmp_path, installed_reader):
             {"out": tmp_path / "missing"}, lambda *_: None, _completed(None),
             poll_interval=.02, offsets={"out": 0}, sources={},
         ), 1)
-        assert result == (None, True)
+        assert result is True
 
     asyncio.run(check())
 
@@ -419,7 +420,7 @@ def test_callback_wakes_silent_file_follower_without_poll_timeout(tmp_path):
         )
         await asyncio.sleep(0)
         completed.set_result("finished")
-        assert await asyncio.wait_for(task, 2) == ("finished", True)
+        assert await asyncio.wait_for(task, 2) is True
         assert seen == []
 
     asyncio.run(check())
@@ -481,10 +482,10 @@ def test_output_cursor_advances_only_after_delivery(tmp_path):
             await follow_growing_files({"out": path}, fail, finished, offsets=offsets)
         assert offsets == {"out": 0}
         received = []
-        result, drained = await follow_growing_files(
+        drained = await follow_growing_files(
             {"out": path}, lambda kind, data: received.append(data), finished, offsets=offsets,
         )
-        assert (result, drained) == ("finished", True)
+        assert drained is True
         assert received == [b"output"]
 
     asyncio.run(check())
@@ -811,7 +812,7 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset,
         )
 
     result = asyncio.run(check())
-    assert result == ("finished", drained)
+    assert result is drained
     assert snapshots == [True]
     frozen = {"out": size}
     assert reads == ([frozen] if already_completed else [None] if drained else [None, frozen])
@@ -838,7 +839,7 @@ def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
             offsets={"out": 0}, sources={}, poll_interval=.02, stop=stop,
         )
 
-    assert asyncio.run(check()) == ("finished", False)
+    assert asyncio.run(check()) is False
 
 
 @pytest.mark.parametrize("notifications", [False, True])
@@ -1012,7 +1013,7 @@ def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, installe
             {"out": path}, lambda *_: pytest.fail("Unexpected output"), wakeup,
             offsets={"out": 0}, poll_interval=.02, stop=stop, sources=sources,
         )
-        assert result == (None, False)
+        assert result is False
         assert not sources
 
     asyncio.run(check())
@@ -1038,7 +1039,7 @@ def test_shared_reader_owns_wait_arguments(with_notification, monkeypatch):
             offsets={"out": 0}, sources={}, poll_interval=.25,
             stop=stop, changed=changed,
         )
-        assert result == ("finished", True)
+        assert result is True
         assert calls == [(.25, {"wakeup": wakeup, "stop": stop, "changed": changed})]
 
     asyncio.run(check())
@@ -1064,10 +1065,33 @@ def test_installed_reader_closes_only_owned_sources(tmp_path, monkeypatch, borro
             )
 
         result = asyncio.run(check())
-        assert result == ("finished", True)
+        assert result is True
         if borrowed:
             assert not closed and not opened["out"].closed
         else:
             assert len(closed) == 1 and closed[0].closed
     finally:
         close_output_sources(opened)
+
+
+@pytest.mark.parametrize("output", [False, True])
+def test_subscription_retains_native_facts_independent_of_reader(tmp_path, output):
+    import io
+    from kkrunner.support.growing_file_tail import observe_file_subscription
+
+    async def check():
+        path = tmp_path / "out"
+        path.write_bytes(b"output")
+        facts = {"state": "finished", "return_code": 7}
+        completion = _completed(facts)
+        sink = io.BytesIO()
+        observed, drained, error = await observe_file_subscription(
+            completion, {"out": path}, {"out": sink}, {"out": 0},
+            None, output=output, poll_interval=.02,
+        )
+        assert observed is facts
+        assert drained is output
+        assert error is None
+        assert sink.getvalue() == (b"output" if output else b"")
+
+    asyncio.run(check())
