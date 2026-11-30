@@ -711,21 +711,17 @@ class FileSession:
                 self._files = local_manifest(self._files, status)
             else:
                 manifest = self._files
-                patterns = [(kind, entry, entry.kind) for kind, entries in self._remote_result_entries()
-                            for entry in entries if entry.kind in ("pattern", "tree")]
-                if patterns:
-                    from kkrunner.files.availability import record_result_patterns
+                from kkrunner.files.availability import record_result_patterns, result_discovery_plan
 
+                _, patterns, requests = result_discovery_plan(manifest, remote=True)
+                if requests:
                     root = manifest.mapping.remote_root
-                    requests = list(dict.fromkeys(
-                        (entry.remote_path, syntax) for _, entry, syntax in patterns
-                    ))
                     discovered = dict(zip(requests, await self.context.target.call(
                         Operation.standalone(discover_members), requests, root=root,
                     )))
                     self._files = record_result_patterns(
-                        manifest, ((kind, entry, discovered[entry.remote_path, syntax])
-                                   for kind, entry, syntax in patterns),
+                        manifest, ((role, entry, discovered[request])
+                                   for role, entry, request in patterns),
                         remote_to_local=lambda path: self.context._unmap_path(path, root),
                         require_outputs=required and self.context.output_files != FileSyncPolicy.NEVER,
                     )

@@ -3,12 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from kkrunner.files.availability import record_result_patterns
+from kkrunner.files.availability import record_result_patterns, result_discovery_plan
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("kind", ["file", "directory"])
+@pytest.mark.parametrize("kind", ["pattern", "tree"])
 @pytest.mark.parametrize("role, optional, require_outputs", [
     ("output", False, True),
     ("output", True, True),
@@ -17,8 +17,8 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 ])
 def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, role, optional, require_outputs):
     local, target = tmp_path / "local", tmp_path / "remote"
-    first = FileEntry(local / "first*.dat", target / "first*.dat", availability_state="pending")
-    name = "missing*" if kind == "file" else "missing-dir"
+    first = FileEntry(local / "first*.dat", target / "first*.dat", kind="pattern", availability_state="pending")
+    name = "missing*" if kind == "pattern" else "missing-dir"
     missing = FileEntry(local / name, target / name, kind=kind,
                         optional=optional, availability_state="pending")
     files = FileManifest(outputs=(first, missing) if role == "output" else (first,),
@@ -31,26 +31,53 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
     required = role == "output" and not optional and require_outputs
 
     if remote and required:
-        reason = "directory did not exist" if kind == "directory" else "pattern did not match any files"
+        reason = "directory did not exist" if kind == "tree" else "pattern did not match any files"
         with pytest.raises(FileNotFoundError, match=reason):
             record_result_patterns(files, observations, remote_to_local=mapping,
                                    require_outputs=require_outputs)
         # No successful prefix of a failed remote discovery becomes a plan.
         assert files.outputs[0] == first
-        assert not any(entry.discovered for entry in files.result_files)
+        assert all(entry.kind in ("pattern", "tree") for entry in files.result_files)
         return
 
     result = record_result_patterns(files, observations, remote_to_local=mapping,
                                     require_outputs=require_outputs)
     member, = [entry for entry in result.outputs if entry.local_path == str(local / "first-one.dat")]
-    assert member.discovered
+    assert member.kind == "file"
     assert member.availability_state == ("pending" if remote else "available")
     assert bool(result.failed_files) == required
     remaining = [entry for entry in result.result_files if entry.local_path == missing.local_path]
     if required:
         assert remaining[0].availability_state == "failed"
-    elif kind == "directory":
+    elif kind == "tree":
         assert remaining[0].availability_state == "skipped"
-        assert remaining[0].discovered
+        assert remaining[0].kind == "directory"
     else:
         assert not remaining
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote):
+    local, target = tmp_path / "local", tmp_path / "remote"
+    stream = FileEntry(local / "out", target / "out")
+    pattern = FileEntry(local / "part*", target / "part*", kind="pattern")
+    alias = FileEntry(local / "alias" / "part*", target / "part*", kind="pattern", optional=True)
+    literal = FileEntry(local / "part*", target / "part*", kind="file")
+    tree = FileEntry(local / "tree", target / "tree", kind="tree")
+    excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
+    done = FileEntry(local / "done", target / "done", availability_state="available")
+    remote_only = FileEntry(remote_path=target / "cache")
+    files = FileManifest(stdout=stream, outputs=(pattern, alias, literal, tree, excluded, done),
+                         caches=(remote_only, pattern))
+
+    exact, expansions, requests = result_discovery_plan(files, remote=remote, include_streams=False)
+    assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
+    assert [(role, entry) for role, entry, _ in expansions] == [
+        ("output", pattern), ("output", alias), ("output", tree), ("cache", pattern),
+    ]
+    expected = [(str(target / "part*"), "pattern"), (str(target / "tree"), "tree")] if remote else [
+        (str(local / "part*"), "file"), (str(local / "part*"), "pattern"),
+        (str(local / "alias" / "part*"), "pattern"), (str(local / "tree"), "tree"),
+    ]
+    assert requests == expected
+    assert all(request in requests for _, _, request in exact + expansions)

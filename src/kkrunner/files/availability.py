@@ -245,36 +245,50 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                    caches=tuple(resolved_entries("cache", files.caches)))
 
 
+def result_discovery_plan(files, *, remote=False, include_streams=True):
+    """Select typed declarations once; deduplicate requests, not their roles.
+
+    Remote discovery freezes only expansions; concrete remote files are
+    observed at collection. On a shared filesystem discovery also observes
+    pending literal files and directories.
+    """
+    exact, expansions = [], []
+    for role, entries in files.result_entry_groups(include_streams=include_streams):
+        for entry in entries:
+            if not entry.collect or entry.local_path is None:
+                continue
+            expanded = entry.kind in ("pattern", "tree")
+            if remote:
+                if not expanded or entry.remote_path is None:
+                    continue
+                path = entry.remote_path
+            else:
+                if entry.availability_state not in (None, "pending"):
+                    continue
+                path = entry.local_path
+            (expansions if expanded else exact).append((role, entry, (path, entry.kind)))
+    requests = list(dict.fromkeys(request for _, _, request in chain(exact, expansions)))
+    return exact, expansions, requests
+
+
 def discover_local_files(files, *, include_streams=True, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
-    exact, patterns = [], []
-    for kind, entries in files.result_entry_groups(include_streams=include_streams):
-        for entry in entries:
-            if (not entry.collect or entry.local_path is None
-                    or entry.availability_state not in (None, "pending")):
-                continue
-            syntax = entry.kind
-            (patterns if syntax in ("pattern", "tree") else exact).append((kind, entry, syntax))
-
-    requests = list(dict.fromkeys(
-        (entry.local_path, syntax) for _, entry, syntax in (*exact, *patterns)
-    ))
+    exact, patterns, requests = result_discovery_plan(files, include_streams=include_streams)
     if not requests:
         return files
     discovered = dict(zip(requests, discover_members(requests)))
 
     # Explicit paths retain their existing priority over expanded members.
-    changes = {}
-    for kind, entry, syntax in exact:
-        path = entry.local_path
-        changes[path] = _result_availability(
-            kind, entry, "available" if discovered[path, syntax] else "skipped",
-            require_outputs,
+    files = files.with_file_availabilities({
+        entry.local_path: _result_availability(
+            role, entry, "available" if discovered[request] else "skipped", require_outputs,
         )
-    files = files.with_file_availabilities(changes)
-    observations = [(kind, entry, discovered[entry.local_path, syntax])
-                    for kind, entry, syntax in patterns]
-    return record_result_patterns(files, observations, require_outputs=require_outputs) if observations else files
+        for role, entry, request in exact
+    })
+    return record_result_patterns(
+        files, ((role, entry, discovered[request]) for role, entry, request in patterns),
+        require_outputs=require_outputs,
+    ) if patterns else files
 
 
 def local_manifest(files, status):
