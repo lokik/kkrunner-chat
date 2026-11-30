@@ -478,3 +478,45 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     ))
     assert updated == version
     assert captured.with_output_versions((updated,)).stdout.version is updated
+
+
+@pytest.mark.parametrize("digest", [False, True])
+def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeypatch, digest):
+    from kkrunner.files import FileEntry, FileManifest, versions
+    from kkrunner.files.availability import snapshot_result_files
+
+    path = tmp_path / "out"
+    path.write_text("published")
+    version = FileVersion.capture(path, digest=digest)
+    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version),
+                         stderr=FileEntry(path, availability_state="available"))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Final capture must reuse the entry's publication evidence")
+
+    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
+    monkeypatch.setattr(versions, "file_digest", unexpected)
+    captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
+    assert captured.captured_at is not None
+    assert captured.stdout.version is captured.stderr.version is version
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_final_capture_keeps_normalized_receipt_precedence(tmp_path, reverse):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.availability import snapshot_result_files
+
+    path = tmp_path / "out"
+    sub = tmp_path / "a"
+    sub.mkdir()
+    alias = sub / ".." / path.name
+    path.write_text("old")
+    stale = FileVersion.capture(alias, require_digest=True)
+    path.write_text("published")
+    current = FileVersion.capture(path, require_digest=True)
+    entries = (FileEntry(alias, availability_state="available", version=stale),
+               FileEntry(path, availability_state="available", version=current))
+    if reverse:
+        entries = entries[::-1]
+    result = snapshot_result_files(FileManifest(outputs=entries), sync=False)
+    assert all(entry.version is current for entry in result.outputs)
