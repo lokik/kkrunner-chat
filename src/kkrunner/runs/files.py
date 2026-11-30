@@ -44,7 +44,7 @@ def receipt_acknowledgements(record, *, submission=False, result=False):
     )
 
 
-async def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
+async def acknowledge_receipts_async(record, *, submission=False, result=False, client=None, client_for=None):
     """Best-effort receipt cleanup using one client for the requested ACKs."""
     submission, result = receipt_acknowledgements(record, submission=submission, result=result)
     if not (submission or result):
@@ -79,8 +79,11 @@ def _receipt_client(record, submission, client, client_for):
         return None
 
 
-def acknowledge_selected_receipts(record, *, submission, result, client=None, client_for=None):
-    """Reconcile selected receipts on the calling thread, without a client loop."""
+def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
+    """Reconcile eligible receipts on the calling thread, without a client loop."""
+    submission, result = receipt_acknowledgements(record, submission=submission, result=result)
+    if not (submission or result):
+        return False
     client = _receipt_client(record, submission, client, client_for)
     if client is None:
         return False

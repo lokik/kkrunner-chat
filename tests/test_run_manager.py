@@ -89,9 +89,12 @@ class _Executor(ExecutionClient):
     async def acknowledge_async(self, record):
         pass
 
-    async def status_async(self, *runs):
+    def status(self, *runs):
         self.status_calls.append(runs)
-        return tuple((ExecutionStatus(RunState.RUNNING) for run in runs))
+        return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
+
+    async def status_async(self, *runs):
+        return self.status(*runs)
 
 def _spec(tmp_path, *, dataset="case"):
     return ExecutionSpec(
@@ -289,13 +292,13 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
     record = save_snapshot(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("native"))
 
-    async def invoke(self, operation, identities):
+    def invoke(self, operation, identities):
         assert operation.method == "status"
         assert identities == ["native"]
         record.update_native(ExecutionStatus(RunState.RUNNING))
         raise OSError("connection lost")
 
-    monkeypatch.setattr(type(client.target), "call_async", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.RUNNING
     assert refreshed.message is None
@@ -405,7 +408,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         return_code=0,
         files=capture_result_files(stale.files),
     )
-    status = executor.status_async
+    status = executor.status
     get = manager.store.get
     reads = []
 
@@ -413,12 +416,12 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         reads.append(run_id)
         return get(run_id)
 
-    async def query(*attachments):
+    def query(*attachments):
         assert not reads
-        return await status(*attachments)
+        return status(*attachments)
 
     monkeypatch.setattr(manager.store, "get", read)
-    monkeypatch.setattr(executor, "status_async", query)
+    monkeypatch.setattr(executor, "status", query)
     assert manager.refresh((stale,)) == (current,)
     assert executor.status_calls == [(stale.execution,)]
 
@@ -553,3 +556,45 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypatch, remote):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+    from kkrunner.targets import SshTarget, LocalTarget
+
+    target = SshTarget("cluster") if remote else LocalTarget()
+    manager = RunManager(MemoryRunStore())
+    client = ExecutionClient(SupervisedBackend, target=target)
+    use_test_client(manager, client)
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, target=target, backend=client.backend,
+    ))
+    record = save_snapshot(record, state=RunState.QUEUED,
+                           execution=record.execution.submitted("native"))
+    caller = get_ident()
+    queries = []
+    writes = []
+    update = manager.store.update
+
+    def query(self, operation, identities):
+        assert get_ident() == caller
+        assert operation.method == "status"
+        queries.append(identities)
+        return [{"state": "running"}]
+
+    def publish(*args, **kwargs):
+        assert get_ident() == caller
+        writes.append(True)
+        return update(*args, **kwargs)
+
+    monkeypatch.setattr(type(target), "call", query)
+    monkeypatch.setattr(manager.store, "update", publish)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Running refresh needs no collection loop"))
+    first, second = manager.refresh((record, record))
+    assert first is second
+    assert first.state == RunState.RUNNING
+    assert queries == [["native"]]
+    assert writes

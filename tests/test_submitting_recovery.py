@@ -1,5 +1,3 @@
-import asyncio
-
 import pytest
 
 from kkrunner import RunState, RunStore
@@ -20,10 +18,10 @@ class _RecoveringExecutor(ExecutionClient):
         self.recovered = recovered
         self.recovery_calls = []
 
-    async def acknowledge_submission_async(self, execution):
+    def acknowledge_submission(self, execution):
         pass
 
-    async def status_async(self, *executions):
+    def status(self, *executions):
         return tuple(
             ExecutionStatus(RunState.QUEUED)
             for item in executions
@@ -142,12 +140,12 @@ def test_recovered_identity_survives_failed_status_query(tmp_path, monkeypatch):
     use_test_client(manager, client)
     reserved = manager.reserve(_record(manager, client, tmp_path))
 
-    async def fail_status(*executions):
+    def fail_status(*executions):
         saved = manager.store.get(reserved.id)
         assert saved.execution.backend_id == "late-job"
         raise ConnectionError("status unavailable")
 
-    monkeypatch.setattr(client, "status_async", fail_status)
+    monkeypatch.setattr(client, "status", fail_status)
     with pytest.raises(ConnectionError, match="status unavailable"):
         manager.refresh((reserved,))
     saved = manager.store.get(reserved.id)
@@ -199,16 +197,16 @@ def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkey
     def recover(*args, **kwargs):
         return {"remote_id": "late-job", "status": reply}
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert manager.store.get(record.id).execution.backend_id == "late-job"
         acknowledged.append(execution.backend_id)
 
-    async def unexpected(*args):
+    def unexpected(*args):
         pytest.fail("A malformed status must not trigger another backend query")
 
     monkeypatch.setattr(client, "recover_submission", recover)
-    monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
-    monkeypatch.setattr(client, "status_async", unexpected)
+    monkeypatch.setattr(client, "acknowledge_submission", acknowledge)
+    monkeypatch.setattr(client, "status", unexpected)
     with pytest.raises(error):
         manager.refresh((record,))
     saved = manager.store.get(record.id)
@@ -258,15 +256,15 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
             result["status"] = status_reply(RunState.QUEUED)
         return result
 
-    async def status(*executions):
+    def status(*executions):
         saved = manager.store.get(record.id)
         assert saved.execution.backend_id == "native-job"
         calls.extend(executions)
         return (ExecutionStatus(RunState.QUEUED),)
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    monkeypatch.setattr(client, "acknowledge_submission_async", lambda execution: asyncio.sleep(0, result=True))
-    monkeypatch.setattr(client, "status_async", status)
+    monkeypatch.setattr(client, "acknowledge_submission", lambda execution: True)
+    monkeypatch.setattr(client, "status", status)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.QUEUED
     assert recovered.execution.backend_id == "native-job"

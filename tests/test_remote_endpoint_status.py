@@ -77,33 +77,25 @@ def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch)
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     calls = []
 
-    async def request(action, *args, **kwargs):
-        calls.append((action, args, kwargs))
-        return {
-            "state": "running", "remote_id": "opaque-job", "directory": "/work/case",
-            "output_file": "/work/case/run.out", "error_file": "/work/case/run.err",
-        }
+    def request(target, operation, *args, **kwargs):
+        calls.append((operation.method, args, kwargs))
+        return {"remote_id": "opaque-job"}
 
     async def resolve_path(*args, **kwargs):
         pytest.fail("Recovery must use the persisted target directory")
 
     monkeypatch.setattr(type(executor.target), "resolve_path", resolve_path)
-    executor._invoke = request
-    result = asyncio.run(executor.recover_submission_async(
+    monkeypatch.setattr(type(executor.target), "call", request)
+    result = executor.recover_submission(
         _run(None, backend="kkrunner", submission_key="submission-1").execution,
         submitted_at="2026-10-13T08:00:00+02:00",
-    ))
+    )
     assert calls == [(
         "recover",
-        ("submission-1", {"backend_options": {}, "directory": "/work/case"}),
+        ("submission-1", {}),
         {"submitted_at": "2026-10-13T08:00:00+02:00"},
     )]
-    assert result == {
-        "remote_id": "opaque-job",
-        "directory": "/work/case",
-        "output_file": "/work/case/run.out",
-        "error_file": "/work/case/run.err",
-    }
+    assert result == {"remote_id": "opaque-job"}
 
 
 @pytest.mark.parametrize(
