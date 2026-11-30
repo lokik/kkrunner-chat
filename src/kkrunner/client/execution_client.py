@@ -151,21 +151,37 @@ class ExecutionClient:
                 or execution.backend != self.backend):
             raise ValueError("Run belongs to a different transport or backend")
 
-    async def _acknowledge(self, execution, operation, identity):
+    def _can_acknowledge(self, execution, operation, identity):
         if not hasattr(self.backend.implementation, operation):
             return False
         self._validate_execution(execution)
-        if identity is None:
+        return identity is not None
+
+    def _acknowledge(self, execution, operation, identity):
+        if not self._can_acknowledge(execution, operation, identity):
+            return False
+        return self.target.call(Operation.for_backend(self.backend.implementation, operation), identity)
+
+    def acknowledge_submission(self, execution):
+        """Release the receipt identified by the original execution metadata."""
+        return self._acknowledge(execution, "acknowledge_submission", execution.submission_key)
+
+    def acknowledge(self, execution):
+        """Release a delivered receipt for an accepted native execution."""
+        return self._acknowledge(execution, "acknowledge", execution.backend_id)
+
+    async def _acknowledge_async(self, execution, operation, identity):
+        if not self._can_acknowledge(execution, operation, identity):
             return False
         return await self._invoke(operation, identity)
 
     async def acknowledge_submission_async(self, execution):
         """Release the receipt identified by the original execution metadata."""
-        return await self._acknowledge(execution, "acknowledge_submission", execution.submission_key)
+        return await self._acknowledge_async(execution, "acknowledge_submission", execution.submission_key)
 
     async def acknowledge_async(self, execution):
         """Release a delivered receipt for an accepted native execution."""
-        return await self._acknowledge(execution, "acknowledge", execution.backend_id)
+        return await self._acknowledge_async(execution, "acknowledge", execution.backend_id)
 
     def _status_identities(self, executions):
         for execution in executions:

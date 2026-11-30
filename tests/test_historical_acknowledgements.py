@@ -48,27 +48,30 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 
     monkeypatch.setattr(manager, "client_for", client_for)
     acknowledged = []
-    loops = []
+    from threading import get_ident
+    caller = get_ident()
+    calls = []
 
-    async def invoke(operation, identity):
-        import asyncio
-
-        loops.append(asyncio.get_running_loop())
-        if operation == "acknowledge_submission":
+    def invoke(target, operation, identity):
+        assert get_ident() == caller
+        calls.append(operation.method)
+        if operation.method == "acknowledge_submission":
             assert identity == record.execution.submission_key
             if submission_error:
                 raise OSError("submission ACK failed")
             return False
-        assert operation == "acknowledge"
+        assert operation.method == "acknowledge"
         assert identity == record.execution.backend_id
         if acknowledged:
             return False
         acknowledged.append(record.id)
         return True
 
-    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
 
     assert manager.refresh() == ()
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Explicit ACK must not enter the loop"))
     assert acknowledged == []
     assert clients == []
 
@@ -78,11 +81,11 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     monkeypatch.setattr(store, "runs", unexpected_history_scan)
     assert manager.reconcile_acknowledgements(record.id) is True
     assert acknowledged == [record.id]
-    assert len(loops) == 2 and loops[0] is loops[1]
+    assert calls == ["acknowledge_submission", "acknowledge"]
     assert clients == [record.id]
-    loops.clear()
+    calls.clear()
     assert manager.reconcile_acknowledgements(record.id) is False
-    assert len(loops) == 2 and loops[0] is loops[1]
+    assert calls == ["acknowledge_submission", "acknowledge"]
     assert acknowledged == [record.id]
     assert clients == [record.id, record.id]
 
@@ -101,7 +104,8 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     )
     acknowledged = []
     queries = []
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda execution: acknowledged.append(execution.submission_key)))
+    monkeypatch.setattr(client, "acknowledge_submission", lambda execution: acknowledged.append(execution.submission_key))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda execution: pytest.fail("Refresh must not ACK active submission")))
 
     async def status(*runs):
         queries.extend(run.backend_id for run in runs)
@@ -152,12 +156,12 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
 
-    async def invoke(operation, identity, *args, **kwargs):
-        assert operation == "acknowledge"
+    def invoke(target, operation, identity):
+        assert operation.method == "acknowledge"
         assert identity == "known-native-job"
         return True
 
-    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
     unknown, = manager.refresh((record,))
     assert unknown.state == RunState.UNKNOWN
     assert unknown.is_active
@@ -488,3 +492,33 @@ def test_no_eligible_historical_receipts_need_no_client_loop(
     assert manager.reconcile_acknowledgements(record) is False
     assert reads == [record.id]
     assert get(record.id) == current
+
+
+@pytest.mark.parametrize("operation, field", [("acknowledge", "backend_id"),
+                                                ("acknowledge_submission", "submission_key")])
+@pytest.mark.parametrize("supported", [True, False])
+@pytest.mark.parametrize("present", [True, False])
+def test_sync_acknowledgement_dispatches_only_supported_saved_identity(
+    tmp_path, monkeypatch, operation, field, supported, present,
+):
+    from dataclasses import replace
+    from threading import get_ident
+
+    client = ExecutionClient("kkrunner" if supported else "direct")
+    execution = RunManager().new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+        submission_key="submission",
+    ).execution.submitted("native")
+    if not present:
+        execution = replace(execution, **{field: None})
+    calls = []
+    caller = get_ident()
+
+    def invoke(target, selected, identity):
+        assert get_ident() == caller
+        calls.append((selected.method, identity))
+        return True
+
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    assert getattr(client, operation)(execution) is (supported and present)
+    assert calls == ([(operation, getattr(execution, field))] if supported and present else [])

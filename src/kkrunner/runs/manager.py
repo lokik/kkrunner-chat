@@ -593,9 +593,8 @@ class RunManager:
         submission, result = run_files.receipt_acknowledgements(record, submission=True, result=True)
         if not (submission or result):
             return False
-        return run_on_client_loop_sync(
-            run_files.acknowledge_selected_receipts, record,
-            submission=submission, result=result, client_for=self.client_for,
+        return run_files.acknowledge_selected_receipts(
+            record, submission=submission, result=result, client_for=self.client_for,
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
