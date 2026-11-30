@@ -30,16 +30,15 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
     """Classify one committed producer outcome and optional new file progress."""
     files = record.files if files is None else files
     file_state = record.file_state if file_state is None else file_state
-    status = record.observed_status()
     transfers_files = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
     phase = message = None
     state = RunFileState.FAILED
-    if status.file_error is not None:
-        phase, message = FailurePhase.OUTPUT, status.file_error
+    if record.file_failure_phase == FailurePhase.OUTPUT and record.file_message is not None:
+        phase, message = FailurePhase.OUTPUT, record.file_message
         files = files.fail_pending_files(message)
     elif collection_error is not None:
         phase, message = collection_failure_phase(transfers_files, file_state), str(collection_error)
-    elif status.failure_phase in NO_EXECUTION_FAILURES:
+    elif record.failure_phase in NO_EXECUTION_FAILURES:
         return skipped_collection_fields(files, transfers_files=transfers_files)
     elif (failed := files.first_failed_file):
         phase = collection_failure_phase(transfers_files, file_state)
@@ -67,8 +66,7 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
 
     from kkrunner.client.file_session import FileSession
 
-    status = record.observed_status()
-    if not status.state.is_terminal or status.output_pending:
+    if not record.state.is_terminal or record.file_state == RunFileState.WAITING:
         raise ValueError("File collection requires confirmed terminal output")
     files = record.files
     phase = record.file_state
@@ -76,9 +74,9 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
 
     fields = collection_fields(record)
     if close_error is not None:
-        if status.file_error is not None:
+        if fields["file_failure_phase"] == FailurePhase.OUTPUT:
             # A stream-close error cannot replace the producer error.
-            return fields, OSError(status.file_error)
+            return fields, OSError(fields["file_message"])
         return collection_fields(
             record, files=files.fail_pending_files(str(close_error)), collection_error=close_error,
         ), close_error
@@ -92,6 +90,8 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
             record, files=files.fail_pending_files(str(exc)), collection_error=exc,
         ), exc
 
+    # Only the existing file I/O interface needs the status projection.
+    status = record.observed_status()
     error = None
     try:
         if phase == RunFileState.DISCOVERING:
