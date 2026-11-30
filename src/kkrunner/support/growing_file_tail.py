@@ -209,10 +209,13 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, active, wakeup=None):
+async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, stop=None, wakeup=None):
     """Wait for native completion and optionally drain a frozen output range."""
     import asyncio
     import inspect
+
+    def active():
+        return stop is None or not stop.done()
 
     checked = wakeup is not None and wakeup.done()
     result = terminal() if checked and active() else None
@@ -221,7 +224,7 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, acti
     limits = sizes() if result is not None and active() else None
     while active():
         copied = False
-        for kind, data in read(limits) if active() else ():
+        for kind, data in read(limits):
             if not active():
                 break
             pending = emit(kind, data)
@@ -267,12 +270,9 @@ async def follow_growing_files(paths, on_chunk, terminal, *, offsets=None, poll_
         async def wait():
             await tail.wait_for_change(wakeup=wakeup, stop=stop)
 
-        def active():
-            return stop is None or not stop.done()
-
         return await follow_file_output(
             lambda limits: tail.read_available(max_sizes=limits), tail.snapshot_sizes, tail.offsets,
-            on_chunk, terminal, wait, active=active, wakeup=wakeup,
+            on_chunk, terminal, wait, stop=stop, wakeup=wakeup,
         )
 
 
@@ -284,13 +284,10 @@ async def follow_polled_files(paths, on_chunk, terminal, *, offsets, poll_interv
     async def wait():
         await wait_for_output_change(poll_interval, wakeup=wakeup, stop=stop)
 
-    def active():
-        return not stop.done()
-
     return await follow_file_output(
         lambda limits: read_output_chunks(paths, offsets, sources, max_sizes=limits),
         lambda: output_sizes(paths, sources), offsets, on_chunk, terminal, wait,
-        active=active, wakeup=wakeup,
+        stop=stop, wakeup=wakeup,
     )
 
 

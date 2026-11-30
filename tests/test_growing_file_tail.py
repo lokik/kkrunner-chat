@@ -845,7 +845,7 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset)
             wakeup.set_result(None)
         return await follow_file_output(
             read, sizes, {"out": offset}, lambda *_: pytest.fail("No data available"),
-            lambda: "finished", wait, active=lambda: True, wakeup=wakeup,
+            lambda: "finished", wait, wakeup=wakeup,
         )
 
     result = asyncio.run(check())
@@ -858,18 +858,19 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset)
 def test_terminal_drain_respects_stop_during_size_snapshot():
     from kkrunner.support.growing_file_tail import follow_file_output
 
-    stopped = False
+    async def check():
+        stop = asyncio.get_running_loop().create_future()
 
-    def sizes():
-        nonlocal stopped
-        stopped = True
-        return {"out": 0}
+        def sizes():
+            stop.set_result(None)
+            return {"out": 0}
 
-    assert asyncio.run(follow_file_output(
-        lambda _: (), sizes, {"out": 0}, lambda *_: None,
-        lambda: "finished", lambda: pytest.fail("Unexpected wait"),
-        active=lambda: not stopped,
-    )) == ("finished", False)
+        return await follow_file_output(
+            lambda _: (), sizes, {"out": 0}, lambda *_: None,
+            lambda: "finished", lambda: pytest.fail("Unexpected wait"), stop=stop,
+        )
+
+    assert asyncio.run(check()) == ("finished", False)
 
 
 @pytest.mark.parametrize("notifications", [False, True])
@@ -1022,5 +1023,29 @@ def test_completed_wakeup_does_not_hide_unsubscribe():
         stop.set_result(None)
         await asyncio.wait_for(wait_for_output_change(30, wakeup=wakeup, stop=stop), 1)
         assert not wakeup.cancelled() and not stop.cancelled()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("installed_reader", [False, True])
+def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, installed_reader):
+    from kkrunner.support.growing_file_tail import follow_polled_files
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        stop, wakeup = loop.create_future(), loop.create_future()
+        stop.set_result(None)
+        wakeup.set_result(None)
+        sources = {}
+        reader = follow_growing_files if installed_reader else follow_polled_files
+        path = tmp_path / "out"
+        path.write_bytes(b"output")
+        result = await reader(
+            {"out": path}, lambda *_: pytest.fail("Unexpected output"),
+            lambda: pytest.fail("Unexpected completion query"),
+            offsets={"out": 0}, poll_interval=.02, wakeup=wakeup, stop=stop, sources=sources,
+        )
+        assert result == (None, False)
+        assert not sources
 
     asyncio.run(check())
