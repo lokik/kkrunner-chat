@@ -2215,9 +2215,9 @@ def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch, transfe
     operations = []
     original = _OperationLoopbackTransport.call_stream
 
-    async def observe(self, operation, *args, **kwargs):
+    def observe(self, operation, *args, **kwargs):
         operations.append(operation.resolve())
-        return await original(self, operation, *args, **kwargs)
+        return original(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(_OperationLoopbackTransport, "call_stream", observe)
 

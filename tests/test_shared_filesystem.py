@@ -36,7 +36,7 @@ class SharedMount(LocalTarget):
     async def call_async(self, *args, **kwargs):
         pytest.fail("Shared files must not be hashed remotely")
 
-    async def call_stream(self, *args, **kwargs):
+    def call_stream(self, *args, **kwargs):
         pytest.fail("Shared files must not be transferred")
 
 

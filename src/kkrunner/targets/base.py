@@ -16,7 +16,7 @@ class Target:
     """Run commands and invoke operations on one target machine.
 
     Commands and standalone RPCs execute synchronously by default.
-    Async observation and binary streams support concurrent I/O.
+    Async observation supports concurrent I/O; binary transfers are synchronous.
     Raw command execution via run() retains its subprocess contract.
     """
 
@@ -86,6 +86,6 @@ class Target:
     async def start(self, argv, *, cwd=None, stdin=None) -> Process:
         raise NotImplementedError
 
-    async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
+    def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
         """Invoke a synchronous remote operation with one binary stream."""
         raise NotImplementedError
