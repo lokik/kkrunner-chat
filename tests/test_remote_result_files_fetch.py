@@ -1909,7 +1909,7 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
     assert restored.files.stdout.availability_state == "available"
 
 
-@pytest.mark.parametrize("operation", ["context", "download"])
+@pytest.mark.parametrize("operation", ["mapping", "download"])
 def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypatch, operation):
     from subprocess import CalledProcessError
     from kkrunner import RunManager, RunStore
@@ -1931,15 +1931,13 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     error = CalledProcessError(255, ["ssh", "transfer"])
-    if operation == "context":
-        from kkrunner.client.file_context import FileContext
-
+    if operation == "mapping":
         error = PermissionError("Cannot validate recorded local root")
 
-        def initialize(self, *args, **kwargs):
+        def validate(self):
             raise error
 
-        monkeypatch.setattr(FileContext, "__init__", initialize)
+        monkeypatch.setattr(FileMapping, "validated", validate)
     else:
         from kkrunner.files.transfer import send_archive
         original = SshTarget.call_stream
@@ -1987,7 +1985,10 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     from kkrunner.client.file_context import FileContext
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    monkeypatch.setattr(FileContext, "_resolved_remote_root", unexpected_query)
+    def unexpected_context(*args, **kwargs):
+        pytest.fail("Historical pathname mapping must not construct a file context")
+
+    monkeypatch.setattr(FileContext, "__init__", unexpected_context)
     paths = tuple(local / name for name in names)
     source_directory, resolved = FileAccess(target).resolve_result_files(record, paths)
     assert source_directory == str(remote)

@@ -144,7 +144,7 @@ class FileSession:
                 key = pathname(entry)
                 if key not in patterns:
                     patterns[key] = (entry.local_path if self.is_local else
-                                     os.fspath(self.context._unmap_path(key, remote_root)), syntax)
+                                     os.fspath(manifest.mapping.map_remote(key)), syntax)
                 local_requests[patterns[key]] = None
             elif syntax == "tree":
                 if not separate or policy != FileSyncPolicy.NEVER:
@@ -166,7 +166,7 @@ class FileSession:
             ))
 
         map_other = None if self.is_local else map_target
-        map_source = partial(self.context._unmap_path, remote_root=remote_root)
+        map_source = None if self.is_local else manifest.mapping.map_remote
 
         plan = {}
         input_targets = set()
@@ -729,7 +729,7 @@ class FileSession:
                     self._files = record_result_patterns(
                         manifest, ((role, entry, discovered[request])
                                    for role, entry, request in patterns),
-                        remote_to_local=lambda path: self.context._unmap_path(path, root),
+                        remote_to_local=manifest.mapping.map_remote,
                         require_outputs=required and self.context.output_files != FileSyncPolicy.NEVER,
                     )
             if failures := self._files.failed_files:

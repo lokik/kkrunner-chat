@@ -3,9 +3,9 @@
 import asyncio
 import os
 import posixpath
+from pathlib import Path
 from subprocess import SubprocessError
 
-from kkrunner.client.file_context import FileContext
 from kkrunner.files.paths import directory_entry_path, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry
@@ -29,10 +29,10 @@ class FileAccess:
         """Observe the resolved target-side file without affecting result downloads."""
         if files.mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
-        context = FileContext(self.target, files.mapping)
+        mapping = files.mapping.validated()
         remote = entry.remote_path if os.path.abspath(entry.local_path) == file else None
-        root = context.remote_root
-        remote = context._map_path(file, root, recorded=remote)
+        root = mapping.remote_root
+        remote = mapping.map_local(file, recorded=remote)
         normalized = posixpath.normpath(remote)
         if not posixpath.isabs(normalized):
             raise ValueError(f"Remote snapshot path must be absolute: {remote}")
@@ -51,7 +51,7 @@ class FileAccess:
         path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
         if local:
             if files.mapping is not None:
-                root = FileContext(self.target, files.mapping).local_root
+                root = Path(files.mapping.validated().local_root)
                 path = root / relative_local_path(path, root)
             return local_snapshot(path, destination=destination)
         return run_on_client_loop_sync(self._snapshot_file, files, path, entry, destination)
@@ -64,8 +64,8 @@ class FileAccess:
             return None, results  # No independent target copy exists.
         if run.files.mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
-        context = FileContext(self.target, run.files.mapping)
-        remote_root = context.remote_root
+        mapping = run.files.mapping.validated()
+        remote_root = mapping.remote_root
         declared = {
             entry.local_path: entry for entry in run.files.entries
             if entry.kind == "file" and entry.local_path is not None
@@ -74,8 +74,8 @@ class FileAccess:
             try:
                 local = os.path.abspath(os.fspath(value))
                 entry = declared.get(local)
-                remote = context._map_path(
-                    local, remote_root, recorded=entry.remote_path if entry is not None else None,
+                remote = mapping.map_local(
+                    local, recorded=entry.remote_path if entry is not None else None,
                 )
                 remote = posixpath.normpath(posixpath.join(remote_root, remote))
                 if (remote == remote_root
