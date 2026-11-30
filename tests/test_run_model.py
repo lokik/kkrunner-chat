@@ -23,7 +23,14 @@ def test_execution_roundtrip_includes_backend_and_both_directories():
         backend_id="slurm-42",
         backend=BackendConfig("psij", {"executor_name": "slurm"}),
     )
-    assert ExecutionMetadata(**asdict(original)) == original
+    data = asdict(original)
+    data["transport"] = original.target.to_dict()
+    del data["target"]
+    assert ExecutionMetadata.from_dict(data) == original
+    for name in ("target", "directory", "backend"):
+        raw = data["transport" if name == "target" else name]
+        with pytest.raises(TypeError, match=f"ExecutionMetadata.{name}"):
+            replace(original, **{name: raw})
     assert original.directory.target == "/scratch/case"
     assert original.target == SshTarget("cluster")
     assert original.backend.name == "psij"
