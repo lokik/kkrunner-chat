@@ -302,8 +302,7 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, require_digest=True)
-    files = FileManifest(stdout=FileEntry(path, availability_state="available"),
-                         output_versions=(version,))
+    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
     if changed:
         path.write_bytes(b"replaced after publication")
         with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
@@ -378,8 +377,8 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     baselines = {"/remote/cache.dat": (1, 2, 3, 4, 5, 6),
                  "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
                  "/remote/tree": ("directory",)}
-    files = FileManifest(stdout=FileEntry(output, availability_state="available"),
-                         output_versions=(version,), caches=caches, cache_baselines=baselines)
+    files = FileManifest(stdout=FileEntry(output, availability_state="available", version=version),
+                         caches=caches, cache_baselines=baselines)
     if failure == "transfer":
         files = files.with_file_availabilities({
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
@@ -412,8 +411,7 @@ def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeyp
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, digest=False)
-    files = FileManifest(stdout=FileEntry(path, availability_state="available"),
-                         output_versions=(version,))
+    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
 
     def unexpected_digest(*args, **kwargs):
         pytest.fail("A metadata-only receipt cannot be verified using a new digest")
@@ -450,3 +448,29 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
         FileEntry(remote_path="/remote/input", version=version)
     with pytest.raises(TypeError):
         FileManifest(input_versions=(version,))
+
+
+def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
+    from dataclasses import replace
+    from kkrunner.files import FileEntry, FileManifest
+
+    path = tmp_path / "output[1]"
+    path.write_text("result")
+    version = FileVersion.capture(path)
+    entry = FileEntry(path, discovered=True, availability_state="available")
+    files = FileManifest(stdout=entry, stderr=entry)
+    captured = files.with_output_versions((version,))
+    assert captured.stdout.version is captured.stderr.version is version
+    assert captured.output_versions == (version,)
+    assert files.output_versions == ()
+    assert captured.with_output_versions(()).output_versions == ()
+    with pytest.raises(ValueError, match="concrete collected file"):
+        FileManifest().with_output_versions((version,))
+    with pytest.raises(TypeError):
+        FileManifest(output_versions=(version,))
+    # Content equality must not suppress a new fingerprint on the same entry.
+    updated = replace(version, fingerprint=version.fingerprint._replace(
+        mtime_ns=version.fingerprint.mtime_ns + 1,
+    ))
+    assert updated == version
+    assert captured.with_output_versions((updated,)).stdout.version is updated

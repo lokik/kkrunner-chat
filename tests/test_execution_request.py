@@ -470,20 +470,21 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     manifest = FileManifest(
         inputs=[{"local_path": str(tmp_path / "input"),
                  "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
-        outputs=({"local_path": str(tmp_path / "output")},),
+        outputs=({"local_path": str(tmp_path / "output"),
+                  "version": {"path": str(tmp_path / "output"), "fingerprint": None}},),
         caches=[{"local_path": str(tmp_path / "cache")}],
-        output_versions=({"path": str(tmp_path / "output"), "fingerprint": None},),
     )
     updated = replace(manifest, captured_at="2026-01-01T00:00:00+00:00")
     for name, cls in (("inputs", FileEntry), ("outputs", FileEntry),
-                      ("caches", FileEntry),
-                      ("output_versions", FileVersion)):
+                      ("caches", FileEntry)):
         entries = getattr(manifest, name)
         assert type(entries) is tuple
         assert isinstance(entries[0], cls)
         assert getattr(updated, name) is entries
     assert isinstance(manifest.inputs[0].version, FileVersion)
     assert updated.inputs[0].version is manifest.inputs[0].version
+    assert isinstance(manifest.outputs[0].version, FileVersion)
+    assert updated.outputs[0].version is manifest.outputs[0].version
     changed = replace(updated, outputs=(*updated.outputs, {"local_path": str(tmp_path / "other")}))
     assert changed.outputs[-1] == FileEntry(tmp_path / "other")
     assert changed.inputs is updated.inputs

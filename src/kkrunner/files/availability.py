@@ -364,10 +364,10 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
             if not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
                 raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
     previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
+    versions = snapshot_paths(paths, sync=sync, previous=previous,
+                              digest_regular_files=digest_regular_files)
     return replace(
-        result_files,
-        output_versions=snapshot_paths(paths, sync=sync, previous=previous,
-                                       digest_regular_files=digest_regular_files),
+        result_files.with_output_versions(versions),
         # Baselines are needed only until collection succeeds. Keep the
         # exact cache namespace (including remote-only paths) for deletion.
         cache_baselines={},

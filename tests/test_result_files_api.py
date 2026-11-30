@@ -7,7 +7,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
-from kkrunner.files import FileManifest, FileState
+from kkrunner.files import FileEntry, FileManifest, FileState
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.targets.implementations.unavailable import UnavailableTarget
 
@@ -167,7 +167,8 @@ def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monke
     overwritten.write_bytes(b"old")
     untouched.write_bytes(b"other")
     versions = tuple(FileVersion.capture(path) for path in (overwritten, untouched))
-    manifest = FileManifest(output_versions=versions, captured_at="2026-01-01T00:00:00+00:00")
+    manifest = FileManifest(outputs=tuple(FileEntry(v.path, version=v) for v in versions),
+                            captured_at="2026-01-01T00:00:00+00:00")
     overwritten.write_bytes(b"new content")
     original_state = FileVersion.state
 
