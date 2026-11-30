@@ -118,10 +118,10 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
 @pytest.mark.parametrize("backend,detached", [(DirectBackend, True), (SupervisedBackend, False)])
 def test_submission_binding_owns_effective_detachment(tmp_path, backend, detached):
     client = ExecutionClient(backend)
-    binding, part_files = client.create_run_parts(ExecutionSpec(("true",), directory=tmp_path),
-                                    submission_key="native-submission")
+    spec = ExecutionSpec(("true",), directory=tmp_path)
+    binding, part_files = client.create_run_parts(spec)
     binding.configure_detached(detached)
-    prepared = asyncio.run(part_files.prepare_submission_async())
+    prepared = asyncio.run(part_files.prepare_submission_async(spec=spec))
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
     request = binding._submission_request(prepared)
     assert request["backend_options"] == dict(client.backend.options)

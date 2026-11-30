@@ -241,11 +241,11 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
     part_job, part_files = asyncio.run(open_job_parts(endpoint, run.execution, run.files))
     assert calls == ["opaque-handle"]
     assert part_job._run.record.observed_status().state == RunState.RUNNING
-    assert part_files.spec is None
+    assert part_job._run.spec is None
+    assert not hasattr(part_files, "spec")
     assert part_files.files == run.files
     assert part_files.working_directory == run.execution.directory
-    from kkrunner.backends.contracts import SubmissionNotStarted
-    with pytest.raises(SubmissionNotStarted, match="observation-only"):
+    with pytest.raises(TypeError, match="spec"):
         asyncio.run(part_files.prepare_submission_async())
     assert part_files.files == run.files
     assert part_files.observation()["stream_offsets"]["out"] == 0
@@ -267,7 +267,7 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
     files = FileManifest(**{role: FileEntry(remote_path=path)})
     session = FileSession.from_attachment(endpoint.target, execution, files)
     try:
-        assert session.spec is None
+        assert not hasattr(session, "spec")
         assert session.files == files
         assert session.working_directory == execution.directory
         expected_paths = (path, None) if role == "stdout" else (None, path)

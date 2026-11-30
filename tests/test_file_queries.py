@@ -428,7 +428,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         # Patterns need local candidates for input staging even under NEVER.
         for name in ("one.pot", "two.pot", "three.cache"):
             (local / name).write_bytes(b"cache")
-        asyncio.run(files.prepare_submission_async())
+        asyncio.run(files.prepare_submission_async(spec=spec))
         caches = {cache.file.remote_path: cache.before for cache in files.files.caches}
         assert calls == [
             ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
@@ -483,7 +483,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     )
     session = client.file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async())
+        asyncio.run(session.prepare_submission_async(spec=spec))
         calls.clear()
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert set(names) <= {Path(cache.file.remote_path).name
@@ -530,7 +530,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     )
     session = ExecutionClient(target=Observed()).file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async())
+        asyncio.run(session.prepare_submission_async(spec=spec))
         if replace_remote_tree:
             # A wrong-type remote directory declaration is now rejected during discovery.
             (remote / "tree" / "data").unlink()

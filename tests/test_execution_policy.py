@@ -111,7 +111,7 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     processed = []
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), directory=".")
-    runner = native_run(raw, client.file_session(spec), client=client,
+    runner = native_run(raw, client.file_session(spec), client=client, spec=spec,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None

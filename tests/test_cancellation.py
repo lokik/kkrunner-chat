@@ -451,8 +451,8 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
 
     execution = _ControlledExecution()
     client = ExecutionClient()
-    run = native_run(execution, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
-              client=client)
+    spec = ExecutionSpec(("program",), directory=tmp_path)
+    run = native_run(execution, client.file_session(spec), client=client, spec=spec)
     job = run._job
     entered, release = Event(), Event()
     original = job.execute
@@ -486,8 +486,8 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
 
     execution = _ControlledExecution()
     client = ExecutionClient()
-    run = Run(execution, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
-              client=client)
+    spec = ExecutionSpec(("program",), directory=tmp_path)
+    run = native_run(execution, client.file_session(spec), client=client, spec=spec)
     job = run._job
     entered, release = Event(), Event()
     original = job._monitor

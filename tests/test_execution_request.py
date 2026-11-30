@@ -383,7 +383,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     )
     session = ExecutionClient().file_session(spec)
     try:
-        request = asyncio.run(session.prepare_submission_async())
+        request = asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
         assert request["input_file"] == str(main)
         assert not request["protected_patterns"]
         prepare_target_outputs(request)
@@ -539,7 +539,8 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             target_request(spec, WorkingDirectory(tmp_path), files)
         target_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
         with pytest.raises(ValueError, match="Remote execution requires named files"):
-            FileSession(FileContext(SshTarget("cluster"), None), spec, allow_live_streams=True)
+            from kkrunner.client import ExecutionClient
+            ExecutionClient(target=SshTarget("cluster")).file_session(spec)
 
     spec = ExecutionSpec(("true",), directory=tmp_path, input_file=io.BytesIO())
     files = FileManifest.from_spec(spec)
@@ -565,7 +566,9 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     context = FileContext(SshTarget("cluster"), StagingSpec(
         local_root=tmp_path, remote_root="/remote",
     ))
-    session = FileSession(context, spec)
+    from kkrunner.files.manifest import FileManifest
+    directory = WorkingDirectory(spec.directory)
+    session = FileSession(context, FileManifest.from_spec(spec, directory=directory.local), directory)
     directory, files = asyncio.run(session.submission_footprint_async())
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, staged_paths={
@@ -598,7 +601,10 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     context = FileContext(SshTarget("cluster"), StagingSpec(
         local_root=tmp_path, remote_root="/remote",
     ))
-    session = FileSession(context, spec, directory=directory)
+    from kkrunner.files.manifest import FileManifest
+    manifest = FileManifest.from_spec(spec, directory=directory.local)
+    session = FileSession(context, manifest, directory)
+    assert session.files is manifest
     try:
         assert session.working_directory is directory
         assert {entry.local_path for entry in session.files.entries} == {
@@ -655,3 +661,22 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
     assert plan[str(first)].required
     assert not plan[str(second)].required
     assert all(item.entry.availability_state == "available" for item in plan.values())
+
+
+
+def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
+    from kkrunner.client.file_context import FileContext
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files.manifest import FileManifest
+    from kkrunner.targets import LocalTarget
+
+    target = LocalTarget()
+    directory = WorkingDirectory(tmp_path)
+    spec = ExecutionSpec(("program",), directory=tmp_path, output_file="out")
+    files = FileManifest.from_spec(spec, directory=directory.local)
+    session = FileSession(FileContext(target, None), files, directory)
+    assert session.files is files
+    assert session.working_directory is directory
+    assert not hasattr(session, "spec")
+    assert session.observation(starting=True)["stream_offsets"] == {"out": 0, "err": 0}
+    assert session.observation()["stream_offsets"] == {"out": 0, "err": None}

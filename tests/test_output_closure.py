@@ -41,7 +41,7 @@ def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backen
     # Creating an unstarted session only borrows application streams.
     assert stdout.close_calls == stderr.close_calls == 0
     if acquire:
-        asyncio.run(part_files.prepare_submission_async())
+        asyncio.run(part_files.prepare_submission_async(spec=spec, allow_live_streams=True))
         assert stdout.close_calls == stderr.close_calls == 0
     part_files.close()
     part_files.close()
@@ -53,10 +53,11 @@ def test_file_session_close_releases_owned_handles_after_error(tmp_path, other):
     first = _TrackedOutput(str(tmp_path / "out"), error=OSError("cannot close output"))
     second = _TrackedOutput(str(tmp_path / "err"))
     stderr = {"handle": second, "path": str(tmp_path / "err"), "absent": None}[other]
-    files = ExecutionClient().file_session(ExecutionSpec(
+    spec = ExecutionSpec(
         ("true",), directory=tmp_path, output_file=first, error_file=stderr,
-    ))
-    asyncio.run(files.prepare_submission_async())
+    )
+    files = ExecutionClient().file_session(spec)
+    asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
     with pytest.raises(OSError, match="cannot close output"):
         files.close()
     files.close()
@@ -79,7 +80,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     output = _TrackedOutput(str(tmp_path / "output.out"))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output, error_file=output)
     files = ExecutionClient().file_session(spec)
-    asyncio.run(files.prepare_submission_async())
+    asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
     job = _managed_job()
 
     async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
@@ -160,7 +161,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
     client = ExecutionClient(SupervisedBackend)
     files = client.file_session(spec)
-    asyncio.run(files.prepare_submission_async())
+    asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
     from kkrunner.client.backend_execution import bind_execution
     binding = bind_execution(client.backend, client.target, attachment=True)
     run = native_run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
@@ -188,16 +189,17 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
     from kkrunner.client.file_session import FileSession
 
     output = _TrackedOutput(str(tmp_path / "out"))
-    part_job, part_files = ExecutionClient(backend).create_run_parts(ExecutionSpec(
+    spec = ExecutionSpec(
         ("true",), directory=tmp_path, output_file=output, error_file=output,
-    ))
+    )
+    part_job, part_files = ExecutionClient(backend).create_run_parts(spec)
 
-    def fail(_self):
+    def fail(_self, spec):
         raise OSError("flush failed")
 
     monkeypatch.setattr(FileSession, "_flush_declared_handles", fail)
     with pytest.raises(SubmissionNotStarted, match="flush failed"):
-        asyncio.run(part_files.prepare_submission_async())
+        asyncio.run(part_files.prepare_submission_async(spec=spec, allow_live_streams=True))
     part_files.close()
     part_files.close()
     assert output.close_calls == 1

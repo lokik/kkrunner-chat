@@ -4,7 +4,7 @@ import asyncio
 
 
 def native_run(execution, files=None, *, client=None, record=None, initial_status=None,
-               backend_id=None, submission_key=None, detached=False, **options):
+               backend_id=None, submission_key=None, detached=False, spec=None, **options):
     """Construct a test fixture around an injected native execution binding."""
     from dataclasses import replace
 
@@ -15,7 +15,8 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
 
     client = ExecutionClient() if client is None else client
     if files is None:
-        files = client.file_session(ExecutionSpec(("true",)))
+        spec = ExecutionSpec(("true",)) if spec is None else spec
+        files = client.file_session(spec)
     if record is None:
         record = RunRecord.new(
             directory=files.working_directory,
@@ -28,7 +29,8 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    return Run(execution, files, client=client, record=record, initial_status=initial_status, **options)
+    return Run(execution, files, client=client, record=record, spec=spec,
+               initial_status=initial_status, **options)
 
 
 def native_job(execution, *, detached=True, **options):
@@ -38,7 +40,7 @@ def native_job(execution, *, detached=True, **options):
 
 def create_job_parts(client, spec, *, submission_key=None):
     execution, files = client.create_run_parts(spec)
-    return native_job(execution, client=client, files=files, submission_key=submission_key,
+    return native_job(execution, client=client, files=files, spec=spec, submission_key=submission_key,
                       detached=client.default_detached), files
 
 
@@ -97,10 +99,10 @@ def save_snapshot(record, **fields):
     return record.store.update(record, lambda current: replace(current, updated_at=now, **fields))
 
 
-def native_observation(job):
+def native_observation(job, *, starting=False):
     session = job._run._file_session
     return job.configure_observation(**(
-        session.observation() if session is not None
+        session.observation(starting=starting) if session is not None
         else dict(stream_offsets={}, stream_paths=(None, None))
     ))
 
@@ -108,7 +110,9 @@ def native_observation(job):
 def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
     session = job._run._file_session
-    local_io = session.local_call_io if request is not None and session is not None and session.is_local else None
+    from functools import partial
+    local_io = (partial(session.local_call_io, job._run.spec)
+                if request is not None and session is not None and session.is_local else None)
     asyncio.run(job.execute(request=request, submit_only=submit_only, local_io=local_io,
-                            follow_options=native_observation(job)))
+                            follow_options=native_observation(job, starting=request is not None)))
     return job._run.record

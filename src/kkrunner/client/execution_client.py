@@ -244,8 +244,15 @@ class ExecutionClient:
         }
 
     def file_session(self, spec):
-        return FileSession(FileContext(self.target, spec.staging), spec,
-                           allow_live_streams=self.backend.implementation.execution_mode == "direct")
+        from kkrunner.client.execution_request import require_named_files
+        from kkrunner.files.manifest import FileManifest
+        from kkrunner.runs.model import WorkingDirectory
+
+        directory = WorkingDirectory(spec.directory)
+        files = FileManifest.from_spec(spec, directory=directory.local)
+        if not self.target.is_local:
+            require_named_files(spec, files, message="Remote execution requires named files")
+        return FileSession(FileContext(self.target, spec.staging), files, directory)
 
     def create_run_parts(self, spec):
         files = self.file_session(spec)

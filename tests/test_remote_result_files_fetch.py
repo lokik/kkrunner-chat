@@ -2241,8 +2241,7 @@ def test_required_frozen_pattern_disappearance_respects_published_members(tmp_pa
         result_pattern_members=(*membership, ("output", str(pattern), members)),
         output_versions=versions,
     )
-    session = FileSession(FileContext(SshTarget("loopback"), files.mapping), None,
-                          files=files, directory=WorkingDirectory(local, remote))
+    session = FileSession(FileContext(SshTarget("loopback"), files.mapping), files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if published:
         result = asyncio.run(session.finalize_async(status, sync=False))

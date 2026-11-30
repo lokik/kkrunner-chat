@@ -373,12 +373,13 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
         pytest.fail(f"Version capture must not expand {path}")
 
     monkeypatch.setattr(availability, "expand_local_candidates", unexpected_expansion)
-    session = ExecutionClient().file_session(ExecutionSpec(
+    spec = ExecutionSpec(
         ("true",), directory=tmp_path, input_file=literal,
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
-    ))
+    )
+    session = ExecutionClient().file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async(sync=False))
+        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
         assert tuple(version.path for version in session.files.input_versions) == (literal,)
     finally:
         session.close()
@@ -401,12 +402,13 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         later.write_text("not selected during preparation")
 
     monkeypatch.setattr(availability, "sync_file_data", synchronize)
-    session = ExecutionClient().file_session(ExecutionSpec(
+    spec = ExecutionSpec(
         ("true",), directory=tmp_path, input_file=original, stdin=original,
         input_files=("input-*.dat",),
-    ))
+    )
+    session = ExecutionClient().file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async())
+        asyncio.run(session.prepare_submission_async(spec=spec))
         assert tuple(version.path for version in session.files.input_versions) == (original,)
         assert synced == [str(original)]
         assert later.exists()
@@ -492,11 +494,12 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     source = tmp_path / "input[1].dat"
     source.write_text("input")
     (tmp_path / "input1.dat").write_text("unrelated")
-    session = ExecutionClient().file_session(ExecutionSpec(
+    spec = ExecutionSpec(
         ("true",), directory=tmp_path, input_file=source, stdin=source,
-    ))
+    )
+    session = ExecutionClient().file_session(spec)
     try:
-        asyncio.run(session.prepare_submission_async())
+        asyncio.run(session.prepare_submission_async(spec=spec))
         assert tuple(version.path for version in session.files.input_versions) == (source,)
     finally:
         session.close()
