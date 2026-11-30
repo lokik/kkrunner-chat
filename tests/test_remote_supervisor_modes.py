@@ -1046,3 +1046,43 @@ def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch,
         assert (tmp_path / "stdout").read_bytes() == b"input payload"
 
     asyncio.run(check())
+
+
+def test_interrupted_output_drain_does_not_publish_terminal_receipt(tmp_path, monkeypatch, _spec):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+
+    reported = []
+
+    async def check():
+        entered = asyncio.Event()
+
+        async def hold_output(self, kind, data):
+            entered.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(SupervisorStreams, "publish", hold_output)
+        monkeypatch.setattr(remote_process_worker, "publish_outcome",
+                            lambda *args: reported.append(args))
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=True, argv=[
+            sys.executable, "-c", "print('output', flush=True)",
+        ])
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            facts = await _wait_for_pending_exit(spec["socket_path"])
+            assert facts["state"] == "finished"
+            assert facts["return_code"] == 0
+            assert not task.done()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+            assert not reported
+            assert not Path(spec["socket_path"]).exists()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            os.close(rd)
+
+    asyncio.run(check())
