@@ -579,27 +579,56 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
 
 
 @pytest.mark.parametrize("message", [None, "first failure"])
-def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, message):
+@pytest.mark.parametrize("launch_failed", [False, True])
+def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, message, launch_failed):
     from kkrunner.execution import FailurePhase
+    from kkrunner.runs.processing import collection_fields
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record, preprocessing=True)
     files = FileManifest(outputs=(
         FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
         FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
+        FileEntry(str(tmp_path / "pending"), availability_state="pending"),
     ))
 
     def unexpected(_):
         pytest.fail("Completion must reuse its selected failed file")
 
     monkeypatch.setattr(FileManifest, "availability_message", property(unexpected))
-    error = run._persist_completion(record, files=files, file_state=RunFileState.DONE,
-                                    file_message="existing diagnostic")
+    status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
+              if launch_failed else ExecutionStatus(RunState.FINISHED, return_code=0))
+    fields = collection_fields(files, status=status, processing_required=False, transfers_files=False)
+    if launch_failed:
+        assert fields["files"].outputs[2].availability_state == "skipped"
+    monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
+    with manager.store.observation_lock(record):
+        error = run._persist_completion(record, **fields)
     saved = manager.store.get(record.id)
     assert saved.file_state is RunFileState.FAILED
     assert saved.file_failure_phase is FailurePhase.FILES
-    assert saved.file_message == (message or "existing diagnostic")
+    assert saved.file_message == (message or "File collection failed")
     assert str(error) == saved.file_message
+
+
+def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
+    from kkrunner.runs.processing import collection_fields
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    record = manager.reserve(run.record, preprocessing=True)
+    files = FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="skipped"))
+    files = capture_result_files(files)
+    fields = collection_fields(files, status=ExecutionStatus(RunState.FINISHED, return_code=0),
+                               processing_required=False, transfers_files=False)
+    assert fields["file_state"] is RunFileState.DONE
+
+    def unexpected(_):
+        pytest.fail("Completion must not classify already classified files again")
+
+    monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
+    with manager.store.observation_lock(record):
+        assert run._persist_completion(record, **fields) is None
+    assert manager.store.get(record.id).file_state is RunFileState.DONE
 
 
 @pytest.mark.parametrize("historical_input", [False, True])

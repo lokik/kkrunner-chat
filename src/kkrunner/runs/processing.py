@@ -11,6 +11,18 @@ def collection_failure_phase(transfers_files):
     return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.FILES
 
 
+def skipped_collection_fields(files, *, transfers_files):
+    """No producer ran; skip pending outputs but retain existing file failures."""
+    files = files.skip_pending_files()
+    failed = files.failed_files
+    return dict(
+        files=files,
+        file_state=RunFileState.FAILED if failed else RunFileState.DONE,
+        file_failure_phase=collection_failure_phase(transfers_files) if failed else None,
+        file_message=(failed[0].availability_message or "File collection failed") if failed else None,
+    )
+
+
 def collection_fields(files, *, status, processing_required, transfers_files,
                       collection_error=None):
     """Classify confirmed publication and collection without I/O or persistence."""
@@ -22,7 +34,7 @@ def collection_fields(files, *, status, processing_required, transfers_files,
     elif collection_error is not None:
         phase, message = collection_failure_phase(transfers_files), str(collection_error)
     elif status.failure_phase in NO_EXECUTION_FAILURES:
-        files, state = files.skip_pending_files(), RunFileState.DONE
+        return skipped_collection_fields(files, transfers_files=transfers_files)
     elif (failed := files.failed_files):
         phase = collection_failure_phase(transfers_files)
         message = failed[0].availability_message or "File collection failed"

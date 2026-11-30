@@ -20,7 +20,7 @@ from kkrunner.runs.base import (
 )
 from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
-    process_captured_outcome,
+    process_captured_outcome, skipped_collection_fields,
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
@@ -559,14 +559,18 @@ class Run:
                         "File cleanup after failed submission also failed: %s", close_error,
                     )
                 if definitely_absent:
-                    failed = not submitted and not cancelled
-                    cleanup_error = self._persist_completion(
-                        self._record,
-                        file_state=RunFileState.FAILED if failed else RunFileState.DONE,
-                        file_failure_phase=FailurePhase.PREPROCESSING if failed else None,
-                        file_message=str(exc) if failed else None,
-                        files=self._file_session.files.skip_pending_files(),
-                    )
+                    if not submitted and not cancelled:
+                        fields = dict(
+                            files=self._file_session.files.skip_pending_files(),
+                            file_state=RunFileState.FAILED,
+                            file_failure_phase=FailurePhase.PREPROCESSING,
+                            file_message=str(exc),
+                        )
+                    else:
+                        fields = skipped_collection_fields(
+                            self._file_session.files, transfers_files=not self._file_session.files_are_local,
+                        )
+                    cleanup_error = self._persist_completion(self._record, **fields)
                     if cleanup_error is not None:
                         raise cleanup_error
                 # Otherwise retain the files needed by a possibly live producer.
@@ -633,17 +637,9 @@ class Run:
 
     def _persist_completion(self, record, *, file_state, files,
                             file_failure_phase=None, file_message=None):
-        """Release resources and record file completion before ending reservation."""
+        """Release resources and publish the classified file outcome under ownership."""
         try:
             files = record.files.merge_result(files)
-            # Classify the actual manifest before choosing resource cleanup.
-            # FileSession has already recorded output publication failures.
-            if file_failure_phase is None and (failed := files.failed_files):
-                file_state = RunFileState.FAILED
-                file_failure_phase = collection_failure_phase(
-                    record.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
-                )
-                file_message = failed[0].availability_message or file_message
         except BaseException:
             self._release_resources(preserve=True, suppress_errors=True)
             raise
