@@ -557,3 +557,37 @@ def test_cancelled_session_handshake_reaps_worker(monkeypatch):
         sessions._Session(LoopbackTransport(), cancelled)
     assert len(processes) == 1
     assert processes[0].poll() is not None
+
+
+@pytest.mark.parametrize("failed_reader", ["_drain_stderr", "read_handshake"])
+def test_failed_session_reader_start_reaps_worker(monkeypatch, failed_reader):
+    monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
+    processes = []
+    original_popen = sessions.subprocess.Popen
+    original_start = sessions.threading.Thread.start
+
+    def start_process(*args, **kwargs):
+        process = original_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    def start_thread(thread):
+        target = thread._target
+        if target is not None and target.__name__ == failed_reader:
+            raise RuntimeError("reader thread unavailable")
+        return original_start(thread)
+
+    monkeypatch.setattr(sessions.subprocess, "Popen", start_process)
+    monkeypatch.setattr(sessions.threading.Thread, "start", start_thread)
+    try:
+        with pytest.raises(RuntimeError, match="reader thread unavailable"):
+            sessions._Session(LoopbackTransport())
+        assert len(processes) == 1
+        process, = processes
+        assert process.poll() is not None
+        assert all(stream.closed for stream in (process.stdin, process.stdout, process.stderr))
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
