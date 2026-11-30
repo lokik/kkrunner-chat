@@ -308,8 +308,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
     # A glob match alone cannot establish a literal name containing magic.
     with pytest.raises(ValueError, match="concrete file"):
         FileAccess(run.execution.target).snapshot_file(run, name)
-    member = FileEntry(local / name, source_root / name if remote else None,
-                       discovered=True)
+    member = FileEntry(local / name, source_root / name if remote else None)
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=(declaration, member)),
     ))
@@ -329,8 +328,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
 def test_discovered_member_is_not_a_snapshot_declaration(tmp_path):
     from kkrunner.files.snapshots import matching_file
 
-    member = FileEntry(tmp_path / "result[1].dat",
-                       discovered=True)
+    member = FileEntry(tmp_path / "result[1].dat")
     manifest = FileManifest(outputs=(member,))
     assert matching_file(manifest, member.local_path) == member
     assert matching_file(manifest, tmp_path / "result1.dat") is None
@@ -407,9 +405,9 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
 
     manifest = FileManifest(
         inputs=(FileEntry(tmp_path / "input.dat"),),
-        outputs=(FileEntry(tmp_path / "unrelated*.txt"), FileEntry(tmp_path / "*.dat"),
-                 FileEntry(tmp_path / "*.*")),
-        caches=(FileEntry(tmp_path / "cache*.dat"),),
+        outputs=(FileEntry(tmp_path / "unrelated*.txt", kind="pattern"), FileEntry(tmp_path / "*.dat", kind="pattern"),
+                 FileEntry(tmp_path / "*.*", kind="pattern")),
+        caches=(FileEntry(tmp_path / "cache*.dat", kind="pattern"),),
     )
     assert matching_file(manifest, tmp_path / "input.dat") is None
     assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.caches[0]
@@ -427,7 +425,7 @@ def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path)
     actual.write_bytes(b"output")
     source = tmp_path / "result.dat"
     source.symlink_to(actual)
-    manifest = FileManifest(outputs=(FileEntry(tmp_path / "result*.dat"),))
+    manifest = FileManifest(outputs=(FileEntry(tmp_path / "result*.dat", kind="pattern"),))
     with pytest.raises(ValueError, match="overlaps"):
         check_destination(manifest, source, actual)
     assert actual.read_bytes() == b"output"
@@ -436,13 +434,13 @@ def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path)
 def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     from kkrunner.files.snapshots import matching_file
 
-    pattern = FileEntry(tmp_path / "*.dat")
+    pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
     exact = FileEntry(tmp_path / "exact.dat", remote_path="/remote/exact.dat")
     skipped = FileEntry(tmp_path / "skipped.dat", collect=False)
     stream = FileEntry(tmp_path / "stdout*.dat")
     cached = FileEntry(tmp_path / "cached.dat")
-    cache_pattern = FileEntry(tmp_path / "cache-*.dat")
-    ignored_pattern = FileEntry(tmp_path / "ignored*.txt", collect=False)
+    cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
+    ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern", collect=False)
     manifest = FileManifest(
         stdout=stream, outputs=(pattern, exact, skipped, ignored_pattern),
         caches=(cache_pattern, cached,

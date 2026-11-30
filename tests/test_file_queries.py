@@ -504,7 +504,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         # Discovery freezes membership without historical cache hashing.
         assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
             (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),
-              (str(remote / "tree"), "directory")), str(remote), False),
+              (str(remote / "tree"), "tree")), str(remote), False),
         ]
         assert not any(digest for _, _, digest in calls)
     finally:
@@ -868,9 +868,9 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     (root / "literal1.dat").write_text("other")
     requests = [
         ("literal[1].dat", "file"), ("literal[1].dat", "pattern"),
-        ("TAU[1]", "directory"), ("TAU*/**/*.dat", "pattern"),
-        ("TAU[1]/empty", "directory"), ("absent", "directory"),
-        ("TAU[1]", "directory"),
+        ("TAU[1]", "tree"), ("TAU*/**/*.dat", "pattern"),
+        ("TAU[1]/empty", "tree"), ("absent", "tree"),
+        ("TAU[1]", "tree"),
     ]
     reply = asyncio.run(factory().call(Operation.standalone(queries.discover_members),
                                        requests, root=str(root)))
@@ -902,7 +902,7 @@ def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "stat", observe)
     groups = queries.discover_members([
-        (str(tree), "directory"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
+        (str(tree), "tree"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
     ])
     assert groups[1] == groups[2] == [(str(member), "file")]
 

@@ -1224,7 +1224,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
     )
     session = _executor(Target()).file_session(spec)
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-    assert calls == [((str(remote / "first"), "directory"), (str(remote / "second"), "directory"))]
+    assert calls == [((str(remote / "first"), "tree"), (str(remote / "second"), "tree"))]
     assert {version.path: version.digest for version in session.files.input_versions} == {
         local / name / "data": file_digest(remote / name / "data")
         for name in ("first", "second")
@@ -1423,7 +1423,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
         local.symlink_to(destination, target_is_directory=True)
 
     mapping = FileMapping(tmp_path, tmp_path, input_sync="always", output_sync="always")
-    entry = FileEntry(local, remote, kind="directory")
+    entry = FileEntry(local, remote, kind="tree")
     files = FileManifest(inputs=(entry,) if role == "input" else (),
                          outputs=(entry,) if role == "output" else (), mapping=mapping)
     session = FileSession(FileContext(LoopbackFileTransfer(), mapping), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
@@ -1735,7 +1735,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
     (remote / "alias").symlink_to(parent, target_is_directory=True)
     destination = local / "tree"
     files = FileManifest(
-        outputs=(FileEntry(destination, remote / "alias" / "tree", kind="directory"),),
+        outputs=(FileEntry(destination, remote / "alias" / "tree", kind="tree"),),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
     session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), files, WorkingDirectory(str(local), str(remote)))
@@ -1764,7 +1764,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
     remote.mkdir()
     (remote / "data").write_bytes(b"cache")
     mapping = FileMapping(tmp_path, tmp_path, output_sync=policy)
-    caches = (FileEntry(local, remote, kind="directory"),)
+    caches = (FileEntry(local, remote, kind="tree"),)
     baselines = {}
     if baseline_exists:
         caches += (FileEntry(remote_path=remote / "data"),)
@@ -1805,7 +1805,7 @@ def test_cache_directory_collects_only_changed_members(tmp_path):
         (tree / "same").write_text("same")
         (tree / "changed").write_text("old")
     mapping = FileMapping(tmp_path, tmp_path, output_sync="changed")
-    caches = (FileEntry(local, remote, kind="directory"),
+    caches = (FileEntry(local, remote, kind="tree"),
               *(FileEntry(remote_path=remote / name) for name in ("same", "changed")))
     baselines = {str(remote): ("directory",),
                  **{str(remote / name): tuple(file_fingerprint(remote / name))
@@ -1885,7 +1885,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run)
     target = _SpyTransport() if remote_run else LocalTarget()
     mapping = FileMapping(local, remote, output_sync="changed") if remote_run else None
     files = FileManifest(outputs=(FileEntry(
-        local / "tree", source / "tree" if remote_run else None, kind="directory",
+        local / "tree", source / "tree" if remote_run else None, kind="tree",
     ),), mapping=mapping)
     session = FileSession(FileContext(target, mapping), files, WorkingDirectory(str(local), str(remote) if remote_run else None))
     result = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0),

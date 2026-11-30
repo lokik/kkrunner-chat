@@ -112,8 +112,9 @@ class FileAccess:
         for entry in run.files.concrete_entries:
             if entry.remote_path is None or entry.remote_path not in selected:
                 continue
-            previous = declared.setdefault(entry.remote_path, entry.kind)
-            if previous != entry.kind:
+            kind = "directory" if entry.kind == "tree" else entry.kind
+            previous = declared.setdefault(entry.remote_path, kind)
+            if previous != kind:
                 raise ValueError(f"Contradictory declared kinds for {entry.remote_path}")
         if selected != declared.keys() or len(paths) != len(selected):
             raise ValueError("Only distinct, declared remote manifest paths may be inspected or deleted")

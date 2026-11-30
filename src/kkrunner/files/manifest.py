@@ -27,8 +27,6 @@ class FileEntry:
     remote_path: Optional[str] = None
     availability_state: Optional[str] = None
     availability_message: Optional[str] = None
-    # A discovered member is a literal path, not an independent declaration.
-    discovered: bool = False
     optional: bool = False
     kind: str = "file"
     collect: bool = True
@@ -37,9 +35,6 @@ class FileEntry:
 
     def __post_init__(self):
         import os
-
-        if type(self.discovered) is not bool:
-            raise TypeError("FileEntry.discovered must be a bool")
 
         for name in ("local_path", "remote_path"):
             value = getattr(self, name)
@@ -51,8 +46,8 @@ class FileEntry:
             raise TypeError("FileEntry.optional must be a bool")
         if type(self.write) is not bool:
             raise TypeError("FileEntry.write must be a bool")
-        if self.kind not in ("file", "directory"):
-            raise ValueError("FileEntry kind must be file or directory")
+        if self.kind not in ("file", "directory", "pattern", "tree"):
+            raise ValueError("FileEntry kind must be file, directory, pattern or tree")
         if self.local_path is None and self.remote_path is None:
             raise ValueError("A file entry must have at least one location")
         if self.availability_state is not None:
@@ -76,10 +71,7 @@ class FileEntry:
 
     def is_pattern(self):
         """Whether the entry itself declares a glob, independently of its role."""
-        from kkrunner.files.paths import has_file_magic
-
-        return (self.local_path is not None and not self.discovered
-                and self.kind == "file" and has_file_magic(self.local_path))
+        return self.kind == "pattern"
 
 
     def discovered_member(self, path, kind, *, remote=False, map_other=None):
@@ -95,13 +87,11 @@ class FileEntry:
 
         path = os.fspath(path)
         root = self.remote_path if remote else self.local_path
-        discovered = True
-        if self.kind == "directory":
+        if self.kind == "tree":
             path_type = PurePosixPath if remote else Path
             relative = path_type(path).relative_to(root)
             if ".." in relative.parts:
                 raise ValueError(f"Directory member outside declaration: {path}")
-            discovered = bool(relative.parts)
             if map_other is not None:
                 other_root = self.local_path if remote else self.remote_path
                 other_type = Path if remote else PurePosixPath
@@ -112,7 +102,7 @@ class FileEntry:
             other = map_other(path) if map_other is not None else None
         local, target = (other, path) if remote else (path, other)
         return replace(self, local_path=local, remote_path=target,
-                       kind=kind, discovered=discovered)
+                       kind=kind)
 
 
 class FileSyncPolicy(str, Enum):
@@ -196,7 +186,7 @@ class FileManifest:
         """
         import os
 
-        from kkrunner.files.paths import file_path
+        from kkrunner.files.paths import file_path, has_file_magic
         from kkrunner.files.file_spec import FileSpec
 
         if directory is None:
@@ -204,23 +194,25 @@ class FileManifest:
         elif not os.path.isabs(directory):
             raise ValueError("Manifest working directory must be absolute")
 
-        def declared_entry(value, *, required=False, result=False, stream=False):
+        def declared_entry(value, *, required=False, result=False, stream=False, literal=False):
             path = file_path(value, directory, required=required)
             if path is None:
                 return None
+            kind = ("tree" if isinstance(value, FileSpec) and value.kind == "directory" and not stream
+                    else "pattern" if not (literal or stream) and has_file_magic(path) else "file")
             if isinstance(value, FileSpec):
                 return FileEntry(local_path=path, optional=value.optional and not stream,
-                                 kind="file" if stream else value.kind, collect=value.collect,
+                                 kind=kind, collect=value.collect,
                                  write=value.write,
                                  availability_state="pending" if (result or stream) and value.collect else None)
             from io import IOBase
             writable = not isinstance(value, (str, bytes, os.PathLike))
             if isinstance(value, IOBase):
                 writable = value.writable()
-            return FileEntry(local_path=path, write=writable,
+            return FileEntry(local_path=path, kind=kind, write=writable,
                              availability_state="pending" if result or stream else None)
 
-        primary = declared_entry(spec.input_file)
+        primary = declared_entry(spec.input_file, literal=True)
         if primary is not None and primary.optional:
             raise ValueError(f"Primary input {primary.local_path} cannot be declared optional")
 
@@ -233,6 +225,8 @@ class FileManifest:
             path = entry.local_path
             previous = inputs.get(path)
             if previous is not None:
+                if primary is not None and path == primary.local_path and entry.kind == "pattern":
+                    entry = replace(entry, kind=primary.kind)
                 if previous.optional != entry.optional:
                     raise ValueError(f"Conflicting optionality for file {path}: the same input cannot be both required and optional")
                 if previous.kind != entry.kind:
@@ -257,7 +251,7 @@ class FileManifest:
                 raise ValueError(f"Duplicate file declaration: output {path}")
             outputs[path] = entry
 
-        stdin = declared_entry(spec.stdin)
+        stdin = declared_entry(spec.stdin, literal=True)
         read_paths = set(inputs)
         if stdin is not None:
             read_paths.add(stdin.local_path)
@@ -319,15 +313,7 @@ class FileManifest:
 
     def is_pattern(self, entry):
         """Whether this entry declares a glob rather than a concrete pathname."""
-        return entry.is_pattern() and entry not in (self.input, self.stdin, self.stdout, self.stderr)
-
-    def discovery_kind(self, entry):
-        """A recursive declaration or an exact filesystem entry."""
-        if self.is_pattern(entry):
-            return "pattern"
-        if entry.kind == "directory" and entry.discovered:
-            return "directory_entry"
-        return entry.kind
+        return entry.kind == "pattern"
 
     def output_excluded(self, path, *, remote=False):
         """Exclude input/cache namespaces and uncollected outputs from output globs."""
@@ -347,7 +333,7 @@ class FileManifest:
                 continue
             identities = (declared,) if remote else local_path_identities(declared)
             pattern = self.is_pattern(entry)
-            directory = entry.kind == "directory"
+            directory = entry.kind in ("tree", "directory")
             if pattern or directory:
                 other.extend((identity, pattern, directory) for identity in identities)
             else:
@@ -519,7 +505,7 @@ class FileManifest:
 
     @property
     def concrete_entries(self):
-        """Exact pathname declarations and discovered members, not glob declarations."""
+        """Literal paths, including the roots of declared trees."""
         return tuple(entry for entry in self.entries if not self.is_pattern(entry))
 
     @property
@@ -566,7 +552,7 @@ class FileManifest:
         matched = set()
 
         def capture(entry):
-            if entry is None or not entry.collect or entry.kind != "file" or self.is_pattern(entry):
+            if entry is None or not entry.collect or entry.kind != "file":
                 return entry
             path = os.path.abspath(entry.local_path) if entry.local_path is not None else None
             version = by_path.get(path)

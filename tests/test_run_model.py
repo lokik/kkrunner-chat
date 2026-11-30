@@ -95,9 +95,9 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
 
 def test_individual_wildcard_matches_are_recorded_separately():
     manifest = FileManifest(outputs=(
-        FileEntry("/local/*.dat", "/remote/*.dat", "pending"),
-        FileEntry("/local/one.dat", "/remote/one.dat", "available", source_pattern="/local/*.dat"),
-        FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error", source_pattern="/local/*.dat"),
+        FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),
+        FileEntry("/local/one.dat", "/remote/one.dat", "available"),
+        FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error"),
     ))
     assert len(manifest.outputs) == 3
     assert manifest.outputs[1].availability_state == "available"
@@ -118,16 +118,16 @@ def test_merged_stdout_stderr_has_only_one_file_status():
 
 
 def test_wildcard_parent_remains_pending_until_completion():
-    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending"),))
+    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),))
     manifest = replace(manifest, outputs=(
-        *manifest.outputs, FileEntry("/local/one.dat", "/remote/one.dat", "pending", source_pattern="/local/*.dat"),
+        *manifest.outputs, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
     ))
     assert manifest.outputs[0].availability_state == "pending"
-    assert manifest.outputs[1].source_pattern == "/local/*.dat"
+    assert manifest.outputs[1].kind == "file"
     manifest = manifest.with_file_availabilities({"/local/one.dat": ("available", None)})
     assert manifest.outputs[0].availability_state == "pending"
     manifest = replace(manifest, outputs=(
-        *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed", source_pattern="/local/*.dat"),
+        *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
     ))
     manifest = manifest.with_file_availabilities({"/local/*.dat": ("failed", "transfer failed")})
     assert [entry.availability_state for entry in manifest.outputs] == ["failed", "available", "failed"]
@@ -135,10 +135,10 @@ def test_wildcard_parent_remains_pending_until_completion():
 
 
 def test_wildcard_parent_completed_after_all_files():
-    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending"),))
+    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),))
     for item in ("one", "two"):
         manifest = replace(manifest, outputs=(
-            *manifest.outputs, FileEntry(f"/local/{item}.dat", f"/remote/{item}.dat", "pending", source_pattern="/local/*.dat"),
+            *manifest.outputs, FileEntry(f"/local/{item}.dat", f"/remote/{item}.dat", "pending"),
         ))
         manifest = manifest.with_file_availabilities({f"/local/{item}.dat": ("available", None)})
         assert manifest.outputs[0].availability_state == "pending"

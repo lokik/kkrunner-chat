@@ -88,7 +88,7 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
 def test_recursive_glob_reservations(tmp_path, pattern, relative, expected):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(tmp_path / pattern)),)))
+        outputs=(FileEntry(str(tmp_path / pattern), kind="pattern"),)))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
         stdout=FileEntry(str(tmp_path / relative))))
     assert submission_conflicts(first, second) == expected
@@ -187,7 +187,7 @@ def test_literal_stream_conflicts_with_matching_output_glob(tmp_path):
     first = manager.new_record(directory=tmp_path, files=FileManifest(
         stdout=FileEntry(str(tmp_path / "result[1].log"))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(tmp_path / "result*.log")),)))
+        outputs=(FileEntry(str(tmp_path / "result*.log"), kind="pattern"),)))
     assert submission_conflicts(first, second)
     assert submission_conflicts(second, first)
 
@@ -329,7 +329,7 @@ def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkey
     ))
     right = manager.new_record(directory=tmp_path, files=FileManifest(
         inputs=(entry("shared"), *(entry(f"other-{i}") for i in range(20))),
-        outputs=(entry("*.dat"), entry("tree", kind="directory")),
+        outputs=(entry("*.dat", kind="pattern"), entry("tree", kind="directory")),
     ))
     original = FileReference.overlaps
 
@@ -393,8 +393,8 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
-            inputs=(FileEntry(literal, discovered=True, version=FileVersion(literal, None)),),
-            outputs=(FileEntry(alias, discovered=True, kind="directory", availability_state="available"),),
+            inputs=(FileEntry(literal, version=FileVersion(literal, None)),),
+            outputs=(FileEntry(alias, kind="directory", availability_state="available"),),
             captured_at="2026-11-29T12:00:00+00:00",
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
@@ -446,6 +446,6 @@ def test_directory_and_glob_reservations_are_symmetric(tmp_path, name, pattern, 
     directory = manager.new_record(directory=tmp_path, files=FileManifest(
         outputs=(FileEntry(tmp_path / name, kind="directory"),)))
     wildcard = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(tmp_path / pattern),)))
+        outputs=(FileEntry(tmp_path / pattern, kind="pattern"),)))
     assert submission_conflicts(directory, wildcard) == expected
     assert submission_conflicts(wildcard, directory) == expected

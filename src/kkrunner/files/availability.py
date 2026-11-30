@@ -130,7 +130,7 @@ def prepare_target_outputs(request):
 def _result_availability(kind, entry, state, required, *, remote=False):
     if state == "skipped" and kind == "output" and required and not entry.optional:
         if remote:
-            reason = ("directory did not exist" if entry.kind == "directory" else
+            reason = ("directory did not exist" if entry.kind == "tree" else
                       "pattern did not match any files")
             return "failed", f"Declared remote output {reason}: {entry.remote_path}"
         return "failed", f"Required output file is missing: {entry.local_path}"
@@ -160,7 +160,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         and entry.local_path is not None and (not remote or entry.remote_path is not None)
         and not files.is_pattern(entry)
     }
-    member_kinds = {entry.local_path: entry.kind for entry in entries}
+    member_kinds = {entry.local_path: "directory" if entry.kind == "tree" else entry.kind
+                    for entry in entries}
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
@@ -171,13 +172,13 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     def declaration_key(role, entry):
         # Availability may have been updated since the discovery request.
         # Literal members and declarations can share the same spelling.
-        return role, entry.local_path, entry.remote_path, entry.kind, entry.discovered
+        return role, entry.local_path, entry.remote_path, entry.kind
 
     for kind, declaration, matches in observations:
         pattern = declaration.local_path
         matched = collected = False
         local_available = False
-        is_directory = declaration.kind == "directory"
+        is_directory = declaration.kind == "tree"
         for path, member_kind in matches:
             matched = True
             if kind == "output" and (not is_directory or path != (
@@ -222,7 +223,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
 
         # Each declaration has exactly one disposition: a concrete root,
         # a failed diagnostic, or removal in favor of its selected members.
-        replacement = replace(declaration, discovered=True) if is_directory else None
+        replacement = replace(declaration, kind="directory") if is_directory else None
         if result is not None:
             if is_directory or result[0] == "failed":
                 replacement = replace(replacement or declaration,
@@ -252,8 +253,8 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
             if (not entry.collect or entry.local_path is None
                     or entry.availability_state not in (None, "pending")):
                 continue
-            syntax = files.discovery_kind(entry)
-            (patterns if syntax in ("pattern", "directory") else exact).append((kind, entry, syntax))
+            syntax = entry.kind
+            (patterns if syntax in ("pattern", "tree") else exact).append((kind, entry, syntax))
 
     requests = list(dict.fromkeys(
         (entry.local_path, syntax) for _, entry, syntax in (*exact, *patterns)
@@ -364,7 +365,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         for entry in result_files.collected_output_entries
         if entry.local_path is not None
         and entry.collect and entry.availability_state == "available"
-        and entry.kind == "file" and not result_files.is_pattern(entry)
+        and entry.kind == "file"
     }
     for entry in result_files.collected_output_entries:
         if entry.kind == "directory" and entry.local_path is not None and entry.availability_state == "available":

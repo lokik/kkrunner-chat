@@ -85,8 +85,7 @@ def _missing_result_files(result_files, *, include_outputs=True):
     # Recorded identities require existence; uncaptured declarations need a
     # regular file. Preserve the stronger check for overlapping roles.
     paths.update((entry.local_path, True) for entry in declarations
-                 if entry.kind == "file" and entry.local_path is not None
-                 and not result_files.is_pattern(entry))
+                 if entry.kind == "file" and entry.local_path is not None)
     missing = []
     for path, declared in paths.items():
         try:

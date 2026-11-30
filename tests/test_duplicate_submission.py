@@ -230,11 +230,12 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / first_pattern)),)),
+        files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / first_pattern), kind="pattern"),)),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
-    second_entry = FileEntry(local_path=str(tmp_path / second_pattern))
+    second_entry = FileEntry(local_path=str(tmp_path / second_pattern),
+                             kind="file" if second_is_stdout else "pattern")
     second = manager.new_record(
         directory=tmp_path,
         files=FileManifest(stdout=second_entry) if second_is_stdout else FileManifest(outputs=(second_entry,)),

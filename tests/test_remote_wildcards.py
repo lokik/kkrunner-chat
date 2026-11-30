@@ -100,13 +100,13 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
         path = workdir / name
         assert path.read_text() == expected
         assert entries[str(path)].availability_state == "available"
-        assert entries[str(path)].discovered
+        assert entries[str(path)].kind == "file"
     assert entries[str(exact)].availability_state == "available"
     assert entries[str(overlap)].availability_state == "available"
-    assert not entries[str(overlap)].discovered
+    assert entries[str(overlap)].kind == "file"
     assert str(pattern) not in entries
-    assert {entry.local_path for entry in runner.files.outputs
-            if entry.discovered} == {str(workdir / f"part-{name}.dat") for name in "bc"}
+    assert set(entries) == {str(exact), str(overlap),
+                            *(str(workdir / f"part-{name}.dat") for name in "bc")}
     remote_workdir = remote_root / "calculation"
     for name in ("bands.dat", "part-a.dat", "part-b.dat", "part-c.dat"):
         assert sum((src == remote_workdir / name for src, _ in transport.downloads)) == 1
@@ -151,8 +151,8 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
     files = FileManifest(
         outputs=(
             FileEntry(local / "exact.dat", remote / "exact.dat"),
-            FileEntry(local / "part-*.dat", remote / "part-*.dat"),
-            FileEntry(local / "tree", remote / "tree", kind="directory"),
+            FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
+            FileEntry(local / "tree", remote / "tree", kind="tree"),
         ),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
@@ -193,7 +193,7 @@ def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
     assert str(pattern) not in entries
     new_entry = entries[str(workdir / "generated-new.dat")]
     assert new_entry.availability_state == "available"
-    assert new_entry.discovered
+    assert new_entry.kind == "file"
 
 
 def test_remote_executor_tolerates_unmatched_optional_cache_wildcard(tmp_path):
@@ -439,10 +439,9 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
         outputs=(
-            FileEntry(str(stale), str(remote / stale.name), discovered=True, optional=True,
+            FileEntry(str(stale), str(remote / stale.name), optional=True,
                       availability_state="pending"),
-            FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
-                      discovered=True, optional=True, availability_state="pending"),
+            FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"), optional=True, availability_state="pending"),
         ),
         mapping=FileMapping(str(local), str(remote)),
     )
@@ -480,7 +479,7 @@ def test_mapped_wildcard_retires_original_declaration(tmp_path, kind):
     assert str(pattern) not in declared
     assert str(workdir / "part-*.dat") not in declared
     concrete = workdir / "part-one.dat"
-    assert declared[str(concrete)].discovered
+    assert declared[str(concrete)].kind == "file"
     assert concrete.read_text() == "result"
 
 
@@ -585,7 +584,7 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     context = FileContext(SshTarget("cluster"), StagingSpec(
         local_root=root, remote_root="/remote",
     ))
-    pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat")
+    pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat", kind="pattern")
     def expand():
         members, = discover_members([(pattern.local_path, "pattern")],
                                     root=root, reject_file_aliases=True)
@@ -593,7 +592,7 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
                      context._map_path(value, "/remote")) for path, kind in members)
 
     matches = expand()
-    assert matches[0].discovered
+    assert matches[0].kind == "file"
     assert not matches[0].is_pattern()
     assert [(entry.local_path, entry.remote_path) for entry in matches] == [
         (str(source), "/remote/nested/file[1].dat"),
@@ -721,7 +720,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                 calls.append(tuple(path for path, _ in args[0]))
             return await super().call(operation, *args, **kwargs)
 
-    files = FileManifest(outputs=tuple(FileEntry(path, pattern, optional=index == 0, availability_state="pending")
+    files = FileManifest(outputs=tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations)),
                          mapping=FileMapping(str(local), str(remote)))
     context = FileContext(Observed(), files.mapping)
@@ -732,12 +731,12 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                 asyncio.run(session._resolve_result_patterns(True))
             assert calls == [(pattern,)]
             assert session.files.failed_files
-            assert not any(entry.discovered for entry in session.files.outputs)
+            assert all(entry.kind == "pattern" for entry in session.files.outputs)
             return
         asyncio.run(session._resolve_result_patterns(True))
         member = str(local / "part-one.dat")
         assert calls == [(pattern,)]
-        concrete = [entry for entry in session.files.outputs if entry.discovered]
+        concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
         assert [entry.local_path for entry in concrete] == [member]
         assert not concrete[0].optional
         assert not any(session.files.is_pattern(entry) for entry in session.files.outputs)
@@ -798,11 +797,11 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     local.mkdir()
     remote.mkdir()
     stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
-    output = FileEntry(local / "result-*.dat", remote / "result-*.dat")
-    cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat")
+    output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
+    cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
     files = FileManifest(stdout=stream, stderr=stream, outputs=(
-        output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", collect=False),
-        FileEntry(local / "unmapped-*.dat"),
+        output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern", collect=False),
+        FileEntry(local / "unmapped-*.dat", kind="pattern"),
     ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")),
         mapping=FileMapping(local, remote))
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
@@ -838,7 +837,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         files = session.files
         member, = files.inputs
         assert member.local_path == str(source)
-        assert member.discovered
+        assert member.kind == "file"
         assert member.availability_state == "available"
         assert not files.is_pattern(member)
         assert all(version.digest is None for version in files.input_versions)
@@ -865,7 +864,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     parent.mkdir(exist_ok=True)
     (parent / "part-first.dat").write_text("first")
     files = FileManifest(outputs=(FileEntry(local / name, remote / name,
-                                            kind="directory" if tree else "file"),),
+                                            kind="tree" if tree else "pattern"),),
                          mapping=FileMapping(local, remote, output_sync="always"))
     session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping),
                           files, WorkingDirectory(local, remote))
@@ -873,7 +872,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     with pytest.raises(ValueError, match="concrete result manifest"):
         asyncio.run(session.finalize_async(status, sync=False))
     asyncio.run(session.discover_async(status))
-    assert all(session.files.discovery_kind(entry) in ("file", "directory_entry")
+    assert all(entry.kind in ("file", "directory")
                for entry in session.files.outputs)
     (parent / "part-later.dat").write_text("later")
     captured = asyncio.run(session.finalize_async(status, sync=False))
