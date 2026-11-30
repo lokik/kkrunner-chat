@@ -440,7 +440,10 @@ FileSession is scoped to one submission or result collection. It stages files
 when needed and updates the FileManifest. The active submission owns application
 stream handles. Local finalization does not copy files. Transfer indexes and
 effective policies are derived from the committed manifest; the staging
-declaration is discarded when mapping is committed.
+declaration is discarded when mapping is committed. FileMapping contains only
+the filesystem namespace (roots, filesystem identity and shared-filesystem
+flag). Input and output synchronization policies are separate fields of the
+calculation's manifest, persisted alongside the mapping for later collection.
 
 RunManager composes a RunFiles service with the same RunStore.
 The service checks captured versions, reads live snapshots, restores missing

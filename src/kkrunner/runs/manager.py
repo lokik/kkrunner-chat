@@ -100,9 +100,6 @@ class RunManager:
             mapping = record.files.mapping
             if mapping is None and execution.directory.remote is not None:
                 mapping = FileMapping(execution.directory.local, execution.directory.remote)
-            if mapping is not None:
-                mapping = replace(mapping, input_sync=FileSyncPolicy.NEVER,
-                                  output_sync=FileSyncPolicy.MISSING)
             # This is a temporary reservation, not a new project calculation.
             # An unbound project manager can restore any historical record.
             scope = FileReservation(
@@ -113,6 +110,8 @@ class RunManager:
                                  if entry.remote_path is not None),
                     outputs=tuple(FileEntry(local_path=entry.local_path) for entry in entries),
                     mapping=mapping,
+                    input_sync=FileSyncPolicy.NEVER,
+                    output_sync=FileSyncPolicy.MISSING,
                 ),
             )
             reservation = self._scoped_reservation(scope, conflict_stores=(record.store,))

@@ -139,7 +139,9 @@ FileMapping owns the projection of paths and manifests. The staging
 declaration freezes the local root and resolves the target root before
 reservation, without transferring files or opening output files.
 FileSession uses the committed mapping and transfer policies directly and adds
-transfer results and cache baselines after staging. Run applies the resolved directory and manifest
+transfer results and cache baselines after staging. The recorded FileMapping
+does not contain input or output synchronization policies: those belong to
+the calculation's manifest. Run applies the resolved directory and manifest
 to its record before RunManager reserves it; ExecutionClient never rewrites a
 RunRecord. Native status replies use one decoder and return shared ExecutionStatus values in request order. Backend identity remains in ExecutionMetadata.
 

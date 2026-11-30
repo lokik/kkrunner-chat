@@ -1380,10 +1380,11 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
             (destination / "data").write_text("local")
         local.symlink_to(destination, target_is_directory=True)
 
-    mapping = FileMapping(tmp_path, tmp_path, input_sync="always", output_sync="always")
+    mapping = FileMapping(tmp_path, tmp_path)
     entry = FileEntry(local, remote, kind="tree")
     files = FileManifest(inputs=(entry,) if role == "input" else (),
-                         outputs=(entry,) if role == "output" else (), mapping=mapping)
+                         outputs=(entry,) if role == "output" else (), mapping=mapping,
+                         input_sync="always", output_sync="always")
     session = FileSession(LoopbackFileTransfer(), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     with pytest.raises(ValueError, match="directory"):
         if role == "input":
@@ -1646,7 +1647,7 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
     target = _OperationLoopbackTransport()
     files = FileManifest(
         outputs=(FileEntry(destination, alias),),
-        mapping=FileMapping(local, remote, output_sync="always"),
+        mapping=FileMapping(local, remote), output_sync="always",
     )
     session = FileSession(target, files, WorkingDirectory(str(local), str(remote)))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -1677,7 +1678,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
     destination = local / "tree"
     files = FileManifest(
         outputs=(FileEntry(destination, remote / "alias" / "tree", kind="tree"),),
-        mapping=FileMapping(local, remote, output_sync="always"),
+        mapping=FileMapping(local, remote), output_sync="always",
     )
     session = FileSession(_OperationLoopbackTransport(), files, WorkingDirectory(str(local), str(remote)))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -1704,7 +1705,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
     local, remote = tmp_path / "local", tmp_path / "remote"
     remote.mkdir()
     (remote / "data").write_bytes(b"cache")
-    mapping = FileMapping(tmp_path, tmp_path, output_sync=policy)
+    mapping = FileMapping(tmp_path, tmp_path)
     caches = (FileEntry(local, remote, kind="tree"),)
     baselines = {}
     if baseline_exists:
@@ -1715,7 +1716,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
     initial = tuple(FileEntry(remote_path=path, remote_baseline=before,
                               kind="directory" if before == ("directory",) else "file")
                     for path, before in baselines.items())
-    files = FileManifest(caches=caches, initial_caches=initial, mapping=mapping)
+    files = FileManifest(caches=caches, initial_caches=initial, mapping=mapping, output_sync=policy)
     calls = []
     ensure = file_session.ensure_directories
 
@@ -1747,7 +1748,7 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
         tree.mkdir()
         (tree / "same").write_text("same")
         (tree / "changed").write_text("old")
-    mapping = FileMapping(tmp_path, tmp_path, output_sync="changed")
+    mapping = FileMapping(tmp_path, tmp_path)
     caches = (FileEntry(local, remote, kind="tree"),)
     baselines = {str(remote): ("directory",),
                  **{str(remote / name): tuple(file_fingerprint(remote / name))
@@ -1830,7 +1831,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
         (local / "tree" / "changed").write_bytes(b"old")
     (local / "tree" / "extra").write_bytes(b"preserve")
     target = _OperationLoopbackTransport() if remote_run else LocalTarget()
-    mapping = FileMapping(local, remote, output_sync="changed") if remote_run else None
+    mapping = FileMapping(local, remote) if remote_run else None
     files = FileManifest(outputs=(FileEntry(
         local / "tree", source / "tree" if remote_run else None, kind="tree",
     ),), mapping=mapping)

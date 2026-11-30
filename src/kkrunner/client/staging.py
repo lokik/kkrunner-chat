@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 import posixpath
 
-from kkrunner.files.manifest import FileMapping, FileSyncPolicy, _normalize_mapping_policy
+from kkrunner.files.manifest import FileMapping, FileSyncPolicy, _validate_mapping, _normalize_sync_policy
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,8 @@ class StagingSpec:
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, os.fspath(value))
-        _normalize_mapping_policy(self)
+        _validate_mapping(self)
+        _normalize_sync_policy(self, shared_filesystem=self.shared_filesystem)
 
 
     def canonicalized(self, target):
@@ -38,8 +39,6 @@ class StagingSpec:
 
     async def resolve_mapping(self, target):
         """Resolve the target root once, using the frozen local namespace."""
-        from kkrunner.files.transport import requires_file_transfer
-
         root = self.remote_root if self.remote_root is not None else "~"
         if posixpath.isabs(root):
             root = posixpath.normpath(root)
@@ -47,10 +46,7 @@ class StagingSpec:
             if root != "~" and not root.startswith("~/"):
                 root = "~/" + root
             root = await target.resolve_path(root)
-        transfer = requires_file_transfer(target, shared_filesystem=self.shared_filesystem)
         return FileMapping(
             local_root=self.local_root, remote_root=root,
-            input_sync=self.input_sync if transfer else FileSyncPolicy.NEVER.value,
-            output_sync=self.output_sync if transfer else FileSyncPolicy.NEVER.value,
             filesystem_id=self.filesystem_id, shared_filesystem=self.shared_filesystem,
         )

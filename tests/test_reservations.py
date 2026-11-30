@@ -121,7 +121,7 @@ def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_pa
             files=FileManifest(
                 inputs=(FileEntry(str(root / "Fe.pot"), "/shared/Fe.pot"),),
                 stdout=FileEntry(str(root / f"{name}.out"), f"/shared/{name}.out"),
-                mapping=FileMapping(str(root), "/shared", input_sync=policy),
+                mapping=FileMapping(str(root), "/shared"), input_sync=policy,
             ),
         )
     first, second = record("one"), record("two")

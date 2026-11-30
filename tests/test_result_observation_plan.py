@@ -29,7 +29,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote, output_sync=policy)), None)
+                          FileManifest(mapping=FileMapping(local, remote), output_sync=policy), None)
     changes = {entry.local_path: ("pending", None) for entry in entries}
     def mark(path, state, message=None):
         changes[path] = (state, message)
@@ -222,7 +222,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = FileSession(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote, input_sync="always")), None)
+                          FileManifest(mapping=FileMapping(local, remote), input_sync="always"), None)
     missing, digests = asyncio.run(session._stage_regular_inputs(group, remote, set(group)))
     retained = str(remote / "retained")
     absent = str(remote / "missing")
@@ -254,8 +254,8 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     explicit = FileEntry(local / "tree" / "remote-only", remote / "tree" / "remote-only",
                          optional=not explicit_required, write=True)
     declarations = (explicit, tree) if reverse else (tree, explicit)
-    mapping = FileMapping(local, remote, input_sync=policy)
-    files = FileManifest(inputs=declarations, mapping=mapping)
+    mapping = FileMapping(local, remote)
+    files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
     session = FileSession(_OperationLoopbackTransport(), files,
                           WorkingDirectory(str(local), str(remote)))
     plan, inputs = asyncio.run(session._resolve_inputs(files))
@@ -302,7 +302,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
     files = FileManifest(inputs=(plan[present], plan[missing]),
-                         mapping=FileMapping(local, remote, input_sync="never"))
+                         mapping=FileMapping(local, remote), input_sync="never")
     session = FileSession(SshTarget("cluster"), files, None)
 
     async def observe(target, paths, *, digest=False):

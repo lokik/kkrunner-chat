@@ -284,10 +284,10 @@ def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path,
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     entry = FileEntry(str(tmp_path / "cache.dat"), "/work/cache.dat")
-    mapping = FileMapping(str(tmp_path), "/work", output_sync=policy)
+    mapping = FileMapping(str(tmp_path), "/work")
     cached = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(caches=(entry,), mapping=mapping),
+        files=FileManifest(caches=(entry,), mapping=mapping, output_sync=policy),
     )
     writer = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
