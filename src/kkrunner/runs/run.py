@@ -327,8 +327,8 @@ class Run:
                 )
                 state = fields["file_state"]
                 if state == RunFileState.FAILED:
-                    completion = self._failed_files(fields["file_failure_phase"], error or OSError(fields["file_message"]))
-                    completion["files"] = fields["files"]
+                    self._exception = error if error is not None else OSError(fields["file_message"])
+                    completion = fields
                     return
                 if state == RunFileState.DONE:
                     self.result = captured_outcome(fields["files"], status)
