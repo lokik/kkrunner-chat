@@ -829,6 +829,26 @@ def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expe
     assert probes == [candidates, candidates]
     assert queries == [supported, supported]
 
+    # Equal connection configurations do not share observations or lifetime.
+    second = Target()
+    assert second == target
+    assert asyncio.run(module.archive_compression(second)) == expected
+    assert probes == [candidates, candidates, candidates]
+    assert queries == [supported, supported, supported]
+
+
+def test_target_runtime_cache_is_not_persisted_and_close_clears_observations():
+    target = SshTarget("cluster", pool_size=0)
+    other = SshTarget("cluster", pool_size=0)
+    config = target.to_dict()
+    key = object()
+    target.runtime_cache[key] = "observed"
+    assert target == other
+    assert target.to_dict() == config
+    assert other.runtime_cache == {}
+    target.close()
+    assert target.runtime_cache == {}
+
 
 def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch):
     from kkrunner.files import transport as module
