@@ -270,12 +270,12 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     ),
     )
     staging_directory, session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = session.prepare_submission(staging_directory, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
-    cache = session.files.caches[0]
+    cache = staged_files.caches[0]
     assert cache.before == ("directory", directory_digest(remote / "cache[1]"))
-    assert len(session.files.caches) == 1
+    assert len(staged_files.caches) == 1
     stale = remote / "stale.dat"
     stale.write_text("stale")
     prepare_target_outputs(request)
@@ -319,11 +319,11 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     ),
     )
     staging_directory, session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = session.prepare_submission(staging_directory, spec=spec)
     assert not missing.exists()
     assert str(missing) in request["protected_files"]
     assert not request["protected_patterns"]
-    assert not session.files.input_versions
+    assert not staged_files.input_versions
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs(request)
     assert stale.read_text() == "keep until preflight succeeds"

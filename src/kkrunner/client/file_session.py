@@ -628,7 +628,7 @@ class FileSession:
         return directory, self._files
 
     def prepare_submission(self, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
-        """Stage the declared inputs and prepare a native request for this submission."""
+        """Return the native request and captured inputs, without mutating the session."""
         # The caller has reserved the paths and owns the output handles.
         try:
             manifest = self._files
@@ -656,8 +656,7 @@ class FileSession:
                 selected_entries=plan.values(),
                 allow_live_streams=allow_live_streams,
             )
-            self._files = captured
-            return request
+            return request, captured
         except Exception as exc:
             # Preserve local validation errors; remote preparation reports
             # failure before a native calculation has been launched.

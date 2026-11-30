@@ -451,8 +451,8 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
-    files.prepare_submission(staging_directory, spec=spec)
-    caches = {entry.remote_path: entry.remote_baseline for entry in files.files.caches
+    _, staged_files = files.prepare_submission(staging_directory, spec=spec)
+    caches = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
               if entry.remote_baseline is not None}
     assert calls == [
         ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
@@ -505,7 +505,9 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     ),
     )
     staging_directory, session = client.file_session(spec.file_plan)
-    session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    from kkrunner.client.file_session import FileSession
+    session = FileSession.from_attachment(session.target, staged_files)
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert set(names) <= {Path(cache.remote_path).name
@@ -561,7 +563,9 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     ),
     )
     staging_directory, session = ExecutionClient(target=Observed()).file_session(spec.file_plan)
-    session.prepare_submission(staging_directory, spec=spec)
+    _, staged_files = session.prepare_submission(staging_directory, spec=spec)
+    from kkrunner.client.file_session import FileSession
+    session = FileSession.from_attachment(session.target, staged_files)
     if replace_remote_tree:
         # A wrong-type remote directory declaration is now rejected during discovery.
         (remote / "tree" / "data").unlink()

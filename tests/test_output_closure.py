@@ -292,7 +292,9 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
+    _, staged_files = session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
+    from kkrunner.client.file_session import FileSession
+    session = FileSession.from_attachment(session.target, staged_files)
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -300,8 +302,8 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     assert output.close_calls == 0
 
     output.close()
-    asyncio.run(session.discover_async(status))
-    result = asyncio.run(session.finalize_async(status))
+    session.discover(status)
+    result = session.finalize(status)
     assert result.captured_at is not None
     assert output.close_calls == 1
 
@@ -330,7 +332,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
 
     if remote:
         def prepare(session, directory, **kwargs):
-            return {"directory": directory.target}
+            return {"directory": directory.target}, session.files
 
         monkeypatch.setattr(FileSession, "prepare_submission", prepare)
 

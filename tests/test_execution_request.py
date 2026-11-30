@@ -408,7 +408,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         file_plan=FilePlan(directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,)),
     )
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
+    request, _ = session.prepare_submission(staging_directory, spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -782,15 +782,15 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
     plan, input_targets = session._resolve_inputs(session.files)
     assert not plan[str(path)].optional
-    session.prepare_submission(staging_directory, spec=spec, sync=False)
+    _, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
     assert input_targets == {str(path)}
-    entry, = session.files.inputs.entries
-    assert isinstance(session.files.inputs, InputFiles)
+    entry, = staged_files.inputs.entries
+    assert isinstance(staged_files.inputs, InputFiles)
     assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
     assert entry.availability_state == "available"
-    version, = session.files.input_versions
+    version, = staged_files.input_versions
     assert entry.version is version
     assert version.path == path
     assert version.fingerprint is not None
@@ -852,9 +852,9 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         file_plan=FilePlan(directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",)),
     )
     staging_directory, session = ExecutionClient().file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec, sync=False)
-    member, = session.files.inputs.entries
-    assert isinstance(session.files.inputs, InputFiles)
+    request, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
+    member, = staged_files.inputs.entries
+    assert isinstance(staged_files.inputs, InputFiles)
     assert member.local_path == str(first)
     assert not member.is_pattern()
     assert request["protected_files"] == [str(first)]
@@ -866,7 +866,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     prepare_target_outputs(request)
     assert first.read_text() == "input"
     assert not late.exists()
-    assert not session.files.output_excluded(late)
+    assert not staged_files.output_excluded(late)
 
 
 def test_target_output_types_are_not_inferred_from_literal_names(tmp_path):
@@ -1044,11 +1044,12 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     declared = session.files
     assert declared.inputs
     assert not isinstance(declared.inputs, InputFiles)
-    session.prepare_submission(staging_directory, spec=spec, sync=False)
-    assert session.files.inputs == InputFiles()
-    assert session.files.input_entries == ()
+    _, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
+    assert session.files is declared
+    assert staged_files.inputs == InputFiles()
+    assert staged_files.input_entries == ()
     from kkrunner.files import FileManifest
-    restored = FileManifest(**json.loads(json.dumps(asdict(session.files))))
+    restored = FileManifest(**json.loads(json.dumps(asdict(staged_files))))
     assert restored.inputs == InputFiles()
     assert restored.input_entries == ()
     assert declared.inputs
@@ -1094,9 +1095,9 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     declared = session.files
     assert declared.input is declared.stdin is declared.inputs[0]
     assert len(declared.inputs) == 1
-    request = session.prepare_submission(directory, spec=spec, sync=False)
+    request, files = session.prepare_submission(directory, spec=spec, sync=False)
     assert request["input_file"] == request["stdin"] == str(source)
-    files = session.files
+    assert session.files is declared
     assert isinstance(files.inputs, InputFiles)
     assert files.input_file == files.stdin_path == str(source)
     if present:
