@@ -60,28 +60,38 @@ class _Call:
         await self._send_control(b"follow" if enabled else b"unfollow")
         self._output_enabled = enabled
 
-    async def wait_with_output(self, subscription):
-        """Forward subscription changes on the existing invocation."""
-        waiting = asyncio.shield(self._task)
-        changed = None
-        try:
-            while not waiting.done():
-                changed = asyncio.create_task(subscription.wait_for_change(self._output_enabled))
-                done, _ = await asyncio.wait(
-                    (waiting, changed), return_when=asyncio.FIRST_COMPLETED,
-                )
-                if waiting in done:
-                    break
-                enabled = changed.result()
+    async def wait_with_output(self, subscription, *, completion=None):
+        """Forward subscription and optional client completion on one invocation."""
+        import json
+
+        async def forward_output():
+            while True:
+                enabled = await subscription.wait_for_change(self._output_enabled)
                 try:
                     await self.set_output(enabled)
                 except (ConnectionError, OSError):
                     # An execution can finish concurrently with a control write.
                     # Its terminal reply, rather than that write, owns the result.
+                    return
+
+        async def notify():
+            facts = await completion
+            await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
+
+        waiting = asyncio.shield(self._task)
+        tasks = [waiting, asyncio.create_task(forward_output())]
+        if completion is not None:
+            tasks.append(asyncio.create_task(notify()))
+        try:
+            pending = set(tasks)
+            while not waiting.done():
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                if waiting in done:
                     break
-            return await waiting
+                for task in done:
+                    task.result()
+            return waiting.result()
         finally:
-            tasks = [waiting] + ([] if changed is None else [changed])
             for task in tasks:
                 if not task.done():
                     task.cancel()
@@ -90,29 +100,6 @@ class _Call:
     async def observe(self, subscription, completion=None):
         """Own one observation's wait and release its invocation resources."""
         try:
-            if completion is not None:
-                return await self.wait_with_completion(subscription, completion)
-            return await self.wait_with_output(subscription)
+            return await self.wait_with_output(subscription, completion=completion)
         finally:
             await self.close()
-
-    async def wait_with_completion(self, subscription, completion):
-        """Forward client-owned scheduler completion on the existing control channel."""
-        import json
-
-        async def notify():
-            facts = await completion
-            await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
-
-        waiting = asyncio.create_task(self.wait_with_output(subscription))
-        notification = asyncio.create_task(notify())
-        try:
-            done, _ = await asyncio.wait((waiting, notification), return_when=asyncio.FIRST_COMPLETED)
-            if waiting in done:
-                return waiting.result()
-            notification.result()
-            return await waiting
-        finally:
-            for task in (waiting, notification):
-                task.cancel()
-            await asyncio.gather(waiting, notification, return_exceptions=True)
