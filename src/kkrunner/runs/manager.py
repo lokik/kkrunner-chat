@@ -88,12 +88,7 @@ class RunManager:
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
-        return run_on_client_loop_sync(self.retrieve_result_files_async, run)
-
-    async def retrieve_result_files_async(self, run):
-        """Restore historical files under one observation and event loop."""
-        @asynccontextmanager
-        async def reserve(record, entries):
+        def reserve(record, entries):
             from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 
             execution = record.execution
@@ -114,19 +109,10 @@ class RunManager:
                     output_sync=FileSyncPolicy.MISSING,
                 ),
             )
-            reservation = self._scoped_reservation(scope, conflict_stores=(record.store,))
-            _, interrupted = await finish_blocking(reservation.__enter__)
-            try:
-                if interrupted is not None:
-                    raise interrupted
-                yield
-            finally:
-                # The scope holds a reservation, not thread-owned locks.
-                # Even an abandoned acquisition must be released.
-                await run_blocking(reservation.__exit__, None, None, None)
+            return self._scoped_reservation(scope, conflict_stores=(record.store,))
 
-        async with self._try_file_ownership_async(run, required=True) as (record, _):
-            return await run_files.retrieve_result_files(record, reserve=reserve)
+        with self._try_file_ownership(run, required=True) as (record, _):
+            return run_files.retrieve_result_files(record, reserve=reserve)
 
     def new_record(self, **kwargs):
         """Build a prospective tracked record without registering it."""

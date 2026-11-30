@@ -17,7 +17,7 @@ from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files import transport
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.records import _changed_record
-from kkrunner.support.async_utils import run_blocking
+from kkrunner.support.client_loop import run_on_client_loop_sync
 
 
 def receipt_ready_to_acknowledge(run):
@@ -147,7 +147,7 @@ def _update_file_availabilities(record, updates):
     return record.update(update)
 
 
-async def retrieve_result_files(record, *, reserve):
+def retrieve_result_files(record, *, reserve):
     """Restore files of the current record under its caller's history ownership."""
     if record.is_active or not record.state.is_terminal:
         raise RuntimeError(f"Run {record.id} is not finished")
@@ -158,8 +158,8 @@ async def retrieve_result_files(record, *, reserve):
         return record
     if record.execution.backend_id is None and record.files.captured_at is None:
         return record
-    missing = await run_blocking(
-        _missing_result_files, record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
+    missing = _missing_result_files(
+        record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
                                        and record.file_failure_phase != FailurePhase.DISCOVERY),
     )
     if not missing:
@@ -183,7 +183,7 @@ async def retrieve_result_files(record, *, reserve):
     transfers = {}
     updates = {}
     try:
-        source_directory, resolved = await run_blocking(access.resolve_result_files, record, missing)
+        source_directory, resolved = access.resolve_result_files(record, missing)
     except (OSError, SubprocessError) as exc:
         # A context-level failure affects every requested path.
         source_directory, resolved = None, dict.fromkeys(missing, exc)
@@ -211,7 +211,7 @@ async def retrieve_result_files(record, *, reserve):
 
     from contextlib import nullcontext
     scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
-    async with scope:
+    with scope:
         results = {}
         if transfers:
             pairs = [(entry.remote_path, entry.local_path)
@@ -222,8 +222,8 @@ async def retrieve_result_files(record, *, reserve):
                 [os.path.dirname(path) for path in transfers]
             )
             try:
-                await transport.get_files(
-                    record.execution.target, pairs,
+                run_on_client_loop_sync(
+                    transport.get_files, record.execution.target, pairs,
                     source_directory=source_directory,
                     destination_directory=destination_directory,
                     conditions=conditions, results=results, best_effort=True,
@@ -240,4 +240,4 @@ async def retrieve_result_files(record, *, reserve):
             for path in aliases:
                 if path in result_paths:
                     updates[path] = outcome
-        return await run_blocking(_update_file_availabilities, record, updates)
+        return _update_file_availabilities(record, updates)
