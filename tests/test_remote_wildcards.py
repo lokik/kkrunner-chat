@@ -129,15 +129,15 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     calls = []
 
     class Target(_OperationLoopbackTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             if operation.resolve() is not _query_files or "grouped" in kwargs:
-                return await super().call(operation, *args, **kwargs)
+                return await super().call_async(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
             sources = tuple(sources)
             if root is None:
                 calls.append(sources)
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     files = FileManifest(
         outputs=(
@@ -612,13 +612,13 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
         second.write_text("x")
 
     class Observed(_OperationLoopbackTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             if operation.resolve() is not _query_files or "grouped" in kwargs:
-                return await super().call(operation, *args, **kwargs)
+                return await super().call_async(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
             digest = kwargs.get("digest", False)
-            result = await super().call(operation, *args, **kwargs)
+            result = await super().call_async(operation, *args, **kwargs)
             selected = set(sources) & paths
             if root is None and selected:
                 calls.append((selected, {path: size for path, size in digest.items() if path in paths}
@@ -670,11 +670,11 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     calls = []
 
     class Observed(_OperationLoopbackTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             from kkrunner.files.queries import discover_members
             if operation.resolve() is discover_members:
                 calls.append(tuple(path for path, _ in args[0]))
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     files = FileManifest(outputs=tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations)),

@@ -79,6 +79,6 @@ class LoopbackFileTransfer(LocalTarget):
 
 
 async def local_query_files(target, sources, *, root=None, digest=False):
-    return checked_files(await LocalTarget().call(
+    return checked_files(await LocalTarget().call_async(
         Operation.standalone(query_files), sources, root=root, digest=digest,
     ))

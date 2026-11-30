@@ -76,11 +76,11 @@ class Target:
             return home if path == "~" else posixpath.normpath(posixpath.join(home, path[2:]))
         return posixpath.normpath(path)
 
-    def call_sync(self, operation: Operation, *args, **kwargs):
+    def call(self, operation: Operation, *args, **kwargs):
         """Invoke a synchronous native operation and return its reply."""
         raise NotImplementedError
 
-    async def call(self, operation: Operation, *args, **kwargs):
+    async def call_async(self, operation: Operation, *args, **kwargs):
         """Run one context-independent operation and return its JSON result."""
         raise NotImplementedError
 

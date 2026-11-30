@@ -180,7 +180,7 @@ class FileSession:
             discover_members, local_requests, root=None if self.is_local else self.local_root,
             reject_file_aliases=not self.is_local,
         ))) if local_requests else {}
-        remote = dict(zip(remote_requests, await self.target.call(
+        remote = dict(zip(remote_requests, await self.target.call_async(
             Operation.standalone(discover_members), list(remote_requests), root=remote_root,
         ))) if remote_requests else {}
 
@@ -272,7 +272,7 @@ class FileSession:
 
         directories = [target for target, entry in plan.items() if entry.kind == "directory"]
         if directories:
-            await self.target.call(Operation.standalone(ensure_directories), directories, root=remote_root)
+            await self.target.call_async(Operation.standalone(ensure_directories), directories, root=remote_root)
         regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
         if not regular:
             return {}
@@ -363,7 +363,7 @@ class FileSession:
                                       for path in (*exact, *tree_members))))
         sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
                                                  for path in observation_paths)))
-        observations = await self.target.call(
+        observations = await self.target.call_async(
             Operation.standalone(query_files), list(sources), root=remote_root,
             grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
@@ -757,7 +757,7 @@ class FileSession:
                 _, patterns, requests = result_discovery_plan(manifest, remote=True)
                 if requests or manifest.initial_caches:
                     root = manifest.mapping.remote_root
-                    discovered = dict(zip(requests, await self.target.call(
+                    discovered = dict(zip(requests, await self.target.call_async(
                         Operation.standalone(discover_members), requests, root=root,
                     ))) if requests else {}
                     self._files = record_result_patterns(

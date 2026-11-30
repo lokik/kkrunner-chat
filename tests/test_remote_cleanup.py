@@ -87,9 +87,9 @@ def test_remote_cleanup_uses_ssh_standalone_protocol_without_agent(tmp_path):
 
     async def verify():
         operation = Operation.standalone(remote_file_cleanup)
-        preview = await ssh.call(operation, (str(path),), str(root))
+        preview = await ssh.call_async(operation, (str(path),), str(root))
         assert preview[0]["status"] == "ok"
-        deleted = await ssh.call(
+        deleted = await ssh.call_async(
             operation, (str(path),), str(root),
             expected={str(path): _identity(preview[0])},
         )
@@ -453,7 +453,7 @@ def test_empty_remote_cleanup_does_not_contact_target():
     from kkrunner.targets import SshTarget
 
     class Offline(SshTarget):
-        async def call(self, *args, **kwargs):
+        async def call_async(self, *args, **kwargs):
             raise ConnectionError("offline")
 
     transport = Offline("unreachable")

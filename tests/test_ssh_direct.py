@@ -336,9 +336,9 @@ def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
     from kkrunner.execution import FailurePhase
 
     class Target(LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             assert operation.resolve() is not prepare_mpi
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -375,9 +375,9 @@ def test_direct_ssh_prepares_mpi_inside_execution_stream(tmp_path, valid):
     from kkrunner.backends.contracts import SubmissionNotStarted
 
     class Target(LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             assert operation.resolve() is not prepare_mpi
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()

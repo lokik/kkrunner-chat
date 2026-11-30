@@ -81,7 +81,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
                 assert options["observe_only"]
                 return Call()
 
-            async def call(self, operation, identity):
+            async def call_async(self, operation, identity):
                 calls.append((operation.method, identity))
                 return {"state": "cancelled", "return_code": -15}
 
@@ -120,7 +120,7 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
             assert op.method != "submit"
             return Call()
 
-        async def call(self, op, request):
+        async def call_async(self, op, request):
             calls.append(op.method)
             assert op.method == "submit"
             return facts

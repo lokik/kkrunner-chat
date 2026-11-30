@@ -32,7 +32,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         async def open_call(self, *args, **kwargs):
             return Call()
 
-        async def call(self, *args, **kwargs):
+        async def call_async(self, *args, **kwargs):
             return facts
 
     async def exercise():

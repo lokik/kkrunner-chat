@@ -36,7 +36,7 @@ def test_cancel_unknown_preserves_native_reply_without_client(tmp_path, monkeypa
         seen.append((target, operation.method, identity))
         return {"state": state.value, "return_code": None}
 
-    monkeypatch.setattr(LocalTarget, "call", invoke)
+    monkeypatch.setattr(LocalTarget, "call_async", invoke)
     monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
     latest = manager.cancel(record.id)
     assert seen == [(record.execution.target, "cancel", "opaque-42")]
@@ -63,7 +63,7 @@ def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, mon
             assert operation.method == "cancel"
             return {"state": "cancelled", "return_code": None}
 
-        monkeypatch.setattr(type(client.target), "call", invoke)
+        monkeypatch.setattr(type(client.target), "call_async", invoke)
         return await manager.cancel_async(record)
 
     assert asyncio.run(exercise()).state == RunState.CANCELLED
@@ -77,7 +77,7 @@ def test_cancellation_connection_error_preserves_unknown(tmp_path, monkeypatch):
     record = stored(manager, tmp_path)
     async def unavailable(target, operation, identity):
         raise ConnectionError("ssh unavailable")
-    monkeypatch.setattr(LocalTarget, "call", unavailable)
+    monkeypatch.setattr(LocalTarget, "call_async", unavailable)
     with pytest.raises(ConnectionError, match="ssh unavailable"):
         manager.cancel(record.id)
     assert manager.store.get(record.id) == record
@@ -91,7 +91,7 @@ def test_cancel_after_native_exit_does_not_contact_backend(tmp_path, monkeypatch
     record = manager.store.update(record, lambda current: replace(current, file_state=file_state))
     async def unexpected(*args, **kwargs):
         pytest.fail("Native execution has already ended")
-    monkeypatch.setattr(LocalTarget, "call", unexpected)
+    monkeypatch.setattr(LocalTarget, "call_async", unexpected)
     assert manager.cancel(record.id) == record
     assert manager.store.get(record.id) == record
 
@@ -167,7 +167,7 @@ def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
         assert target == client.target
         calls.append((operation.method, args))
         return {"state": "cancelled", "return_code": 130}
-    monkeypatch.setattr(type(client.target), "call", invoke)
+    monkeypatch.setattr(type(client.target), "call_async", invoke)
     status = client.cancel(record.execution)
     assert calls == [("cancel", ("opaque-42",))]
     assert status.state == RunState.CANCELLED

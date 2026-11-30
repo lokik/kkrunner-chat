@@ -90,20 +90,20 @@ def test_reuse_install_once_and_isolate_application_errors(loopback):
     pool = loopback
 
     async def run():
-        first = await pool.call(Operation.standalone(_remote_pid))
+        first = await pool.call_async(Operation.standalone(_remote_pid))
         assert first != os.getpid()
-        assert await pool.call(Operation.standalone(_remote_pid)) == first
-        assert await pool.call(Operation.standalone(_add_one), 12) == 25
-        assert await pool.call(Operation.standalone(_add_one), 13) == 27
+        assert await pool.call_async(Operation.standalone(_remote_pid)) == first
+        assert await pool.call_async(Operation.standalone(_add_one), 12) == 25
+        assert await pool.call_async(Operation.standalone(_add_one), 13) == 27
         value = {"text": "Příliš žluťoučký kůň", "nested": [None, True, 2.5]}
-        assert await pool.call(Operation.standalone(_remote_async), value) == value
+        assert await pool.call_async(Operation.standalone(_remote_async), value) == value
         with pytest.raises(ValueError, match="application error"):
-            await pool.call(Operation.standalone(_remote_error))
-        assert await pool.call(Operation.standalone(_remote_pid)) == first
+            await pool.call_async(Operation.standalone(_remote_error))
+        assert await pool.call_async(Operation.standalone(_remote_pid)) == first
         for invalid, exception in ((object(), TypeError), (float("nan"), ValueError)):
             with pytest.raises(exception):
-                await pool.call(Operation.standalone(_remote_async), invalid)
-            assert await pool.call(Operation.standalone(_remote_pid)) == first
+                await pool.call_async(Operation.standalone(_remote_async), invalid)
+            assert await pool.call_async(Operation.standalone(_remote_pid)) == first
 
     try:
         asyncio.run(run())
@@ -120,8 +120,8 @@ def test_pool_scales_to_simultaneous_requests(loopback):
 
     async def run():
         pids = await asyncio.gather(
-            pool.call(Operation.standalone(_remote_pid), 1.0),
-            pool.call(Operation.standalone(_remote_pid), 1.0),
+            pool.call_async(Operation.standalone(_remote_pid), 1.0),
+            pool.call_async(Operation.standalone(_remote_pid), 1.0),
         )
         assert len(set(pids)) == 2
 
@@ -137,14 +137,14 @@ def test_worker_failure_is_not_automatically_retried(loopback):
     pool = loopback
 
     async def run():
-        first = await pool.call(Operation.standalone(_remote_pid))
+        first = await pool.call_async(Operation.standalone(_remote_pid))
         with sessions._CHANGED:
             _, session = sessions._POOLS[pool]._idle[0]
         session.process.kill()
         session.process.wait()
         with pytest.raises(ConnectionError):
-            await pool.call(Operation.standalone(_remote_pid))
-        assert await pool.call(Operation.standalone(_remote_pid)) != first
+            await pool.call_async(Operation.standalone(_remote_pid))
+        assert await pool.call_async(Operation.standalone(_remote_pid)) != first
 
     try:
         asyncio.run(run())
@@ -163,7 +163,7 @@ def test_cancelled_call_retires_worker_without_retry(loopback):
     pool = loopback
 
     async def run():
-        task = asyncio.create_task(pool.call(Operation.standalone(_slow_operation)))
+        task = asyncio.create_task(pool.call_async(Operation.standalone(_slow_operation)))
         for _ in range(100):
             with sessions._CHANGED:
                 current = sessions._POOLS.get(pool)
@@ -184,7 +184,7 @@ def test_cancelled_call_retires_worker_without_retry(loopback):
                 break
             await asyncio.sleep(0.02)
         assert finished
-        assert isinstance(await pool.call(Operation.standalone(_remote_pid)), int)
+        assert isinstance(await pool.call_async(Operation.standalone(_remote_pid)), int)
 
     try:
         asyncio.run(run())
@@ -210,11 +210,11 @@ def test_idle_workers_and_empty_pool_exit(loopback):
     target = replace(loopback, pool_idle_seconds=1)
 
     async def run():
-        first = await target.call(Operation.standalone(_remote_pid))
+        first = await target.call_async(Operation.standalone(_remote_pid))
         old = _registered(target)
         await _until(lambda: _registered(target) is None)
         assert old is not None
-        assert await target.call(Operation.standalone(_remote_pid)) != first
+        assert await target.call_async(Operation.standalone(_remote_pid)) != first
         assert _registered(target) is not old
 
     asyncio.run(run())
@@ -227,17 +227,17 @@ def test_individual_session_expires_while_other_request_is_active(loopback, tmp_
     started, release = tmp_path / "started", tmp_path / "release"
 
     async def run():
-        task = asyncio.create_task(target.call(operation, str(started), str(release)))
+        task = asyncio.create_task(target.call_async(operation, str(started), str(release)))
         try:
             await _until(started.exists)
-            idle_pid = await target.call(Operation.standalone(_remote_pid))
+            idle_pid = await target.call_async(Operation.standalone(_remote_pid))
             original = _registered(target)
             with sessions._CHANGED:
                 idle_session = original._idle[0][1]
             await _until(lambda: idle_session.process.poll() is not None)
             assert not task.done()
             assert _registered(target) is original
-            assert await target.call(Operation.standalone(_remote_pid)) != idle_pid
+            assert await target.call_async(Operation.standalone(_remote_pid)) != idle_pid
         finally:
             release.touch()
             assert await asyncio.wait_for(task, 5) == 42
@@ -264,12 +264,12 @@ def test_queued_requests_keep_pool_alive(loopback, tmp_path):
     started, release = tmp_path / "started", tmp_path / "release"
 
     async def run():
-        first = asyncio.create_task(target.call(
+        first = asyncio.create_task(target.call_async(
             Operation.standalone(_wait_for_file), str(started), str(release),
         ))
         await _until(started.exists)
         old = _registered(target)
-        queued = asyncio.create_task(target.call(Operation.standalone(_remote_pid)))
+        queued = asyncio.create_task(target.call_async(Operation.standalone(_remote_pid)))
         try:
             await asyncio.sleep(1.2)
             assert _registered(target) is old
@@ -291,7 +291,7 @@ def test_pool_removed_after_failed_session_start(loopback, monkeypatch):
 
     async def run():
         with pytest.raises(OSError, match="SSH unavailable"):
-            await loopback.call(Operation.standalone(_remote_pid))
+            await loopback.call_async(Operation.standalone(_remote_pid))
         await _until(lambda: _registered(loopback) is None)
 
     asyncio.run(run())
@@ -309,7 +309,7 @@ def test_independent_clients_share_target_sessions(monkeypatch):
     second = ExecutionClient.from_config(equivalent, BackendConfig("kkrunner"))
 
     async def pid(client):
-        return await client.target.call(Operation.standalone(_remote_pid))
+        return await client.target.call_async(Operation.standalone(_remote_pid))
 
     try:
         initial = asyncio.run(pid(first))
@@ -333,7 +333,7 @@ def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
     original_close = sessions._Session.close
 
     async def run():
-        first_pid = await target.call(Operation.standalone(_remote_pid))
+        first_pid = await target.call_async(Operation.standalone(_remote_pid))
         with sessions._CHANGED:
             old_pool = sessions._POOLS[target]
             old_session = old_pool._idle[0][1]
@@ -351,7 +351,7 @@ def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
             # The registry has already dropped the old pool, even though
             # closing its interpreter is still in progress.
             assert await asyncio.wait_for(
-                target.call(Operation.standalone(_remote_pid)), 3,
+                target.call_async(Operation.standalone(_remote_pid)), 3,
             ) != first_pid
             assert _registered(target) is not old_pool
         finally:
@@ -368,15 +368,15 @@ def test_close_target_cancels_pending_calls_without_closing_other_target(loopbac
     started, release = tmp_path / "started", tmp_path / "release"
 
     async def run():
-        other_pid = await other.call(Operation.standalone(_remote_pid))
-        first = asyncio.create_task(target.call(
+        other_pid = await other.call_async(Operation.standalone(_remote_pid))
+        first = asyncio.create_task(target.call_async(
             Operation.standalone(_wait_for_file), str(started), str(release),
         ))
         queued = None
         try:
             await _until(started.exists)
             old_pool = _registered(target)
-            queued = asyncio.create_task(target.call(Operation.standalone(_remote_pid)))
+            queued = asyncio.create_task(target.call_async(Operation.standalone(_remote_pid)))
 
             def enqueued():
                 with sessions._CHANGED:
@@ -393,8 +393,8 @@ def test_close_target_cancels_pending_calls_without_closing_other_target(loopbac
             )
             assert isinstance(results[0], ConnectionError)
             assert isinstance(results[1], asyncio.CancelledError)
-            assert await other.call(Operation.standalone(_remote_pid)) == other_pid
-            assert isinstance(await target.call(Operation.standalone(_remote_pid)), int)
+            assert await other.call_async(Operation.standalone(_remote_pid)) == other_pid
+            assert isinstance(await target.call_async(Operation.standalone(_remote_pid)), int)
             assert _registered(target) is not old_pool
         finally:
             release.touch()
@@ -426,12 +426,12 @@ def test_json_operation_contract_is_independent_of_session_reuse(loopback, pool_
     operation = Operation.standalone(_json_contract_case)
 
     async def run():
-        assert await target.call(operation, "success") == {"value": [1, 2]}
+        assert await target.call_async(operation, "success") == {"value": [1, 2]}
         with pytest.raises(FileNotFoundError, match="missing"):
-            await target.call(operation, "missing")
+            await target.call_async(operation, "missing")
         with pytest.raises(ValueError, match="Out of range float"):
-            await target.call(operation, "nonfinite")
-        assert await target.call(operation, "success") == {"value": [1, 2]}
+            await target.call_async(operation, "nonfinite")
+        assert await target.call_async(operation, "success") == {"value": [1, 2]}
 
     try:
         asyncio.run(run())
@@ -505,14 +505,14 @@ def test_close_all_retires_each_registered_target(loopback):
     operation = Operation.standalone(_remote_pid)
 
     async def exercise():
-        await asyncio.gather(*(target.call(operation) for target in targets))
+        await asyncio.gather(*(target.call_async(operation) for target in targets))
         with sessions._CHANGED:
             pools = [sessions._POOLS[target] for target in targets]
             workers = [pool._idle[0][1] for pool in pools]
         sessions._close_all()
         assert all(_registered(target) is None for target in targets)
         assert all(worker.process.poll() is not None for worker in workers)
-        await asyncio.gather(*(target.call(operation) for target in targets))
+        await asyncio.gather(*(target.call_async(operation) for target in targets))
         assert all(_registered(target) is not pool
                    for target, pool in zip(targets, pools))
 
@@ -605,7 +605,7 @@ def test_idle_deadline_uses_target_configuration(loopback, timeout):
 
     async def exercise():
         before = time.monotonic()
-        await target.call(Operation.standalone(_remote_pid))
+        await target.call_async(Operation.standalone(_remote_pid))
         after = time.monotonic()
         with sessions._CHANGED:
             (deadline, _), = sessions._POOLS[target]._idle
@@ -655,12 +655,12 @@ def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
     started, release = tmp_path / "started", tmp_path / "release"
 
     async def exercise():
-        first = asyncio.create_task(target.call(
+        first = asyncio.create_task(target.call_async(
             Operation.standalone(_wait_for_file), str(started), str(release),
         ))
         try:
             await _until(started.exists)
-            oldest_pid = await target.call(Operation.standalone(_remote_pid))
+            oldest_pid = await target.call_async(Operation.standalone(_remote_pid))
             release.touch()
             assert await asyncio.wait_for(first, 5) == 42
             with sessions._CHANGED:
@@ -674,7 +674,7 @@ def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
             assert newest.process.poll() is None
             with sessions._CHANGED:
                 assert list(pool._idle) == [(deadline, newest)]
-            assert await target.call(Operation.standalone(_remote_pid)) == newest.process.pid
+            assert await target.call_async(Operation.standalone(_remote_pid)) == newest.process.pid
         finally:
             release.touch()
             await asyncio.gather(first, return_exceptions=True)
@@ -703,12 +703,12 @@ def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monk
         patch.setattr(sessions.threading.Thread, "start", start)
         for _ in range(2):
             with pytest.raises(RuntimeError, match="expiry thread unavailable"):
-                asyncio.run(target.call(Operation.standalone(_remote_pid)))
+                asyncio.run(target.call_async(Operation.standalone(_remote_pid)))
             assert sessions._EXPIRY_THREAD is None
             assert target not in sessions._POOLS
 
     try:
-        assert isinstance(asyncio.run(target.call(Operation.standalone(_remote_pid))), int)
+        assert isinstance(asyncio.run(target.call_async(Operation.standalone(_remote_pid))), int)
     finally:
         target.close()
 
@@ -724,15 +724,15 @@ def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_s
     monkeypatch.setattr(client_loop, "_client_loop",
                         lambda: pytest.fail("Synchronous RPC must not enter the client loop"))
     try:
-        first = target.call_sync(pid)
+        first = target.call(pid)
         assert first != os.getpid()
-        assert target.call_sync(operation, "success") == {"value": [1, 2]}
+        assert target.call(operation, "success") == {"value": [1, 2]}
         with pytest.raises(FileNotFoundError, match="missing"):
-            target.call_sync(operation, "missing")
-        second = asyncio.run(target.call(pid))
+            target.call(operation, "missing")
+        second = asyncio.run(target.call_async(pid))
         if pool_size:
             assert first == second
-            assert target.call_sync(pid) == first
-        assert target.call_sync(operation, "success") == {"value": [1, 2]}
+            assert target.call(pid) == first
+        assert target.call(operation, "success") == {"value": [1, 2]}
     finally:
         target.close()

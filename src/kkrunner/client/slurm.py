@@ -72,7 +72,7 @@ class _Waiters:
                         continue
                 try:
                     replies = await query_status_replies(
-                        partial(self.target.call, Operation.for_backend(SlurmBackend, "status")), ids,
+                        partial(self.target.call_async, Operation.for_backend(SlurmBackend, "status")), ids,
                     )
                     replies = dict(zip(ids, replies))
                     observed = {key: decode_job_status(reply).state for key, reply in replies.items()}

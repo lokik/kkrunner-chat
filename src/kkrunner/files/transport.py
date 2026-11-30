@@ -32,7 +32,7 @@ async def archive_compression(target):
         requested = ("zstd", "gz") if target.compression == "auto" else (target.compression,)
         local = archive_compressions(requested)
         common = (set(local).intersection(
-            await target.call(Operation.standalone(archive_compressions), local),
+            await target.call_async(Operation.standalone(archive_compressions), local),
         ) if local else set())
         for name in requested:
             if name in common:
@@ -156,7 +156,7 @@ async def query_target_files(target, sources, *, root=None, digest=False):
     if not target.is_local:
         sources = [os.fsdecode(path) for path in _sources(sources)]
         root = None if root is None else os.fsdecode(root)
-    return checked_files(await target.call(
+    return checked_files(await target.call_async(
         Operation.standalone(query_files), sources, root=root, digest=digest,
     ))
 

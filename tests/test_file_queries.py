@@ -158,7 +158,7 @@ def test_directory_members_portable_over_ssh(tmp_path):
     (directory / ".hidden").write_bytes(b"data")
     paths = [str(directory)]
     observed = asyncio.run(
-        _LoopbackSshTransport().call(Operation.standalone(queries.directory_members), paths)
+        _LoopbackSshTransport().call_async(Operation.standalone(queries.directory_members), paths)
     )
     native = queries.directory_members(paths)
     assert {path: list(map(tuple, members)) for path, members in observed.items()} == native
@@ -430,12 +430,12 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         is_local = False
         supports_file_transfer = True
 
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files:
                 calls.append((tuple(args[0]), kwargs["root"]))
                 assert kwargs["grouped"] is False
                 assert kwargs["digest"] is False
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
@@ -486,12 +486,12 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         is_local = False
         supports_file_transfer = True
 
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files and "grouped" not in kwargs:
                 calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
             elif operation.resolve() is queries.discover_members:
                 calls.append((tuple(args[0]), kwargs["root"], False))
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
@@ -541,14 +541,14 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         is_local = False
         supports_file_transfer = True
 
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             if operation.resolve() is not queries.query_files or "grouped" in kwargs:
-                return await super().call(operation, *args, **kwargs)
+                return await super().call_async(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
             digest = kwargs.get("digest", False)
             calls.append((tuple(sources), root, digest))
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",),
@@ -686,9 +686,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     calls = []
 
     class Observed(_LoopbackSshTransport):
-        async def call(self, operation, *args, **kwargs):
+        async def call_async(self, operation, *args, **kwargs):
             calls.append((operation.function, args))
-            return await super().call(operation, *args, **kwargs)
+            return await super().call_async(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     session = client.file_session(ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path)).file_plan)
@@ -776,7 +776,7 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
         queries.directory_members([str(root)])
     kwargs = {"kinds": {str(root): "directory"}}
     native = queries.remote_file_cleanup([str(root)], **kwargs)
-    observed = asyncio.run(_LoopbackSshTransport().call(
+    observed = asyncio.run(_LoopbackSshTransport().call_async(
         Operation.standalone(queries.remote_file_cleanup), [str(root)], **kwargs,
     ))
     assert observed == native
@@ -810,7 +810,7 @@ def test_grouped_query_preserves_overlapping_membership(tmp_path, factory):
         (root / name).write_text(name)
     sources = ("*.dat", "a.*", "./*.dat", "missing-*", "*.dat")
     from kkrunner.targets.contracts import Operation
-    grouped = asyncio.run(factory().call(Operation.standalone(queries.query_files),
+    grouped = asyncio.run(factory().call_async(Operation.standalone(queries.query_files),
                                          list(sources), root=str(root), grouped=True))
     assert {source: [os.path.basename(item["path"]) for item in items]
             for source, items in grouped.items()} == {
@@ -877,7 +877,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
         ("TAU[1]", "tree"),
     ]
-    reply = asyncio.run(factory().call(Operation.standalone(queries.discover_members),
+    reply = asyncio.run(factory().call_async(Operation.standalone(queries.discover_members),
                                        requests, root=str(root)))
     groups = [list(map(tuple, members)) for members in reply]
     assert groups == [

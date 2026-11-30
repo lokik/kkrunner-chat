@@ -45,7 +45,7 @@ def test_remote_endpoint_status_queries_opaque_handles_in_one_batch(monkeypatch)
         calls.append((operation.method, args, kwargs))
         return [replies[identity] for identity in args[0]]
 
-    monkeypatch.setattr(SshTarget, "call_sync", request)
+    monkeypatch.setattr(SshTarget, "call", request)
     statuses = executor.status(*(_run(ref).execution for ref in ("job-1", "job-2")))
     assert calls == [("status", (["job-1", "job-2"],), {})]
     assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
@@ -61,7 +61,7 @@ def test_remote_terminal_status_does_not_claim_client_completion(monkeypatch):
         calls.append((operation.method, args, kwargs))
         return [{"state": "finished", "return_code": 0}]
 
-    monkeypatch.setattr(SshTarget, "call_sync", request)
+    monkeypatch.setattr(SshTarget, "call", request)
     (status,) = executor.status(_run("opaque-process", backend="kkrunner").execution)
     assert status.state == RunState.FINISHED
     assert calls == [("status", (["opaque-process"],), {})]
@@ -126,7 +126,7 @@ def test_status_reports_backend_facts_without_claiming_client_transfer(facts, ex
         assert args == (["opaque-job"],)
         return [dict(facts)]
 
-    monkeypatch.setattr(SshTarget, "call_sync", request)
+    monkeypatch.setattr(SshTarget, "call", request)
     (status,) = executor.status(_run("opaque-job", backend="kkrunner").execution)
     assert status.state == expected_state
     assert status.return_code == facts.get("return_code")
@@ -169,7 +169,7 @@ def test_read_only_terminal_status_does_not_query_backend(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("A recorded terminal result must not query the backend")
 
-    monkeypatch.setattr(type(record.execution.target), "call_sync", unexpected)
+    monkeypatch.setattr(type(record.execution.target), "call", unexpected)
     facts = status_record(record)
     assert facts["state"] == "finished"
     assert facts["return_code"] == 0
@@ -193,7 +193,7 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
         calls.append(set(identities))
         return [{"state": "finished", "return_code": 0} for _ in identities]
 
-    monkeypatch.setattr(SshTarget, "call", request)
+    monkeypatch.setattr(SshTarget, "call_async", request)
 
     async def exercise():
         polled, explicit, historical = await asyncio.gather(
