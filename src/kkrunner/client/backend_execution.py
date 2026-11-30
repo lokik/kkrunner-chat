@@ -68,15 +68,11 @@ def require_submission_recovery(backend, submission_key):
         raise UnsupportedCapability("No saved submission key")
 
 
-def _cancellation_operation(backend, backend_id):
-    if backend_id is None:
-        raise UnsupportedCapability("No independent cancellation is available for this execution")
-    return Operation.for_backend(backend.implementation, "cancel")
-
-
 def cancel_native(backend, target, backend_id):
     """Request native cancellation through the synchronous transport."""
-    operation = _cancellation_operation(backend, backend_id)
+    if backend_id is None:
+        raise UnsupportedCapability("No independent cancellation is available for this execution")
+    operation = Operation.for_backend(backend.implementation, "cancel")
     try:
         facts = target.call(operation, backend_id)
     except NotImplementedError as exc:
@@ -111,8 +107,9 @@ class ExecutionBinding:
             "submission_key": None, **request,
             "backend_options": dict(self.backend.options), "detached": detached,
         }
-        backend = self.backend.implementation
-        direct = hasattr(backend, "stream")
+        direct = self.backend.name == "direct"
+        method = ("stream" if direct else "submit_and_follow"
+                  if self.backend.name == "kkrunner" and not submit_only else "submit")
         if direct:
             try:
                 if any(follow_options[key] not in (None, 0)
@@ -122,15 +119,16 @@ class ExecutionBinding:
             except Exception as exc:
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
+        operation = Operation.for_backend(self.backend.implementation, method)
         interrupted = None
-        if direct or (not submit_only and hasattr(backend, "submit_and_follow")):
+        if method != "submit":
             async def open_submission():
                 # Read subscription on the loop at the actual invocation boundary.
                 output = (direct and not detached) or (
                     not submit_only and (output_requested is None or output_requested.enabled)
                 )
                 self._call = await self.target.open_call(
-                    Operation.for_backend(backend, "stream" if direct else "submit_and_follow"),
+                    operation,
                     request, self._output_receiver(on_output, follow_options),
                     observe_only=not direct, output=output, local_io=local_io if direct else None,
                 )
@@ -146,7 +144,7 @@ class ExecutionBinding:
                     raise interrupted from exc
                 raise
         else:
-            facts = self.target.call(Operation.for_backend(backend, "submit"), request)
+            facts = self.target.call(operation, request)
         # An identity confirms acceptance even if execution has already failed.
         # Without it, only an explicit pre-execution failure proves rejection.
         token = facts.get("remote_id")
