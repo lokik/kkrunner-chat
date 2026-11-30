@@ -1,3 +1,4 @@
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
@@ -74,7 +75,7 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     ),
     )
     staging_directory, part_files = client.file_session(spec.file_plan)
-    request, staged_files = part_files.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     manifest = staged_files
     request = submitted_request(client.backend, dict(request, submission_key="test-run"), detached=True)
     remote_directory = remote_root / "calculation"
@@ -115,7 +116,7 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
         file_plan=FilePlan(directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root)),
     )
     staging_directory, part_files = client.file_session(spec.file_plan)
-    request, _ = part_files.prepare_submission(staging_directory, spec=spec)
+    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     complete = submitted_request(client.backend, request, detached=True)
     assert complete["submission_key"] is None
 
@@ -139,7 +140,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     ),
     )
     staging_directory, part_files = client.file_session(spec.file_plan)
-    request, staged_files = part_files.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     manifest = staged_files
     complete = submitted_request(client.backend, request, detached=False)
     remote_dir = remote_root / "work"
@@ -158,7 +159,7 @@ def test_submission_binding_owns_effective_detachment(tmp_path, backend, detache
     client = ExecutionClient(backend)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path))
     staging_directory, part_files = client.file_session(spec.file_plan)
-    prepared, _ = part_files.prepare_submission(staging_directory, spec=spec)
+    prepared, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
     request = submitted_request(client.backend, dict(prepared, submission_key="native-submission"), detached=detached)
     assert request["backend_options"] == dict(client.backend.options)

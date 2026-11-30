@@ -2,6 +2,7 @@
 
 import pytest
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import FileSession, _file_pair_evidence
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
@@ -134,7 +135,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = dict.fromkeys(entries) if request_digests else {}
-    missing = session._stage_regular_inputs(entries, remote, digests)
+    missing = file_session_module._stage_regular_inputs(session.target, session.files, entries, remote, digests)
     assert not missing
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
@@ -161,10 +162,10 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
-            session._stage_regular_inputs({str(remote): entry}, tmp_path, {})
+            file_session_module._stage_regular_inputs(session.target, session.files, {str(remote): entry}, tmp_path, {})
     else:
         digests = {str(remote): None}
-        missing = session._stage_regular_inputs({str(remote): entry}, tmp_path, digests)
+        missing = file_session_module._stage_regular_inputs(session.target, session.files, {str(remote): entry}, tmp_path, digests)
         assert missing == [str(remote)]
         assert not digests
 
@@ -202,7 +203,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = {str(remote): None}
-    missing = session._stage_regular_inputs(
+    missing = file_session_module._stage_regular_inputs(session.target, session.files, 
         {str(remote): entry}, tmp_path, digests,
     )
     assert not missing
@@ -237,7 +238,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), input_sync="always"))
     digests = dict.fromkeys(group)
-    missing = session._stage_regular_inputs(group, remote, digests)
+    missing = file_session_module._stage_regular_inputs(session.target, session.files, group, remote, digests)
     retained = str(remote / "retained")
     absent = str(remote / "missing")
     destinations = [str(remote / name) for name in ("one", "two")]
@@ -273,7 +274,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy))
     digests = {path: None}
-    missing = session._stage_regular_inputs({path: entry}, tmp_path, digests)
+    missing = file_session_module._stage_regular_inputs(session.target, session.files, {path: entry}, tmp_path, digests)
     if remote_kind == "empty":
         assert missing == []
         assert digests == {path: query_files([path], digest=True)[0]["digest"]}
@@ -302,7 +303,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     mapping = FileMapping(local, remote)
     files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
     session = FileSession(_OperationLoopbackTransport(), files)
-    plan, inputs = session._resolve_inputs(files)
+    plan, inputs = file_session_module._resolve_inputs(session.target, files)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
@@ -336,7 +337,7 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
         return original(mapping, path)
 
     monkeypatch.setattr(FileMapping, "map_remote", observe)
-    plan, inputs = session._resolve_inputs(files)
+    plan, inputs = file_session_module._resolve_inputs(session.target, files)
     target = str(remote / member.name)
     assert mapped == [str(target_pattern)]
     assert list(plan) == [target]
@@ -369,7 +370,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     session = FileSession(Target(), files)
-    captured = session._materialize_inputs(files, plan, {first, second}, sync=False)
+    captured = file_session_module._materialize_inputs(session.target, files, plan, {first, second}, sync=False)
     assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
     assert [entry.version.digest for entry in captured.inputs.entries] == [
@@ -404,7 +405,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             return super().call(operation, *args, **kwargs)
 
     session = FileSession(Target(), files)
-    captured = session._materialize_inputs(
+    captured = file_session_module._materialize_inputs(session.target, 
         files, plan, {present, missing}, sync=False, digest_inputs=digest_inputs,
     )
     assert len(calls) == 1
