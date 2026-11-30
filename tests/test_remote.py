@@ -602,22 +602,21 @@ def test_remote_directory_mapping(tmp_path, root_mode, remote_root, expected):
         local = Path.home() / "calculations" / "Fe"
         launch = FileMapping() if remote_root is None else FileMapping(remote_root=remote_root)
     session = endpoint.file_session(ExecutionSpec(("true",), file_plan=FilePlan(directory=local, mapping=launch)).file_plan)
-    directory, _ = session.submission_footprint()
+    directory = session.working_directory
     assert directory.remote == expected
 
 
 def test_remote_directory_mapping_rejects_path_outside_local_root(tmp_path):
     local_root = tmp_path / "local"
     endpoint = _executor()
-    session = endpoint.file_session(ExecutionSpec(
-        ("true",),
-        file_plan=FilePlan(
-        directory=tmp_path / "elsewhere",
-        mapping=FileMapping(local_root=local_root, remote_root="/scratch/tester"),
-    ),
-    ).file_plan)
     with pytest.raises(ValueError, match="outside mapped root"):
-        session.submission_footprint()
+    endpoint.file_session(ExecutionSpec(
+            ("true",),
+            file_plan=FilePlan(
+            directory=tmp_path / "elsewhere",
+            mapping=FileMapping(local_root=local_root, remote_root="/scratch/tester"),
+        ),
+        ).file_plan)
 
 
 def test_remote_none_stream_files_are_live_only(tmp_path):
@@ -1155,7 +1154,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     ),
     )
     session = client.file_session(spec.file_plan)
-    directory, manifest = session.submission_footprint()
+    directory, manifest = session.working_directory, session.files
     assert directory.target == str(remote)
     assert manifest.mapping.remote_root == str(remote)
     session.prepare_submission(spec=spec)
