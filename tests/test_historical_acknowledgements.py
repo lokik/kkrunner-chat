@@ -6,11 +6,10 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 """Refreshing live runs must not contact backends for historical receipts."""
 
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -105,7 +104,6 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     acknowledged = []
     queries = []
     monkeypatch.setattr(client, "acknowledge_submission", lambda execution: acknowledged.append(execution.submission_key))
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda execution: pytest.fail("Refresh must not ACK active submission")))
 
     def status(*runs):
         queries.extend(run.backend_id for run in runs)
@@ -266,7 +264,7 @@ def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monk
     with pytest.raises(ValueError, match="different transport or backend"):
         client.recover_submission(record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
-        asyncio.run(client.acknowledge_submission_async(record.execution))
+        client.acknowledge_submission(record.execution)
     with pytest.raises(ValueError, match="different transport or backend"):
         client.acknowledge(record.execution)
 
@@ -430,32 +428,6 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
         record, = manager.store.runs()
         assert record.return_code == 0
         assert record.file_state == RunFileState.DONE
-
-
-@pytest.mark.parametrize("supported", [True, False])
-@pytest.mark.parametrize("present", [True, False])
-def test_async_submission_acknowledgement_dispatches_only_supported_saved_identity(
-    tmp_path, monkeypatch, supported, present,
-):
-    from dataclasses import replace
-
-    client = ExecutionClient("kkrunner" if supported else "direct")
-    execution = RunManager().new_record(
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="submission",
-    ).execution.submitted("native")
-    if not present:
-        execution = replace(execution, submission_key=None)
-    invoke = AsyncMock(return_value=True)
-    monkeypatch.setattr(type(client.target), "call_async", invoke)
-    assert asyncio.run(client.acknowledge_submission_async(execution)) is (supported and present)
-    if supported and present:
-        invoke.assert_awaited_once()
-        operation, identity = invoke.await_args.args
-        assert operation.method == "acknowledge_submission"
-        assert identity == execution.submission_key
-    else:
-        invoke.assert_not_awaited()
 
 
 @pytest.mark.parametrize("backend, identity, state, file_state", [

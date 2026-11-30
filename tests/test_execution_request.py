@@ -832,7 +832,7 @@ def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, m
     run = ExecutionClient(DirectBackend).create_run(spec)
     request = local_execution_request(spec)
 
-    async def execute(*, request, submit_only, local_io, follow_options):
+    def execute(*, request, submit_only, local_io, follow_options):
         assert local_io() == ({"out": stream}, None)
 
     monkeypatch.setattr(run, "_execute_native", execute)

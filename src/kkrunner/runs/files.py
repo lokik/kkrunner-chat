@@ -43,16 +43,6 @@ def receipt_acknowledgements(record, *, submission=False, result=False):
     )
 
 
-async def acknowledge_submission_receipt(record, client):
-    """Release the accepted submission receipt while native observation is active."""
-    submission, _ = receipt_acknowledgements(record, submission=True)
-    if submission:
-        try:
-            await client.acknowledge_submission_async(record.execution)
-        except (OSError, SubprocessError, RuntimeError):
-            pass
-
-
 def _receipt_client(record, submission, client, client_for):
     try:
         return client if client is not None else client_for(record)

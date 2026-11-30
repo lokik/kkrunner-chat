@@ -16,6 +16,14 @@ from kkrunner.client import ExecutionClient
 from kkrunner.runs.run import Run
 
 
+async def _wait_until(predicate):
+    async def ready():
+        while not predicate():
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(ready(), 5)
+
+
 class _ControlledExecution:
     """Minimal backend binding with a controlled asynchronous submit boundary."""
 
@@ -192,7 +200,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
         observation = asyncio.create_task(asyncio.to_thread(job._execute_native, follow_options=native_observation(job))) if observe else None
         try:
             if observation is not None:
-                await asyncio.sleep(0)
+                await _wait_until(lambda: job._observer is not None)
             first = job.cancel()
             assert await asyncio.to_thread(entered.wait, 5)
             assert job.cancel() is first
@@ -446,10 +454,10 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
     entered, release = Event(), Event()
     original = run._monitor_native
 
-    async def monitor(*args, **kwargs):
+    def monitor(*args, **kwargs):
         entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
-        return await original(*args, **kwargs)
+        assert release.wait(5)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
     execution.release.set()
@@ -458,7 +466,7 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
         try:
             assert entered.wait(5)
             assert run.record.state == RunState.SUBMITTING
-            assert run._native_active
+            assert run._native_scope == "open"
             with monkeypatch.context() as patch:
                 patch.setattr("kkrunner.runs.run.schedule_on_client_loop",
                               lambda *args, **kwargs: pytest.fail("Acceptance owns cancellation dispatch"))
@@ -477,23 +485,20 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
     request = prepare_native_submission(run, {"directory": str(tmp_path)})
     closed = []
 
-    async def monitor(*args, **kwargs):
-        assert run._native_active
+    def monitor(*args, **kwargs):
+        assert run._native_scope == "open"
         assert run._output_requested is not None
         raise RuntimeError("native operation failed before backend call")
 
     async def close():
-        closed.append(True)
-        assert run._observer is None
-        assert run._output_requested is None
-        assert run._native_active
+        closed.append((run._observer, run._output_requested, run._native_scope))
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
     monkeypatch.setattr(execution, "close", close)
     with pytest.raises(RuntimeError, match="native operation failed"):
         run._execute_native(request=request, follow_options=native_observation(run))
-    assert closed == [True]
-    assert not run._native_active
+    assert closed == [(None, None, "closing")]
+    assert run._native_scope is None
     assert not execution.entered.is_set()
 
 
@@ -515,40 +520,27 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
             pool.submit(run.add_output_listener, lambda *_: None).result(timeout=5)
         return OutputSubscription(enabled)
 
-    async def monitor(*args, **kwargs):
-        await asyncio.sleep(0)
+    original = execution.submit
+
+    async def submit(*args, **kwargs):
         seen.append(run._output_requested.enabled)
+        return await original(*args, **kwargs)
 
     monkeypatch.setattr(run_module, "OutputSubscription", subscription)
-    monkeypatch.setattr(run, "_monitor_native", monitor)
+    monkeypatch.setattr(execution, "submit", submit)
+    execution.release.set()
+    execution.cancelled.set()
     run._execute_native(request=request, follow_options=native_observation(run))
     assert seen == [True]
 
 
 @pytest.mark.parametrize("idle", [False, True])
-def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_cancelled(idle, monkeypatch):
+def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_cancelled(idle):
     run, execution, _ = _controlled_job(already_running=True)
 
     async def scenario():
-        native_task = None
-        original = run._native_io
-
-        async def native_io(**kwargs):
-            nonlocal native_task
-            native_task = asyncio.current_task()
-            return await original(**kwargs)
-
-        monkeypatch.setattr(run, "_native_io", native_io)
-        entered, release, draining = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
         closed = []
-        wrap = asyncio.wrap_future
-
-        def wrap_future(request, *args, **kwargs):
-            if request is run._cancel_future:
-                draining.set()
-            return wrap(request, *args, **kwargs)
-
-        monkeypatch.setattr(asyncio, "wrap_future", wrap_future)
 
         async def cancel(backend_id, *, detached):
             entered.set()
@@ -557,6 +549,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
 
         async def observe(backend_id, on_output, **options):
             await entered.wait()
+            observed.set()
             return ExecutionStatus(RunState.RUNNING), None
 
         async def close():
@@ -565,17 +558,28 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
         execution.cancel = cancel
         execution.observe = observe
         execution.close = close
+        original_cleanup = run._close_native
+        cleanup_task = None
+        closing = asyncio.Event()
+
+        async def cleanup():
+            nonlocal cleanup_task
+            cleanup_task = asyncio.current_task()
+            closing.set()
+            await original_cleanup()
+
+        run._close_native = cleanup
         if idle:
             future = run.cancel()
         observation = asyncio.create_task(asyncio.to_thread(run._execute_native, follow_options=native_observation(run)))
         if not idle:
-            await asyncio.sleep(0)
+            await _wait_until(lambda: run._observer is not None)
             future = run.cancel()
         try:
-            await asyncio.wait_for(draining.wait(), 5)
+            await asyncio.wait_for(observed.wait(), 5)
+            await asyncio.wait_for(closing.wait(), 5)
             assert run._observer is None
-            assert native_task is not None
-            native_task.cancel()
+            cleanup_task.cancel()
             await asyncio.sleep(0)
             assert not observation.done()
             assert not future.done()
@@ -587,7 +591,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
             await asyncio.wait_for(observation, 5)
         assert closed == [True]
         assert run._cancel_task is None
-        assert not run._native_active
+        assert run._native_scope is None
 
     run_on_client_loop_sync(scenario)
 
@@ -626,58 +630,57 @@ def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
 
 
 def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import get_ident
+
     job, execution, request = _controlled_job()
     execution.release.set()
     entered, release = Event(), Event()
     original = job._record_native
     notifications = []
+    caller = []
 
     def publish(status, **kwargs):
         if kwargs.get("backend_id") is not None:
-            entered.set()
-            assert release.wait(5)
+            assert get_ident() == caller[0]
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(5)
+                raise KeyboardInterrupt("interrupted acceptance publication")
         return original(status, **kwargs)
 
-    async def accepted():
+    def accepted():
+        assert get_ident() == caller[0]
         notifications.append(job.backend_id)
 
+    closed = []
+
     async def close():
-        assert execution.cancel_calls == 1
+        closed.append(execution.cancel_calls)
 
     monkeypatch.setattr(job, "_record_native", publish)
     monkeypatch.setattr(execution, "close", close)
 
-    async def scenario():
-        native_task = None
-        original_io = job._native_io
+    def execute():
+        caller.append(get_ident())
+        job._execute_native(request=request, on_submitted=accepted,
+                            follow_options=native_observation(job))
 
-        async def native_io(**kwargs):
-            nonlocal native_task
-            native_task = asyncio.current_task()
-            return await original_io(**kwargs)
-
-        monkeypatch.setattr(job, "_native_io", native_io)
-        task = asyncio.create_task(asyncio.to_thread(
-            job._execute_native, request=request, on_submitted=accepted,
-            follow_options=native_observation(job),
-        ))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(execute)
         try:
-            assert await asyncio.to_thread(entered.wait, 5)
+            assert entered.wait(5)
             cancellation = job.cancel()
-            assert native_task is not None
-            native_task.cancel()
-            await asyncio.sleep(0)
-            assert not task.done()
+            assert not cancellation.done()
         finally:
             release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
-        assert notifications == ["job-1"]
-        assert job.backend_id == "job-1"
-        assert execution.observation_calls == 0
-
-    run_on_client_loop_sync(scenario)
+        with pytest.raises(KeyboardInterrupt, match="interrupted acceptance publication"):
+            task.result(timeout=5)
+        cancellation.result(timeout=5)
+    assert notifications == ["job-1"]
+    assert job.backend_id == "job-1"
+    assert execution.observation_calls == 0
+    assert closed == [1]
 
 
 def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monkeypatch):
@@ -695,7 +698,7 @@ def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monk
     monkeypatch.setattr(job, "_begin_native_submission", begin)
 
     async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(job._execute_native,
+        task = asyncio.create_task(asyncio.to_thread(job._execute_native, 
             request=request, follow_options=native_observation(job),
         ))
         try:
@@ -744,7 +747,7 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
         execution.observe = observe
         execution.close = close
         observation = asyncio.create_task(asyncio.to_thread(run._execute_native, follow_options=native_observation(run)))
-        await asyncio.sleep(0)
+        await _wait_until(lambda: run._observer is not None)
         future = run.cancel()
         try:
             await asyncio.wait_for(observed.wait(), 5)
@@ -779,21 +782,12 @@ def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypa
         return publish(status, **kwargs)
 
     monkeypatch.setattr(job, "_record_native", slow_publish)
-    started = Event()
-    original_begin = job._begin_native_submission
-
-    def begin(prelaunch=None):
-        started.set()
-        return original_begin(prelaunch)
-
-    monkeypatch.setattr(job, "_begin_native_submission", begin)
 
     async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(
-            job._execute_native, request=request, follow_options=native_observation(job),
+        task = asyncio.create_task(asyncio.to_thread(job._execute_native, 
+            request=request, follow_options=native_observation(job),
         ))
-        assert await asyncio.to_thread(started.wait, 5)
-        assert job._native_active
+        await _wait_until(lambda: job._native_scope == "open")
         assert not task.done()
         assert not execution.entered.is_set()
         # A second request observes the same pending completion without
@@ -814,7 +808,6 @@ def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypa
     assert job.state == RunState.CANCELLED
     assert not execution.entered.is_set()
     assert execution.cancel_calls == 0
-
 
 
 def test_native_submission_transaction_runs_on_caller_thread(monkeypatch):
@@ -853,5 +846,160 @@ def test_interrupted_submission_transaction_never_calls_native_backend(monkeypat
     with pytest.raises(KeyboardInterrupt):
         drive_native(job, request=request, submit_only=True)
     assert job.state == RunState.CANCELLED
-    assert not job._native_active
+    assert job._native_scope is None
     assert not execution.entered.is_set()
+
+def test_native_observation_and_notification_commit_on_caller(monkeypatch):
+    from threading import get_ident
+
+    job, execution, request = _controlled_job()
+    execution.release.set()
+    caller = get_ident()
+    events = []
+    publish = job._record_native
+
+    def commit(status, **kwargs):
+        assert get_ident() == caller
+        if status.state.is_terminal:
+            events.append("terminal")
+        elif kwargs.get("backend_id") is not None:
+            events.append("identity")
+        return publish(status, **kwargs)
+
+    def accepted():
+        assert get_ident() == caller
+        assert job.backend_id == "job-1"
+        events.append("accepted")
+
+    async def observe(*args, **kwargs):
+        assert get_ident() != caller
+        events.append("observe")
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    async def close():
+        assert get_ident() != caller
+        events.append("close")
+
+    def finish_bytes():
+        assert get_ident() == caller
+        events.append("finish")
+
+    monkeypatch.setattr(job, "_record_native", commit)
+    monkeypatch.setattr(execution, "observe", observe)
+    monkeypatch.setattr(execution, "close", close)
+    monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
+    job._execute_native(request=request, on_submitted=accepted,
+                        follow_options=native_observation(job))
+    assert events == ["identity", "accepted", "observe", "terminal", "close", "finish"]
+    assert job.state == RunState.FINISHED
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
+@pytest.mark.parametrize("queued", [False, True])
+def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only, queued):
+    job, execution, request = _controlled_job()
+    execution.release.set()
+    events = []
+    pending = []
+    original_submit = execution.submit
+
+    async def submit(*args, **kwargs):
+        reply = await original_submit(*args, **kwargs)
+        if queued:
+            pending.append(job.cancel())
+        return reply
+
+    async def cancel(backend_id, *, detached):
+        execution.cancel_calls += 1
+        execution.cancelled.set()
+        events.append("cancelled")
+        return ExecutionStatus(RunState.CANCELLED)
+
+    def accepted():
+        assert job.backend_id == "job-1"
+        future = pending[0] if queued else job.cancel()
+        assert future.result(timeout=5).state == RunState.CANCELLED
+        events.append("notified")
+
+    async def close():
+        events.append("closed")
+
+    monkeypatch.setattr(execution, "submit", submit)
+    monkeypatch.setattr(execution, "cancel", cancel)
+    monkeypatch.setattr(execution, "close", close)
+    job._execute_native(request=request, on_submitted=accepted,
+                        submit_only=submit_only, follow_options=native_observation(job))
+    assert events == ["cancelled", "notified", "closed"]
+    assert execution.cancel_calls == 1
+    assert job.state == RunState.CANCELLED
+    assert job._native_scope is None
+
+
+@pytest.mark.parametrize("publication_error", [OSError, KeyboardInterrupt])
+def test_prelaunch_wait_does_not_raise_cancellation_publication_error(publication_error):
+    from concurrent.futures import Future
+
+    job, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+    error = publication_error("cancellation publication failed")
+    future.set_exception(error)
+
+    job._begin_native_submission(future)
+    assert job.state == RunState.SUBMITTING
+    assert future.exception() is error
+    assert not execution.entered.is_set()
+
+
+def test_prelaunch_wait_propagates_its_own_interrupt(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.runs import run as run_module
+
+    job, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+
+    def interrupt(futures):
+        assert tuple(futures) == (future,)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_module, "wait", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        job._begin_native_submission(future)
+    assert job.state == RunState.NEW
+    assert not execution.entered.is_set()
+
+
+def test_cancellation_cannot_dispatch_against_closing_binding(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    job, execution, _ = _controlled_job(already_running=True)
+    closing, release = Event(), Event()
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.RUNNING), None
+
+    async def close():
+        closing.set()
+        assert await asyncio.to_thread(release.wait, 5)
+
+    monkeypatch.setattr(execution, "observe", observe)
+    monkeypatch.setattr(execution, "close", close)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        outcome = pool.submit(drive_native, job)
+        try:
+            assert closing.wait(5)
+            assert job._native_scope == "closing"
+            cancellation = job.cancel()
+            # A barrier on the existing loop executes after the dispatch callback.
+            async def barrier():
+                pass
+            run_on_client_loop_sync(barrier)
+            assert execution.cancel_calls == 0
+            assert not cancellation.done()
+        finally:
+            release.set()
+        outcome.result(timeout=5)
+    with pytest.raises(RuntimeError, match="Observation ended before cancellation was dispatched"):
+        cancellation.result(timeout=5)
+    assert job._native_scope is None

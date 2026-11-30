@@ -34,7 +34,7 @@ class _Executor(ExecutionClient):
         # This suite verifies state projection, not remote receipt transport.
         return None
 
-    async def acknowledge_submission_async(self, execution):
+    def acknowledge_submission(self, execution):
         return None
 
     def status(self, *runs):
@@ -123,10 +123,8 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
 
     def fail_run(*, on_submitted=None, **kwargs):
         from kkrunner.execution import ExecutionStatus
-        from kkrunner.support.client_loop import run_on_client_loop_sync
-
         run._record_native(ExecutionStatus(RunState.RUNNING))
-        run_on_client_loop_sync(on_submitted)
+        on_submitted()
         run._observation_lost("original execution failure")
         raise ValueError("original execution failure")
     monkeypatch.setattr(run, "_execute_native", fail_run)

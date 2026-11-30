@@ -33,11 +33,11 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         def acknowledge(execution):
             acknowledgements.append(execution.backend_id)
 
-        async def acknowledge_submission(execution):
+        def acknowledge_submission(execution):
             pass
 
         client.acknowledge = acknowledge
-        client.acknowledge_submission_async = acknowledge_submission
+        client.acknowledge_submission = acknowledge_submission
     use_test_client(manager, client)
 
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=output_file))

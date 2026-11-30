@@ -544,7 +544,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     """Use real Run/FileSession, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(return_value=None))
+    monkeypatch.setattr(client, "acknowledge_submission", Mock(return_value=None))
     monkeypatch.setattr(client, "acknowledge", lambda execution: None)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,
@@ -575,10 +575,8 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
         run._set_file_state(**fields)
 
     def observe(*, on_submitted, **kwargs):
-        from kkrunner.support.client_loop import run_on_client_loop_sync
-
         native_calls.append(True)
-        run_on_client_loop_sync(on_submitted)
+        on_submitted()
         finalized()
 
     def collect(*args, **kwargs):

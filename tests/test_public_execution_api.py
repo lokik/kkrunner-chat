@@ -238,10 +238,15 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
         threads["validate"] = threading.current_thread()
 
     run.callback = lambda result: threads.update(complete=threading.current_thread())
-    result = run.run(on_submitted=accepted.append, validate_inputs=validate)
+    def submitted(current):
+        threads["accepted"] = threading.current_thread()
+        accepted.append(current)
+
+    result = run.run(on_submitted=submitted, validate_inputs=validate)
 
     assert result.return_code == 0
     assert threads["validate"] is caller
+    assert threads["accepted"] is caller
     assert threads["complete"] is caller
     assert "".join(seen) == "caller\n"
     assert accepted == [run]
@@ -384,7 +389,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     assert (tmp_path / "out").read_text() == "42\n"
 
 
-def test_tracked_receipts_use_native_loop_only_for_live_submission(tmp_path, monkeypatch):
+def test_tracked_receipts_use_caller_thread(tmp_path, monkeypatch):
     import asyncio
     import threading
 
@@ -404,20 +409,16 @@ def test_tracked_receipts_use_native_loop_only_for_live_submission(tmp_path, mon
     caller = []
 
     async def invoke_async(target, operation, *args, **kwargs):
-        if operation.method in ("acknowledge_submission", "acknowledge"):
-            assert operation.method == "acknowledge_submission"
-            assert threading.get_ident() != caller[0]
-            record = manager.store.get(run.id)
-            assert record.execution.backend_id is not None
-            receipts.append(operation.method)
+        assert operation.method not in ("acknowledge_submission", "acknowledge")
         return await original_async(target, operation, *args, **kwargs)
 
     def invoke_sync(target, operation, *args, **kwargs):
         if operation.method in ("acknowledge_submission", "acknowledge"):
-            assert operation.method == "acknowledge"
             assert threading.get_ident() == caller[0]
             record = manager.store.get(run.id)
-            assert record.state == kkrunner.RunState.FINISHED
+            assert record.execution.backend_id is not None
+            if operation.method == "acknowledge":
+                assert record.state == kkrunner.RunState.FINISHED
             receipts.append(operation.method)
         return original_sync(target, operation, *args, **kwargs)
 
