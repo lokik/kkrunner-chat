@@ -269,18 +269,6 @@ class SshTarget(Target):
         )
         return checked_files(results)
 
-    @staticmethod
-    async def _pipe(source, destination):
-        try:
-            while True:
-                chunk = await source.read(1024 * 1024)
-                if not chunk:
-                    break
-                destination.write(chunk)
-                await destination.drain()
-        finally:
-            destination.close()
-
     async def _transfer_tar(self, producer_command, consumer_command, *, producer_input=None):
         """Stream an archive and reap both subprocesses, even on pipe failure."""
         consumer = await asyncio.create_subprocess_exec(
@@ -309,7 +297,12 @@ class SshTarget(Target):
 
             async def pipe():
                 try:
-                    await self._pipe(producer.stdout, consumer.stdin)
+                    try:
+                        while chunk := await producer.stdout.read(1024 * 1024):
+                            consumer.stdin.write(chunk)
+                            await consumer.stdin.drain()
+                    finally:
+                        consumer.stdin.close()
                     return False
                 except (BrokenPipeError, ConnectionResetError):
                     # An extractor that fails early can leave the producer

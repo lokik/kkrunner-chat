@@ -1345,3 +1345,20 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     with pytest.raises(OSError):
         asyncio.run(transport.get_files(("alias",), source_dir, tmp_path / "batch"))
     assert not (tmp_path / "batch" / "alias").exists()
+
+
+def test_ssh_archive_pipeline_returns_receipt_after_consumer_eof():
+    producer = (
+        sys.executable, "-c",
+        "import sys; sys.stdout.buffer.write(b'x' * (3 * 1048576 + 17))",
+    )
+    consumer = (
+        sys.executable, "-c",
+        "import sys; data = sys.stdin.buffer.read(); "
+        "assert data == b'x' * (3 * 1048576 + 17); "
+        "sys.stdout.write(str(len(data)))",
+    )
+    receipt = asyncio.run(asyncio.wait_for(
+        _LoopbackSshTransport()._transfer_tar(producer, consumer), timeout=5,
+    ))
+    assert receipt == str(3 * 1048576 + 17).encode()
