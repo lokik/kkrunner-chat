@@ -197,10 +197,7 @@ class SupervisorStreams:
             if connection.offsets is not None:
                 connection.wake.set()
 
-    def _register_follower(self, connection, offsets, *, output=True):
-        if offsets is None:
-            offsets = dict.fromkeys(self.channels, 0)
-            output = False
+    def _register_follower(self, connection, offsets, *, output):
         validate_offsets(self.channels, offsets)
         cursors = {}
         for kind, offset in offsets.items():
@@ -270,17 +267,15 @@ class SupervisorStreams:
                 if not raw or len(raw) > _MAX_REQUEST:
                     raise ValueError("Malformed supervisor request")
                 request = json.loads(raw)
-                if request.get("command") == "cancel":
+                command = request.get("command")
+                if command == "cancel":
                     self.stop_requested.set()
                     writer.write(CANCEL_ACK)
                     await writer.drain()
                     return
-                if request.get("command") == "wait":
-                    self._register_follower(follower, request.get("offsets"), output=False)
-                elif request.get("command") == "follow" and isinstance(request.get("offsets"), dict):
-                    self._register_follower(follower, request["offsets"])
-                else:
-                    raise ValueError("Unknown supervisor command or invalid offsets")
+                if command not in ("wait", "follow"):
+                    raise ValueError("Unknown supervisor command")
+                self._register_follower(follower, request.get("offsets"), output=command == "follow")
             # Detached clients can disconnect while a calculation is silent.
             # Observe EOF for *every* follower so an idle socket does not
             # remain registered until the next output or terminal event.
@@ -417,7 +412,7 @@ async def follow_socket(path, offsets, on_chunk, *, connection=None, output=True
     try:
         if connection is None:
             try:
-                request = {"command": "follow" if output and offsets is not None else "wait", "offsets": offsets}
+                request = {"command": "follow" if output else "wait", "offsets": offsets}
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
