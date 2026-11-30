@@ -130,39 +130,34 @@ class SshSessionPool:
             max_workers=transport.pool_size, thread_name_prefix="kkrunner-ssh",
         )
 
-    def _take(self, cancelled):
-        with _CHANGED:
-            if cancelled.is_set():
-                raise CancelledError()
-            if self._idle:
-                _, session = self._idle.pop()
-                self._pending[cancelled] = session
-                _CHANGED.notify()
-                return session
-
-        session = _Session(self.target)
-        try:
-            with _CHANGED:
-                if cancelled.is_set():
-                    session.abort()
-                    raise CancelledError()
-                self._pending[cancelled] = session
-            session.handshake()
-            return session
-        except BaseException as exc:
-            with _CHANGED:
-                self._pending[cancelled] = None
-            session.close()
-            if cancelled.is_set() and isinstance(exc, Exception):
-                raise CancelledError() from exc
-            raise
-
     def _invoke(self, operation, args, kwargs, cancelled):
         function = ssh_function(operation)
         symbol, definitions = portable_bundle(function)
-        session = self._take(cancelled)
+        session = None
         reusable = False
         try:
+            with _CHANGED:
+                if cancelled.is_set():
+                    raise CancelledError()
+                if self._idle:
+                    _, session = self._idle.pop()
+                    self._pending[cancelled] = session
+                    _CHANGED.notify()
+
+            if session is None:
+                session = _Session(self.target)
+                with _CHANGED:
+                    if cancelled.is_set():
+                        session.abort()
+                        raise CancelledError()
+                    self._pending[cancelled] = session
+                try:
+                    session.handshake()
+                except Exception as exc:
+                    if cancelled.is_set():
+                        raise CancelledError() from exc
+                    raise
+
             if cancelled.is_set():
                 raise CancelledError()
             # Invalid local arguments cannot damage an idle interpreter.

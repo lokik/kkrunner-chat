@@ -623,6 +623,53 @@ def test_cancelled_session_handshake_reaps_worker(monkeypatch):
         sessions.close_pool(target)
 
 
+def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
+    from concurrent.futures import CancelledError
+    from threading import Event
+
+    target = LoopbackTransport()
+    spawned, release = Event(), Event()
+    processes, closed = [], []
+    original_popen = sessions.subprocess.Popen
+    original_close = sessions._Session.close
+
+    def start(*args, **kwargs):
+        process = original_popen(*args, **kwargs)
+        processes.append(process)
+        spawned.set()
+        if not release.wait(5):
+            process.kill()
+            process.wait()
+            raise AssertionError("Test did not release process startup")
+        return process
+
+    def close(session):
+        closed.append(session)
+        return original_close(session)
+
+    monkeypatch.setattr(sessions.subprocess, "Popen", start)
+    monkeypatch.setattr(sessions._Session, "close", close)
+    pool, future, token = sessions._submit_pooled(
+        target, Operation.standalone(_remote_pid), (), {},
+    )
+    try:
+        assert spawned.wait(5)
+        with sessions._CHANGED:
+            assert pool._pending[token] is None
+            pool._cancel(token)
+        release.set()
+        with pytest.raises(CancelledError):
+            future.result(timeout=5)
+        assert len(closed) == 1
+        assert processes[0].poll() is not None
+        with sessions._CHANGED:
+            assert sessions._CHANGED.wait_for(lambda: token not in pool._pending, timeout=5)
+            assert not pool._idle
+    finally:
+        release.set()
+        sessions.close_pool(target)
+
+
 @pytest.mark.parametrize("failed_reader", ["_drain_stderr", "read_handshake"])
 def test_failed_session_reader_start_reaps_worker(monkeypatch, failed_reader):
     monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
