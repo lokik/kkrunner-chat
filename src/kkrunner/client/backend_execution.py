@@ -161,14 +161,11 @@ class _Execution:
 class DirectExecution(_Execution):
     """Backend binding for session-owned execution and its native status messages."""
 
-    def configure_observation(self, *, stream_offsets, stream_paths):
-        if any(offset not in (None, 0) for offset in stream_offsets.values()):
-            raise ValueError("Session-bound execution requires empty output streams")
-        return super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
-
     async def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
         request = self._submission_request(request, detached=detached)
         try:
+            if any(follow_options[key] not in (None, 0) for key in ("stdout_offset", "stderr_offset")):
+                raise ValueError("Session-bound execution requires empty output streams")
             use_stdin = True
             if request.get("mpi_argv") is not None:
                 prepared = await self.target.call(self._operation("prepare_mpi"), request)
@@ -200,10 +197,13 @@ class DirectExecution(_Execution):
         )
 
     async def observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
-        # Attached Direct uses native session streams, not subscriptions.
+        # Only a live attached producer owns console streams. Independent
+        # observation always uses the named-stream subscription contract.
+        if self._call is not None and not detached:
+            output_requested = None
         return await super().observe(
             backend_id, on_output, detached=detached, follow_options=follow_options,
-            output_requested=output_requested if detached else None,
+            output_requested=output_requested,
         )
 
     async def cancel(self, backend_id, *, detached):
@@ -243,13 +243,11 @@ class ManagedExecution(_Execution):
         )
 
 
-def bind_execution(backend, transport, *, attachment=False):
-    """Choose backend semantics once, outside Run's lifecycle orchestration."""
+def bind_execution(backend, transport):
+    """Select the native backend binding, independently of client lifetime."""
     mode = backend.implementation.execution_mode
     if mode == "direct":
-        if not attachment:
-            return DirectExecution(backend, transport)
-        # A direct attachment observes saved files; it never submits a job.
-    elif mode != "managed":
-        raise ValueError(f"Unknown backend execution mode: {mode!r}")
-    return ManagedExecution(backend, transport)
+        return DirectExecution(backend, transport)
+    if mode == "managed":
+        return ManagedExecution(backend, transport)
+    raise ValueError(f"Unknown backend execution mode: {mode!r}")

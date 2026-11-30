@@ -267,9 +267,7 @@ class ExecutionClient:
         self._validate_execution(execution)
         if execution.backend_id is None:
             raise ValueError("Run lacks a backend identity")
-        binding = bind_execution(
-            self.backend, self.target, attachment=True,
-        )
+        binding = bind_execution(self.backend, self.target)
         status = await binding.status(execution.backend_id)
         if status is None:
             raise ValueError("Reattachment requires independently observable execution status")
