@@ -181,7 +181,6 @@ class FileManifest:
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
-    output_versions: tuple[FileVersion, ...] = ()
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
     input: Optional[FileEntry] = None
@@ -291,7 +290,6 @@ class FileManifest:
     def __post_init__(self):
         for name, cls in (
             ("inputs", FileEntry), ("outputs", FileEntry), ("caches", FileEntry),
-            ("output_versions", FileVersion),
         ):
             items = getattr(self, name)
             if type(items) is tuple and all(isinstance(item, cls) for item in items):
@@ -552,6 +550,35 @@ class FileManifest:
             for entry in self.collected_output_entries
             if entry.local_path is not None
         ))
+
+    @property
+    def output_versions(self):
+        """Read-only view of the captured identities owned by collected outputs."""
+        versions = {entry.version.path: entry.version for entry in self.collected_output_entries
+                    if entry.version is not None}
+        return tuple(versions[path] for path in sorted(versions))
+
+    def with_output_versions(self, versions):
+        """Publish captured identities on the concrete outputs that own them."""
+        import os
+
+        by_path = {os.path.abspath(version.path): version for version in versions}
+        matched = set()
+
+        def capture(entry):
+            if entry is None or not entry.collect or entry.kind != "file" or self.is_pattern(entry):
+                return entry
+            path = os.path.abspath(entry.local_path) if entry.local_path is not None else None
+            version = by_path.get(path)
+            if version is not None:
+                matched.add(path)
+            return entry if version is entry.version else replace(entry, version=version)
+
+        manifest = replace(self, stdout=capture(self.stdout), stderr=capture(self.stderr),
+                           outputs=tuple(map(capture, self.outputs)))
+        if matched != by_path.keys():
+            raise ValueError("An output version requires a concrete collected file")
+        return manifest
 
     @property
     def versions_by_path(self):

@@ -536,8 +536,7 @@ class FileSession:
                             paths, root=self.context.local_root, create=False).items():
                         progress[path] = ("available" if present else "skipped", None)
         finally:
-            self._files = replace(self._files.with_file_availabilities(progress),
-                                  output_versions=tuple(versions.values()))
+            self._files = self._files.with_file_availabilities(progress).with_output_versions(versions.values())
 
     async def _query_output_candidates(self, candidates):
         """Hash only outputs that can match a local copy."""

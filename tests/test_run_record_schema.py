@@ -60,6 +60,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert "target" not in data["execution"]
     assert data["execution"]["transport"] == record.execution.target.to_dict()
     assert "input_versions" not in data["files"]
+    assert "output_versions" not in data["files"]
     assert data["files"]["inputs"][0]["version"]["path"] == str(path)
     assert data["files"]["inputs"][0]["version"]["digest"] == record.files.input_versions[0].digest
     assert RunRecord(**json.loads(json.dumps(data))) == record

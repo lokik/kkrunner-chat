@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import replace
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client.file_access import FileAccess
-from kkrunner.files.manifest import FileAvailabilityState, FileEntry
+from kkrunner.files.manifest import FileAvailabilityState
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.records import _changed_record
@@ -109,16 +108,7 @@ def _update_file_availabilities(record, updates):
     def update(latest):
         if latest.is_active and latest.files.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        known = {entry.local_path for entry in latest.files.result_files}
         files = latest.files.with_file_availabilities(updates)
-        # Captured versions can identify a file without an existing declaration.
-        missing = tuple(
-            FileEntry(local_path=path, discovered=True,
-                      availability_state=state, availability_message=message)
-            for path, (state, message) in updates.items() if path not in known
-        )
-        if missing:
-            files = replace(files, outputs=(*files.outputs, *missing))
         return _changed_record(latest, files=files)
 
     return record.update(update)
@@ -150,7 +140,6 @@ async def retrieve_result_files(record, *, reserve):
                for version in record.files.all_versions}
     # Input identity is tracked by input_versions, not output availability.
     result_paths = {entry.local_path for entry in record.files.result_files}
-    result_paths.update(os.fspath(version.path) for version in record.files.output_versions)
 
     # Each destination has one transfer, one agreed digest and all its
     # requested aliases. Reserve all mapped requests before attempting I/O

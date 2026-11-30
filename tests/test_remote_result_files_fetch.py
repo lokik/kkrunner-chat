@@ -238,10 +238,9 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     remote.mkdir()
     (remote / main.name).write_bytes(b"main output")
     manifest = FileManifest(
-        stdout=FileEntry(str(main), str(remote / main.name)),
-        outputs=(FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True),),
+        stdout=FileEntry(str(main), str(remote / main.name), version=versions[1]),
+        outputs=(FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
         mapping=FileMapping(str(tmp_path), str(remote)),
-        output_versions=versions,
         captured_at="2026-10-13T08:00:00+00:00",
     )
     record = RunRecord(
@@ -322,9 +321,9 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         directory=work, remote_directory=remote,
         target=client.target, backend=client.backend,
         files=FileManifest(
-            stdout=FileEntry(str(path), str(source)),
+            stdout=FileEntry(str(path), str(source), version=version),
             mapping=FileMapping(str(work), str(remote)),
-            output_versions=(version,), captured_at="2026-10-13T08:00:00+00:00",
+            captured_at="2026-10-13T08:00:00+00:00",
         ),
     ))
     record = save_snapshot(
@@ -696,9 +695,8 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            outputs=tuple(FileEntry(str(path), str(remote / path.name))
-                          for path in (existing, missing)),
-            output_versions=captured,
+            outputs=tuple(FileEntry(str(v.path), str(remote / v.path.name), version=v)
+                          for v in captured),
             captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -1017,10 +1015,9 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
         files=FileManifest(
             outputs=(
                 FileEntry(str(local / "actual" / "result.dat"), str(remote / "actual" / "result.dat")),
-                FileEntry(str(alias), str(remote / "actual" / "result.dat")),
+                FileEntry(str(alias), str(remote / "actual" / "result.dat"), version=version),
                 FileEntry(str(local / "actual" / "second.dat"), str(remote / "actual" / "second.dat")),
             ),
-            output_versions=(version,),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1060,8 +1057,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            stdout=FileEntry(str(output), str(source)),
-            output_versions=(version,),
+            stdout=FileEntry(str(output), str(source), version=version),
             captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -1683,7 +1679,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
 
 
 
-@pytest.mark.parametrize("role", ["input", "output", "frozen_output", "captured_without_identity", "captured_without_declaration"])
+@pytest.mark.parametrize("role", ["input", "output", "frozen_output", "captured_without_identity"])
 def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -1704,12 +1700,12 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                             availability_state="available")
     member = FileEntry(original, remote / original.name,
                        discovered=True,
-                       availability_state="available")
+                       availability_state="available",
+                       version=version if role in ("output", "captured_without_identity") else None)
     manifest = FileManifest(
         inputs=(declaration, FileEntry(original, remote / original.name, discovered=True, version=version)) if role == "input" else (),
-        outputs=() if role in ("input", "captured_without_declaration") else (declaration, member),
-        output_versions=(version,) if role in ("output", "captured_without_identity", "captured_without_declaration") else (),
-        captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity", "captured_without_declaration") else None,
+        outputs=() if role == "input" else (declaration, member),
+        captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity") else None,
 
         mapping=FileMapping(local, remote),
     )
@@ -1725,13 +1721,9 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     assert (local / "result1.dat").read_text() == "keep local"
     assert restored.files.input_versions == manifest.input_versions
     assert restored.files.output_versions == manifest.output_versions
-    if role == "captured_without_declaration":
-        assert len(restored.files.outputs) == 1
-        assert restored.files.outputs[0].local_path == str(original)
-        assert restored.files.outputs[0].availability_state == "available"
 
 
-def test_historical_retrieval_adds_multiple_missing_declarations(tmp_path):
+def test_historical_retrieval_updates_existing_concrete_entries(tmp_path):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -1747,7 +1739,7 @@ def test_historical_retrieval_adds_multiple_missing_declarations(tmp_path):
     (remote / paths[0].name).write_text("original")
     (remote / paths[1].name).write_text("different")
     manifest = FileManifest(
-        output_versions=tuple(versions),
+        outputs=tuple(FileEntry(v.path, version=v, discovered=True) for v in versions),
         captured_at="2026-10-13T08:00:00+00:00",
 
         mapping=FileMapping(local, remote),
@@ -1930,7 +1922,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
         files=FileManifest(
             mapping=FileMapping(local, remote),
             inputs=(FileEntry(path, remote / path.name, discovered=True, version=version),) if role == "input" else (),
-            output_versions=(version,) if role == "output" else (),
+            outputs=(FileEntry(path, remote / path.name, discovered=True, version=version),) if role == "output" else (),
         ),
     )
     source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, (path,)))
@@ -1958,8 +1950,8 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=(FileEntry(path, remote / path.name),),
-            inputs=(FileEntry(path, remote / path.name, version=before),), output_versions=(after,),
+            outputs=(FileEntry(path, remote / path.name, version=after),),
+            inputs=(FileEntry(path, remote / path.name, version=before),),
             captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(local, remote),
         ),
@@ -1999,7 +1991,7 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            output_versions=versions,
+            outputs=tuple(FileEntry(v.path, version=v, discovered=True) for v in versions),
             captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(local, remote),
         ),
@@ -2055,7 +2047,7 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
     if not exists:
         path.unlink()
     files = FileManifest(
-        inputs=(FileEntry(path, version=before),), output_versions=(after,),
+        inputs=(FileEntry(path, version=before),), outputs=(FileEntry(path, version=after),),
         captured_at="2026-10-13T08:00:00+00:00",
     )
     original_stat = os.stat
@@ -2236,9 +2228,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     if published:
         first.write_text(first.name)
         versions = (FileVersion.capture(first, require_digest=True),)
-        session._files = replace(frozen.with_file_availabilities({
+        session._files = frozen.with_file_availabilities({
             str(first): ("available", None),
-        }), output_versions=versions)
+        }).with_output_versions(versions)
     else:
         (remote / first.name).unlink()
     (remote / second.name).unlink()
