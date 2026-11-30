@@ -39,7 +39,8 @@ class _Call:
 
     async def submission(self):
         """Acceptance facts, or the completed result if launch was rejected."""
-        await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
+        if not self._accepted.done() and not self._task.done():
+            await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
         if self._accepted.done():
             return self._accepted.result()
         return self._task.result()
@@ -61,7 +62,7 @@ class _Call:
 
     async def wait(self, subscription=None, *, completion=None):
         """Await native facts, optionally forwarding subscription and completion."""
-        if subscription is None and completion is None:
+        if self._task.done() or (subscription is None and completion is None):
             return await asyncio.shield(self._task)
         import json
 
