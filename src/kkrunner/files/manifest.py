@@ -74,7 +74,11 @@ class FileEntry:
 
 @dataclass(frozen=True)
 class CacheEntry:
-    """Cache identity and its pre-execution remote signature."""
+    """Pre-run target observation: file fingerprint or tagged directory digest.
+
+    A regular cache uses metadata change detection, not content identity.
+    A directory cache needs a tree digest to observe changed descendants.
+    """
 
     file: FileEntry
     before: Optional[tuple] = None

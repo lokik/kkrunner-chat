@@ -474,7 +474,7 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
 
 
 def test_remote_cache_creation_content_and_mtime_changes_in_one_run(tmp_path):
-    """Four independent cache outcomes should need only one remote calculation."""
+    """Five independent cache outcomes should need only one remote calculation."""
     transport = _SpyTransport()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
@@ -482,14 +482,16 @@ def test_remote_cache_creation_content_and_mtime_changes_in_one_run(tmp_path):
     created = workdir / "created-cache.dat"
     unchanged = workdir / "unchanged-cache.dat"
     touched = workdir / "mtime-cache.dat"
+    replaced = workdir / "replaced-cache.dat"
+    replaced.write_text("old")
     changed.write_text("old")
     unchanged.write_text("same")
     touched.write_text("same")
     executor, spec, _, remote_root = _text_run(
         tmp_path,
         transport,
-        declared_cache_files=(changed, created, unchanged, touched),
-        code="import os; from pathlib import Path; changed=Path('changed-cache.dat'); assert changed.read_text()=='old'; changed.write_text('new'); Path('created-cache.dat').write_text('generated'); assert Path('unchanged-cache.dat').read_text()=='same'; touched=Path('mtime-cache.dat'); assert touched.read_text()=='same'; info=touched.stat(); os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns+1000000000)); print('done')",
+        declared_cache_files=(changed, created, unchanged, touched, replaced),
+        code="import os; from pathlib import Path; changed=Path('changed-cache.dat'); assert changed.read_text()=='old'; changed.write_text('new'); Path('created-cache.dat').write_text('generated'); assert Path('unchanged-cache.dat').read_text()=='same'; touched=Path('mtime-cache.dat'); assert touched.read_text()=='same'; info=touched.stat(); os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns+1000000000)); old=Path('replaced-cache.dat'); info=old.stat(); new=Path('replacement.tmp'); new.write_text('new'); os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns)); new.replace(old); print('done')",
     )
     result = _processed_run(executor, spec).run()
     remote_directory = remote_root / "calculation"
@@ -498,11 +500,12 @@ def test_remote_cache_creation_content_and_mtime_changes_in_one_run(tmp_path):
     assert created.read_text() == "generated"
     assert unchanged.read_text() == "same"
     assert touched.read_text() == "same"
-    for path in (changed, unchanged, touched):
+    assert replaced.read_text() == "new"
+    for path in (changed, unchanged, touched, replaced):
         remote_path = remote_directory / path.name
         assert sum((dst == remote_path for _, dst in transport.uploads)) == 1
     assert all((dst != remote_directory / created.name for _, dst in transport.uploads))
-    for path in (changed, created, touched):
+    for path in (changed, created, touched, replaced):
         remote_path = remote_directory / path.name
         assert sum(((src, dst) == (remote_path, path) for src, dst in transport.downloads)) == 1
     assert all((src != remote_directory / unchanged.name for src, _ in transport.downloads))
@@ -1170,7 +1173,7 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
     plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True, False)
             for remote, (local, kind) in paths.items()}
     _, versions = asyncio.run(session._capture_staged_files(
-        session.files, plan, dict.fromkeys(paths),
+        session.files, plan, dict.fromkeys(paths), sync=False,
     ))
     assert calls == [(str(first), str(missing), str(second))]
     assert [(v.path.name, v.kind, v.digest) for v in versions] == [
@@ -1213,7 +1216,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     context = SimpleNamespace(target=Target(), transfers_files=True,
                               input_files=FileSyncPolicy.NEVER, output_files=policy)
     session = FileSession(context, None, files=manifest, local_directory=local)
-    caches, versions = asyncio.run(session._capture_staged_files(manifest, {}, {}))
+    caches, versions = asyncio.run(session._capture_staged_files(manifest, {}, {}, sync=False))
     assert versions == ()
     if policy == FileSyncPolicy.NEVER:
         assert caches is manifest.caches

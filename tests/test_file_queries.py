@@ -198,6 +198,7 @@ def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
         "status": "ok",
         "size": 8,
         "mtime_ns": regular.stat().st_mtime_ns,
+        "fingerprint": list(queries.stat_identity(regular.stat())),
         "type": "file",
         "digest": hashlib.sha256(b"contents").hexdigest(),
     }
@@ -392,9 +393,9 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         assert caches == {
             str(remote / "*.pot"): None,
             str(remote / "*.cache"): None,
-            str(remote / "exact"): queries.local_file_signature(remote / "exact"),
+            str(remote / "exact"): queries.stat_identity((remote / "exact").stat()),
             str(remote / "missing"): None,
-            **{str(remote / name): queries.local_file_signature(remote / name)
+            **{str(remote / name): queries.stat_identity((remote / name).stat())
                for name in ("one.pot", "two.pot", "three.cache")},
         }
     finally:
@@ -633,7 +634,7 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
             for remote, (local, kind) in paths.items()}
     try:
         _, versions = asyncio.run(session._capture_staged_files(
-            session.files, plan, dict.fromkeys(paths),
+            session.files, plan, dict.fromkeys(paths), sync=False,
         ))
     finally:
         session.close()
