@@ -45,7 +45,7 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
             protected[target] = None
             if directory.remote is not None:
                 staged[entry.local_path] = target
-    for entries, protect_patterns in ((files.input_entries, selected_entries is None), (files.caches, True)):
+    for entries, protect_patterns in ((files.inputs, selected_entries is None), (files.caches, True)):
         for entry in entries:
             # Named roles are already explicit protection candidates in the request.
             if entry is primary or entry is stdin:

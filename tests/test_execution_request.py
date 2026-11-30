@@ -125,7 +125,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
     assert manifest.outputs[1].kind == "tree" and not manifest.outputs[1].collect
     assert manifest.caches[0].optional
-    assert all(entry.availability_state is None for entry in manifest.input_entries)
+    assert all(entry.availability_state is None for entry in manifest.inputs)
     assert manifest.outputs[1].availability_state is None
     assert all(entry.availability_state == "pending" for entry in manifest.result_files)
     local = local_execution_request(spec)
@@ -327,7 +327,6 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert files.input_file == primary
     assert files.input.write
     assert len(files.inputs) == 2
-    assert files.input_entries is files.inputs
     assert files.input is files.inputs[0]
     assert not files.input.is_pattern()
     assert files.inputs[1].is_pattern()
@@ -1047,11 +1046,11 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     _, staged_files = session.prepare_submission(staging_directory, spec=spec, sync=False)
     assert session.files is declared
     assert staged_files.inputs == InputFiles()
-    assert staged_files.input_entries == ()
+    assert tuple(staged_files.inputs) == ()
     from kkrunner.files import FileManifest
     restored = FileManifest(**json.loads(json.dumps(asdict(staged_files))))
     assert restored.inputs == InputFiles()
-    assert restored.input_entries == ()
+    assert tuple(restored.inputs) == ()
     assert declared.inputs
     with pytest.raises(ValueError, match="require literal"):
         InputFiles((FileEntry(tmp_path / "*.dat", kind="pattern"),))
@@ -1101,7 +1100,8 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     assert isinstance(files.inputs, InputFiles)
     assert files.input_file == files.stdin_path == str(source)
     if present:
-        assert files.input is files.stdin is files.inputs.entries[0]
+        member, = files.inputs
+        assert files.input is files.stdin is member
         assert files.input.version is not None
     else:
         assert files.inputs == InputFiles()

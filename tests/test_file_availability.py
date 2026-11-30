@@ -968,7 +968,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     )
     assert tuple(item.remote_baseline for item in mapped.caches) == ((10, 20), (30, 40))
     skipped = mapped.skip_pending_files()
-    assert skipped.input_entries == mapped.input_entries
+    assert skipped.inputs is mapped.inputs
     assert skipped.outputs[1] == mapped.outputs[1]
     assert all(item.availability_state == "skipped" for item in skipped.result_files)
     assert skipped.mapping == mapped.mapping

@@ -237,11 +237,9 @@ class FileMapping:
             path = mapped_path(entry.local_path)
             return entry if path == entry.remote_path else replace(entry, remote_path=path)
 
-        inputs = manifest.inputs
-        if isinstance(inputs, InputFiles):
-            inputs = replace(inputs, entries=tuple(map(mapped, inputs.entries)))
-        else:
-            inputs = tuple(map(mapped, inputs))
+        inputs = tuple(map(mapped, manifest.inputs))
+        if isinstance(manifest.inputs, InputFiles):
+            inputs = replace(manifest.inputs, entries=inputs)
         files = replace(
             manifest, mapping=self, inputs=inputs,
             outputs=replace(manifest.outputs, entries=tuple(map(mapped, manifest.outputs.entries)),
@@ -285,6 +283,9 @@ class InputFiles:
         object.__setattr__(self, "entries", _file_entries(self.entries))
         if any(entry.kind not in ("file", "directory") for entry in self.entries):
             raise ValueError("Materialized inputs require literal file or directory entries")
+
+    def __iter__(self):
+        return iter(self.entries)
 
     @property
     def versions(self):
@@ -561,7 +562,7 @@ class FileManifest:
 
         exact = set()
         other = []
-        for entry in chain(self.input_entries, self.caches,
+        for entry in chain(self.inputs, self.caches,
                            (entry for entry in self.outputs if not entry.collect)):
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
@@ -753,7 +754,7 @@ class FileManifest:
     def _named_input(self, path):
         if path is None:
             return None
-        return next((entry for entry in self.input_entries
+        return next((entry for entry in self.inputs
                      if entry.local_path == path and not entry.is_pattern()), None)
 
     @property
@@ -779,20 +780,13 @@ class FileManifest:
             for entry in (self.stdout, self.stderr)
         )
 
-    @property
-    def input_entries(self):
-        """Effective input paths: declarations before staging, literal members after it."""
-        if isinstance(self.inputs, InputFiles):
-            return self.inputs.entries
-        return self.inputs
-
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
-        return chain(self.input_entries, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
+        return chain(self.inputs, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
 
     @property
     def input_files(self):
-        return tuple(dict.fromkeys(entry.local_path for entry in self.input_entries if entry.local_path is not None))
+        return tuple(dict.fromkeys(entry.local_path for entry in self.inputs if entry.local_path is not None))
 
     @property
     def input_versions(self):
