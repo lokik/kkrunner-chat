@@ -496,7 +496,7 @@ class FileSession:
             raise OSError("Incomplete result publication receipt")
 
     def _result_collection_plan(self):
-        """Resolve the frozen manifest into ordered groups before any transfer."""
+        """Validate declarations and build the concrete transfer plan before I/O."""
         manifest = self._files
         membership = {(role, pattern): members
                       for role, pattern, members in manifest.result_pattern_members}
@@ -512,8 +512,13 @@ class FileSession:
                     concrete[entry.local_path] = entry
                     if entry.kind == "directory" and entry.source_pattern is None:
                         patterns.append(entry)
-            groups = [(entry, None) for entry in concrete.values()
-                      if entry.source_pattern is None and entry not in patterns]
+            exact = tuple(entry for entry in concrete.values()
+                          if entry.source_pattern is None and entry.kind == "file")
+            groups = [(entry, None) for entry in exact]
+            candidates = {}
+            for entry in exact:
+                candidates.setdefault(entry.remote_path, (entry, False))
+            covered = set()
             for pattern in patterns:
                 paths = membership.pop((kind, pattern.local_path), None)
                 if paths is None:
@@ -523,7 +528,13 @@ class FileSession:
                        for member in members):
                     raise ValueError(f"Invalid concrete member of frozen result pattern: {pattern.local_path}")
                 groups.append((pattern, members))
-            plan.append((kind, groups))
+                covered.update(paths)
+                for member in members:
+                    candidates.setdefault(member.remote_path, (member, True))
+            if any(entry.source_pattern is not None and path not in covered
+                   for path, entry in concrete.items()):
+                raise ValueError("Frozen result plan has a member without a declaration")
+            plan.append((kind, groups, tuple(candidates.values())))
         if membership:
             raise ValueError("Frozen result plan has undeclared patterns")
         return plan
@@ -538,21 +549,15 @@ class FileSession:
         versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
 
         try:
-            for kind, groups in self._result_collection_plan():
-                seen = set()
+            for kind, groups, concrete in self._result_collection_plan():
                 candidates = []
-                for entry, pattern_members in groups:
-                    members = (entry,) if pattern_members is None else pattern_members
-                    for member in members:
-                        if member.remote_path in seen:
-                            continue
-                        seen.add(member.remote_path)
-                        if self._published_locally(member) or (
-                            pattern_members is not None and member.availability_state == "skipped"
-                        ):
-                            continue
-                        candidates.append(member)
-                        progress[member.local_path] = ("pending", None)
+                for member, expanded in concrete:
+                    if self._published_locally(member) or (
+                        expanded and member.availability_state == "skipped"
+                    ):
+                        continue
+                    candidates.append(member)
+                    progress[member.local_path] = ("pending", None)
 
                 regular = [member for member in candidates if member.kind == "file"]
                 directories = [member for member in candidates if member.kind == "directory"]
