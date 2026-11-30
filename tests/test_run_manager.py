@@ -397,3 +397,38 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     monkeypatch.setattr(executor, "status_async", query)
     assert manager.refresh((stale,)) == (current,)
     assert executor.status_calls == [(stale.execution,)]
+
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("busy", [False, True])
+def test_refresh_without_native_identity_resolves_collection_history_once(tmp_path, monkeypatch, memory, busy):
+    from kkrunner import MemoryRunStore
+    from kkrunner.execution import FailurePhase
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    stale = record.update_native(ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
+    assert stale.execution.backend_id is None
+    assert stale.file_state == RunFileState.DISCOVERING
+    current = stale if busy else stale.update_files(file_state=RunFileState.DONE)
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No native status query"))
+    owner = store.observation_lock(stale)
+    if busy:
+        assert owner.acquire(blocking=False)
+    try:
+        assert manager.refresh((stale,)) == (current,)
+        assert reads == [stale.id]
+    finally:
+        if busy:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()

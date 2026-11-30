@@ -603,12 +603,14 @@ class RunManager:
         # Resolve caller-supplied snapshots that cannot be refreshed through
         # a known native identity. This includes application processing and
         # completed records that may have been reopened by an explicit retry.
+        # Confirmed publication is resolved by the collection ownership scope,
+        # even when there is no native identity.
         return tuple(
             resolve_record(record, self.store)
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                 or (record.state.is_terminal and not record.is_active)
                 or (record.execution.backend_id is None and record.state != RunState.NEW
-                    and record.is_active))
+                    and record.is_active and not self._collection_pending(record)))
             else self._history_reference(record)
             for record in records
         )
