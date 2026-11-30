@@ -393,7 +393,7 @@ class FileSession:
 
         compare = kind == "output" or policy == FileSyncPolicy.NEVER
         if compare:
-            observed, digest = await self._query_output_candidates(
+            observed, compared = await self._query_output_candidates(
                 [(entry.local_path, entry.remote_path) for entry in candidates],
             )
         else:
@@ -425,7 +425,7 @@ class FileSession:
                 transfer, version = self._output_file_action(
                     local, remote,
                     required and (declaration is None or item["status"] != "missing"),
-                    item, compare=digest,
+                    item, compare=remote in compared,
                 )
                 available = transfer or version is not None
                 if version is not None:
@@ -590,25 +590,37 @@ class FileSession:
                                   output_versions=tuple(versions.values()))
 
     async def _query_output_candidates(self, candidates):
-        """Hash a batch only when a local comparison can affect its decision."""
+        """Hash only concrete outputs which may retain an existing local copy."""
         policy = self.context.output_files
-        if not candidates:
-            return (), False
-        compare = policy == FileSyncPolicy.NEVER or (
-            policy != FileSyncPolicy.ALWAYS
-            and any(os.path.lexists(local) for local, _ in candidates)
-        )
         paths = [remote for _, remote in candidates]
-        observed = await self.context.target.query_files(paths, digest=compare)
-        if not compare and policy != FileSyncPolicy.ALWAYS:
-            # If a local file appeared during discovery, compare the batch
-            # before deciding which copies to preserve.
-            existing = {item["path"] for item in observed
-                        if item["status"] == "ok" and item["type"] == "file"}
-            if any(remote in existing and os.path.lexists(local) for local, remote in candidates):
-                compare = True
-                observed = await self.context.target.query_files(paths, digest=True)
-        return observed, compare
+        compared = {
+            remote for local, remote in candidates
+            if policy == FileSyncPolicy.NEVER or (
+                policy != FileSyncPolicy.ALWAYS and os.path.lexists(local)
+            )
+        }
+        transport = self.context.target
+        observed = {}
+        for digest in (True, False):
+            group = [path for path in paths if (path in compared) == digest]
+            if group:
+                observed.update((item["path"], item) for item in
+                                await transport.query_files(group, digest=digest))
+        if policy not in (FileSyncPolicy.ALWAYS, FileSyncPolicy.NEVER):
+            # A local copy can appear while either query is in flight.
+            # Re-observe just those newly comparable regular files.
+            while True:
+                appeared = [
+                    remote for local, remote in candidates
+                    if remote not in compared and observed[remote]["status"] == "ok"
+                    and observed[remote]["type"] == "file" and os.path.lexists(local)
+                ]
+                if not appeared:
+                    break
+                observed.update((item["path"], item) for item in
+                                await transport.query_files(appeared, digest=True))
+                compared.update(appeared)
+        return tuple(observed[path] for path in paths), compared
 
     def _output_file_action(self, local, remote, required, entry, *, compare=True):
         """Return whether to transfer and the identity of a matching retained file."""
