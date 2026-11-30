@@ -641,15 +641,15 @@ print("live-after", file=sys.stderr, flush=True)
         spec, detached=True, output_listener=listener,
     )
     configured = []
-    from kkrunner.client.file_session import FileSession
-    original = FileSession.observation
+    from kkrunner import Run
+    original = Run._configure_observation
 
     def configure(self, **kwargs):
         options = original(self, **kwargs)
         configured.append({kind: options[f"std{kind}_offset"] for kind in ("out", "err")})
         return options
 
-    monkeypatch.setattr(FileSession, "observation", configure)
+    monkeypatch.setattr(Run, "_configure_observation", configure)
     run.submit()
     try:
         deadline = time.monotonic() + 5

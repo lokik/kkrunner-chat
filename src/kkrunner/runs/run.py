@@ -268,6 +268,16 @@ class Run:
                 and self._has_output_listeners and record.execution.available
                 and record.execution.backend_id is not None)
 
+    def _configure_observation(self, *, starting=False):
+        record = self._record
+        stdout, stderr = record.files.stream_paths(remote=not record.execution.target.is_local)
+        return {
+            "stdout_path": stdout,
+            "stderr_path": stderr,
+            "stdout_offset": 0 if starting or stdout is not None else None,
+            "stderr_offset": 0 if starting or stderr is not None else None,
+        }
+
     async def _finish_async(self, *, request=None, on_submitted=None, local_io=None, follow_options=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
@@ -277,7 +287,7 @@ class Run:
         observe = request is not None or (record.is_active and self._needs_native_observation(record))
         if request is None and observe:
             # Configuration failures remain outside the completion transaction.
-            follow_options = self._file_session.observation()
+            follow_options = self._configure_observation()
 
         async def mark_accepted():
             nonlocal accepted
@@ -516,7 +526,7 @@ class Run:
                 if not self._file_session.is_local:
                     # Release client handles before the remote producer starts.
                     self._file_session.close()
-                follow_options = self._file_session.observation(starting=True)
+                follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
@@ -707,20 +717,13 @@ class Run:
                     with self._lock:
                         self._record = resolve_record(self._record, self._record.store)
                 record = self._record
-                if record.is_active and (
-                    self._file_session is None
-                    or record.files != self._file_session.files
-                    or record.execution.directory != self._file_session.working_directory
+                session = self._file_session
+                if session is not None and (
+                    record.files != session.files
+                    or record.execution.directory != session.working_directory
                 ):
-                    # A submitted handle no longer owns a staging session.
-                    # Resume from the committed manifest under file ownership.
-                    from kkrunner.client.file_session import FileSession
-
-                    if self._file_session is not None:
-                        self._file_session.close()
-                    self._file_session = FileSession.from_attachment(
-                        self.client.target, record.execution, record.files,
-                    )
+                    session.close()
+                    self._file_session = None
                 await self._finish_async()
             except BaseException as exc:
                 if self._phase is not _ClientPhase.SETTLED:

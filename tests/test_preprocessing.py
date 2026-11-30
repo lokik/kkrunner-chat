@@ -320,7 +320,7 @@ def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypa
     async def open_owned_files(*args, **kwargs):
         pytest.fail("opened owned files")
 
-    monkeypatch.setattr(client, "open_run_parts_async", open_owned_files)
+    monkeypatch.setattr(client, "open_execution_async", open_owned_files)
     with manager.store.observation_lock(active):
         with pytest.raises(RuntimeError, match="live client"):
             manager.attach(active, client=client)

@@ -679,12 +679,14 @@ def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
     assert session.files is files
     assert session.working_directory is directory
     assert not hasattr(session, "spec")
-    starting = session.observation(starting=True)
-    replay = session.observation()
+    from kkrunner.client import ExecutionClient
+    run = ExecutionClient(target=target).create_run(spec)
+    starting = run._configure_observation(starting=True)
+    replay = run._configure_observation()
     assert (starting["stdout_offset"], starting["stderr_offset"]) == (0, 0)
     assert (replay["stdout_offset"], replay["stderr_offset"]) == (0, None)
     replay["stdout_offset"] = 5
-    assert session.observation()["stdout_offset"] == 0
+    assert run._configure_observation()["stdout_offset"] == 0
 
 
 @pytest.mark.parametrize("remote", [False, True])

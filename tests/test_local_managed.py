@@ -106,8 +106,8 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert recover_submission(RUN_ID) is None
     assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
-    attached, files = open_native_run(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
-    assert not hasattr(files, "spec")
+    attached = open_native_run(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
+    assert attached._file_session is None
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)
@@ -215,10 +215,10 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached, files = open_native_run(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
+    attached = open_native_run(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
-    assert files.files.stdout is None
-    assert files.files.stderr is None
+    assert attached.files.stdout is None
+    assert attached.files.stderr is None
     assert attached.state == RunState.FINISHED
 
 

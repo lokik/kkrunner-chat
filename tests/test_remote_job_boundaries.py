@@ -212,9 +212,6 @@ class _Files:
         self.events.append("stage")
         return {"directory": "."}
 
-    def observation(self, *, starting=False):
-        return dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-
     async def finalize_async(self, status, *, on_resolved=None, sync=True):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
@@ -264,7 +261,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
                                               file_message="files abandoned")
     decisions, configured = [], []
     original = run._needs_native_observation
-    configure = files.observation
+    configure = run._configure_observation
 
     def decide(record):
         decisions.append(record)
@@ -275,7 +272,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
         return configure(**kwargs)
 
     monkeypatch.setattr(run, "_needs_native_observation", decide)
-    monkeypatch.setattr(files, "observation", configuration)
+    monkeypatch.setattr(run, "_configure_observation", configuration)
     if finalized:
         with pytest.raises(RuntimeError, match="files abandoned"):
             run.wait()

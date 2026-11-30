@@ -102,6 +102,12 @@ async def collect_result_files(record, *, session=None, on_resolved=None,
             )
         except Exception as exc:
             error = exc
+        except BaseException:
+            # A cancelled collection may already have published concrete
+            # results. Preserve that progress even for a lazy session.
+            if on_resolved is not None:
+                on_resolved(session.files)
+            raise
         files = session.files
 
     fields = classify(files, error)

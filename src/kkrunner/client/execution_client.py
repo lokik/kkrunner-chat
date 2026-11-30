@@ -259,8 +259,8 @@ class ExecutionClient:
         execution = bind_execution(self.backend, self.target)
         return execution, files
 
-    async def open_run_parts_async(self, execution, manifest):
-        """Open an existing execution for observation."""
+    async def open_execution_async(self, execution):
+        """Open an existing native execution without opening its filesystem."""
         if BackendCapability.REATTACH not in self.backend.supports:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("The selected backend does not support reattachment")
@@ -271,4 +271,4 @@ class ExecutionClient:
         status = await binding.status(execution.backend_id)
         if status is None:
             raise ValueError("Reattachment requires independently observable execution status")
-        return binding, FileSession.from_attachment(self.target, execution, manifest), status
+        return binding, status

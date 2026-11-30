@@ -42,19 +42,16 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
     files = FileManifest(stdout=FileEntry(local_path=str(output)))
-    part_job, part_files = asyncio.run(open_native_run_parts(endpoint, execution, files))
-    try:
-        assert part_job.backend_id == "legacy-opaque-id"
-        assert not hasattr(part_files, "spec")
-        assert part_files.files == files
-        assert part_files.stream_paths == (str(output), None)
-        options = part_files.observation()
-        asyncio.run(asyncio.wait_for(part_job._execute_native(follow_options=options), timeout=3))
-        record = part_job.record
-        assert record.state.value == "unknown"
-        assert "identity" in record.message
-    finally:
-        part_files.close()
+    run = asyncio.run(open_native_run_parts(endpoint, execution, files))
+    assert run.backend_id == "legacy-opaque-id"
+    assert run._file_session is None
+    assert run.files == files
+    options = run._configure_observation()
+    assert options["stdout_path"] == str(output)
+    asyncio.run(asyncio.wait_for(run._execute_native(follow_options=options), timeout=3))
+    record = run.record
+    assert record.state.value == "unknown"
+    assert "identity" in record.message
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")

@@ -66,27 +66,25 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
     openings = []
 
-    async def fake_open(client, execution, manifest, *, callback=None, output_listener=None):
-        openings.append((client, execution, manifest, callback, output_listener))
-        from kkrunner.client.file_session import FileSession
-        files = FileSession.from_attachment(client.target, execution, manifest)
+    async def fake_open(client, execution):
+        openings.append((client, execution))
         from kkrunner.client.backend_execution import bind_execution
 
         binding = bind_execution(
             client.backend, client.target,
-            attachment=True,
         )
-        return binding, files, ExecutionStatus(RunState.RUNNING)
+        return binding, ExecutionStatus(RunState.RUNNING)
 
-    monkeypatch.setattr(ExecutionClient, "open_run_parts_async", fake_open)
+    monkeypatch.setattr(ExecutionClient, "open_execution_async", fake_open)
     restarted = RunManager(store)
     attached = restarted.attach(record.id, process_result=lambda outcome: outcome)
     try:
         assert attached.client.target == transport
         assert attached.client.backend == backend
         assert attached.client is openings[0][0]
-        assert openings[0][1:3] == (record.execution, record.files)
-        assert openings[0][3:] == (None, None)
+        assert openings[0][1] == record.execution
+        assert attached.files == record.files
+        assert attached._file_session is None
         assert attached.backend_id == "native-job-42"
         assert attached._loop is None
     finally:

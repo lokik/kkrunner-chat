@@ -14,7 +14,7 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
     from kkrunner.runs.records import RunRecord
 
     client = ExecutionClient() if client is None else client
-    if files is None:
+    if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
         files = client.file_session(spec)
     if record is None:
@@ -48,15 +48,20 @@ def prepare_native_submission(job, request):
 
 
 async def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None):
-    binding, files, status = await endpoint.open_run_parts_async(execution, manifest)
-    return native_run(binding, initial_status=status, client=endpoint, files=files, detached=True,
-                      backend_id=execution.backend_id,
-                      output_listener=output_listener), files
+    from dataclasses import replace
+    from kkrunner import RunFileState
+    from kkrunner.runs.records import RunRecord
+
+    binding, status = await endpoint.open_execution_async(execution)
+    record = RunRecord.new(directory=execution.directory, target=execution.target,
+                           backend=execution.backend, files=manifest, detached=True)
+    record = replace(record, execution=execution, file_state=RunFileState.WAITING)
+    return native_run(binding, initial_status=status, client=endpoint, record=record,
+                      output_listener=output_listener)
 
 
 def open_native_run(endpoint, record, **options):
-    part_job, part_files = asyncio.run(open_native_run_parts(endpoint, record.execution, record.files, **options))
-    return part_job, part_files
+    return asyncio.run(open_native_run_parts(endpoint, record.execution, record.files, **options))
 
 
 def local_execution_request(spec):
@@ -94,9 +99,7 @@ def save_snapshot(record, **fields):
 
 
 def native_observation(job, *, starting=False):
-    session = job._file_session
-    return (session.observation(starting=starting) if session is not None
-            else dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None))
+    return job._configure_observation(starting=starting)
 
 
 def drive_native(job, *, request=None, submit_only=False):

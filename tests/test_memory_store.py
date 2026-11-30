@@ -354,7 +354,7 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
         lock = store.observation_lock(record)
         assert not lock.acquire(blocking=False)
         raise OSError("cannot open streams")
-    monkeypatch.setattr(client, "open_run_parts_async", fail)
+    monkeypatch.setattr(client, "open_execution_async", fail)
     with pytest.raises(OSError, match="cannot open streams"):
         manager.attach(record, client=client)
     lock = store.observation_lock(record)
@@ -362,7 +362,7 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
     lock.release()
 
 
-def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_path, monkeypatch):
+def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(tmp_path, monkeypatch):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
     from kkrunner.client.file_session import FileSession
@@ -374,8 +374,8 @@ def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_pat
                                 backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native"))
-    original_close = FileSession.close
-    closed = []
+    def unexpected(*args, **kwargs):
+        pytest.fail("Native observation must not open or close a file session")
 
     async def invoke(name, identity):
         assert name == "status"
@@ -385,19 +385,15 @@ def test_failed_direct_observation_closes_streams_before_releasing_claim(tmp_pat
     def fail(self, **kwargs):
         raise OSError("observer configuration failed")
 
-    def close(self):
-        assert not store.observation_lock(record).acquire(blocking=False)
-        original_close(self)
-        closed.append(True)
-
     monkeypatch.setattr(client, "_invoke", invoke)
-    monkeypatch.setattr(FileSession, "close", close)
+    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    monkeypatch.setattr(FileSession, "close", unexpected)
     run = manager.attach(record, client=client)
-    monkeypatch.setattr(FileSession, "observation", fail)
-    assert closed == []
+    monkeypatch.setattr(type(run), "_configure_observation", fail)
+    assert run._file_session is None
     with pytest.raises(OSError, match="observer configuration failed"):
         run.wait()
-    assert closed == [True]
+    assert run._file_session is None
     lock = store.observation_lock(record)
     assert lock.acquire(blocking=False)
     lock.release()
