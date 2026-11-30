@@ -19,7 +19,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, begin_processing, check_processing,
     collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
 )
-from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes
+from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes, validate_record_identity
 from kkrunner.runs.stores import resolve_record, store_for
 from kkrunner.support.async_utils import finish_blocking, run_blocking, run_coro_sync
 from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -599,24 +599,32 @@ class RunManager:
     def _refresh_records(self, records, on_error):
         if records is None:
             options = {} if on_error is None else {"on_error": on_error}
-            return tuple(self.store.runs(active=True, **options))
+            current = {record.key: record for record in self.store.runs(active=True, **options)}
+            return tuple(current), current
+        # Preserve input positions but resolve each stored identity only once.
+        keys = []
+        current = {}
+        for record in records:
+            if record.store is None:
+                raise ValueError("Refresh requires store-bound RunRecords")
+            key = record.key
+            keys.append(key)
+            if key in current:
+                validate_record_identity(current[key], record)
+            current[key] = record
         # Resolve caller-supplied snapshots that cannot be refreshed through
         # a known native identity. This includes application processing and
         # completed records that may have been reopened by an explicit retry.
         # Confirmed publication and recoverable submissions resolve history
         # in their ownership scopes instead.
-        current = []
-        for record in records:
-            if record.store is None:
-                raise ValueError("Refresh requires store-bound RunRecords")
+        for key, record in current.items():
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                     or (record.state.is_terminal and not record.is_active)
                     or (record.execution.backend_id is None and record.state != RunState.NEW
                         and record.is_active and not self._collection_pending(record)
                         and not (record.execution.available and self._needs_submission_recovery(record)))):
-                record = resolve_record(record, record.store)
-            current.append(record)
-        return tuple(current)
+                current[key] = resolve_record(record, record.store)
+        return keys, current
 
     async def refresh_async(self, records=None, *, on_error=None, retrieve_ended=False):
         """Refresh stored records, optionally collecting ended jobs' files.
@@ -624,9 +632,7 @@ class RunManager:
         Explicit records must retain their owning store; omit records to scan
         this manager's active history.
         """
-        records = await run_blocking(self._refresh_records, records, on_error)
-        keys = tuple(record.key for record in records)
-        current = dict(zip(keys, records))
+        keys, current = await run_blocking(self._refresh_records, records, on_error)
         groups = {}
         for key, record in tuple(current.items()):
             if record.file_state == RunFileState.PREPROCESSING:
