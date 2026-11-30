@@ -261,7 +261,7 @@ def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
 
     monkeypatch.setattr(type(job), "backend_id", property(unexpected))
     monkeypatch.setattr(job.execution, "status", status)
-    assert job.refresh_status().state is RunState.FINISHED
+    assert run.refresh() is RunState.FINISHED
     assert run.record.return_code == 0
 
 
@@ -280,10 +280,13 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     async def lost(backend_id):
         return ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost")
 
+    run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
     monkeypatch.setattr(job.execution, "status", pending)
-    assert job.refresh_status().output_pending
+    assert run.refresh() is RunState.FINISHED
+    assert run.record.observed_status().output_pending
     monkeypatch.setattr(job.execution, "status", lost)
-    status = job.refresh_status()
+    assert run.refresh() is RunState.FINISHED
+    status = run.record.observed_status()
     assert status.state == RunState.FINISHED
     assert status.return_code == 0
     assert not status.output_pending
