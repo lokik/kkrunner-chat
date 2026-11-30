@@ -790,6 +790,7 @@ class Run:
         _, interrupted = await finish_blocking(
             self._record_native, status, before=before, backend_id=identity,
         )
+        self._ensure_cancel_task()
         return interrupted
 
     async def _observe_native(self, before, *, follow_options):
