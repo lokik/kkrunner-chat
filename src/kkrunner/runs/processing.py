@@ -74,9 +74,9 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
 
     fields = collection_fields(record)
     if close_error is not None:
-        if record.file_failure_phase == FailurePhase.OUTPUT and record.file_message is not None:
+        if fields["file_failure_phase"] == FailurePhase.OUTPUT:
             # A stream-close error cannot replace the producer error.
-            return fields, OSError(record.file_message)
+            return fields, OSError(fields["file_message"])
         return collection_fields(
             record, files=files.fail_pending_files(str(close_error)), collection_error=close_error,
         ), close_error
