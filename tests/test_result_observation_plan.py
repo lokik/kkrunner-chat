@@ -48,3 +48,44 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
         entry.local_path: ("pending" if entry.remote_path in paths else "skipped", None)
         for entry in entries
     }
+
+
+@pytest.mark.parametrize("policy", list(FileSyncPolicy))
+@pytest.mark.parametrize("case", ["missing-source", "missing-destination", "unequal-size",
+                                  "unequal-content", "equal-content", "disappeared"])
+def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy, case):
+    from kkrunner.files.versions import FileVersion
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    if case != "missing-source":
+        remote.write_text("data")
+    if case != "missing-destination":
+        local.write_text("longer" if case == "unequal-size" else
+                         "diff" if case == "unequal-content" else "data")
+    info = local.stat() if local.exists() and policy != FileSyncPolicy.ALWAYS else None
+    observation, = query_files([str(remote)], digest=(
+        info is not None and info.st_size == 4
+    ))
+    if case == "disappeared":
+        local.unlink()
+
+    captures = []
+    original = FileVersion.capture
+
+    def capture(path, **kwargs):
+        captures.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(FileVersion, "capture", capture)
+    session = FileSession(SimpleNamespace(output_files=policy), FileManifest(), None)
+    transfer, version = session._output_file_action(str(local), observation, info=info)
+
+    compare = policy != FileSyncPolicy.ALWAYS and case in (
+        "unequal-content", "equal-content", "disappeared",
+    )
+    assert captures == ([str(local)] if compare else [])
+    source = None if case == "missing-source" else "source"
+    destination = (None if case in ("missing-destination", "disappeared") else
+                   "source" if case == "equal-content" else "different")
+    assert transfer == policy.should_transfer(source, destination)
+    assert (version is not None) == (case == "equal-content" and policy != FileSyncPolicy.ALWAYS)

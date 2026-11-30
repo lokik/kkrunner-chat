@@ -531,24 +531,21 @@ class FileSession:
         if entry["status"] != "ok" or entry["type"] != "file":
             return False, None
         policy = self.context.output_files
-        if policy == FileSyncPolicy.ALWAYS:
-            return True, None
-        if info is None:
-            return policy != FileSyncPolicy.NEVER, None
-        if stat.S_ISREG(info.st_mode) and info.st_size != entry["size"]:
-            # Different lengths prove different contents. CHANGED
-            # replaces the file; MISSING and NEVER must not publish it.
-            return policy == FileSyncPolicy.CHANGED, None
-        remote_digest = entry["digest"]
-        try:
-            version = FileVersion.capture(local, require_digest=True)
-        except FileNotFoundError:
-            version = None
-        local_digest = None if version is None else version.digest
-        if policy.should_transfer(remote_digest, local_digest):
-            return True, None
-        # MISSING can preserve a stale copy which must not become an output.
-        return False, version if local_digest == remote_digest else None
+        source, destination = entry["size"], None
+        version = None
+        if policy != FileSyncPolicy.ALWAYS and info is not None:
+            destination = info.st_size
+            # Unequal lengths are already sufficient comparison evidence.
+            if not stat.S_ISREG(info.st_mode) or source == destination:
+                source = entry["digest"]
+                try:
+                    version = FileVersion.capture(local, require_digest=True)
+                except FileNotFoundError:
+                    pass
+                destination = None if version is None else version.digest
+        transfer = policy.should_transfer(source, destination)
+        # A retained but different local copy is not this calculation's output.
+        return transfer, version if not transfer and source == destination else None
 
     async def _capture_staged_files(self, manifest, plan, *, sync, digest_inputs=True):
         """Freeze the selected inputs and their provenance in one manifest."""
