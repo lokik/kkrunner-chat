@@ -90,6 +90,33 @@ def test_manifest_merge_preserves_captured_and_resolved_evidence(tmp_path):
     assert captured.merge_result(resolved) is captured
 
 
+def test_manifest_merge_preserves_original_input_fingerprints(tmp_path):
+    from kkrunner.files import FileManifest
+    from kkrunner.files.versions import FileVersion
+
+    path = tmp_path / "input"
+    path.write_text("unchanged")
+    baseline = FileVersion.capture(path)
+    original = FileManifest(input_versions=(baseline,))
+    same = replace(original, remote_patterns_resolved=True)
+    assert original.merge_result(same) is same
+
+    changed_stat = replace(baseline, fingerprint=baseline.fingerprint._replace(
+        mtime_ns=baseline.fingerprint.mtime_ns + 1,
+    ))
+    assert changed_stat == baseline
+    for incoming in ((changed_stat,), (), (baseline, baseline),
+                     (replace(baseline, digest="different"),)):
+        requested = replace(same, input_versions=incoming)
+        merged = original.merge_result(requested)
+        assert merged.input_versions is original.input_versions
+        assert merged.input_versions[0].fingerprint == baseline.fingerprint
+        assert merged.remote_patterns_resolved is True
+
+    equivalent = replace(same, input_versions=(replace(baseline),))
+    assert original.merge_result(equivalent) is equivalent
+
+
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
 
