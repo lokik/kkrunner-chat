@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import stat
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import PurePosixPath
 
 from kkrunner.client.execution_request import require_named_files, target_request
@@ -88,52 +89,52 @@ class FileSession:
         is combined across overlapping declarations. Declaration syntax no
         longer determines delivery grouping.
         """
-        plan = {}
-        roles = (
-            ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
-            ("cache", () if self.is_local else manifest.cache_entries),
-        )
-        expanded = {}
-        if not self.is_local:
-            patterns = {}
-            for _, entries in roles:
-                for entry in entries:
-                    if entry is not None and manifest.is_pattern(entry):
-                        patterns.setdefault(entry.remote_path, entry)
-            if patterns:
-                expanded = self.context.expand_inputs(patterns, manifest.mapping.remote_root)
-        for role, entries in roles:
-            for entry in entries:
-                if entry is None:
-                    continue
-                required = role == "input" and (
-                    entry is manifest.input or entry is manifest.stdin or not entry.optional
+        def pathname(entry):
+            return entry.local_path if self.is_local else entry.remote_path
+
+        declarations = [
+            (role, entry, manifest.is_pattern(entry))
+            for role, entries in (
+                ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
+                ("cache", () if self.is_local else manifest.cache_entries),
+            )
+            for entry in entries if entry is not None
+        ]
+        patterns = {}
+        for _, entry, pattern in declarations:
+            if pattern:
+                patterns.setdefault(pathname(entry), entry)
+        if self.is_local:
+            is_file = cache(os.path.isfile)
+            expanded = {
+                path: tuple(
+                    replace(entry, local_path=member, availability_state="available")
+                    for member in expand_local_candidates(path) if is_file(member)
                 )
-                pattern = manifest.is_pattern(entry)
-                if pattern:
-                    pattern_path = entry.local_path if self.is_local else entry.remote_path
-                    if pattern_path not in expanded:
-                        expanded[pattern_path] = tuple(
-                            replace(entry, local_path=path, availability_state="available")
-                            for path in expand_local_candidates(entry.local_path)
-                            if os.path.isfile(path)
-                        )
-                    members = expanded[pattern_path]
-                    if not self.is_local and required and not members:
-                        raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
-                else:
-                    members = (entry,)
-                for member in members:
-                    path = member.local_path if self.is_local else member.remote_path
-                    previous = plan.get(path)
-                    if previous is None:
-                        plan[path] = _StagedInput(member, required, role == "input")
-                        continue
-                    first = previous.entry
-                    if first.local_path != member.local_path or first.kind != member.kind:
-                        raise ValueError(f"Input target collision: {path}")
-                    previous.required |= required
-                    previous.is_input |= role == "input"
+                for path, entry in patterns.items()
+            }
+        else:
+            expanded = self.context.expand_inputs(patterns, manifest.mapping.remote_root) if patterns else {}
+
+        plan = {}
+        for role, entry, pattern in declarations:
+            required = role == "input" and (
+                entry is manifest.input or entry is manifest.stdin or not entry.optional
+            )
+            members = expanded[pathname(entry)] if pattern else (entry,)
+            if pattern and not self.is_local and required and not members:
+                raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
+            for member in members:
+                path = pathname(member)
+                previous = plan.get(path)
+                if previous is None:
+                    plan[path] = _StagedInput(member, required, role == "input")
+                    continue
+                first = previous.entry
+                if first.local_path != member.local_path or first.kind != member.kind:
+                    raise ValueError(f"Input target collision: {path}")
+                previous.required |= required
+                previous.is_input |= role == "input"
         return plan
 
     def _needs_input_digest(self, item, digest_inputs):
