@@ -131,6 +131,44 @@ def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monke
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("merged", [False, True])
+def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch, merged):
+    import io
+    import sys
+    from kkrunner.backends.implementations.supervised import backend
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    initial_cursors = []
+    original = backend.output_callback
+
+    def capture(stdout, stderr, offsets, **kwargs):
+        initial_cursors.append(dict(offsets))
+        return original(stdout, stderr, offsets, **kwargs)
+
+    monkeypatch.setattr(backend, "output_callback", capture)
+
+    async def check():
+        out, err = io.BytesIO(), io.BytesIO()
+        target = tmp_path / "merged"
+        reply = await asyncio.wait_for(backend.SupervisedBackend.submit_and_follow(
+            {
+                "directory": str(tmp_path),
+                "argv": [sys.executable, "-c", "import os; os.write(1, b'out'); os.write(2, b'err')"],
+                "output_file": "merged",
+                "error_file": str(target) if merged else "stderr",
+                "detached": False,
+            },
+            stdout=out, stderr=err, started=lambda reply: None,
+        ), 10)
+        assert reply["state"] == "finished"
+        assert out.getvalue() == (b"outerr" if merged else b"out")
+        assert err.getvalue() == (b"" if merged else b"err")
+        assert initial_cursors == ([{"out": 0}] if merged else [{"out": 0, "err": 0}])
+        assert target.read_bytes() == out.getvalue()
+
+    asyncio.run(check())
+
+
 def test_supervisor_rejects_offsets_outside_spool(tmp_path):
 
     async def run():

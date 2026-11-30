@@ -65,7 +65,8 @@ class SupervisedBackend(Backend):
     @staticmethod
     def submit(request: ExecutionRequest) -> SubmissionReply:
         """Launch a detached calculation without an initial observer."""
-        return _submit(request)
+        reply, _ = _submit(request)
+        return reply
 
     @staticmethod
     async def submit_and_follow(request, *, stdout, stderr, started, output=True, control=None):
@@ -80,16 +81,15 @@ class SupervisedBackend(Backend):
                 # The launch handshake is bounded by the lifetime of the child
                 # pipe, not by a deadline. The supervisor already owns a socket
                 # endpoint before the program can begin.
-                reply = _submit(request, initial_follower=supervisor, initial_output=output)
+                reply, paths = _submit(request, initial_follower=supervisor, initial_output=output)
             except SubmissionNotStarted as exc:
                 return dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
                                          error=str(exc)), remote_id=None)
             notification = started(reply)
             if inspect.isawaitable(notification):
                 await notification
-            offsets = {"out": 0, "err": 0}
-            live_only = tuple(kind for kind, key in (("out", "output_file"), ("err", "error_file"))
-                              if request.get(key) is None) if control is not None else ()
+            offsets = dict.fromkeys(paths, 0)
+            live_only = tuple(kind for kind, path in paths.items() if path is None) if control is not None else ()
             return await follow_socket(
                 None, offsets, output_callback(stdout, stderr, offsets, live_only=live_only),
                 connection=client, output=output, control=control,
@@ -231,7 +231,7 @@ def _status(handle) -> StatusReply:
     return outcome
 
 
-def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> SubmissionReply:
+def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> tuple[SubmissionReply, dict[str, str | None]]:
     """Submit one process job, preserving the atomic release barrier."""
     if os.name != "posix":
         raise SubmissionNotStarted("Managed local execution requires POSIX process groups and Unix sockets")
@@ -360,4 +360,4 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             if cleanup_fd is not None:
                 os.close(cleanup_fd)
 
-    return {**status_reply(RunState.RUNNING), "remote_id": remote_id}
+    return {**status_reply(RunState.RUNNING), "remote_id": remote_id}, stream_paths(output_path, error_path)
