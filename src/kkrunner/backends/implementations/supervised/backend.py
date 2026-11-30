@@ -291,12 +291,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
             env = os.environ.copy()
             env["KKRunner_RUN_ID"] = run_id
 
-            with ExitStack() as inherited_fds:
-                if initial_follower is not None:
-                    inherited_fds.callback(initial_follower.close)
-                launcher, worker = socket.socketpair()
-                parent_fds.enter_context(launcher)
-                inherited_fds.enter_context(worker)
+            launcher, worker = socket.socketpair()
+            parent_fds.enter_context(launcher)
+            with worker:
                 worker_spec["handshake_fd"] = worker.fileno()
                 env[_SPEC_ENV] = json.dumps(worker_spec, separators=(",", ":"))
                 process = subprocess.Popen(
@@ -310,8 +307,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                     close_fds=True,
                     pass_fds=(worker.fileno(),) + (() if initial_follower is None else (initial_follower.fileno(),)),
                 )
-            # The worker owns its inherited endpoints. The launcher retains
-            # only its side of the release/readiness handshake.
+            if initial_follower is not None:
+                # The caller owns this socket until Popen transfers its endpoint.
+                initial_follower.close()
 
             identity = ProcessIdentity.read(process.pid)
             if identity is None:
