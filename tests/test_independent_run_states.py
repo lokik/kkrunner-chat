@@ -634,7 +634,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                 execution=record.execution.submitted("native-job"))
 
-    async def cancel(target, operation, identity):
+    def cancel(target, operation, identity):
         assert operation.method == "cancel"
         assert identity == "native-job"
         return {"state": "cancelled", "return_code": -15, "output_pending": pending}
@@ -642,7 +642,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     async def unexpected(*args, **kwargs):
         pytest.fail("Cancellation must not collect files or acknowledge the result")
 
-    monkeypatch.setattr(type(target), "call_async", cancel)
+    monkeypatch.setattr(type(target), "call", cancel)
     monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
     monkeypatch.setattr(FileSession, "finalize_async", unexpected)
     cancelled = manager.cancel(record.id)
@@ -926,10 +926,10 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("No native cancellation without an identity")
 
-    monkeypatch.setattr(LocalTarget, "call_async", unexpected)
+    monkeypatch.setattr(LocalTarget, "call", unexpected)
     with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
         client.cancel(record.execution)
     with pytest.raises(UnsupportedCapability, match="No independent cancellation"):

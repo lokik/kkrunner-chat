@@ -32,11 +32,11 @@ def test_cancel_unknown_preserves_native_reply_without_client(tmp_path, monkeypa
     record = stored(manager, tmp_path)
     seen = []
 
-    async def invoke(target, operation, identity):
+    def invoke(target, operation, identity):
         seen.append((target, operation.method, identity))
         return {"state": state.value, "return_code": None}
 
-    monkeypatch.setattr(LocalTarget, "call_async", invoke)
+    monkeypatch.setattr(LocalTarget, "call", invoke)
     monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
     latest = manager.cancel(record.id)
     assert seen == [(record.execution.target, "cancel", "opaque-42")]
@@ -44,40 +44,12 @@ def test_cancel_unknown_preserves_native_reply_without_client(tmp_path, monkeypa
     assert manager.store.get(record.id).state == state
 
 
-def test_cancel_async_uses_callers_loop_and_persists_backend_reply(tmp_path, monkeypatch):
-    import asyncio
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient("kkrunner")
-    record = stored(manager, tmp_path)
-    operations = []
-
-    async def exercise():
-        loop = asyncio.get_running_loop()
-
-        async def invoke(target, operation, identity):
-            assert target == client.target
-            assert asyncio.get_running_loop() is loop
-            assert identity == record.execution.backend_id
-            operations.append(operation.method)
-            assert operation.method == "cancel"
-            return {"state": "cancelled", "return_code": None}
-
-        monkeypatch.setattr(type(client.target), "call_async", invoke)
-        return await manager.cancel_async(record)
-
-    assert asyncio.run(exercise()).state == RunState.CANCELLED
-    assert manager.store.get(record.id).state == RunState.CANCELLED
-    assert operations == ["cancel"]
-    assert manager.store.get(record.id).file_state == RunFileState.DISCOVERING
-
-
 def test_cancellation_connection_error_preserves_unknown(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path)
-    async def unavailable(target, operation, identity):
+    def unavailable(target, operation, identity):
         raise ConnectionError("ssh unavailable")
-    monkeypatch.setattr(LocalTarget, "call_async", unavailable)
+    monkeypatch.setattr(LocalTarget, "call", unavailable)
     with pytest.raises(ConnectionError, match="ssh unavailable"):
         manager.cancel(record.id)
     assert manager.store.get(record.id) == record
@@ -89,9 +61,9 @@ def test_cancel_after_native_exit_does_not_contact_backend(tmp_path, monkeypatch
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = stored(manager, tmp_path, state=RunState.FINISHED)
     record = manager.store.update(record, lambda current: replace(current, file_state=file_state))
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Native execution has already ended")
-    monkeypatch.setattr(LocalTarget, "call_async", unexpected)
+    monkeypatch.setattr(LocalTarget, "call", unexpected)
     assert manager.cancel(record.id) == record
     assert manager.store.get(record.id) == record
 
