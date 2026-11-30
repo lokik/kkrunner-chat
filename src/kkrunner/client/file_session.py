@@ -711,8 +711,8 @@ class FileSession:
                         require_outputs=required and self.output_policy != FileSyncPolicy.NEVER,
                     )
                 self._files = self._files.freeze_outputs()
-            if failures := self._files.failed_files:
-                raise FileNotFoundError(failures[0].availability_message or "File discovery failed")
+            if failure := self._files.first_failed_file:
+                raise FileNotFoundError(failure.availability_message or "File discovery failed")
         except Exception as exc:
             self._files = self._files.fail_pending_files(str(exc))
             raise
@@ -728,9 +728,9 @@ class FileSession:
             if not self.files_are_local:
                 self._collect_remote_results(required, digest_regular_files=digest_regular_files)
                 self._files = self._files.skip_pending_files()
-            if failures := self._files.failed_files:
+            if failure := self._files.first_failed_file:
                 error = FileNotFoundError if self.files_are_local else OSError
-                raise error(failures[0].availability_message or "File collection failed")
+                raise error(failure.availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
             self._files = snapshot_result_files(

@@ -400,7 +400,7 @@ def capture_result_files(result_files, *, require_outputs=True):
 
 def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):
     """Capture resolved files without discovering declarations again."""
-    if result_files.captured_at is not None or result_files.failed_files:
+    if result_files.captured_at is not None or result_files.first_failed_file is not None:
         return result_files
     result_files = result_files.freeze_outputs()
     # Only the concrete entries selected by discovery or transfer belong to

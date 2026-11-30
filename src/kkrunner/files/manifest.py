@@ -344,6 +344,11 @@ class OutputDeclarations:
         return (("output", selected(self.collected(include_streams=include_streams))),
                 ("cache", selected(entry for entry in self.caches if entry.collect)))
 
+    def literal_versions(self):
+        """Last captured output identity for each recorded pathname."""
+        return {entry.version.path: entry.version for entry in self.collected()
+                if entry.version is not None}
+
     def normalized_versions(self):
         """Index output evidence directly by absolute path, without sorting."""
         versions = {}
@@ -604,13 +609,20 @@ class FileManifest:
         # particular it must not replace a literal result of the same spelling.
         return (*unique.values(), *self.failed_declarations)
 
-    @property
-    def failed_files(self):
-        return tuple(dict.fromkeys(chain(
+    def _failed_entries(self):
+        return chain(
             (entry for _, entries in self.outputs.result_groups() for entry in entries
              if entry.availability_state == "failed"),
             self.failed_declarations,
-        )))
+        )
+
+    @property
+    def first_failed_file(self):
+        return next(self._failed_entries(), None)
+
+    @property
+    def failed_files(self):
+        return tuple(dict.fromkeys(self._failed_entries()))
 
     @property
     def availability_state(self):
@@ -631,11 +643,8 @@ class FileManifest:
 
     @property
     def availability_message(self):
-        return next((entry.availability_message for entry in chain(
-            (entry for _, entries in self.outputs.result_groups() for entry in entries
-             if entry.availability_state == "failed"),
-            self.failed_declarations,
-        )), None)
+        failed = self.first_failed_file
+        return None if failed is None else failed.availability_message
 
     def skip_pending_files(self):
         """Skip unresolved files without retracting already published files."""
@@ -782,8 +791,7 @@ class FileManifest:
     @property
     def output_versions(self):
         """Read-only view of the captured identities owned by collected outputs."""
-        versions = {entry.version.path: entry.version for entry in self.outputs.collected()
-                    if entry.version is not None}
+        versions = self.outputs.literal_versions()
         return tuple(versions[path] for path in sorted(versions))
 
     @property
@@ -795,7 +803,7 @@ class FileManifest:
                        and entry.local_path is not None)
         state = FileState.CURRENT
         for observed in chain(map(directory_state, directories),
-                              (version.state() for version in self.output_versions)):
+                              (version.state() for version in self.outputs.literal_versions().values())):
             if observed is FileState.OVERWRITTEN:
                 return observed
             if observed is FileState.UNAVAILABLE or (

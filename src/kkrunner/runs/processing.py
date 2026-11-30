@@ -17,12 +17,12 @@ def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING
 def skipped_collection_fields(files, *, transfers_files):
     """No producer ran; skip pending outputs but retain existing file failures."""
     files = files.skip_pending_files()
-    failed = files.failed_files
+    failed = files.first_failed_file
     return dict(
         files=files,
         file_state=RunFileState.FAILED if failed else RunFileState.DONE,
         file_failure_phase=collection_failure_phase(transfers_files) if failed else None,
-        file_message=(failed[0].availability_message or "File collection failed") if failed else None,
+        file_message=(failed.availability_message or "File collection failed") if failed else None,
     )
 
 
@@ -41,9 +41,9 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
         phase, message = collection_failure_phase(transfers_files, file_state), str(collection_error)
     elif status.failure_phase in NO_EXECUTION_FAILURES:
         return skipped_collection_fields(files, transfers_files=transfers_files)
-    elif (failed := files.failed_files):
+    elif (failed := files.first_failed_file):
         phase = collection_failure_phase(transfers_files, file_state)
-        message = failed[0].availability_message or "File collection failed"
+        message = failed.availability_message or "File collection failed"
     elif files.captured_at is None:
         state = file_state
     else:
@@ -148,8 +148,8 @@ def verify_processing_files(record):
     from kkrunner.files.versions import FileState
 
     manifest = record.files
-    if failed := manifest.failed_files:
-        raise OSError(failed[0].availability_message or "Output artifacts unavailable")
+    if failed := manifest.first_failed_file:
+        raise OSError(failed.availability_message or "Output artifacts unavailable")
     if manifest.state is not FileState.CURRENT:
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
