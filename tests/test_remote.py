@@ -49,8 +49,6 @@ class _OperationLoopbackTransport(LoopbackFileTransfer):
     host = "loopback"
     is_local = False
     python_command = (sys.executable,)
-    start_operation = SshTarget.start_operation
-    follow = SshTarget.follow
 
 
 def observed_pairs(files, source_directory, destination_directory):

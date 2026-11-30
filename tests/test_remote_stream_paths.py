@@ -1,7 +1,8 @@
 """Backend execution handles contain identity, never file path metadata."""
 
 from kkrunner.remote.handles import decode_handle, encode_handle
-from kkrunner.backends.contracts import RecoveryResult
+from kkrunner.backends.implementations.supervised import mailbox
+from kkrunner.backends import SupervisedBackend
 
 
 def test_scheduler_handle_contains_only_native_execution_identity():
@@ -13,13 +14,16 @@ def test_scheduler_handle_contains_only_native_execution_identity():
     ))
 
 
-def test_recovery_stream_locations_are_separate_from_job_reference():
-    handle = encode_handle({"kind": "psij", "executor_name": "slurm", "url": None, "native_id": "123"})
-    recovery = RecoveryResult.found(
-        handle,
-        directory="/scratch/work", output_file="run.out", error_file="run.err",
-    )
-    assert recovery.backend_id == handle
-    assert "run.out" not in decode_handle(handle).values()
-    assert recovery.output_file == "run.out"
-    assert recovery.error_file == "run.err"
+def test_recovery_returns_identity_without_stream_locations(tmp_path, monkeypatch):
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
+    handle = encode_handle({
+        "kind": "kkrunner",
+        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-boot"},
+        "receipt_id": "a" * 32,
+        "socket_path": str(tmp_path / "socket"),
+    })
+    key = "b" * 32
+    mailbox.publish_submission(key, handle)
+    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
+    assert "output_file" not in decode_handle(handle)
+    assert "error_file" not in decode_handle(handle)
