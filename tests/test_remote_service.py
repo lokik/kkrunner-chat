@@ -167,6 +167,38 @@ def test_remote_id_rejects_wrong_field_types():
             decode_handle(encode_handle(handle))
 
 
+@pytest.mark.parametrize("running", [None, False, True])
+def test_supervisor_liveness_does_not_settle_unverified_output(tmp_path, monkeypatch, running):
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = str(tmp_path / "socket")
+    remote_id = encode_handle(handle)
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: running)
+    facts = messages.status_reply(RunState.FINISHED, 0, output_pending=True)
+    (tmp_path / "active").write_text(json.dumps(facts))
+    reply = process_operations.SupervisedBackend.status([remote_id])[0]
+    if running is False:
+        assert reply["state"] == "finished"
+        assert not reply["output_pending"]
+        assert reply["file_error"]
+    else:
+        assert reply == facts
+
+    # The receipt remains authoritative even if liveness cannot be checked.
+    _write_outcome(tmp_path / "unused", RunState.FINISHED, 0)
+    assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.FINISHED, 0)
+
+
+def test_unverified_supervisor_does_not_report_running_from_stale_active(tmp_path, monkeypatch):
+    handle, _, _ = _process_handle(tmp_path)
+    handle["socket_path"] = str(tmp_path / "socket")
+    remote_id = encode_handle(handle)
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: None)
+    (tmp_path / "active").write_text(json.dumps(messages.status_reply(RunState.RUNNING)))
+    assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.UNKNOWN)
+
+
 def test_mailbox_receipt_survives_until_client_ack(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     _, remote_id, outcome = _process_handle(tmp_path)

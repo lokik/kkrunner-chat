@@ -42,7 +42,7 @@ def test_epoch_recycled_pid_is_rejected(monkeypatch):
     identity = ProcessIdentity.read(42)
     assert identity.time_basis == "epoch"
     created.value += 0.001
-    assert not identity.is_running()
+    assert identity.is_running() is False
 
 
 def test_pid_reuse_during_read_is_rejected(monkeypatch):
@@ -62,7 +62,11 @@ def test_failed_read_never_confirms_identity(monkeypatch, error, operation):
         monkeypatch.setattr(psutil, operation, fail)
     else:
         monkeypatch.setattr(psutil.Process, operation, fail)
-    assert not ProcessIdentity(42, 1_700_001_234.56, "epoch").is_running()
+    identity = ProcessIdentity(42, 1_700_001_234.56, "epoch")
+    if isinstance(error, psutil.NoSuchProcess):
+        assert identity.is_running() is False
+    else:
+        assert identity.is_running() is None
 
 
 @pytest.mark.parametrize("status", [psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD])
@@ -81,8 +85,8 @@ def test_tolerance_only_covers_float_roundoff(monkeypatch):
     created = 1_700_000_123.456
     fake_process(monkeypatch, created=created)
     assert ProcessIdentity(42, created + 0.0000005, "epoch").is_running()
-    assert not ProcessIdentity(42, created + 0.00001, "epoch").is_running()
-    assert not ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running()
+    assert ProcessIdentity(42, created + 0.00001, "epoch").is_running() is False
+    assert ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running() is None
 
 
 @pytest.mark.parametrize("pid", [True, 0, -1, "42", None])
@@ -160,7 +164,7 @@ def test_linux_identity_uses_exact_kernel_ticks(synthetic_linux_proc):
     assert original == ProcessIdentity(42, 123456, "linux-ticks", boot_id)
     assert original.is_running()
     write(ticks=123457)
-    assert not original.is_running()
+    assert original.is_running() is False
 
 
 def test_linux_ticks_do_not_lose_integer_precision(synthetic_linux_proc):
@@ -169,7 +173,7 @@ def test_linux_ticks_do_not_lose_integer_precision(synthetic_linux_proc):
     original = ProcessIdentity.read(42)
     assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
     write(ticks=2**53 + 1)
-    assert not original.is_running()
+    assert original.is_running() is False
 
 
 @pytest.mark.parametrize("state", ["Z", "X", "x"])
@@ -188,15 +192,50 @@ def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeyp
         raise error("unavailable")
 
     monkeypatch.setattr(identity_module, operation, fail)
-    assert ProcessIdentity.read(42) is None
-    assert not original.is_running()
+    with pytest.raises(error):
+        ProcessIdentity.read(42)
+    assert original.is_running() is None
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_missing_proc_stat_only_confirms_exit_if_pid_is_absent(synthetic_linux_proc, monkeypatch, exists):
+    original = ProcessIdentity.read(42)
+
+    def missing(*args):
+        raise FileNotFoundError("stat")
+
+    def probe(pid, sig):
+        assert (pid, sig) == (42, 0)
+        if not exists:
+            raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(identity_module, "read_proc_stat", missing)
+    monkeypatch.setattr(os, "kill", probe)
+    assert original.is_running() is (None if exists else False)
+
+    if exists:
+        def denied(pid, sig):
+            raise PermissionError(pid)
+
+        monkeypatch.setattr(os, "kill", denied)
+        assert original.is_running() is None
+
+
+def test_missing_boot_id_is_not_confirmed_exit(synthetic_linux_proc, monkeypatch):
+    original = ProcessIdentity.read(42)
+
+    def missing():
+        raise FileNotFoundError("boot_id")
+
+    monkeypatch.setattr(identity_module, "read_boot_id", missing)
+    assert original.is_running() is None
 
 
 def test_linux_boot_mismatch_rejects_recycled_identity(synthetic_linux_proc, monkeypatch):
     original = ProcessIdentity.read(42)
     monkeypatch.setattr(identity_module, "read_boot_id",
                         lambda: "87654321-1234-4234-8234-123456789abc")
-    assert not original.is_running()
+    assert original.is_running() is False
 
 
 def test_kernel_identity_agrees_with_direct_start_ticks():
