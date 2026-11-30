@@ -177,6 +177,8 @@ class FileManifest:
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
+    # None before input materialization; () is a resolved empty set.
+    input_members: Optional[tuple[FileEntry, ...]] = None
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
     input: Optional[FileEntry] = None
@@ -296,6 +298,16 @@ class FileManifest:
                 self, name,
                 tuple(item if isinstance(item, cls) else cls(**item) for item in items),
             )
+        if self.input_members is not None and (
+                type(self.input_members) is not tuple
+                or any(not isinstance(entry, FileEntry) for entry in self.input_members)):
+            object.__setattr__(self, "input_members", tuple(
+                entry if isinstance(entry, FileEntry) else FileEntry(**entry)
+                for entry in self.input_members
+            ))
+        if self.input_members is not None and any(entry.kind not in ("file", "directory")
+                                                  for entry in self.input_members):
+            raise ValueError("Materialized inputs require literal file or directory entries")
         for name in ("input", "stdout", "stderr", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):
@@ -408,13 +420,14 @@ class FileManifest:
             # Immutable historical evidence: an old runner must not replace
             # the captured digests with its uncaptured in-memory manifest.
             return self
-        if (self.input is not requested.input or self.inputs is not requested.inputs
-                or self.stdin is not requested.stdin) and any(
-                    entry.version is not None for entry in self.input_entries
-                ):
-            # Staging owns both the selected input paths and their identities.
-            # Result publication must not replace either, even with equal facts.
-            return replace(requested, input=self.input, inputs=self.inputs, stdin=self.stdin)
+        if self.input_members is not None and (
+                self.input_members is not requested.input_members
+                or self.input is not requested.input or self.inputs is not requested.inputs
+                or self.stdin is not requested.stdin):
+            # Result publication cannot replace committed input materialization,
+            # even if it is empty or contains no captured versions.
+            return replace(requested, input_members=self.input_members,
+                           input=self.input, inputs=self.inputs, stdin=self.stdin)
         return requested
 
     def skip_pending_files(self):
@@ -453,7 +466,9 @@ class FileManifest:
         )
         if not results_only:
             changes.update(input=mapped(self.input), stdin=mapped(self.stdin),
-                           inputs=tuple(mapped(x) for x in self.inputs))
+                           inputs=tuple(mapped(x) for x in self.inputs),
+                           input_members=None if self.input_members is None else
+                           tuple(mapped(x) for x in self.input_members))
         if mapping is not None:
             changes["mapping"] = mapping
         return self if all(getattr(self, name) == value for name, value in changes.items()) else replace(self, **changes)
@@ -490,6 +505,9 @@ class FileManifest:
 
     @property
     def input_entries(self):
+        """Effective input paths: declarations before staging, literal members after it."""
+        if self.input_members is not None:
+            return self.input_members
         return (*((self.input,) if self.input is not None else ()), *self.inputs,
                 *((self.stdin,) if self.stdin is not None else ()))
 
@@ -516,7 +534,7 @@ class FileManifest:
     def input_versions(self):
         """Read-only view of the captured identities owned by the input entries."""
         versions = {}
-        for entry in self.input_entries:
+        for entry in self.input_members or ():
             if entry.version is not None:
                 versions.setdefault(entry.version.path, entry.version)
         return tuple(versions.values())
@@ -526,7 +544,7 @@ class FileManifest:
         import os
 
         normalized = os.path.abspath(os.path.expanduser(path))
-        return next((entry.version for entry in self.input_entries
+        return next((entry.version for entry in self.input_members or ()
                      if entry.version is not None and os.path.abspath(entry.version.path) == normalized), None)
 
     @property

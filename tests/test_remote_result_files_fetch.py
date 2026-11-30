@@ -872,7 +872,8 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            inputs=(FileEntry(str(source), str(remote / source.name), version=version if captured else None),),
+            inputs=(FileEntry(str(source), str(remote / source.name)),),
+            input_members=(FileEntry(str(source), str(remote / source.name), version=version),) if captured else None,
             captured_at="2026-10-13T08:00:00+00:00" if captured else None,
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -1018,8 +1019,8 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            inputs=(FileEntry(str(local / "input-*.dat"), str(remote / "input-*.dat"), kind="pattern"),
-                    FileEntry(original, remote / original.name, version=version)),
+            inputs=(FileEntry(str(local / "input-*.dat"), str(remote / "input-*.dat"), kind="pattern"),),
+            input_members=(FileEntry(original, remote / original.name, version=version),),
             outputs=(FileEntry(str(local / "output.dat"), str(remote / "output.dat")),),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -1767,7 +1768,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                        availability_state="available",
                        version=version if role in ("output", "captured_without_identity") else None)
     manifest = FileManifest(
-        inputs=(FileEntry(original, remote / original.name, version=version),) if role == "input" else (),
+        input_members=(FileEntry(original, remote / original.name, version=version),) if role == "input" else None,
         outputs=() if role == "input" else (member,),
         captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity") else None,
 
@@ -1987,7 +1988,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
         files=FileManifest(
             mapping=FileMapping(local, remote),
-            inputs=(FileEntry(path, remote / path.name, version=version),) if role == "input" else (),
+            input_members=(FileEntry(path, remote / path.name, version=version),) if role == "input" else None,
             outputs=(FileEntry(path, remote / path.name, version=version),) if role == "output" else (),
         ),
     )
@@ -2017,7 +2018,7 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             outputs=(FileEntry(path, remote / path.name, version=after),),
-            inputs=(FileEntry(path, remote / path.name, version=before),),
+            input_members=(FileEntry(path, remote / path.name, version=before),),
             captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(local, remote),
         ),
@@ -2113,7 +2114,7 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
     if not exists:
         path.unlink()
     files = FileManifest(
-        inputs=(FileEntry(path, version=before),), outputs=(FileEntry(path, version=after),),
+        input_members=(FileEntry(path, version=before),), outputs=(FileEntry(path, version=after),),
         captured_at="2026-10-13T08:00:00+00:00",
     )
     original_stat = os.stat
@@ -2143,7 +2144,7 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
     if not exists:
         path.unlink()
     files = FileManifest(
-        inputs=tuple(FileEntry(v.path, version=v) for v in versions),
+        input_members=tuple(FileEntry(v.path, version=v) for v in versions),
         stdout=FileEntry(path, "/remote/stdout"),
         stderr=FileEntry(path, "/remote/stderr"),
         outputs=(FileEntry(path, optional=True),),
@@ -2174,7 +2175,7 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
     source.unlink()
     result.unlink()
     files = FileManifest(
-        inputs=(source_entry, FileEntry(unused)),
+        input_members=(source_entry, FileEntry(unused)),
         outputs=(result_entry, FileEntry(pending)),
         captured_at="2026-11-30T12:00:00+00:00" if captured else None,
     )
@@ -2197,7 +2198,7 @@ def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path
 
     monkeypatch.chdir(tmp_path)
     files = FileManifest(
-        inputs=(FileEntry("input", version=FileVersion.capture("input")),),
+        input_members=(FileEntry("input", version=FileVersion.capture("input")),),
         outputs=tuple(FileEntry(name, version=FileVersion.capture(name))
                       for name in ("z", "a")),
         captured_at="2026-11-30T12:00:00+00:00",

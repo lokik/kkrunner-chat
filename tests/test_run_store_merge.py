@@ -77,7 +77,7 @@ def test_manifest_merge_preserves_captured_evidence(tmp_path):
     source.write_text("submitted input")
     baseline = FileVersion.capture(source)
     unresolved = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.out"), kind="pattern"),))
-    current = replace(unresolved, inputs=(FileEntry(source, version=baseline),))
+    current = replace(unresolved, input_members=(FileEntry(source, version=baseline),))
     resolved = replace(unresolved,
                        outputs=(FileEntry(local_path=str(tmp_path / "one.out")),))
 
@@ -96,7 +96,7 @@ def test_manifest_merge_preserves_original_input_fingerprints(tmp_path):
     path = tmp_path / "input"
     path.write_text("unchanged")
     baseline = FileVersion.capture(path)
-    original = FileManifest(inputs=(FileEntry(path, version=baseline),))
+    original = FileManifest(input_members=(FileEntry(path, version=baseline),))
     same = replace(original, outputs=(FileEntry(path),))
     assert original.merge_result(same) is same
 
@@ -106,14 +106,14 @@ def test_manifest_merge_preserves_original_input_fingerprints(tmp_path):
     assert changed_stat == baseline
     for incoming in ((changed_stat,), (), (baseline, baseline),
                      (replace(baseline, digest="different"),)):
-        requested = replace(same, inputs=tuple(FileEntry(path, version=v) for v in incoming))
+        requested = replace(same, input_members=tuple(FileEntry(path, version=v) for v in incoming))
         merged = original.merge_result(requested)
-        assert merged.inputs is original.inputs
+        assert merged.input_members is original.input_members
         assert merged.input_versions[0].fingerprint == baseline.fingerprint
         assert merged.outputs == same.outputs
 
-    equivalent = replace(same, inputs=(FileEntry(path, version=replace(baseline)),))
-    assert original.merge_result(equivalent).inputs is original.inputs
+    equivalent = replace(same, input_members=(FileEntry(path, version=replace(baseline)),))
+    assert original.merge_result(equivalent).input_members is original.input_members
 
 
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):

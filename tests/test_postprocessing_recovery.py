@@ -233,7 +233,7 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(
-            inputs=(FileEntry(local_path=str(source), version=FileVersion.capture(source)),),
+            input_members=(FileEntry(local_path=str(source), version=FileVersion.capture(source)),),
             stdout=FileEntry(local_path=str(output)),
         ),
         metadata={"example": {"task": "DOS".upper()}},

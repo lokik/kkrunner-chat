@@ -468,8 +468,9 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
 
     # JSON-style declarations and mutable collections still normalize.
     manifest = FileManifest(
-        inputs=[{"local_path": str(tmp_path / "input"),
-                 "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
+        inputs=[{"local_path": str(tmp_path / "input")}],
+        input_members=[{"local_path": str(tmp_path / "input"),
+                        "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
         outputs=({"local_path": str(tmp_path / "output"),
                   "version": {"path": str(tmp_path / "output"), "fingerprint": None}},),
         caches=[{"local_path": str(tmp_path / "cache")}],
@@ -481,8 +482,8 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
         assert type(entries) is tuple
         assert isinstance(entries[0], cls)
         assert getattr(updated, name) is entries
-    assert isinstance(manifest.inputs[0].version, FileVersion)
-    assert updated.inputs[0].version is manifest.inputs[0].version
+    assert isinstance(manifest.input_members[0].version, FileVersion)
+    assert updated.input_members is manifest.input_members
     assert isinstance(manifest.outputs[0].version, FileVersion)
     assert updated.outputs[0].version is manifest.outputs[0].version
     changed = replace(updated, outputs=(*updated.outputs, {"local_path": str(tmp_path / "other")}))
@@ -660,11 +661,12 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    plan = asyncio.run(session._resolve_inputs(session.files))
+    plan, input_targets = asyncio.run(session._resolve_inputs(session.files))
     assert list(plan) == [str(first), str(second)]
     assert calls == list(plan)
-    assert plan[str(first)].required
-    assert not plan[str(second)].required
+    assert input_targets == set(plan)
+    assert not plan[str(first)].optional
+    assert plan[str(second)].optional
 
 
 
@@ -749,10 +751,12 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), directory=tmp_path, input_files=declarations)
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
-    plan = asyncio.run(session._resolve_inputs(session.files))
-    assert plan[str(path)].required
+    plan, input_targets = asyncio.run(session._resolve_inputs(session.files))
+    assert not plan[str(path)].optional
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-    entry, = (entry for entry in session.files.inputs if entry.local_path == str(path))
+    assert input_targets == {str(path)}
+    entry, = session.files.input_members
+    assert session.files.inputs == session.files.__class__.from_spec(spec).inputs
     assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
@@ -813,7 +817,8 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     session = ExecutionClient().file_session(spec)
     try:
         request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        member, = session.files.inputs
+        member, = session.files.input_members
+        assert tuple(entry.local_path for entry in session.files.inputs) == (str(tmp_path / "part-*.dat"),)
         assert member.local_path == str(first)
         assert not session.files.is_pattern(member)
         assert request["protected_files"] == [str(first)]

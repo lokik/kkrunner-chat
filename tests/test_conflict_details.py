@@ -393,7 +393,7 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
-            inputs=(FileEntry(literal, version=FileVersion(literal, None)),),
+            input_members=(FileEntry(literal, version=FileVersion(literal, None)),),
             outputs=(FileEntry(alias, kind="directory", availability_state="available"),),
             captured_at="2026-11-29T12:00:00+00:00",
         )),
