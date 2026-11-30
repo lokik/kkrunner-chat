@@ -22,6 +22,26 @@ from kkrunner.runs.run import Run
 from .transfer_helpers import LoopbackFileTransfer
 
 
+@pytest.fixture(autouse=True)
+def observe_loopback_batches(monkeypatch):
+    """Only policy tests with explicit transfer hooks need the adapter."""
+    from kkrunner.files import transport
+
+    def substitute(operation, member_operation):
+        async def transfer(target, *args, **kwargs):
+            cls = type(target)
+            if isinstance(target, LoopbackFileTransfer) and (
+                getattr(cls, operation.__name__) is not getattr(LoopbackFileTransfer, operation.__name__)
+                or getattr(cls, member_operation) is not getattr(LoopbackFileTransfer, member_operation)
+            ):
+                return await getattr(target, operation.__name__)(*args, **kwargs)
+            return await operation(target, *args, **kwargs)
+        return transfer
+
+    for batch, member in (("put_files", "put_file"), ("get_files", "get_file")):
+        monkeypatch.setattr(transport, batch, substitute(getattr(transport, batch), member))
+
+
 class _OperationLoopbackTransport(LoopbackFileTransfer):
     """Local subprocess and file transport viewed as a remote SSH target."""
 

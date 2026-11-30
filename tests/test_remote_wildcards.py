@@ -7,7 +7,7 @@ from kkrunner.files import transport as file_transport
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 
-from .test_remote import _processed_run, _text_run
+from .test_remote import _processed_run, _text_run, observe_loopback_batches
 
 
 def test_remote_executor_expands_input_wildcards(tmp_path):

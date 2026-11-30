@@ -1635,6 +1635,7 @@ def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatc
     source, remote, destination = (tmp_path / name for name in ("source", "remote", "destination"))
     source.mkdir()
     (source / "file").write_bytes(b"payload")
+    (source / "second").write_bytes(b"other payload")
     observed = []
     original = LoopbackFileTransfer.call_stream
 
@@ -1646,15 +1647,27 @@ def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatc
     target = LoopbackFileTransfer()
 
     async def check():
-        uploaded = await target.put_files(("file",), source, remote)
-        assert uploaded == {str(remote / "file"): hashlib.sha256(b"payload").hexdigest()}
-        downloaded = await target.get_files(("file",), remote, destination)
-        version = downloaded[str(destination / "file")]
-        assert version.digest == uploaded[str(remote / "file")]
-        assert version.is_current()
-        assert version.path.read_bytes() == b"payload"
+        from kkrunner.files import transport
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("A plain loopback must use the real batch boundary")
+
+        monkeypatch.setattr(LoopbackFileTransfer, "put_files", unexpected)
+        monkeypatch.setattr(LoopbackFileTransfer, "get_files", unexpected)
+        names = ("file", "second")
+        uploaded = await transport.put_files(target, names, source, remote)
+        assert uploaded == {
+            str(remote / name): hashlib.sha256((source / name).read_bytes()).hexdigest()
+            for name in names
+        }
+        downloaded = await transport.get_files(target, names, remote, destination)
+        for name in names:
+            version = downloaded[str(destination / name)]
+            assert version.digest == uploaded[str(remote / name)]
+            assert version.is_current()
+            assert version.path.read_bytes() == (source / name).read_bytes()
         with pytest.raises(FileNotFoundError):
-            await target.get_files(("missing",), remote, destination)
+            await transport.get_files(target, ("missing",), remote, destination)
 
     asyncio.run(check())
     assert observed == [receive_and_publish_archive, send_archive, send_archive]
