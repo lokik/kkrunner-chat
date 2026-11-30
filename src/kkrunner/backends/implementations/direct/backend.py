@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply
-from kkrunner.backends.support.process import prepare_mpi, start_piped_process, stop_process_group
+from kkrunner.backends.support.process import collect_piped_process, prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
@@ -142,7 +142,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -190,6 +190,7 @@ class DirectBackend(Backend):
             nonlocal identity, cancelled, observation_error, output_drained
             child = stopping = exited = None
             completed = False
+            owns_pipes = False
             tasks = []
             with ExitStack() as resources:
                 stdin_path = request.get("stdin")
@@ -227,16 +228,18 @@ class DirectBackend(Backend):
                     cancelled = True
                     stop()
 
-                async def read_control():
+                async def read_control(stop_requested):
+                    nonlocal cancelled
                     # Only attached Direct owns native pipes and lifetime.
                     try:
                         while line := await control.readline():
                             if line.strip() == b"cancel":
-                                cancel()
+                                cancelled = True
+                                stop_requested.set_result(None)
                                 return
                     finally:
-                        if child.returncode is None:
-                            stop()
+                        if child.returncode is None and not stop_requested.done():
+                            stop_requested.set_result(None)
 
                 async def wait_native():
                     nonlocal completed
@@ -250,13 +253,12 @@ class DirectBackend(Backend):
                     completed = True
                     return code
 
-                async def pump(source, sink, kind):
-                    while data := await source.read(65536):
-                        target = outputs.get(kind)
-                        if target is not None:
-                            target.write(data)
-                            target.flush()
-                        await deliver_output(sink, data)
+                async def emit(kind, data):
+                    target = outputs.get(kind)
+                    if target is not None:
+                        target.write(data)
+                        target.flush()
+                    await deliver_output(stdout if kind == "out" else stderr, data)
 
                 async def feed_input():
                     # Only attached execution can depend on the caller's feeder.
@@ -340,31 +342,25 @@ class DirectBackend(Backend):
                             output=output, poll_interval=0.2, cancel=cancel,
                         )
                     else:
-                        control_task = asyncio.create_task(read_control())
-                        output_tasks = [
-                            asyncio.create_task(pump(child.stdout, stdout, "out")),
-                            asyncio.create_task(pump(child.stderr, stderr, "err")),
-                        ]
-                        native_wait = asyncio.create_task(wait_native())
-                        tasks.extend((control_task, native_wait, *output_tasks))
-                        # Native attached pipes must be drained before returning.
-                        code, *_ = await asyncio.gather(native_wait, *output_tasks)
-                        if stopping is not None:
-                            await stopping
+                        stop_requested = asyncio.get_running_loop().create_future()
+                        control_task = asyncio.create_task(read_control(stop_requested))
+                        tasks.append(control_task)
+                        owns_pipes = True
+                        code = await collect_piped_process(child, exited, stop_requested, emit)
                         if control_task.done():
                             control_task.result()
                     if input_task is not None and input_task.done():
                         input_task.result()
                     return code
                 except BaseException:
-                    if child is not None and not detached:
+                    if child is not None and not detached and not owns_pipes:
                         stop()
                     raise
                 finally:
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
-                    if child is not None and child.returncode is None and not detached:
+                    if child is not None and child.returncode is None and not detached and not owns_pipes:
                         stop()
                     if stopping is not None and child is not None and not completed:
                         await stopping
