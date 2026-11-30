@@ -61,15 +61,15 @@ class _ControlledExecution:
         self.cancel_calls = 0
         self.observation_calls = 0
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
+    def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         self.entered.set()
-        if not await asyncio.to_thread(self.release.wait, 5):
+        if not self.release.wait(5):
             raise TimeoutError("test did not release submit")
         if self.fail_submit == "unknown":
             raise OSError("submit reply lost")
         if self.fail_submit:
             raise SubmissionNotStarted("submission rejected")
-        return "job-1", ExecutionStatus(RunState.QUEUED)
+        return "job-1", ExecutionStatus(RunState.QUEUED), None
 
     async def observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
         self.observation_calls += 1
@@ -516,9 +516,12 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
 
     original = execution.submit
 
-    async def submit(*args, **kwargs):
-        seen.append(run._output_requested.enabled)
-        return await original(*args, **kwargs)
+    def submit(*args, **kwargs):
+        async def inspect():
+            seen.append(run._output_requested.enabled)
+
+        run_on_client_loop_sync(inspect)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(run_module, "OutputSubscription", subscription)
     monkeypatch.setattr(execution, "submit", submit)
@@ -587,9 +590,9 @@ def test_queued_cancel_does_not_contact_backend_after_native_completion(monkeypa
     run, execution, request = _controlled_job()
     original_submit = execution.submit
 
-    async def submit(*args, **kwargs):
-        identity, _ = await original_submit(*args, **kwargs)
-        return identity, ExecutionStatus(RunState.FINISHED, return_code=0)
+    def submit(*args, **kwargs):
+        identity, _, interrupted = original_submit(*args, **kwargs)
+        return identity, ExecutionStatus(RunState.FINISHED, return_code=0), interrupted
 
     execution.submit = submit
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -804,10 +807,10 @@ def test_native_submission_transaction_runs_on_caller_thread(monkeypatch):
         assert get_ident() == caller
         return begin(prelaunch)
 
-    async def native_submit(*args, **kwargs):
-        assert get_ident() != caller
+    def native_submit(*args, **kwargs):
+        assert get_ident() == caller
         assert job.state == RunState.SUBMITTING
-        return await submit(*args, **kwargs)
+        return submit(*args, **kwargs)
 
     monkeypatch.setattr(job, "_begin_native_submission", commit)
     monkeypatch.setattr(execution, "submit", native_submit)

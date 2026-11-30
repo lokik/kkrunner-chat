@@ -18,7 +18,7 @@ def test_run_retains_submission_failure(tmp_path, monkeypatch):
     )
     failure = SubmissionNotStarted("submission rejected")
 
-    async def reject(*args, **kwargs):
+    def reject(*args, **kwargs):
         raise failure
 
     monkeypatch.setattr(run._binding, "submit", reject)

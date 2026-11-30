@@ -43,11 +43,11 @@ def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acqu
     run = ExecutionClient(backend).create_run(spec)
     assert stdout.close_calls == stderr.close_calls == 0
 
-    async def submit(*args, **kwargs):
+    def submit(*args, **kwargs):
         from pathlib import Path
         Path(stdout.name).write_text("output")
         Path(stderr.name).write_text("output")
-        return "job-1", ExecutionStatus(RunState.RUNNING)
+        return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -72,8 +72,8 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
     )
     run = ExecutionClient(SupervisedBackend).create_run(spec)
 
-    async def submit(*args, **kwargs):
-        return "job-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -207,8 +207,8 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     run = client.create_run(spec)
     job = run
 
-    async def submit(*args, **kwargs):
-        return "job-1", ExecutionStatus(RunState.RUNNING)
+    def submit(*args, **kwargs):
+        return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def finished(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
@@ -335,9 +335,9 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
 
         monkeypatch.setattr(FileSession, "prepare_submission", prepare)
 
-    async def submit(*args, **kwargs):
+    def submit(*args, **kwargs):
         submitted.append(True)
-        return "native-1", ExecutionStatus(RunState.RUNNING)
+        return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
 

@@ -1,7 +1,5 @@
 """Native submission confirmation follows the certainty of the reply."""
 
-import asyncio
-
 import pytest
 
 from kkrunner.backends import configured_backend
@@ -32,15 +30,16 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         async def open_call(self, *args, **kwargs):
             return Call()
 
-        async def call_async(self, *args, **kwargs):
+        def call(self, *args, **kwargs):
             return facts
 
-    async def exercise():
+    def exercise():
         binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         if "remote_id" in facts:
-            identity, status = await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
+            identity, status, interrupted = binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert identity == "accepted"
+            assert interrupted is None
             assert status == decode_job_status(facts)
             assert not hasattr(binding, "backend_id")
             return
@@ -49,15 +48,15 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         )
         if rejected:
             with pytest.raises(SubmissionNotStarted) as exc:
-                await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
+                binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert exc.value.status == decode_job_status(facts)
             assert str(exc.value) == facts.get("error", "Backend rejected submission")
         else:
             with pytest.raises(ObservationUnavailable):
-                await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
+                binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
         assert not hasattr(binding, "backend_id")
 
-    asyncio.run(exercise())
+    exercise()
 
 
 @pytest.mark.parametrize("accepted", [False, True])
@@ -76,21 +75,21 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
         async def open_call(self, *args, **kwargs):
             return Call()
 
-    async def exercise():
+    def exercise():
         binding = ExecutionBinding(configured_backend("direct"), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         with warnings.catch_warnings():
             warnings.simplefilter("error", MpiNotFoundWarning)
             expected = ObservationUnavailable if accepted else SubmissionNotStarted
             with pytest.raises(expected) as error:
-                await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+                binding.submit({}, lambda *_: None, detached=True, follow_options=options)
         if accepted:
             assert error.value.backend_id == "accepted"
             assert isinstance(error.value.__cause__, MpiNotFoundWarning)
         else:
             assert str(error.value) == "cannot launch"
 
-    asyncio.run(exercise())
+    exercise()
 
 
 @pytest.mark.parametrize("backend", ["direct", "kkrunner"])
@@ -110,15 +109,15 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
                 raise failure
             return call
 
-    async def exercise():
+    def exercise():
         binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         with pytest.raises(OSError) as error:
-            await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+            binding.submit({}, lambda *_: None, detached=True, follow_options=options)
         assert error.value is failure
         assert binding._call is (call if stage == "acceptance" else None)
 
-    asyncio.run(exercise())
+    exercise()
 
 
 @pytest.mark.parametrize("valid", [False, True])
@@ -144,18 +143,19 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
             calls.append("open")
             return Call()
 
-    async def exercise():
+    def exercise():
         binding = ExecutionBinding(configured_backend("direct"), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         if valid:
-            identity, _ = await binding.submit(
+            identity, _, interrupted = binding.submit(
                 {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
             )
             assert identity == "accepted"
+            assert interrupted is None
             assert calls == ["validate", "open"]
         else:
             with pytest.raises(SubmissionNotStarted) as error:
-                await binding.submit(
+                binding.submit(
                     {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
                 )
             assert error.value.__cause__ is failure
@@ -163,4 +163,35 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
             assert calls == ["validate"]
             assert binding._call is None
 
-    asyncio.run(exercise())
+    exercise()
+
+
+@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
+def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypatch):
+    from kkrunner.client import backend_execution
+
+    interrupt = KeyboardInterrupt("submission waiter interrupted")
+    original_wait = backend_execution.wait_on_client_loop
+
+    def wait(*args, **kwargs):
+        completed, deferred = original_wait(*args, **kwargs)
+        assert deferred is None
+        return completed, interrupt
+
+    class Call:
+        async def submission(self):
+            return {"remote_id": "accepted", "state": "running"}
+
+    class Target:
+        async def open_call(self, *args, **kwargs):
+            return Call()
+
+    monkeypatch.setattr(backend_execution, "wait_on_client_loop", wait)
+    binding = ExecutionBinding(configured_backend(backend), Target())
+    identity, status, deferred = binding.submit(
+        {}, lambda *_: None, detached=True,
+        follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
+    )
+    assert identity == "accepted"
+    assert status == decode_job_status({"state": "running"})
+    assert deferred is interrupt

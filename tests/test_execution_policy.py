@@ -90,9 +90,9 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
 class _UnknownExecution:
 
 
-    async def submit(self, request, on_output, **options):
+    def submit(self, request, on_output, **options):
         from kkrunner.execution import ExecutionStatus
-        return "native", ExecutionStatus(RunState.QUEUED)
+        return "native", ExecutionStatus(RunState.QUEUED), None
 
     async def observe(self, backend_id, on_output, **options):
         from kkrunner.execution import ExecutionStatus
@@ -123,7 +123,7 @@ def _project_wrapper(tmp_path, monkeypatch, error):
     spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path)))
     runner = client.create_run(spec, tracked=manager)
 
-    async def rejected(*args, **kwargs):
+    def rejected(*args, **kwargs):
         raise error
 
     monkeypatch.setattr(runner._binding, "submit", rejected)

@@ -144,7 +144,7 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     )
     run = ExecutionClient(DirectBackend, target=_LoopbackSshTransport()).create_run(spec, tracked=False)
 
-    async def rejected(self, request, on_output, *, output_requested=None):
+    def rejected(self, request, on_output, **options):
         raise RuntimeError("lost submit response")
 
     monkeypatch.setattr(ExecutionBinding, "submit", rejected)
@@ -162,9 +162,9 @@ def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkey
     submissions = []
     original = ExecutionBinding.submit
 
-    async def submit(self, *args, **kwargs):
+    def submit(self, *args, **kwargs):
         submissions.append(self)
-        return await original(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
 
     monkeypatch.setattr(ExecutionBinding, "submit", submit)
     spec = ExecutionSpec(
