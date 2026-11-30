@@ -511,3 +511,45 @@ def test_sync_refresh_without_pending_work_never_enters_client_loop(tmp_path, mo
     monkeypatch.setattr(store, "get", read)
     assert manager.refresh((current, current)) == (current, current)
     assert reads == [record.id]
+
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("owned", [False, True])
+def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, memory, owned):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+    from kkrunner.execution import FailurePhase
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = manager.reserve(manager.new_record(directory=tmp_path), preprocessing=True)
+    caller = get_ident()
+    recover = manager.recover_preprocessing
+    calls = []
+
+    def recover_local(snapshot):
+        assert get_ident() == caller
+        calls.append(snapshot.key)
+        return recover(snapshot)
+
+    monkeypatch.setattr(manager, "recover_preprocessing", recover_local)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Local preprocessing needs no client loop"))
+    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No native operation"))
+    owner = store.observation_lock(record)
+    if owned:
+        assert owner.acquire(blocking=False)
+    try:
+        first, second = manager.refresh((record, record))
+        assert first == second == store.get(record.id)
+        assert calls == [record.key]
+        if owned:
+            assert first == record
+        else:
+            assert first.file_state == RunFileState.FAILED
+            assert first.file_failure_phase == FailurePhase.PREPROCESSING
+    finally:
+        if owned:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
