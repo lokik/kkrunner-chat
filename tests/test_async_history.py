@@ -74,46 +74,6 @@ def test_cancelled_history_lookup_releases_acquired_file_ownership(tmp_path, mon
     asyncio.run(scenario())
 
 
-def test_native_cancellation_publication_finishes_before_async_waiter_returns(tmp_path, monkeypatch):
-    from kkrunner.client import backend_execution
-
-    store = MemoryRunStore()
-    manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
-    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                           execution=record.execution.submitted("native-job"))
-    entered, release = Event(), Event()
-    original = store.update
-
-    def update(*args, **kwargs):
-        entered.set()
-        assert release.wait(10)
-        return original(*args, **kwargs)
-
-    async def cancel(*args, **kwargs):
-        return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
-
-    monkeypatch.setattr(store, "update", update)
-    monkeypatch.setattr(backend_execution, "cancel_native_async", cancel)
-
-    async def scenario():
-        task = asyncio.create_task(manager.cancel_async(record))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not task.done()
-            task.cancel()
-            await asyncio.sleep(0)
-            assert not task.done()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        assert store.get(record.id).state == RunState.CANCELLED
-        assert store.get(record.id).file_state == RunFileState.WAITING
-
-    asyncio.run(scenario())
-
-
 def test_reservation_recovery_wait_does_not_block_loop(tmp_path, monkeypatch):
     manager = RunManager(MemoryRunStore())
     record = manager.new_record(directory=tmp_path)
@@ -273,10 +233,10 @@ def test_history_cancel_publishes_file_failure_only_without_live_owner(tmp_path,
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                            execution=record.execution.submitted("native-job"))
 
-    async def cancel(*args, **kwargs):
+    def cancel(*args, **kwargs):
         return ExecutionStatus(RunState.CANCELLED, return_code=-15, file_error="publication failed")
 
-    monkeypatch.setattr(backend_execution, "cancel_native_async", cancel)
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
     owner = store.observation_lock(record)
     if owned:
         assert owner.acquire(blocking=False)
@@ -319,10 +279,9 @@ def test_sync_cancel_terminal_history_never_enters_client_loop(tmp_path, monkeyp
     assert reads == [record.id]
 
 
-def test_sync_cancel_resolves_once_before_native_client_loop(tmp_path, monkeypatch):
+def test_sync_cancel_resolves_and_publishes_on_calling_thread(tmp_path, monkeypatch):
     from threading import get_ident
     from kkrunner.client import backend_execution
-    from kkrunner.support.client_loop import run_on_client_loop_sync
 
     store = MemoryRunStore()
     manager = RunManager(store)
@@ -333,24 +292,37 @@ def test_sync_cancel_resolves_once_before_native_client_loop(tmp_path, monkeypat
     get = store.get
     reads = []
 
-    async def get_loop():
-        return asyncio.get_running_loop()
-
-    shared = run_on_client_loop_sync(get_loop)
+    update = store.update
+    events = []
 
     def read(run_id):
+        assert get_ident() == caller
         reads.append((run_id, get_ident()))
         return get(run_id)
 
-    async def cancel(backend, target, backend_id):
-        assert asyncio.get_running_loop() is shared
+    def cancel(backend, target, backend_id):
+        assert get_ident() == caller
         assert backend_id == "native-job"
         assert reads == [(record.id, caller)]
+        events.append("native")
         return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
 
+    def publish(*args, **kwargs):
+        assert get_ident() == caller
+        assert events == ["native"]
+        events.append("published")
+        return update(*args, **kwargs)
+
+    def unexpected_loop(*args, **kwargs):
+        pytest.fail("Historical cancellation must not enter the client loop")
+
     monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr(backend_execution, "cancel_native_async", cancel)
+    monkeypatch.setattr(store, "update", publish)
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync", unexpected_loop)
+    assert not hasattr(manager, "cancel_async")
     result = manager.cancel(record.id)
     assert result.state == RunState.CANCELLED
     assert result.file_state == RunFileState.WAITING
+    assert events == ["native", "published"]
     assert get(record.id) == result
