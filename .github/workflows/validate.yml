@@ -98,7 +98,7 @@ jobs:
         run: |
           python -m pip install pytest dist/*.whl
           python -m pip check
-      - name: Test native Slurm and PSI/J in Docker
+      - name: Test native Slurm, PSI/J and SSH in Docker
         env:
           KKRUNNER_RUN_DOCKER_TESTS: '1'
           PYTHONPATH: ''
@@ -114,7 +114,8 @@ jobs:
                   source.extractall(directory)
               root = next(Path(directory).iterdir())
               subprocess.run(
-                  [sys.executable, '-m', 'pytest', '-v', '-s', 'tests/test_psij_slurm.py'],
+                  [sys.executable, '-m', 'pytest', '-v', '-s',
+                   'tests/test_psij_slurm.py', 'tests/test_ssh_standalone.py'],
                   cwd=root, check=True,
               )
           PY
