@@ -331,25 +331,20 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
 
 @pytest.mark.parametrize("processed", [False, True])
 def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, processed):
-    from kkrunner.runs.base import ExecutionResources
     from kkrunner.runs.processing import ProcessingPending
 
     manager = RunManager(MemoryRunStore())
     client = ExecutionClient(SupervisedBackend)
     parser = (lambda outcome: "parsed") if processed else None
-    released = []
-    resources = ExecutionResources(on_detach=lambda: released.append(True))
     run = client.create_run(
         ExecutionSpec((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="out"),
-        tracked=manager, process_result=parser, owned_resources=resources,
+        tracked=manager, process_result=parser,
     )
     run.submit()
     other = manager.attach(run.record, process_result=parser)
     try:
         with pytest.raises(RuntimeError, match="A live client owns this run"):
             run.wait()
-        assert not resources.closed
-        assert released == []
         other.wait()
     finally:
         other.close()
@@ -374,8 +369,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
         assert run.wait().return_code == 0
     assert run.files == published.files
     assert manager.store.get(run.id) == published
-    assert resources.closed
-    assert released == [True]
+    assert (tmp_path / "out").read_text() == "42\n"
 
 
 def test_tracked_async_receipts_use_callers_loop(tmp_path, monkeypatch):

@@ -7,20 +7,11 @@ from threading import Event, Thread
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunState
+from kkrunner import ExecutionSpec, FileSpec, RunState
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.client import ExecutionClient
-from kkrunner.runs.base import ExecutionResources
 from kkrunner.runs.run import Run
-
-
-class _Resource:
-    def __init__(self):
-        self.closed = False
-
-    def close(self):
-        self.closed = True
 
 
 class _ControlledExecution:
@@ -76,46 +67,42 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
 
 
 def test_public_run_latches_cancel_before_submit(tmp_path):
-    resource = _Resource()
-    job, execution, _ = _controlled_job(prepare=False, owned_resources=ExecutionResources(resource))
+    job, execution, _ = _controlled_job(prepare=False)
     run = job
     run.cancel().result(timeout=3)
     assert run.state is RunState.CANCELLED
-    assert not resource.closed
     assert not execution.entered.is_set()
     with pytest.raises(asyncio.CancelledError):
         run.run()
-    assert resource.closed
     assert not execution.entered.is_set()
 
 
-def test_prelaunch_cancellation_leaves_cleanup_to_close(tmp_path):
-    resource = _Resource()
+def test_prelaunch_cancellation_preserves_application_input(tmp_path):
+    path = tmp_path / "input"
+    path.write_text("data")
     run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), directory=tmp_path),
-        owned_resources=ExecutionResources(resource),
+        ExecutionSpec(("true",), directory=tmp_path, input_file=path),
     )
     assert run.cancel().result(timeout=5) is None
     assert run.state is RunState.CANCELLED
-    assert not resource.closed
     run.close()
-    assert resource.closed
+    assert path.read_text() == "data"
 
 
 def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
     entered, release = Event(), Event()
-    resource = _Resource()
+    path = tmp_path / "input"
 
     def preprocess():
+        path.write_text("data")
         entered.set()
         assert release.wait(5)
-        assert not resource.closed
+        assert path.read_text() == "data"
 
     run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), directory=tmp_path), preprocess=preprocess,
-        owned_resources=ExecutionResources(resource),
+        ExecutionSpec(("true",), directory=tmp_path, input_file=FileSpec(path, write=True)), preprocess=preprocess,
     )
     with ThreadPoolExecutor(max_workers=1) as pool:
         outcome = pool.submit(run.run)
@@ -123,12 +110,12 @@ def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path
             assert entered.wait(5)
             assert run.cancel().result(timeout=5) is None
             assert run.state is RunState.CANCELLED
-            assert not resource.closed
+            assert path.read_text() == "data"
         finally:
             release.set()
         with pytest.raises(asyncio.CancelledError):
             outcome.result(timeout=5)
-    assert resource.closed
+    assert path.read_text() == "data"
     assert run.backend_id is None
 
 
@@ -164,18 +151,6 @@ def test_cancel_during_submit_is_dispatched_after_submission(submit_only):
         assert job.state is RunState.CANCELLED
         assert job.cancel().result(timeout=5) is None
         assert execution.cancel_calls == 1
-
-
-def test_cancel_started_run_does_not_close_owned_resources_before_monitor_finishes():
-    resource = _Resource()
-    resources = ExecutionResources(resource)
-    job, execution, _ = _controlled_job(already_running=True, owned_resources=resources)
-    run = job
-    future = run.cancel()
-    future.result(timeout=5)
-    assert not resources.closed
-    assert not resource.closed
-    assert execution.cancel_calls == 1
 
 
 def test_attached_job_observes_only_in_the_caller():
@@ -486,30 +461,6 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
         cancelled.result(timeout=5)
         assert outcome.result(timeout=5).state == RunState.CANCELLED
     assert execution.cancel_calls == 1
-
-
-def test_prelaunch_cancellation_does_not_repeat_failed_resource_cleanup(tmp_path):
-    calls = []
-
-    class Resource:
-        def close(self):
-            calls.append("close")
-            raise OSError("resource cleanup failed")
-
-    run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), directory=tmp_path),
-        owned_resources=ExecutionResources(Resource()),
-    )
-    # Untracked cancellation preserves the cancellation exception rather
-    # than replacing it with a secondary resource cleanup error.
-    assert run.cancel().result(timeout=5) is None
-    assert run.state is RunState.CANCELLED
-    assert calls == []
-    with pytest.raises(asyncio.CancelledError):
-        run.run()
-    assert run.cancel().result(timeout=5) is None
-    run.close()
-    assert calls == ["close"]
 
 
 def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_path, monkeypatch):

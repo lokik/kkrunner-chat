@@ -1,6 +1,7 @@
 """Client preprocessing owns its reservation before generating input files."""
 
 import sys
+from pathlib import Path
 from dataclasses import replace
 
 import pytest
@@ -239,62 +240,6 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
 
 
-@pytest.mark.parametrize("outcome", ["success", "processing", "parser-error", "preprocessing-error", "cleanup-error"])
-def test_terminal_publication_follows_actual_resource_cleanup(tmp_path, outcome):
-    from kkrunner.runs.base import ExecutionResources
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    other = RunManager(RunStore(tmp_path / "runs"))
-    spec = ExecutionSpec((sys.executable, "-c", "print('result')"), directory=tmp_path,
-                         output_file="out")
-    proposed = other.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
-    seen = []
-
-    class Resource:
-        def close(self):
-            pytest.fail("Durable execution must preserve recoverable files")
-
-        def detach(self):
-            current = manager.store.get(run.id)
-            assert current.is_active
-            assert not run.file_state.is_terminal
-            assert other.conflicts(proposed) == (current,)
-            if outcome != "preprocessing-error":
-                assert (tmp_path / "out").read_text().strip() == "result"
-            seen.append(current.file_state)
-            if outcome == "cleanup-error":
-                raise OSError("cleanup error")
-
-    def preprocess():
-        if outcome == "preprocessing-error":
-            raise ValueError("preprocessing error")
-
-    def process(result):
-        if outcome == "parser-error":
-            raise ValueError("parser error")
-        return result
-
-    resource = Resource()
-    run = ExecutionClient().create_run(spec, tracked=manager, preprocess=preprocess,
-        process_result=process if outcome in ("processing", "parser-error") else None,
-        owned_resources=ExecutionResources(resource, on_detach=resource.detach),
-    )
-    if outcome.endswith("-error"):
-        with pytest.raises((ValueError, OSError), match="error"):
-            run.run()
-    else:
-        run.run()
-    assert len(seen) == 1
-    current = manager.store.get(run.id)
-    assert current.state == (RunState.NEW if outcome == "preprocessing-error" else RunState.FINISHED)
-    assert current.file_state == (RunFileState.FAILED if outcome.endswith("-error") else
-                                  RunFileState.POSTPROCESSED if outcome == "processing" else RunFileState.DONE)
-    assert not other.conflicts(proposed)
-    if outcome != "preprocessing-error":
-        assert current.files.output_versions
-        assert (tmp_path / "out").exists()
-
-
 def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
     from kkrunner.execution import ExecutionStatus
     from kkrunner.backends import SupervisedBackend
@@ -329,55 +274,6 @@ def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypa
     with manager.store.observation_lock(active):
         with pytest.raises(RuntimeError, match="live client"):
             manager.attach(active, client=client)
-
-
-def test_cleanup_error_is_visible_to_completion_callback(tmp_path):
-    from threading import Event
-    from kkrunner.runs.base import ExecutionResources
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    done, seen = Event(), []
-
-    class Resource:
-        def close(self):
-            raise OSError("cleanup error")
-
-    def completed(result):
-        seen.append((run.state, run.record.file_state, run.file_failure_phase))
-        done.set()
-
-    run = ExecutionClient().create_run(ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path), tracked=manager,
-        owned_resources=ExecutionResources(Resource()), callback=completed,
-    )
-    with pytest.raises(OSError, match="cleanup error"):
-        run.run()
-    assert done.is_set()
-    assert seen == [(RunState.FINISHED, RunFileState.FAILED, FailurePhase.FILES)]
-    assert str(run.exception) == "cleanup error"
-
-
-def test_memory_run_can_delete_owned_temporary_files_on_completion(tmp_path):
-    from kkrunner import MemoryRunStore
-    from kkrunner.runs.base import ExecutionResources
-
-    manager = RunManager(MemoryRunStore())
-    output = tmp_path / "out"
-
-    class Resource:
-        def close(self):
-            assert manager.store.get(run.id).is_active
-            assert output.read_text().strip() == "result"
-            output.unlink()
-
-    run = ExecutionClient().create_run(ExecutionSpec(
-            (sys.executable, "-c", "print('result')"), directory=tmp_path, output_file=output,
-        ), tracked=manager,
-        owned_resources=ExecutionResources(Resource(), on_detach=lambda: pytest.fail("unexpected detach")),
-    )
-    run.run()
-    assert manager.store.get(run.id).state == RunState.FINISHED
-    assert manager.store.get(run.id).files.output_versions
-    assert not output.exists()
 
 
 def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
@@ -528,7 +424,6 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
 
 def test_untracked_completion_keeps_one_record_without_registering(tmp_path, monkeypatch):
     from kkrunner import MemoryRunStore
-    from kkrunner.runs.base import ExecutionResources
 
     def unexpected(*args, **kwargs):
         pytest.fail("Untracked execution must not access any store")
@@ -536,8 +431,6 @@ def test_untracked_completion_keeps_one_record_without_registering(tmp_path, mon
     monkeypatch.setattr(MemoryRunStore, "save", unexpected)
     monkeypatch.setattr(RunStore, "save", unexpected)
     monkeypatch.setattr(RunManager, "get_default", unexpected)
-    seen = []
-
     def preprocess():
         assert run.record.file_state == run.file_state == RunFileState.PREPROCESSING
         assert run.record.store is None
@@ -546,19 +439,12 @@ def test_untracked_completion_keeps_one_record_without_registering(tmp_path, mon
         assert run.record.file_state == run.file_state == RunFileState.POSTPROCESSING
         return outcome.return_code
 
-    class Resource:
-        def close(self):
-            assert run.record.file_state == RunFileState.POSTPROCESSING
-            seen.append(run.record.id)
-
     run = ExecutionClient().create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path),
         preprocess=preprocess, process_result=process,
-        owned_resources=ExecutionResources(Resource()),
     )
     identity = run.id
     assert run.run() == 0
-    assert seen == [identity]
     assert run.record.id == identity
     assert run.record.store is None
     assert run.record.state == RunState.FINISHED
@@ -651,3 +537,68 @@ def test_scoped_reservation_conflicts_and_releases_on_exception(tmp_path, memory
             raise RuntimeError("preprocessing failed")
     assert not store.runs()
     assert manager.reserve(proposed).store is store
+
+
+@pytest.mark.parametrize("tracked", ["none", "memory", "disk"])
+def test_application_files_outlive_run(tmp_path, tracked):
+    from kkrunner import MemoryRunStore
+    manager = (False if tracked == "none" else
+               RunManager(MemoryRunStore() if tracked == "memory" else RunStore(tmp_path / "runs")))
+    output = tmp_path / "out"
+    run = ExecutionClient().create_run(
+        ExecutionSpec((sys.executable, "-c", "print('result')"), directory=tmp_path, output_file=output),
+        tracked=manager,
+        process_result=lambda outcome: outcome.output_file,
+    )
+    result_path = run.run()
+    run.close()
+    assert Path(result_path).read_text().strip() == "result"
+    assert run.file_state == RunFileState.POSTPROCESSED
+    output.unlink()  # The application decides when its files are no longer needed.
+
+
+@pytest.mark.parametrize("outcome", ["success", "processing", "parser-error", "preprocessing-error"])
+def test_completion_publishes_files_before_releasing_reservation(tmp_path, outcome):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    other = RunManager(RunStore(tmp_path / "runs"))
+    spec = ExecutionSpec((sys.executable, "-c", "print('result')"), directory=tmp_path,
+                         output_file="out")
+    proposed = other.new_record(directory=tmp_path, files=FileManifest.from_spec(spec))
+    seen = []
+
+    def preprocess():
+        current = manager.store.get(run.id)
+        assert current.is_active
+        assert other.conflicts(proposed) == (current,)
+        if outcome == "preprocessing-error":
+            raise ValueError("preprocessing error")
+
+    def process(result):
+        current = manager.store.get(run.id)
+        assert current.is_active
+        assert other.conflicts(proposed) == (current,)
+        assert (tmp_path / "out").read_text().strip() == "result"
+        if outcome == "parser-error":
+            raise ValueError("parser error")
+        return result
+
+    def completed(result):
+        current = manager.store.get(run.id)
+        seen.append(current.file_state)
+
+    run = ExecutionClient().create_run(spec, tracked=manager, preprocess=preprocess,
+        process_result=process if outcome in ("processing", "parser-error") else None,
+        callback=completed,
+    )
+    if outcome.endswith("-error"):
+        with pytest.raises(ValueError, match="error"):
+            run.run()
+    else:
+        run.run()
+    current = manager.store.get(run.id)
+    assert current.file_state == (RunFileState.FAILED if outcome.endswith("-error") else
+                                  RunFileState.POSTPROCESSED if outcome == "processing" else RunFileState.DONE)
+    assert not other.conflicts(proposed)
+    if outcome != "preprocessing-error":
+        assert seen == [current.file_state]
+        assert (tmp_path / "out").exists()

@@ -261,3 +261,7 @@ For repeated commands, [configure an execution client](docs/client.rst) once.
 For advanced lifecycle control, see the [Python quickstart](docs/quickstart.rst).
 
 [Development and tests](docs/development.rst) · [Architecture](docs/architecture.md) · [MIT license](LICENCE)
+
+### Application file ownership
+
+A run owns its execution I/O handles, not the application's working directory or files. Keep those paths available while execution, collection, or later result access may require them. Use application-side context managers or result ownership for temporary workspaces. Detached or uncertain executions require a workspace that survives the client. Closing a Run never deletes application files.
