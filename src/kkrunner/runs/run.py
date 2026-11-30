@@ -403,7 +403,10 @@ class Run:
                             and (completion is None or completion["file_state"] != RunFileState.FAILED)):
                         files = completion.get("files") if completion is not None else None
                         completion = self._failed_files(
-                            collection_failure_phase(not self._file_session.files_are_local, self.file_state), close_error,
+                            collection_failure_phase(
+                                requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem),
+                                self.file_state,
+                            ), close_error,
                         )
                         if files is not None:
                             completion["files"] = files
