@@ -667,13 +667,15 @@ def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_unbound_native_observation_preserves_stale_snapshot_and_store(tmp_path, memory):
+def test_refresh_rejects_unbound_snapshot_without_changing_history(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.reserve(RunRecord.new(directory=tmp_path))
     stale = RunRecord(**record.to_dict())
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    updated = manager._history_reference(stale).update_native(ExecutionStatus(RunState.QUEUED))
+    with pytest.raises(ValueError, match="store-bound RunRecords"):
+        manager.refresh((stale,))
+    updated = record.update_native(ExecutionStatus(RunState.QUEUED))
     assert updated == running
     assert updated.store is store
     assert stale.store is None
@@ -780,7 +782,8 @@ def test_foreign_candidate_store_is_checked_even_if_not_configured(tmp_path, mem
     # The caller need not configure the record's owner as a conflict store.
     for manager in (RunManager(), RunManager(MemoryRunStore())):
         assert manager.conflicts(candidate) == (active,)
-        with manager._history_edit(candidate) as current:
+        with manager._try_file_ownership(candidate, required=True) as (current, owned):
+            assert owned
             with pytest.raises(DuplicateSubmissionError) as exc:
                 asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING))
         assert exc.value.conflicts == (active,)
@@ -826,8 +829,7 @@ def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_err
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", unexpected)
         with lock:
-            with manager._observation_scope(record) as current:
-                assert current is None
+            assert manager._apply_file_observation(record) == record
 
     def missing(*args):
         assert not lock.acquire(blocking=False)

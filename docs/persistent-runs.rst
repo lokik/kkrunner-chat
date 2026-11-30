@@ -126,6 +126,9 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   files. Use the existing observer or ``manager.collect_files(id)`` once
   output publication is confirmed.
 * ``manager.refresh()`` reconciles backend facts and durable terminal receipts.
+  Explicit ``manager.refresh(records)`` accepts store-bound records returned by
+  a store or tracked run. Use the owning store to load serialized snapshots
+  before refreshing; the manager does not infer a storage namespace.
 * ``manager.complete(record, status)`` accepts an already confirmed terminal
   ``ExecutionStatus`` and uses the same output collection as refresh, without querying
   the backend. It respects pending publication and exclusive file ownership;
