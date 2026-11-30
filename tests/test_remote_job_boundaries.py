@@ -445,7 +445,8 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog):
 
 @pytest.mark.parametrize("when", ["before_start", "observing"])
 @pytest.mark.parametrize("detached", [False, True])
-def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, detached):
+@pytest.mark.parametrize("terminal", [False, True])
+def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, detached, terminal, monkeypatch):
     from threading import Event
 
     from kkrunner.backends import SupervisedBackend
@@ -479,7 +480,11 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
                         WorkingDirectory(str(tmp_path)))
     job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
-                     initial_status=ExecutionStatus(RunState.RUNNING))
+                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
+                                     if terminal else ExecutionStatus(RunState.RUNNING)))
+    if terminal:
+        monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
+                            pytest.fail("Confirmed terminal state needs no loss publication"))
     if when == "before_start":
         job.stop_observation()
     from concurrent.futures import ThreadPoolExecutor
@@ -489,11 +494,35 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
             assert started.wait(5)
             job.stop_observation()
             job.stop_observation()
-        assert future.result(timeout=5).return_code is None
-    assert job.state == RunState.UNKNOWN
+        assert future.result(timeout=5).return_code == (0 if terminal else None)
+    assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     assert job.backend_id == "opaque"
     assert job.record.detached is detached
     assert started.is_set() == stopped.is_set() == (when == "observing")
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_interrupted_observer_does_not_publish_loss_after_native_completion(terminal, monkeypatch):
+    execution = _BackendExecution()
+    job = native_run(execution, backend_id="existing", detached=True,
+                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
+                                     if terminal else ExecutionStatus(RunState.RUNNING)))
+    lost = job._observation_lost
+    publications = []
+
+    async def follow(*args, **kwargs):
+        raise asyncio.CancelledError("Observer interrupted")
+
+    def record_loss(*args, **kwargs):
+        publications.append(True)
+        return lost(*args, **kwargs)
+
+    monkeypatch.setattr(execution, "observe", follow)
+    monkeypatch.setattr(job, "_observation_lost", record_loss)
+    with pytest.raises(asyncio.CancelledError, match="Observer interrupted"):
+        drive_native(job)
+    assert publications == ([] if terminal else [True])
+    assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
 
 
 def test_late_status_query_does_not_replace_stream_completion(tmp_path):

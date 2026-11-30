@@ -815,15 +815,18 @@ class Run:
                     follow_options=follow_options, detached=before.detached,
                 ))
         if detached:
-            await run_blocking(self._observation_lost, "Observation detached", before=before)
+            if not self.state.is_terminal:
+                await run_blocking(self._observation_lost, "Observation detached", before=before)
             return
         try:
             status, output_error = await self._observer
         except asyncio.CancelledError as exc:
             if not self._observation_stopped.is_set():
-                await finish_blocking(self._observation_lost, str(exc), before=before)
+                if not self.state.is_terminal:
+                    await finish_blocking(self._observation_lost, str(exc), before=before)
                 raise
-            await run_blocking(self._observation_lost, "Observation detached", before=before)
+            if not self.state.is_terminal:
+                await run_blocking(self._observation_lost, "Observation detached", before=before)
             return
         except Exception as exc:
             queried = self.record
@@ -842,7 +845,8 @@ class Run:
                 _logger.warning("Output observation interrupted: %s", exc)
             return
         except BaseException as exc:
-            await finish_blocking(self._observation_lost, str(exc), before=before)
+            if not self.state.is_terminal:
+                await finish_blocking(self._observation_lost, str(exc), before=before)
             raise
         if output_error is not None:
             _logger.warning("Output delivery failed: %s", output_error)
