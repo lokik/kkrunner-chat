@@ -144,23 +144,35 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
 
 def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "[literal]*"
-    missing = tmp_path / "missing"
+    missing, denied = tmp_path / "missing", tmp_path / "denied"
     first.write_bytes(b"first")
     second.write_bytes(b"second")
-    paths = (str(first), str(missing), str(second), str(first), str(missing))
-    digest = queries.file_digest
-    calls = []
+    paths = tuple(map(str, (first, missing, second, first, missing, denied, denied)))
+    digest, stat_file = queries.file_digest, os.stat
+    calls, stats = [], []
 
     def observe(path):
         calls.append(path)
         return digest(path)
 
+    def inspect(path, *args, **kwargs):
+        if path in paths:
+            stats.append(path)
+        if path == str(denied):
+            raise PermissionError(errno.EACCES, "denied", path)
+        return stat_file(path, *args, **kwargs)
+
     monkeypatch.setattr(queries, "file_digest", observe)
+    monkeypatch.setattr(queries.os, "stat", inspect)
     results = queries.query_files(iter(paths), digest=True)
     assert [item["path"] for item in results] == list(paths)
     assert calls == [str(first), str(second)]
+    assert stats == list(map(str, (first, first, missing, second, second, denied)))
     assert results[0] == results[3] and results[0] is not results[3]
     assert results[1] == results[4] == {"path": str(missing), "status": "missing"}
+    assert results[5] == results[6] and results[5] is not results[6]
+    assert results[5]["status"] == "error"
+    assert results[5]["error"]["errno"] == errno.EACCES
     assert results[2]["digest"] == digest(second)
 
 
