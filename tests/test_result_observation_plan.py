@@ -203,7 +203,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     session = FileSession(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = {str(remote): None}
-    missing = file_session_module._stage_regular_inputs(session.target, session.files, 
+    missing = file_session_module._stage_regular_inputs(session.target, session.files,
         {str(remote): entry}, tmp_path, digests,
     )
     assert not missing
@@ -405,7 +405,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             return super().call(operation, *args, **kwargs)
 
     session = FileSession(Target(), files)
-    captured = file_session_module._materialize_inputs(session.target, 
+    captured = file_session_module._materialize_inputs(session.target,
         files, plan, {present, missing}, sync=False, digest_inputs=digest_inputs,
     )
     assert len(calls) == 1
