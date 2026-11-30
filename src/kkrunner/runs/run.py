@@ -27,8 +27,8 @@ from kkrunner.runs.base import (
 )
 from kkrunner.runs.files import acknowledge_receipts
 from kkrunner.runs.processing import (
-    ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
-    process_captured_outcome, skipped_collection_fields,
+    ProcessingPending, captured_outcome, check_processing, collection_failure_phase, collect_result_files,
+    process_captured_outcome, skipped_collection_fields, verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
@@ -255,7 +255,7 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    def _failed_files(self, exc, completion=None, *, phase=None):
+    def _failed_files(self, exc, *, files=None, phase=None):
         """Classify a completion error without discarding collected evidence."""
         if phase is None:
             record = self._record
@@ -268,8 +268,8 @@ class Run:
                 phase = collection_failure_phase(transfers, record.file_state)
         fields = dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
                       file_message=str(exc))
-        if completion is not None and completion.get("files") is not None:
-            fields["files"] = completion["files"]
+        if files is not None:
+            fields["files"] = files
         return fields
 
     def snapshot_file(self, file, *, destination=None):
@@ -297,7 +297,7 @@ class Run:
 
     async def _finish_async(self, *, request=None, handles=(), on_submitted=None, local_io=None, follow_options=None):
         """Observe execution once, then independently finalize its files."""
-        completion = None
+        receipt = None
         pending = None
         accepted = request is None
         if accepted:
@@ -370,53 +370,18 @@ class Run:
                 fields, error = await collect_result_files(
                     record, close_error=close_error, publish_progress=self._set_file_state,
                 )
-                completion = fields
-                state = fields["file_state"]
-                if state == RunFileState.FAILED:
-                    self._exception = error if error is not None else OSError(fields["file_message"])
+                receipt, interrupted = await finish_blocking(self._complete_collection, fields, error)
+                if interrupted is not None and self._exception is None:
+                    self._exception = interrupted
+                if receipt is None or receipt.file_state != RunFileState.READY or interrupted is not None:
                     return
-                if state == RunFileState.DONE:
-                    self.result, interrupted = await finish_blocking(
-                        captured_outcome, fields["files"], self._record,
-                    )
-                    if interrupted is not None and self._exception is None:
-                        self._exception = interrupted
-                    return
-                _, interrupted = await finish_blocking(
-                    self._set_file_state, RunFileState.READY, files=fields["files"],
-                )
-                completion = None
-                if interrupted is not None:
-                    if self._exception is None:
-                        self._exception = interrupted
-                    return
+            else:
+                receipt = record
             if self._process_result is None:
                 pending = ProcessingPending("Postprocessing requires a client callback")
-                self.result = None
                 return
-            try:
-                _, interrupted = await finish_blocking(self._begin_processing)
-                if interrupted is not None:
-                    if self._exception is None:
-                        self._exception = interrupted
-            except ProcessingPending as exc:
-                pending = exc
-                self.result = None
-                return
-            except BaseException as exc:
-                self.result = None
-                self._exception = exc
-                completion = self._failed_files(exc, phase=FailurePhase.POSTPROCESSING)
-                return
-            processed, interrupted = await finish_blocking(
-                process_captured_outcome, self._record, self._process_result,
-            )
-            self.result, completion, error = processed
-            # The processor has completed its attempt even if its async owner
-            # was cancelled. Publish the actual outcome before reporting it.
-            if error is not None:
-                self._exception = error
-            elif interrupted is not None and self._exception is None:
+            (receipt, pending), interrupted = await finish_blocking(self._complete_processing)
+            if interrupted is not None and self._exception is None:
                 self._exception = interrupted
         except BaseException as exc:
             if not accepted:
@@ -424,48 +389,94 @@ class Run:
                     raise self._exception from exc
                 raise
             self._exception = exc
-            if self.state.is_terminal:
-                # Interrupted collection publishes progress before propagating.
-                # Preserve a classified result if its subsequent publication failed.
-                completion = self._failed_files(exc, completion)
+            if self.state.is_terminal and self._record.is_active:
+                # Interrupted collection already published any partial progress.
+                closing, handles = handles, ()
+                if closing:
+                    try:
+                        await finish_blocking(_close_distinct, closing)
+                    except BaseException:
+                        pass  # The original failure takes precedence.
+                receipt, _ = await finish_blocking(self._publish_completion, **self._failed_files(exc))
         finally:
             if accepted:
-                await self._settle_async(completion, handles=handles, pending=pending)
+                await self._settle_async(receipt, handles=handles, pending=pending)
 
-    def _begin_processing(self):
-        with self._lock:
-            self._record = begin_processing(self._record)
+    def _complete_collection(self, fields, error):
+        """Consume and publish the collection result while still owning the files."""
+        state = fields["file_state"]
+        if state == RunFileState.FAILED:
+            self._exception = error if error is not None else OSError(fields["file_message"])
+        elif state == RunFileState.DONE:
+            try:
+                self.result = captured_outcome(fields["files"], self._record)
+            except BaseException as exc:
+                self._exception = exc
+                fields = self._failed_files(exc, files=fields["files"])
+        return self._publish_completion(**fields)
 
-    def _settle_files(self, completion, handles):
-        """Close streams and commit file completion before releasing ownership."""
-        receipt = None
+    def _complete_processing(self):
+        """Claim, execute and publish one processor attempt under file ownership."""
+        try:
+            check_processing(self._record)
+            verify_processing_files(self._record)
+        except ProcessingPending as exc:
+            self.result = None
+            receipt = self._record if self.file_state == RunFileState.READY else None
+            return receipt, exc
+        except BaseException as exc:
+            self.result = None
+            self._exception = exc
+            fields = self._failed_files(exc, phase=FailurePhase.POSTPROCESSING)
+        else:
+            if self._publish_completion(file_state=RunFileState.POSTPROCESSING) is None:
+                return None, None
+            try:
+                self.result, fields, error = process_captured_outcome(self._record, self._process_result)
+            except BaseException as exc:
+                self.result = None
+                self._exception = exc
+                fields = self._failed_files(exc, phase=FailurePhase.POSTPROCESSING)
+            else:
+                if error is not None:
+                    self._exception = error
+        return self._publish_completion(**fields), None
+
+    def _publish_completion(self, **fields):
+        """Return only a confirmed commit; uncertain writes must not be acknowledged."""
+        if not self._record.is_active:
+            return None
+        try:
+            self._set_file_state(**fields)
+        except BaseException as exc:
+            if self._exception is None:
+                self._exception = exc
+            # Reconcile the uncertain write at its own operation boundary.
+            if self._record.store is not None:
+                try:
+                    with self._lock:
+                        self._record = resolve_record(self._record, self._record.store)
+                except BaseException:
+                    pass  # Keep the original publication failure.
+            return None
+        return self._record
+
+    def _settle_files(self, receipt, handles):
+        """Close remaining streams and release file ownership."""
         try:
             with self._end_file_ownership(handles) as close_error:
                 if close_error is not None:
                     if self._exception is None:
                         self._exception = close_error
-                    if (self.state.is_terminal and self._record.is_active
-                            and (completion is None or completion["file_state"] != RunFileState.FAILED)):
-                        completion = self._failed_files(close_error, completion)
-                record = self._record
-                try:
-                    if record.is_active and completion is not None:
-                        # Commit before releasing the file reservation.
-                        self._set_file_state(**completion)
-                        receipt = self._record
-                finally:
-                    if receipt is None and record.store is not None:
-                        with self._lock:
-                            self._record = resolve_record(record, record.store)
-                if self._record.file_state == RunFileState.READY:
-                    receipt = self._record
+                    if self.state.is_terminal and self._record.is_active:
+                        receipt = self._publish_completion(**self._failed_files(close_error))
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
         return receipt
 
-    async def _settle_async(self, completion, *, handles=(), pending=None):
-        receipt, interrupted = await finish_blocking(self._settle_files, completion, handles)
+    async def _settle_async(self, receipt, *, handles=(), pending=None):
+        receipt, interrupted = await finish_blocking(self._settle_files, receipt, handles)
         if interrupted is not None and self._exception is None:
             self._exception = interrupted
         # Receipt cleanup is independent of file ownership. A slow or

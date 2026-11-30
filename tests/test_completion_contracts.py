@@ -1156,10 +1156,12 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
             raise failure
 
         monkeypatch.setattr(run, "_set_file_state", publish)
-        completion = dict(files=captured, file_state=RunFileState.DONE)
+        receipt = run._complete_collection(dict(files=captured, file_state=RunFileState.DONE), None)
+        assert receipt is None
+        assert run.record == manager.store.get(run.id)
     else:
-        run.record.update_files(files=captured, file_state=RunFileState.READY)
-        completion = None
+        receipt = run._complete_collection(dict(files=captured, file_state=RunFileState.READY), None)
+        assert receipt is run.record
 
     async def acknowledge(current, **kwargs):
         assert current == manager.store.get(run.id)
@@ -1175,13 +1177,52 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 
     monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
     run.callback = notify
-    asyncio.run(run._settle_async(completion, pending=pending))
+    asyncio.run(run._settle_async(receipt, pending=pending))
 
     assert run.record == manager.store.get(run.id)
     assert run.file_state == (RunFileState.DONE if publish_error else RunFileState.READY)
     assert run.exception is (failure if publish_error else ack_error)
     assert acknowledged == ([] if publish_error else [run.record])
-    assert notified == [None]
+    assert notified == [run.result]
+
+
+@pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED])
+def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypatch, phase):
+    from kkrunner import ExecutionSpec
+    from kkrunner.runs import run as run_module
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    processed, acknowledged = [], []
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(("true",), directory=tmp_path), tracked=manager,
+        process_result=lambda outcome: processed.append(outcome) or "parsed",
+    )
+    failure = OSError("publication uncertain")
+    from kkrunner.runs.records import RunRecord
+    original = RunRecord.update_files
+
+    def publish(record, **fields):
+        updated = original(record, **fields)
+        if fields.get("file_state") == phase:
+            raise failure
+        return updated
+
+    async def acknowledge(*args, **kwargs):
+        if kwargs.get("result"):
+            acknowledged.append(args)
+
+    monkeypatch.setattr(RunRecord, "update_files", publish)
+    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
+    with pytest.raises(OSError) as caught:
+        run.run()
+    assert caught.value is failure
+    saved = manager.store.get(run.id)
+    assert saved.file_state == phase
+    assert saved.files.captured_at is not None
+    assert saved == run.record
+    assert len(processed) == (1 if phase == RunFileState.POSTPROCESSED else 0)
+    # Submission acknowledgement is separate; only the result ACK is forbidden.
+    assert not acknowledged
 
 
 def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_path):
