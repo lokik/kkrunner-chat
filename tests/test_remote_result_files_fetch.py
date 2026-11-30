@@ -400,7 +400,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             files = FileManifest(
                 outputs=(entry,) if concurrent == "remote_writer" else (),
                 inputs=(entry,) if concurrent == "remote_reader" else (),
-                mapping=FileMapping(str(unrelated.parent), str(remote), input_sync="never"),
+                mapping=FileMapping(str(unrelated.parent), str(remote)), input_sync="never",
             )
             proposed = other.new_record(directory=unrelated.parent, remote_directory=remote,
                                         target=client.target, files=files)
@@ -1365,7 +1365,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
         files=FileManifest(
             caches=tuple(FileEntry(local / name, remote / name, availability_state="pending")
                          for name in ("first.cache", "second.cache")),
-            mapping=FileMapping(local, remote, output_sync=policy),
+            mapping=FileMapping(local, remote), output_sync=policy,
         ),
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
@@ -1420,7 +1420,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     files = FileManifest(
         outputs=declarations if kind == "output" else (),
         caches=declarations if kind == "cache" else (),
-        mapping=FileMapping(local, remote, output_sync="always"),
+        mapping=FileMapping(local, remote), output_sync="always",
     )
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target, files=files,
@@ -1723,7 +1723,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
             outputs=(FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),),
-            mapping=FileMapping(local, remote, output_sync="never"),
+            mapping=FileMapping(local, remote), output_sync="never",
         ),
     )
 
@@ -2253,7 +2253,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
             outputs=tuple(FileEntry(local / name, remote / name, availability_state="pending",
                                     kind="pattern" if "*" in name else "file")
                           for name in ("result.dat", "*.dat", "result*.dat")),
-            mapping=FileMapping(local, remote, output_sync="always"),
+            mapping=FileMapping(local, remote), output_sync="always",
         ),
     ))
     session = FileSession.from_attachment(target, record.files)
@@ -2354,7 +2354,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     files = FileManifest(
         outputs=(FileEntry(pattern, remote / pattern.name, kind="pattern", optional=optional,
                            availability_state="pending"),),
-        mapping=FileMapping(local, remote, output_sync="always"),
+        mapping=FileMapping(local, remote), output_sync="always",
     )
     session = FileSession(_OperationLoopbackTransport(), files,
                           WorkingDirectory(local, remote))
@@ -2413,7 +2413,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
                           availability_state="pending"),
                 FileEntry(local / pending, remote / pending, availability_state="pending"),
             ),
-            mapping=FileMapping(local, remote, output_sync="always"),
+            mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
     attempts = []
@@ -2453,7 +2453,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     out = FileEntry(local / "out", remote / "out", availability_state="pending")
     missing = FileEntry(local / "err", remote / "err", availability_state="pending")
     files = FileManifest(stdout=out, stderr=missing, outputs=(out,),
-                         caches=(out,), mapping=FileMapping(local, remote, output_sync="always"))
+                         caches=(out,), mapping=FileMapping(local, remote), output_sync="always")
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
     record = record.update_native(ExecutionStatus(RunState.CANCELLED))
     from dataclasses import replace
@@ -2506,7 +2506,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(stdout=stream, caches=(declaration,),
-                           mapping=FileMapping(local, remote, output_sync="always")),
+                           mapping=FileMapping(local, remote), output_sync="always"),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
                      file_state=RunFileState.COLLECTING)
@@ -2540,7 +2540,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
         files=FileManifest(
             stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"),
             stderr=FileEntry(second, remote / second.name, availability_state="pending"),
-            mapping=FileMapping(local, remote, output_sync="always"),
+            mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
@@ -2617,7 +2617,7 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             stdout=FileEntry(path, remote / path.name, version=original, availability_state="available"),
-            mapping=FileMapping(local, remote, output_sync="always"),
+            mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),

@@ -23,8 +23,8 @@ def test_independent_staging_declarations_share_target(tmp_path):
     assert a.local_root == b.local_root == str(tmp_path.resolve())
     assert a.remote_root == "/scratch/one"
     assert b.remote_root == "/scratch/two"
-    assert a.input_sync == "always"
-    assert b.input_sync == "missing"
+    assert first.input_sync == "always"
+    assert second.input_sync == "missing"
 
 
 def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkeypatch):
@@ -333,8 +333,8 @@ def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
 
 def test_collector_uses_committed_mapping_without_staging(tmp_path):
     target = SshTarget("cluster")
-    mapping = FileMapping(tmp_path, "/remote", input_sync="missing", output_sync="always")
-    files = FileManifest(mapping=mapping)
+    mapping = FileMapping(tmp_path, "/remote")
+    files = FileManifest(mapping=mapping, input_sync="missing", output_sync="always")
     session = FileSession.from_attachment(target, files)
     assert session.files is files
     assert session.target is target
@@ -342,3 +342,39 @@ def test_collector_uses_committed_mapping_without_staging(tmp_path):
     assert session.input_policy.value == "missing"
     assert session.output_policy.value == "always"
     assert not hasattr(session, "context")
+
+
+def test_one_mapping_has_independent_run_policies(tmp_path):
+    from dataclasses import asdict
+
+    mapping = FileMapping(tmp_path, "/remote", filesystem_id="cluster-disk")
+    first = FileManifest(mapping=mapping, input_sync="missing", output_sync="never")
+    second = FileManifest(mapping=mapping, input_sync="always", output_sync="changed")
+    assert first.mapping is second.mapping is mapping
+    assert (first.input_sync, first.output_sync) == ("missing", "never")
+    assert (second.input_sync, second.output_sync) == ("always", "changed")
+    for files in (first, second):
+        serialized = asdict(files)
+        assert set(serialized["mapping"]) == {
+            "local_root", "remote_root", "filesystem_id", "shared_filesystem",
+        }
+        assert FileManifest(**serialized) == files
+    with pytest.raises(TypeError):
+        FileMapping(tmp_path, "/remote", input_sync="never")
+
+
+def test_submission_commits_mapping_and_policies_together(tmp_path):
+    client = ExecutionClient(target=SshTarget("cluster"))
+    from kkrunner import ExecutionSpec
+    mapping_options = dict(local_root=tmp_path, remote_root="/remote")
+    first, second = (
+        client.file_session(ExecutionSpec(
+            ("true",), directory=tmp_path,
+            staging=StagingSpec(**mapping_options, input_sync=policy, output_sync=policy),
+        )) for policy in ("missing", "never")
+    )
+    _, a = asyncio.run(first.submission_footprint_async())
+    _, b = asyncio.run(second.submission_footprint_async())
+    assert a.mapping == b.mapping
+    assert a.input_sync == a.output_sync == "missing"
+    assert b.input_sync == b.output_sync == "never"

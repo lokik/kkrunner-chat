@@ -115,13 +115,13 @@ class FileSession:
     def input_policy(self):
         if self.files_are_local or self.files.mapping is None:
             return FileSyncPolicy.NEVER
-        return FileSyncPolicy(self.files.mapping.input_sync)
+        return FileSyncPolicy(self.files.input_sync)
 
     @property
     def output_policy(self):
         if self.files_are_local or self.files.mapping is None:
             return FileSyncPolicy.NEVER
-        return FileSyncPolicy(self.files.mapping.output_sync)
+        return FileSyncPolicy(self.files.output_sync)
 
     @property
     def local_root(self):
@@ -687,8 +687,16 @@ class FileSession:
             if self._staging is None:
                 raise RuntimeError("Submission requires a file mapping declaration")
             mapping = await self._staging.resolve_mapping(self.target)
+            transfer = file_transport.requires_file_transfer(
+                self.target, shared_filesystem=mapping.shared_filesystem,
+            )
+            files = replace(
+                self._files,
+                input_sync=self._staging.input_sync if transfer else FileSyncPolicy.NEVER.value,
+                output_sync=self._staging.output_sync if transfer else FileSyncPolicy.NEVER.value,
+            )
             self._files, self._directory = await run_blocking(
-                mapping.map_footprint, self._files, self._directory,
+                mapping.map_footprint, files, self._directory,
             )
         self._staging = None
         return self.working_directory, self._files

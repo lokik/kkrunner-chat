@@ -144,7 +144,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
             FileEntry(local / "tree", remote / "tree", kind="tree"),
         ),
-        mapping=FileMapping(local, remote, output_sync="always"),
+        mapping=FileMapping(local, remote), output_sync="always",
     )
     session = FileSession(Target(), files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -800,7 +800,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     (parent / "part-first.dat").write_text("first")
     files = FileManifest(outputs=(FileEntry(local / name, remote / name,
                                             kind="tree" if tree else "pattern"),),
-                         mapping=FileMapping(local, remote, output_sync="always"))
+                         mapping=FileMapping(local, remote), output_sync="always")
     session = FileSession(_OperationLoopbackTransport(),
                           files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)

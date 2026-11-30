@@ -285,16 +285,17 @@ def test_file_sync_policy_validation_uses_the_runtime_enum():
     assert RemoteFileSyncPolicy is FileSyncPolicy
     for input_policy in FileSyncPolicy:
         for output_policy in FileSyncPolicy:
-            mapping = FileMapping("/local", "/remote", input_policy, output_policy)
-            assert type(mapping.input_sync) is str
-            assert type(mapping.output_sync) is str
-            assert mapping.input_sync == input_policy.value
-            assert mapping.output_sync == output_policy.value
-            assert FileMapping(**asdict(mapping)) == mapping
+            manifest = FileManifest(mapping=FileMapping("/local", "/remote"),
+                                    input_sync=input_policy, output_sync=output_policy)
+            assert type(manifest.input_sync) is str
+            assert type(manifest.output_sync) is str
+            assert manifest.input_sync == input_policy.value
+            assert manifest.output_sync == output_policy.value
+            assert FileManifest(**asdict(manifest)) == manifest
     with pytest.raises(ValueError, match="synchronization policy"):
-        FileMapping("/local", "/remote", input_sync="unsupported")
+        FileManifest(input_sync="unsupported")
     with pytest.raises(ValueError, match="synchronization policy"):
-        FileMapping("/local", "/remote", output_sync="unsupported")
+        FileManifest(output_sync="unsupported")
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))

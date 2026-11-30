@@ -26,7 +26,7 @@ def test_remote_output_reservation_follows_local_transfer_policy(tmp_path, kind,
         return manager.new_record(
             directory=tmp_path, remote_directory="/work", target=SshTarget(host),
             files=FileManifest(
-                mapping=FileMapping(str(tmp_path), "/work", output_sync=policy),
+                mapping=FileMapping(str(tmp_path), "/work"), output_sync=policy,
                 **declarations,
             ),
         )
@@ -63,7 +63,7 @@ def test_explicit_local_write_is_reserved_even_without_transfer(tmp_path):
         manifest = FileManifest.from_spec(ExecutionSpec(("true",), directory=str(tmp_path), output_file=stream))
         manifest = replace(
             manifest, stdout=replace(manifest.stdout, remote_path="/work/out"),
-            mapping=FileMapping(str(tmp_path), "/work", output_sync="never"),
+            mapping=FileMapping(str(tmp_path), "/work"), output_sync="never",
         )
         remote = manager.new_record(
             directory=tmp_path, remote_directory="/work", target=SshTarget("first"), files=manifest,
@@ -109,7 +109,7 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
             inputs=(FileEntry(source / "inp", "/work/inp"),),
             outputs=(FileEntry(source / "out", "/work/out"),
                      FileEntry(source / "scratch", "/work/scratch", collect=False)),
-            mapping=FileMapping(source, "/work", output_sync=policy),
+            mapping=FileMapping(source, "/work"), output_sync=policy,
         ),
     )
     collecting = replace(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING)
@@ -119,7 +119,7 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
         return manager.new_record(
             directory=destination, remote_directory="/work", target=target,
             files=FileManifest(
-                mapping=FileMapping(destination, "/work", input_sync="never"),
+                mapping=FileMapping(destination, "/work"), input_sync="never",
                 **({"outputs": (entry,)} if write else {"inputs": (entry,)}),
             ),
         )
@@ -191,7 +191,7 @@ def test_explicit_writes_reuse_the_same_path_projection(tmp_path, monkeypatch, p
             inputs=(entry("input"),),
             outputs=(entry("out"), entry("scratch", collect=False)),
             caches=(entry("cache"),),
-            mapping=FileMapping(tmp_path, "/work", output_sync=policy),
+            mapping=FileMapping(tmp_path, "/work"), output_sync=policy,
         ),
     )
     local = manager.new_record(

@@ -145,35 +145,36 @@ class FileSyncPolicy(str, Enum):
         return source_digest != destination_digest
 
 
-def _normalize_mapping_policy(mapping):
-    """Normalize the shared fields of declared and resolved file mappings."""
+def _validate_mapping(mapping):
+    """Validate filesystem identity independently of transfer policy."""
     if type(mapping.shared_filesystem) is not bool:
         raise TypeError("shared_filesystem must be a bool")
     if mapping.filesystem_id is not None and (not isinstance(mapping.filesystem_id, str) or not mapping.filesystem_id):
         raise ValueError("filesystem_id must be a nonempty string or None")
+
+
+def _normalize_sync_policy(files, *, shared_filesystem):
     for name in ("input_sync", "output_sync"):
         try:
-            value = FileSyncPolicy(getattr(mapping, name))
+            value = FileSyncPolicy(getattr(files, name))
         except ValueError as exc:
             raise ValueError(f"Invalid {name} file synchronization policy") from exc
-        object.__setattr__(mapping, name, (FileSyncPolicy.NEVER if mapping.shared_filesystem else value).value)
+        object.__setattr__(files, name, (FileSyncPolicy.NEVER if shared_filesystem else value).value)
 
 
 @dataclass(frozen=True)
 class FileMapping:
-    """Resolved mapping and transfer policy of this run's file manifest."""
+    """Resolved filesystem namespace, independent of any calculation policy."""
 
     local_root: str
     remote_root: str
-    input_sync: str = FileSyncPolicy.CHANGED.value
-    output_sync: str = FileSyncPolicy.CHANGED.value
     filesystem_id: Optional[str] = None
     shared_filesystem: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "local_root", os.fspath(self.local_root))
         object.__setattr__(self, "remote_root", os.fspath(self.remote_root))
-        _normalize_mapping_policy(self)
+        _validate_mapping(self)
 
     def validated(self):
         """Check an established namespace without adopting a retargeted root."""
@@ -238,6 +239,8 @@ class FileManifest:
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
+    input_sync: str = FileSyncPolicy.CHANGED.value
+    output_sync: str = FileSyncPolicy.CHANGED.value
     # None before input materialization; () is a resolved empty set.
     input_members: Optional[tuple[FileEntry, ...]] = None
     # Concrete target cache observations made before the producer starts.
@@ -398,6 +401,7 @@ class FileManifest:
             object.__setattr__(self, "mapping", FileMapping(**self.mapping))
         elif self.mapping is not None and not isinstance(self.mapping, FileMapping):
             raise TypeError("FileManifest.mapping must be a FileMapping or None")
+        _normalize_sync_policy(self, shared_filesystem=self.shared_filesystem)
 
     @property
     def shared_filesystem(self):

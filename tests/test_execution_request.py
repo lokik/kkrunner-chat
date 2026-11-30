@@ -390,9 +390,10 @@ def test_file_session_uses_saved_mapping_directly(tmp_path):
     from kkrunner.targets import SshTarget
 
     target = SshTarget("cluster")
-    mapping = FileMapping(str(tmp_path), "/remote/project", input_sync="missing",
-                          output_sync="always", filesystem_id="project-fs")
-    session = FileSession.from_attachment(target, FileManifest(mapping=mapping))
+    mapping = FileMapping(str(tmp_path), "/remote/project", filesystem_id="project-fs")
+    session = FileSession.from_attachment(
+        target, FileManifest(mapping=mapping, input_sync="missing", output_sync="always"),
+    )
     assert session.files.mapping is mapping
     assert session.local_root == tmp_path.resolve()
     assert session.input_policy is FileSyncPolicy.MISSING

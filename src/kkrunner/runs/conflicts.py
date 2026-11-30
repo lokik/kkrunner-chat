@@ -98,14 +98,14 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
         if remote and separate:
             return accesses(artifacts), set()
         reads = accesses(files.input_entries)
-        if separate and (files.mapping is None or files.mapping.output_sync != FileSyncPolicy.NEVER):
+        if separate and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER):
             return reads, accesses(artifacts)
         return reads | accesses(artifacts), set()
 
     separate_local = (not remote and directory.remote is not None
                       and files.mapping is not None and not files.shared_filesystem)
-    produce = not separate_local or files.mapping.output_sync != FileSyncPolicy.NEVER
-    upload = remote and files.mapping is not None and files.mapping.input_sync != FileSyncPolicy.NEVER
+    produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
+    upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
     for entry, ref in _entry_references(record, files.input_entries, remote=remote):
         reads.add(ref)

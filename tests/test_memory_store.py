@@ -570,11 +570,11 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
         local = tmp_path / (str(index) if remote else "shared")
         target_path = "/work/result.dat" if remote else None
         entry = FileEntry(local / "result.dat", target_path)
-        mapping = FileMapping(local, "/work", input_sync="never") if remote else None
+        mapping = FileMapping(local, "/work") if remote else None
         files = FileManifest(
             inputs=() if write else (entry,),
             outputs=(entry,) if write else (),
-            mapping=mapping,
+            mapping=mapping, input_sync="never",
         )
         records.append(manager.new_record(
             directory=local, files=files,
