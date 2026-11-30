@@ -6,7 +6,8 @@ import asyncio
 import logging
 
 from kkrunner.backends.support.messages import native_status_reply
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+from kkrunner.backends.support.scheduler import scheduler_status
+from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.support.growing_file_tail import follow_growing_files, controlled_named_files
 
 _STATE_MAP = {
@@ -32,14 +33,7 @@ def psij_status(status, *, attached=False):
     state = _STATE_MAP.get(status.state.name, RunState.UNKNOWN)
     if attached and state == RunState.NEW:
         state = RunState.UNKNOWN
-    code = status.exit_code
-    if state == RunState.FINISHED and code not in (None, 0):
-        state = RunState.FAILED
-    return ExecutionStatus(
-        state, return_code=code,
-        failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
-        message=status.message,
-    )
+    return scheduler_status(state, status.exit_code, status.message)
 
 
 def _load_psij():

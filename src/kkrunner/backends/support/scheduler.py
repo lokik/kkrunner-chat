@@ -2,8 +2,19 @@
 
 from pathlib import Path
 
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import open_new_output
+
+
+def scheduler_status(state, code=None, message=None):
+    """Interpret a mapped scheduler state without discarding native evidence."""
+    if state == RunState.FINISHED and code not in (None, 0):
+        state = RunState.FAILED
+    return ExecutionStatus(state, code,
+                           FailurePhase.EXECUTION if state == RunState.FAILED else None,
+                           message=message)
 
 
 def scheduler_payload(request):

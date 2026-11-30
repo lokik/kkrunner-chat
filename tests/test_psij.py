@@ -586,3 +586,22 @@ def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("psij_state, slurm_state, code, expected", [
+    ("COMPLETED", "COMPLETED", None, RunState.FINISHED),
+    ("COMPLETED", "COMPLETED", 0, RunState.FINISHED),
+    ("COMPLETED", "COMPLETED", 7, RunState.FAILED),
+    ("COMPLETED", "COMPLETED", -9, RunState.FAILED),
+    ("FAILED", "FAILED", 0, RunState.FAILED),
+    ("CANCELED", "CANCELLED", 7, RunState.CANCELLED),
+])
+def test_schedulers_share_terminal_outcome_policy(psij_state, slurm_state, code, expected):
+    from kkrunner.backends.implementations.slurm import scheduler
+
+    raw = None if code is None else f"{max(code, 0)}:{max(-code, 0)}"
+    facts = ExecutionStatus(
+        expected, code, FailurePhase.EXECUTION if expected == RunState.FAILED else None,
+    )
+    assert psij_status(NativeStatus(psij_state, code)) == facts
+    assert scheduler._facts(slurm_state, raw) == facts
