@@ -129,6 +129,43 @@ def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
     assert details[0].first_access == details[0].second_access == "write"
 
 
+def test_unmapped_target_conflict_reuses_local_projection(tmp_path, monkeypatch):
+    from kkrunner.files import FileMapping
+    from kkrunner.runs import conflicts
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    target = SshTarget("cluster")
+    local, remote = tmp_path / "local", tmp_path / "target"
+    left = manager.new_record(
+        directory=local, remote_directory=str(remote), target=target,
+        files=FileManifest(
+            stdout=FileEntry(str(local / "result"), str(remote / "result")),
+            mapping=FileMapping(str(local), str(remote)),
+        ),
+    )
+    right = manager.new_record(
+        directory=remote, target=target,
+        files=FileManifest(stdout=FileEntry(str(remote / "result"))),
+    )
+    original = conflicts._reservation_accesses
+    right_projections = []
+
+    def project(record, *, remote=None):
+        if record is right:
+            right_projections.append(remote)
+        return original(record, remote=remote)
+
+    monkeypatch.setattr(conflicts, "_reservation_accesses", project)
+    details = conflicting_files(left, right)
+    assert [(item.namespace, item.first_path, item.second_path) for item in details] == [
+        ("target", str(remote / "result"), str(remote / "result")),
+    ]
+    assert right_projections == [False]
+    assert submission_conflicts(left, right)
+    assert right_projections == [False, False]
+
+
 @pytest.mark.parametrize("name,other,expected", [
     ("result[1].log", "result1.log", False),
     ("result[1].log", "result[1].log", True),

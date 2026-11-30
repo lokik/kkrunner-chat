@@ -239,15 +239,14 @@ def _conflicting_accesses(left, right, left_accesses):
                     if ref1.overlaps(ref2):
                         yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
-    yield from matches(
-        left_accesses(False),
-        _reservation_accesses(right, remote=False),
-        "local",
-    )
+    right_local = _reservation_accesses(right, remote=False)
+    yield from matches(left_accesses(False), right_local, "local")
     if _compare_target_filesystems(left, right):
+        right_target = (_reservation_accesses(right, remote=True)
+                        if _location(right).directory.remote is not None else right_local)
         yield from matches(
             left_accesses(_location(left).directory.remote is not None),
-            _reservation_accesses(right), "target",
+            right_target, "target",
         )
 
 
