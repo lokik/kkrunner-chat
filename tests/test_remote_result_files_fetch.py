@@ -917,7 +917,6 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
 
 
 def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
-    from kkrunner.files.manifest import CacheEntry
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -937,7 +936,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
             inputs=(entry("input.dat"), entry("protected", kind="directory")),
-            caches=(CacheEntry(entry("cache.dat")),),
+            caches=(entry("cache.dat"),),
             outputs=(entry("**/*.dat"),),
         ),
     )
@@ -1299,7 +1298,6 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
 @pytest.mark.parametrize("policy", ["missing", "always"])
 def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, policy):
     from dataclasses import replace
-    from kkrunner.files.manifest import CacheEntry
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
@@ -1313,7 +1311,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            caches=tuple(CacheEntry(FileEntry(local / name, remote / name, availability_state="pending"))
+            caches=tuple(FileEntry(local / name, remote / name, availability_state="pending")
                          for name in ("first.cache", "second.cache")),
             mapping=FileMapping(local, remote, output_sync=policy),
         ),
@@ -1333,14 +1331,14 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     fields, error = asyncio.run(collect_result_files(record, status))
     partial = fields["files"]
     assert isinstance(error, OSError)
-    assert partial.caches[0].file.availability_state == "available"
-    assert partial.caches[1].file.availability_state == "failed"
+    assert partial.caches[0].availability_state == "available"
+    assert partial.caches[1].availability_state == "failed"
 
     fail_second = False
     fields, error = asyncio.run(collect_result_files(replace(record, files=partial.retry_failed_files()), status))
     completed = fields["files"]
     assert error is None
-    assert all(cache.file.availability_state == "available" for cache in completed.caches)
+    assert all(cache.availability_state == "available" for cache in completed.caches)
     assert calls == [str(remote / name) for name in ("first.cache", "second.cache", "second.cache")]
     assert (local / "first.cache").read_text() == "first.cache"
     assert (local / "second.cache").read_text() == "second.cache"
@@ -1354,7 +1352,6 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     tmp_path, monkeypatch, kind, remove_source, rewrite, same_batch,
 ):
     from dataclasses import replace
-    from kkrunner.files.manifest import CacheEntry
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
@@ -1370,7 +1367,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
                          for pattern in patterns)
     files = FileManifest(
         outputs=declarations if kind == "output" else (),
-        caches=tuple(CacheEntry(entry) for entry in declarations) if kind == "cache" else (),
+        caches=declarations if kind == "cache" else (),
         mapping=FileMapping(local, remote, output_sync="always"),
     )
     record = RunManager().new_record(
@@ -1471,7 +1468,6 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
 @pytest.mark.parametrize("fail_kind", ["output", "cache"])
 def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, fail_kind):
     from dataclasses import replace
-    from kkrunner.files.manifest import CacheEntry
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
@@ -1488,7 +1484,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
             outputs=(FileEntry(local / "first*.dat", remote / "first*.dat", availability_state="pending"),
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", availability_state="pending"),),
-            caches=(CacheEntry(FileEntry(local / "bad*.dat", remote / "bad*.dat", availability_state="pending")),)
+            caches=(FileEntry(local / "bad*.dat", remote / "bad*.dat", availability_state="pending"),)
                     if fail_kind == "cache" else (),
             mapping=FileMapping(local, remote),
         ),

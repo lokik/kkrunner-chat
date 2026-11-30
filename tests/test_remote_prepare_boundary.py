@@ -92,7 +92,7 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     assert manifest.stdout.remote_path == str(remote / "local" / "main.out")
     assert manifest.stderr.remote_path == str(remote / "local" / "main.err")
     assert manifest.outputs[0].remote_path == str(remote / "local" / "one.dat")
-    assert manifest.caches[0].file.remote_path == str(remote / "local" / "restart.pot")
+    assert manifest.caches[0].remote_path == str(remote / "local" / "restart.pot")
     assert len(manifest.caches) == 1
     assert manifest.mapping.local_root == str(tmp_path)
     assert manifest.mapping.remote_root == str(remote)
@@ -132,7 +132,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
         assert request["protected_files"] == [str(remote / "work" / "restart.dat")]
         assert request["protected_patterns"] == [str(remote / "work" / "checkpoint-*.dat")]
         assert [entry.remote_path for entry in session.files.outputs] == request["output_files"]
-        assert [cache.file.remote_path for cache in session.files.caches] == [
+        assert [cache.remote_path for cache in session.files.caches] == [
             *request["protected_files"], *request["protected_patterns"],
         ]
     finally:

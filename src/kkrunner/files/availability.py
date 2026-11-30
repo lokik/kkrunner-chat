@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from functools import cache
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-from kkrunner.files.manifest import CacheEntry
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path
 from kkrunner.files.queries import discover_members
@@ -190,7 +189,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 if kind == "output":
                     new_outputs.append(member)
                 else:
-                    new_caches.append(CacheEntry(member))
+                    new_caches.append(member)
             if concrete.get((kind, local)) == path and kind == "output" and not declaration.optional:
                 required_paths.add(local)
             if not remote and (known[local] == "available" or is_directory and local == pattern):
@@ -358,7 +357,6 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
                                        digest_regular_files=digest_regular_files),
         # Baselines are needed only until collection succeeds. Keep the
         # exact cache namespace (including remote-only paths) for deletion.
-        caches=tuple(cache if cache.before is None else replace(cache, before=None)
-                     for cache in result_files.caches),
+        cache_baselines={},
         captured_at=datetime.now(timezone.utc).isoformat(),
     )

@@ -8,7 +8,7 @@ import pytest
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import FileAccess
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest
+from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.runs import WorkingDirectory
 
@@ -577,7 +577,7 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     files = FileManifest(
         stdout=FileEntry(stream, stream),
         outputs=(FileEntry(scratch, scratch, collect=False),),
-        caches=(CacheEntry(FileEntry(remote_path=cache)),),
+        caches=(FileEntry(remote_path=cache),),
     )
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
     paths = tuple(map(str, (stream, scratch, cache)))

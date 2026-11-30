@@ -75,7 +75,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert {version.path.name for version in files.output_versions} == {
         "stdout", "stderr", "result.dat", "result",
     }
-    assert any(cache.file.availability_state == "available" for cache in files.caches)
+    assert any(cache.availability_state == "available" for cache in files.caches)
     assert all(version.is_current() for version in files.all_versions)
     assert FileManifest(**asdict(files)).mapping == files.mapping
 

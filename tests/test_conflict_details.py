@@ -240,7 +240,7 @@ def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
 
 @pytest.mark.parametrize("policy", ["changed", "never"])
 def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path, policy):
-    from kkrunner.files.manifest import CacheEntry, FileMapping
+    from kkrunner.files.manifest import FileMapping
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -248,7 +248,7 @@ def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path,
     mapping = FileMapping(str(tmp_path), "/work", output_sync=policy)
     cached = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(caches=(CacheEntry(entry),), mapping=mapping),
+        files=FileManifest(caches=(entry,), mapping=mapping),
     )
     writer = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),

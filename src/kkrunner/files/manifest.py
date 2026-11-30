@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from itertools import chain
 from typing import Optional
@@ -106,27 +106,6 @@ class FileEntry:
                        kind=kind, discovered=discovered)
 
 
-@dataclass(frozen=True)
-class CacheEntry:
-    """Pre-run target observation: file fingerprint or directory existence marker.
-
-    All regular cache members use metadata change detection, not content identity.
-    The baseline is discarded after successful result capture; the file
-    declaration and concrete namespace remain available to history.
-    """
-
-    file: FileEntry
-    before: Optional[tuple] = None
-
-    def __post_init__(self):
-        if isinstance(self.file, dict):
-            object.__setattr__(self, "file", FileEntry(**self.file))
-        if not isinstance(self.file, FileEntry):
-            raise TypeError("CacheEntry.file must be a FileEntry")
-        if self.before is not None:
-            object.__setattr__(self, "before", tuple(self.before))
-
-
 class FileSyncPolicy(str, Enum):
     """Policy controlling transfers between local and remote workspaces."""
 
@@ -189,7 +168,7 @@ class FileManifest:
 
     inputs: tuple[FileEntry, ...] = ()
     outputs: tuple[FileEntry, ...] = ()
-    caches: tuple[CacheEntry, ...] = ()
+    caches: tuple[FileEntry, ...] = ()
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
@@ -200,6 +179,8 @@ class FileManifest:
     # None: not attempted; True: complete membership frozen; False: discovery failed.
     remote_patterns_resolved: Optional[bool] = None
     input: Optional[FileEntry] = None
+    # Pre-launch target metadata, keyed by concrete remote pathname.
+    cache_baselines: dict[str, tuple] = field(default_factory=dict, hash=False)
 
     @classmethod
     def from_spec(cls, spec, *, directory=None):
@@ -291,7 +272,7 @@ class FileManifest:
                 raise ValueError(f"Duplicate file declaration: cache {path}")
             if path in read_paths or path in write_paths:
                 raise ValueError(f"Duplicate file declaration: cache collision {path}")
-            caches[path] = CacheEntry(entry)
+            caches[path] = entry
         return cls(
             input=None if primary is None else inputs.pop(primary.local_path),
             inputs=tuple(inputs.values()),
@@ -303,7 +284,7 @@ class FileManifest:
 
     def __post_init__(self):
         for name, cls in (
-            ("inputs", FileEntry), ("outputs", FileEntry), ("caches", CacheEntry),
+            ("inputs", FileEntry), ("outputs", FileEntry), ("caches", FileEntry),
             ("input_versions", FileVersion), ("output_versions", FileVersion),
         ):
             items = getattr(self, name)
@@ -313,6 +294,10 @@ class FileManifest:
                 self, name,
                 tuple(item if isinstance(item, cls) else cls(**item) for item in items),
             )
+        if any(type(value) is not tuple for value in self.cache_baselines.values()):
+            object.__setattr__(self, "cache_baselines", {
+                path: tuple(value) for path, value in self.cache_baselines.items()
+            })
         for name in ("input", "stdout", "stderr", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):
@@ -347,7 +332,7 @@ class FileManifest:
 
         exact = set()
         other = []
-        for entry in chain(self.input_entries, self.cache_entries,
+        for entry in chain(self.input_entries, self.caches,
                            (entry for entry in self.outputs if not entry.collect)):
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
@@ -372,10 +357,6 @@ class FileManifest:
         return excluded
 
     @property
-    def cache_entries(self):
-        return tuple(cache.file for cache in self.caches)
-
-    @property
     def stream_entries(self):
         return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
 
@@ -389,7 +370,7 @@ class FileManifest:
         """Result roles in discovery order, retaining every declaration and cache baseline path."""
         outputs = (self.collected_output_entries if include_streams
                    else tuple(entry for entry in self.outputs if entry.collect))
-        return (("output", outputs), ("cache", self.cache_entries))
+        return (("output", outputs), ("cache", self.caches))
 
     @property
     def result_files(self):
@@ -475,8 +456,7 @@ class FileManifest:
         changes = dict(
             stdout=mapped(self.stdout), stderr=mapped(self.stderr),
             outputs=tuple(mapped(x) if not results_only or x.collect else x for x in self.outputs),
-            caches=tuple(x if (file := mapped(x.file)) is x.file else replace(x, file=file)
-                         for x in self.caches),
+            caches=tuple(mapped(x) for x in self.caches),
         )
         if not results_only:
             changes.update(input=mapped(self.input), stdin=mapped(self.stdin),
@@ -528,7 +508,7 @@ class FileManifest:
         path. Callers that need a namespace rather than collected results
         must see both sides of every entry.
         """
-        return (*self.input_entries, *self.outputs, *self.cache_entries, *self.stream_entries)
+        return (*self.input_entries, *self.outputs, *self.caches, *self.stream_entries)
 
     @property
     def concrete_entries(self):

@@ -15,7 +15,7 @@ def _prepare_outputs(outputs=(), *, protected_paths=(), protected_patterns=(), s
         "protected_patterns": [str(p) for p in protected_patterns],
         "stdin": None, "input_file": None,
     })
-from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest
+from kkrunner.files.manifest import FileEntry, FileManifest
 
 
 def test_cleanup_without_output_paths_does_not_inspect_protected_files(tmp_path, monkeypatch):
@@ -56,15 +56,15 @@ def test_discovers_outputs_and_caches_with_independent_pattern_children(tmp_path
     (tmp_path / "cache-a.pot").write_bytes(b"old")
     manifest = FileManifest(
         outputs=(FileEntry(local_path=str(tmp_path / "out-*.dat"), availability_state="pending"),),
-        caches=(CacheEntry(FileEntry(local_path=str(tmp_path / "cache-*.pot"), availability_state="pending")),),
+        caches=(FileEntry(local_path=str(tmp_path / "cache-*.pot"), availability_state="pending"),),
     )
     found = discover_local_files(manifest)
     assert len(found.outputs) == 2
     assert found.outputs[0].availability_state == "available"
     assert found.outputs[1].discovered
     assert len(found.caches) == 2
-    assert found.caches[0].file.availability_state == "available"
-    assert found.caches[1].file.discovered
+    assert found.caches[0].availability_state == "available"
+    assert found.caches[1].discovered
     assert discover_local_files(found) == found
 
 
@@ -75,7 +75,7 @@ def test_local_discovery_expands_shared_pattern_once(tmp_path, monkeypatch):
     path.write_text("cache data")
     pattern = str(tmp_path / "*.dat")
     entry = FileEntry(pattern, availability_state="pending")
-    files = FileManifest(outputs=(entry,), caches=(CacheEntry(entry),))
+    files = FileManifest(outputs=(entry,), caches=(entry,))
     original = availability.discover_members
     calls = []
 
@@ -87,9 +87,9 @@ def test_local_discovery_expands_shared_pattern_once(tmp_path, monkeypatch):
     found = discover_local_files(files)
     assert calls == [((pattern, "pattern"),)]
     assert found.outputs[0].availability_state == "skipped"
-    assert found.caches[0].file.availability_state == "available"
+    assert found.caches[0].availability_state == "available"
     assert len(found.outputs) == 1
-    assert found.caches[-1].file.local_path == str(path)
+    assert found.caches[-1].local_path == str(path)
 
 
 def test_missing_optional_files_are_skipped_without_creating_them(tmp_path):
@@ -516,7 +516,7 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         input=entry("input.dat"),
         stdin=entry("stdin.dat"),
         inputs=(entry("additional.dat"),),
-        caches=(CacheEntry(entry("cache[1]", kind="directory")),),
+        caches=(entry("cache[1]", kind="directory"),),
         outputs=(entry("scratch*.dat", collect=False), entry("*.dat")),
     )
     for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
@@ -535,13 +535,13 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     result.write_text("output data")
     files = FileManifest(
         outputs=(FileEntry(tmp_path / "*.dat"),),
-        caches=(CacheEntry(FileEntry(tmp_path / "cache-*.dat")),),
+        caches=(FileEntry(tmp_path / "cache-*.dat"),),
     )
     assert files.output_excluded(link)
     assert not files.output_excluded(result)
     found = discover_local_files(files)
     assert {entry.local_path for entry in found.outputs if entry.discovered} == {str(result)}
-    assert {entry.file.local_path for entry in found.caches if entry.file.discovered} == {str(link)}
+    assert {entry.local_path for entry in found.caches if entry.discovered} == {str(link)}
 
     # A required output glob matching only protected cache files is skipped,
     # not failed and not expanded into output members.
@@ -550,7 +550,7 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     assert len(found.outputs) == 1
     assert found.outputs[0].availability_state == "skipped"
     assert found.outputs[0].availability_message is None
-    assert {entry.file.local_path for entry in found.caches if entry.file.discovered} == {str(link)}
+    assert {entry.local_path for entry in found.caches if entry.discovered} == {str(link)}
 
 
 def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path):
@@ -563,9 +563,8 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest(
         inputs=(source,), stdin=stdin, stdout=stdout, stderr=stderr,
-        outputs=(output, uncollected), caches=(CacheEntry(cache),),
+        outputs=(output, uncollected), caches=(cache,),
     )
-    assert files.cache_entries == (cache,)
     assert files.stream_entries == (stdout, stderr)
     assert files.entries == (source, stdin, output, uncollected, cache, stdout, stderr)
     assert uncollected not in files.result_files
@@ -608,8 +607,9 @@ def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
 
 def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baseline(tmp_path):
     stream = FileEntry(tmp_path / "out", availability_state="available")
-    cache = CacheEntry(FileEntry(tmp_path / "cache", availability_state="available"), before=(10, 20))
-    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,))
+    cache = FileEntry(tmp_path / "cache", "/remote/cache", availability_state="available")
+    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,),
+                         cache_baselines={"/remote/cache": (10, 20)})
     assert files.skip_pending_files() is files
     assert files.fail_pending_files("irrelevant") is files
     assert files.retry_failed_files() is files
@@ -619,7 +619,7 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert updated.stdout.availability_state == updated.stderr.availability_state == "failed"
     assert updated.stdout.availability_message == updated.stderr.availability_message == "error"
     assert updated.caches[0] is cache
-    assert updated.caches[0].before == (10, 20)
+    assert updated.cache_baselines == files.cache_baselines == {"/remote/cache": (10, 20)}
     assert files.stdout.availability_state == "available"
 
 
@@ -639,7 +639,7 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
         inputs=(FileEntry(protected),),
         stdout=FileEntry(failed, availability_state="failed"),
         outputs=(FileEntry(first), FileEntry(second), FileEntry(exact)),
-        caches=(CacheEntry(FileEntry(cache_first)), CacheEntry(FileEntry(cache_second))),
+        caches=(FileEntry(cache_first), FileEntry(cache_second)),
     )
     from kkrunner.files import paths
 
@@ -661,11 +661,11 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert [entry.local_path for entry in found.outputs] == [first, second, exact, *outputs]
     assert all(entry.availability_state == "available" for entry in found.outputs)
     assert all(entry.discovered for entry in found.outputs[3:])
-    assert [entry.file.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
-    assert all(entry.file.availability_state == "available" for entry in found.caches)
-    assert all(entry.file.discovered for entry in found.caches[2:])
+    assert [entry.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
+    assert all(entry.availability_state == "available" for entry in found.caches)
+    assert all(entry.discovered for entry in found.caches[2:])
     assert {entry.local_path for entry in found.outputs if entry.discovered} == set(outputs)
-    assert {entry.file.local_path for entry in found.caches if entry.file.discovered} == set(caches)
+    assert {entry.local_path for entry in found.caches if entry.discovered} == set(caches)
     assert discover_local_files(found, include_streams=False) == found
 
 
@@ -722,7 +722,7 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     manifest = FileManifest(
         inputs=(FileEntry(remote_path="/remote/input"),),
         outputs=(FileEntry(tmp_path / "*.dat"),),
-        caches=(CacheEntry(FileEntry(remote_path="/remote/cache")),),
+        caches=(FileEntry(remote_path="/remote/cache"),),
     )
 
     def unexpected(path):
@@ -865,7 +865,7 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     skipped = FileEntry(tmp_path / "ignored", collect=False)
     cache = FileEntry(tmp_path / "cache")
     files = FileManifest(stdout=stream, stderr=stream, outputs=(duplicate, remote, skipped),
-                         caches=(CacheEntry(cache),))
+                         caches=(cache,))
     assert files.stream_entries == (stream, stream)
     assert files.collected_output_entries == (stream, stream, duplicate, remote)
     assert files.result_entry_groups() == (
@@ -889,12 +889,12 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
         path.write_text(path.name)
     files = FileManifest(stdout=FileEntry(stream, availability_state="pending"),
                          outputs=(FileEntry(output), FileEntry(ignored, collect=False)),
-                         caches=(CacheEntry(FileEntry(cache)),))
+                         caches=(FileEntry(cache),))
     discovered = discover_local_files(files, include_streams=False)
     assert discovered.stdout.availability_state == "pending"
     assert discovered.outputs[0].availability_state == "available"
     assert discovered.outputs[1].availability_state is None
-    assert discovered.caches[0].file.availability_state == "available"
+    assert discovered.caches[0].availability_state == "available"
     resolved = discover_local_files(discovered)
     captured = snapshot_result_files(resolved, sync=False)
     assert {version.path for version in captured.output_versions} == {stream, output}
@@ -946,15 +946,16 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     files = FileManifest(input=entry("main"), inputs=(entry("input"),), stdin=entry("stdin"),
                          stdout=entry("stdout"), stderr=entry("stderr"),
                          outputs=(entry("output"), entry("scratch", collect=False)),
-                         caches=(CacheEntry(entry("cache"), before=(10, 20)),
-                                 CacheEntry(FileEntry(remote_path=remote / "remote-only"), before=(30, 40))))
+                         caches=(entry("cache"), FileEntry(remote_path=remote / "remote-only")),
+                         cache_baselines={str(remote / "cache"): (10, 20),
+                                          str(remote / "remote-only"): (30, 40)})
     context = FileContext(_OperationLoopbackTransport(), StagingSpec(local_root=local, remote_root=remote))
     mapped = asyncio.run(context.map_manifest(files))
     assert tuple(item.remote_path for item in mapped.entries) == tuple(
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
         for item in files.entries
     )
-    assert tuple(cache.before for cache in mapped.caches) == ((10, 20), (30, 40))
+    assert mapped.cache_baselines == files.cache_baselines
     skipped = mapped.skip_pending_files()
     assert skipped.input_entries == mapped.input_entries
     assert skipped.outputs[1] == mapped.outputs[1]

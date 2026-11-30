@@ -6,7 +6,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.client import SshTarget
-from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
 
 
@@ -21,7 +21,7 @@ def test_remote_output_reservation_follows_local_transfer_policy(tmp_path, kind,
             "stdout": {"stdout": entry},
             "stderr": {"stderr": entry},
             "output": {"outputs": (entry,)},
-            "cache": {"caches": (CacheEntry(entry),)},
+            "cache": {"caches": (entry,)},
         }[kind]
         return manager.new_record(
             directory=tmp_path, remote_directory="/work", target=SshTarget(host),
@@ -190,7 +190,7 @@ def test_explicit_writes_reuse_the_same_path_projection(tmp_path, monkeypatch, p
         files=FileManifest(
             inputs=(entry("input"),),
             outputs=(entry("out"), entry("scratch", collect=False)),
-            caches=(CacheEntry(entry("cache")),),
+            caches=(entry("cache"),),
             mapping=FileMapping(tmp_path, "/work", output_sync=policy),
         ),
     )
