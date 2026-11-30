@@ -596,8 +596,8 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     directory = WorkingDirectory(spec.file_plan.directory)
-    session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local), directory, mapping=mapping)
-    directory, files = session.submission_footprint()
+    session = FileSession(target, FileManifest.from_plan(spec.file_plan, directory=directory.local), directory)
+    directory, files = session.map_submission(mapping)
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
         FileEntry(work / "input.dat", "/remote/work/input.dat"),
@@ -636,7 +636,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     manifest = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    session = FileSession(target, manifest, directory, mapping=mapping)
+    session = FileSession(target, manifest, directory)
     assert session.files is manifest
     assert session.working_directory is directory
     assert {entry.local_path for entry in session.files.entries} == {
@@ -645,7 +645,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
             "result-*.dat", "cache.dat",
         )
     }
-    mapped_directory, files = session.submission_footprint()
+    mapped_directory, files = session.map_submission(mapping)
     request = target_request(spec, mapped_directory, files, selected_entries=(
         FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     ))
