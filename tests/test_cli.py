@@ -66,6 +66,32 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
     }
 
 
+@pytest.mark.parametrize("finished", [False, True])
+def test_client_cancel_uses_authoritative_history(tmp_path, monkeypatch, capsys, finished):
+    from kkrunner import RunManager, RunState, RunStore, RunFileState
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner_cli import client
+    from ._helpers import save_snapshot
+
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunManager(store).new_record(directory=tmp_path))
+    # Simulate another observer completing the run after the CLI reads it.
+    if finished:
+        current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                                file_state=RunFileState.DONE)
+    else:
+        current = record
+    monkeypatch.setattr(client, "_record", lambda args: record)
+    args = ["--store", str(store.directory), "cancel", record.id]
+    if finished:
+        assert client.main(args)["state"] == "finished"
+        assert json.loads(capsys.readouterr().out)["return_code"] == 0
+    else:
+        with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
+            client.main(args)
+    assert store.get(record.id) == current
+
+
 def test_client_direct_handle_is_not_a_run_id(monkeypatch, capsys):
     from kkrunner_cli import client
     monkeypatch.setattr(client, "_direct", lambda args: {
