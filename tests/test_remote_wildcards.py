@@ -7,7 +7,7 @@ from kkrunner.files import transport as file_transport
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 
-from .test_remote import _processed_run, _text_run, observe_loopback_batches
+from .test_remote import _OperationLoopbackTransport, _processed_run, _text_run, transfer_log
 
 
 def test_remote_executor_expands_input_wildcards(tmp_path):
@@ -77,10 +77,8 @@ def test_remote_executor_syncs_cache_wildcards_in_both_directions(tmp_path):
     assert (remote_root / "calculation" / "cache-b.dat").read_text() == "created"
 
 
-def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
-    from .test_remote import _SpyTransport
-
-    transport = _SpyTransport()
+def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path, transfer_log):
+    transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     exact = workdir / "bands.dat"
     overlap = workdir / "part-a.dat"
@@ -109,17 +107,16 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
                             *(str(workdir / f"part-{name}.dat") for name in "bc")}
     remote_workdir = remote_root / "calculation"
     for name in ("bands.dat", "part-a.dat", "part-b.dat", "part-c.dat"):
-        assert sum((src == remote_workdir / name for src, _ in transport.downloads)) == 1
+        assert sum((src == remote_workdir / name for src, _ in transfer_log.downloads)) == 1
 
 
-def test_concrete_results_share_observation_across_declarations(tmp_path):
+def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
     from kkrunner import RunState
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import WorkingDirectory
-    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -130,7 +127,6 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(name)
     calls = []
-    transfers = []
 
     class Target(_OperationLoopbackTransport):
         async def call(self, operation, *args, **kwargs):
@@ -142,11 +138,6 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
             if root is None:
                 calls.append(sources)
             return await super().call(operation, *args, **kwargs)
-
-        async def get_files(self, files, source_directory, destination_directory, **kwargs):
-            files = tuple(files)
-            transfers.append(files)
-            return await super().get_files(files, source_directory, destination_directory, **kwargs)
 
     files = FileManifest(
         outputs=(
@@ -161,7 +152,9 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
     asyncio.run(session.discover_async(status))
     result = asyncio.run(session.finalize_async(status, sync=False))
     assert calls == [tuple(str(remote / name) for name in names)]
-    assert transfers == [tuple((str(remote / name), str(local / name)) for name in names)]
+    assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
+        tuple((remote / name, local / name) for name in names)
+    ]
     assert all((local / name).read_text() == name for name in names)
     assert {str(version.path) for version in result.output_versions} == {
         str(local / name) for name in names
@@ -208,10 +201,8 @@ def test_remote_executor_tolerates_unmatched_optional_cache_wildcard(tmp_path):
     assert not tuple((remote_root / "calculation").glob("not-present-*.pot"))
 
 
-def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path):
-    from .test_remote import _SpyTransport
-
-    transport = _SpyTransport()
+def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path, transfer_log):
+    transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     exact = workdir / "restart-a.dat"
@@ -227,8 +218,8 @@ def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path):
     runner.run()
     remote_a = remote_root / "calculation" / "restart-a.dat"
     remote_b = remote_root / "calculation" / "restart-b.dat"
-    assert sum((src == remote_a for src, _ in transport.downloads)) == 1
-    assert sum((src == remote_b for src, _ in transport.downloads)) == 1
+    assert sum((src == remote_a for src, _ in transfer_log.downloads)) == 1
+    assert sum((src == remote_b for src, _ in transfer_log.downloads)) == 1
     entries = {item.local_path: item for item in runner.files.caches}
     assert entries[str(exact)].availability_state == "available"
     assert str(pattern) not in entries
@@ -252,14 +243,12 @@ def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
 @pytest.mark.parametrize("explicit_member", [False, True])
 def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
-    tmp_path, optional_first, policy, explicit_member,
+    tmp_path, optional_first, policy, explicit_member, transfer_log,
 ):
     """Distinct wildcard requirements must share one concrete-transfer set."""
     from kkrunner import FileSpec
 
-    from .test_remote import _SpyTransport
-
-    transport = _SpyTransport()
+    transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     optional = FileSpec(workdir / "part-*.dat", optional=True)
     required = FileSpec(workdir / "part-a*.dat")
@@ -282,7 +271,7 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     for filename, expected in (("part-a.dat", "a"), ("part-b.dat", "b")):
         skipped = policy == FileSyncPolicy.MISSING and filename == "part-a.dat"
         assert (workdir / filename).read_text() == ("stale local copy" if skipped else expected)
-        assert sum((source == remote_root / "calculation" / filename for source, _ in transport.downloads)) == (0 if skipped else 1)
+        assert sum((source == remote_root / "calculation" / filename for source, _ in transfer_log.downloads)) == (0 if skipped else 1)
     entries = {item.local_path: item for item in runner.files.outputs}
     assert entries[str(optional)].availability_state == "available"
     assert entries[str(required)].availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
@@ -333,11 +322,9 @@ def test_mandatory_input_alias_cannot_be_made_optional(tmp_path):
         _processed_run(executor, spec).run()
 
 
-def test_remote_collects_exact_cache_created_during_run(tmp_path):
+def test_remote_collects_exact_cache_created_during_run(tmp_path, transfer_log):
     """An absent cache is not an input, but can become a new output."""
-    from .test_remote import _SpyTransport
-
-    transport = _SpyTransport()
+    transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     cache_file = workdir / "fresh-cache.dat"
     executor, spec, _, remote_root = _text_run(
@@ -350,29 +337,14 @@ def test_remote_collects_exact_cache_created_during_run(tmp_path):
     assert runner.run().return_code == 0
     assert cache_file.read_text() == "fresh"
     remote_cache = remote_root / "calculation" / "fresh-cache.dat"
-    assert all((source != cache_file for source, _ in transport.uploads))
-    assert sum((source == remote_cache for source, _ in transport.downloads)) == 1
+    assert all((source != cache_file for source, _ in transfer_log.uploads))
+    assert sum((source == remote_cache for source, _ in transfer_log.downloads)) == 1
     entries = {entry.local_path: entry for entry in runner.files.caches}
     assert entries[str(cache_file)].availability_state == "available"
 
 
-def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
+def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path, transfer_log):
     from pathlib import Path
-    from .test_remote import _OperationLoopbackTransport
-
-    batches = []
-
-    class Observed(_OperationLoopbackTransport):
-        async def put_files(self, files, source_directory, destination_directory, *, digest=True):
-            assert not any(Path(path).name.startswith("tau-") for path in digest)
-            batches.append(("put", tuple(files)))
-            return await super().put_files(files, source_directory, destination_directory, digest=digest)
-
-        async def get_files(self, files, source_directory, destination_directory, *, digest=True, published=None):
-            batches.append(("output" if any(Path(local).name == "output.txt" for _, local in files)
-                            else "cache", tuple(files)))
-            return await super().get_files(files, source_directory, destination_directory,
-                                           digest=digest, published=published)
 
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
@@ -380,14 +352,16 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
         (workdir / name).write_text(name)
     (workdir / "explicit.dat").write_text("explicit")
     executor, spec, _, remote_root = _text_run(
-        tmp_path, Observed(), declared_input_files=(workdir / "explicit.dat",),
+        tmp_path, _OperationLoopbackTransport(), declared_input_files=(workdir / "explicit.dat",),
         declared_cache_files=(workdir / "tau-*.dat",),
         code="from pathlib import Path; [p.write_text('updated') for p in Path('.').glob('tau-*.dat')]",
     )
     _processed_run(executor, spec).run()
     names = ("tau-one.dat", "tau-two.dat")
     expected = {(workdir / name, remote_root / "calculation" / name) for name in names}
-    assert [kind for kind, _ in batches] == ["put", "output", "cache"]
+    batches = transfer_log.batches
+    assert [kind for kind, _, _ in batches] == ["put", "get", "get"]
+    assert not any(Path(path).name.startswith("tau-") for path in batches[0][2]["digest"])
     assert {tuple(map(Path, pair)) for pair in batches[0][1]} == expected | {
         (workdir / name, remote_root / "calculation" / name)
         for name in ("input.txt", "explicit.dat")
@@ -399,10 +373,8 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
     assert all((workdir / name).read_text() == "updated" for name in names)
 
 
-def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_path):
-    from .test_remote import _SpyTransport
-
-    transport = _SpyTransport()
+def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_path, transfer_log):
+    transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     pattern = workdir / "result-*.dat"
     executor, spec, _, _ = _text_run(
@@ -412,7 +384,7 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
     runner = _processed_run(executor, spec)
     assert runner.run().return_code == 0
     assert not (workdir / "result-a.dat").exists()
-    assert transport.downloads == []
+    assert transfer_log.downloads == []
     states = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
     assert str(pattern) not in states
     assert states[str(workdir / "result-a.dat")] == "skipped"
@@ -426,7 +398,6 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus
 
-    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -483,10 +454,8 @@ def test_mapped_wildcard_retires_original_declaration(tmp_path, kind):
     assert concrete.read_text() == "result"
 
 
-def test_all_local_patterns_are_resolved_before_upload(tmp_path):
-    from .test_remote import _SpyTransport
-
-    transport = _SpyTransport()
+def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
+    transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     (workdir / "present-a.dat").write_text("input")
@@ -496,7 +465,7 @@ def test_all_local_patterns_are_resolved_before_upload(tmp_path):
     )
     with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
         _processed_run(executor, spec).run()
-    assert transport.uploads == []
+    assert transfer_log.uploads == []
 
 
 
@@ -638,8 +607,6 @@ def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
 @pytest.mark.parametrize("local_copy", ["absent", "present", "both-present", "during-query", "during-recheck"])
 def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy, local_copy):
-    from .test_remote import _SpyTransport
-
     work = tmp_path / "local" / "calculation"
     work.mkdir(parents=True)
     first, second = work / "part-a.dat", work / "part-b.dat"
@@ -653,7 +620,7 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     if local_copy == "both-present":
         second.write_text("x")
 
-    class Observed(_SpyTransport):
+    class Observed(_OperationLoopbackTransport):
         async def call(self, operation, *args, **kwargs):
             if operation.resolve() is not _query_files or "grouped" in kwargs:
                 return await super().call(operation, *args, **kwargs)
@@ -701,7 +668,6 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.files.queries import query_files
-    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -791,7 +757,6 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -819,7 +784,6 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
 def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
-    from .test_remote import _OperationLoopbackTransport
 
     local = tmp_path / "local"
     local.mkdir()
@@ -855,7 +819,6 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import WorkingDirectory
-    from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
