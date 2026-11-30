@@ -250,16 +250,16 @@ class Job:
                 return
             except Exception as exc:
                 self._output_error = self._output_error or exc
-                if not self.state.is_terminal or self.status().output_pending:
-                    queried = self._run.record
+                queried = self._run.record
+                observed = queried.observed_status()
+                if not observed.state.is_terminal or observed.output_pending:
                     try:
-                        status = await self.execution.status(self.backend_id)
+                        status = await self.execution.status(queried.execution.backend_id)
                     except Exception:
                         status = None
                     if status is not None and (status.state.is_terminal or status.file_error is not None):
                         self._run._record_native(status, before=queried)
-                if not self.state.is_terminal:
-                    self._observation_lost(str(exc), before=before)
+                self._observation_lost(str(exc), before=before)
                 return
             except BaseException as exc:
                 self._observation_lost(str(exc), before=before)
