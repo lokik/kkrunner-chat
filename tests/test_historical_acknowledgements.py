@@ -334,14 +334,15 @@ def test_live_completion_acknowledges_with_existing_client(tmp_path, monkeypatch
     monkeypatch.setattr(manager, "client_for",
                         lambda _: pytest.fail("Live completion already owns its client"))
     acknowledged = []
-    original = client.acknowledge_async
+    original = client.acknowledge
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert manager.store.get(run.id).file_state == RunFileState.DONE
         acknowledged.append(execution.backend_id)
-        return await original(execution)
+        return original(execution)
 
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
+    monkeypatch.setattr(client, "acknowledge_async", lambda *args: pytest.fail("Live result ACK requires no event loop"))
     assert run.run().return_code == 0
     assert acknowledged == [run.backend_id]
 
@@ -399,21 +400,21 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     client = ExecutionClient(SupervisedBackend)
     acknowledged = []
     run = None
-    original = client.acknowledge_async
+    original = client.acknowledge
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert execution.backend_id is not None
         assert execution.target == client.target
         assert execution.backend == client.backend
         if run is not None:
             assert run.record.file_state == RunFileState.DONE
         acknowledged.append(execution.backend_id)
-        result = await original(execution)
+        result = original(execution)
         if ack_error:
             raise ack_error("receipt acknowledgement failed")
         return result
 
-    monkeypatch.setattr(client, "acknowledge_async", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")
     if explicit_run:
