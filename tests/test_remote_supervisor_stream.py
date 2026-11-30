@@ -618,7 +618,7 @@ class _FakeFollowerWriter:
 
 
 @pytest.mark.parametrize("named_stderr", [False, True])
-def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
+def test_other_channel_is_not_blocked_by_named_output_replay(named_stderr):
 
     async def run():
         streams = _streams("saved-stdout", "saved-stderr" if named_stderr else None)
@@ -627,8 +627,9 @@ def test_current_channel_is_delivered_during_other_channel_replay(named_stderr):
         follower = _Connection(writer, {"out": 0, "err": 0})
         streams._connections[follower] = None
         await streams.publish("err", b"live stderr")
-        assert writer.frames == [encode_frame("err", b"live stderr", offset=0)]
-        assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
+        assert writer.frames == ([] if named_stderr else [encode_frame("err", b"live stderr", offset=0)])
+        assert follower.offsets == {"out": 0, "err": 0 if named_stderr else len(b"live stderr")}
+        assert follower.wake.is_set() == named_stderr
         assert not writer.transport.aborted
 
     asyncio.run(run())
@@ -650,14 +651,11 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
         follower = _Connection(writer, {"out": 0, "err": 0})
         streams._connections[follower] = None
         await streams.publish(kind, data)
-        assert writer.frames == ([] if already_full else [wire])
-        assert follower.offsets[kind] == (0 if already_full else len(data))
-        if spooled:
-            assert follower.wake.is_set() == already_full
-            assert not writer.transport.aborted
-        else:
-            assert writer.transport.aborted
-        assert writer.transport.buffer_checks == (1 if spooled or already_full else 2)
+        assert writer.frames == ([] if spooled or already_full else [wire])
+        assert follower.offsets[kind] == (0 if spooled or already_full else len(data))
+        assert follower.wake.is_set() == spooled
+        assert writer.transport.aborted == (not spooled)
+        assert writer.transport.buffer_checks == (0 if spooled else 1 if already_full else 2)
 
     asyncio.run(check())
 
@@ -1306,16 +1304,21 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
     asyncio.run(run())
 
 
-def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, monkeypatch, _socket_path):
-    import os
+def test_initial_named_output_uses_shared_file_reader(tmp_path, monkeypatch, _socket_path):
     import socket
 
+    from kkrunner.backends.implementations.supervised import streams as module
     from kkrunner.backends.implementations.supervised.streams import receive
 
-    def unexpected_read(*args):
-        pytest.fail("A current observer must receive the first chunk from memory")
+    reads = []
+    original = module.read_output_chunks
 
-    monkeypatch.setattr(os, "pread", unexpected_read)
+    def record_read(*args, **kwargs):
+        for kind, data in original(*args, **kwargs):
+            reads.append((kind, data))
+            yield kind, data
+
+    monkeypatch.setattr(module, "read_output_chunks", record_read)
 
     async def check():
         streams = _streams(tmp_path / "out", None)
@@ -1324,18 +1327,20 @@ def test_initial_named_output_is_delivered_directly_without_replay(tmp_path, mon
         await streams.attach_initial(supervisor, owner=False)
         reader, writer = await asyncio.open_unix_connection(sock=client)
         try:
-            # Exercise registration before the follower's replay loop runs.
+            # Both current output and later output use the same file reader.
             await streams.publish("out", b"first")
+            assert reads == []
+            frames = receive(reader)
+            assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 0, b"first")
+            await streams.publish("out", b"second")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-            async def collect():
-                return [item async for item in receive(reader)]
-
-            frames = await asyncio.wait_for(collect(), 2)
-            assert frames == [
-                ("out", 0, b"first"),
-                ("terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True}),
-            ]
-            assert (tmp_path / "out").read_bytes() == b"first"
+            assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 5, b"second")
+            assert await asyncio.wait_for(frames.__anext__(), 2) == (
+                "terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True},
+            )
+            await frames.aclose()
+            assert reads == [("out", b"first"), ("out", b"second")]
+            assert (tmp_path / "out").read_bytes() == b"firstsecond"
         finally:
             writer.close()
             await writer.wait_closed()
@@ -1487,10 +1492,9 @@ def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, gre
 
 
 @pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("named", [False, True])
-def test_failed_follower_write_does_not_interrupt_other_followers(detached, named):
+def test_failed_live_follower_write_does_not_interrupt_other_followers(detached):
     async def check():
-        streams = _streams("saved-stdout" if named else None, None)
+        streams = _streams(None, None)
 
         class Broken(_FakeFollowerWriter):
             def write(self, data):
