@@ -11,7 +11,7 @@ from ._helpers import save_snapshot, dated_id
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
+from kkrunner.files import FileEntry, FileManifest, InputFiles, OutputDeclarations
 from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 
@@ -179,7 +179,7 @@ def test_session_record_json_roundtrip_with_file_version(tmp_path):
     path.write_text("test")
     store = MemoryRunStore()
     record = RunManager(store).new_record(
-        directory=tmp_path, files=FileManifest(input_versions=(FileVersion.capture(path),)),
+        directory=tmp_path, files=FileManifest(inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),))),
     )
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored == record
