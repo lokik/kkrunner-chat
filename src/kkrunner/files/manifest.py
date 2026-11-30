@@ -350,10 +350,6 @@ class FileManifest:
     def shared_filesystem(self):
         return self.mapping is not None and self.mapping.shared_filesystem
 
-    def is_pattern(self, entry):
-        """Whether this entry declares a glob rather than a concrete pathname."""
-        return entry.kind == "pattern"
-
     def output_excluded(self, path, *, remote=False):
         """Exclude input/cache namespaces and uncollected outputs from output globs."""
         return self._output_exclusion(remote=remote)(path)
@@ -371,7 +367,7 @@ class FileManifest:
             if declared is None:
                 continue
             identities = (declared,) if remote else local_path_identities(declared)
-            pattern = self.is_pattern(entry)
+            pattern = entry.is_pattern()
             directory = entry.kind in ("tree", "directory")
             if pattern or directory:
                 other.extend((identity, pattern, directory) for identity in identities)
@@ -569,7 +565,7 @@ class FileManifest:
     @property
     def concrete_entries(self):
         """Literal paths, including the roots of declared trees."""
-        return tuple(entry for entry in self.entries if not self.is_pattern(entry))
+        return tuple(entry for entry in self.entries if not entry.is_pattern())
 
     @property
     def input_files(self):

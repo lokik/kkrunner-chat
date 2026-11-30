@@ -802,7 +802,7 @@ def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations
     manifest = FileManifest(outputs=tuple(FileEntry(tmp_path / name, kind="pattern") for name in patterns))
     found = discover_local_files(manifest)
     assert all(entry.availability_state == "available" for entry in found.outputs)
-    assert not any(found.is_pattern(entry) for entry in found.outputs)
+    assert not any(entry.is_pattern() for entry in found.outputs)
     assert {entry.local_path for entry in found.outputs} == {
         str(tmp_path / name) for name in ("first-one.dat", "out-x.dat", "out-[x].dat")
     }
@@ -846,7 +846,7 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
     files = FileManifest.from_spec(spec)
     entry = getattr(files, role)
     assert entry == FileEntry(path, availability_state="pending", write=True)
-    assert not files.is_pattern(entry)
+    assert not entry.is_pattern()
     assert not files.outputs
 
 
@@ -919,7 +919,7 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     assert calls == [str(stream), str(member)]
     assert found.availability_state == "available"
     assert {entry.local_path for entry in found.collected_output_entries
-            if not found.is_pattern(entry)} == {str(stream), str(member)}
+            if not entry.is_pattern()} == {str(stream), str(member)}
     # A new discovery is independent; it must observe changes again.
     member.unlink()
     calls.clear()
@@ -1025,7 +1025,7 @@ def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path)
     ))
     found = discover_local_files(files)
     failed, = found.failed_files
-    assert found.is_pattern(failed)
+    assert failed.is_pattern()
     assert failed.local_path == str(literal)
     assert found.failed_declarations == (failed,)
     member, = found.outputs

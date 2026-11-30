@@ -24,7 +24,7 @@ def matching_file(manifest, path):
 
     for kind, entries in groups:
         for entry in entries:
-            if manifest.is_pattern(entry) and path_matches(path, os.path.abspath(entry.local_path)):
+            if entry.is_pattern() and path_matches(path, os.path.abspath(entry.local_path)):
                 if kind != "output" or not manifest.output_excluded(path):
                     return entry
                 break  # Exclusion applies to every output pattern, but not caches.
@@ -38,7 +38,7 @@ def snapshot_request(manifest, directory, file, destination):
     if path is None:
         raise ValueError("Snapshot requires one concrete file, not a wildcard")
     entry = matching_file(manifest, path)
-    if has_file_magic(path) and (entry is None or manifest.is_pattern(entry)):
+    if has_file_magic(path) and (entry is None or entry.is_pattern()):
         raise ValueError("Snapshot requires one concrete file, not a wildcard")
     if entry is None:
         raise ValueError(f"File is not a declared output or cache: {path}")
@@ -63,7 +63,7 @@ def check_destination(manifest, source, destination):
     for entry in manifest.entries:
         if entry.local_path is None:
             continue
-        pattern = manifest.is_pattern(entry)
+        pattern = entry.is_pattern()
         for identity in local_path_identities(entry.local_path):
             if any(declaration_matches(candidate, identity, pattern=pattern,
                                        directory=entry.kind in ("directory", "tree"), include_hidden=True) for candidate in targets):

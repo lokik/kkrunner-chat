@@ -699,7 +699,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
     assert [entry.local_path for entry in concrete] == [member]
     assert not concrete[0].optional
-    assert not any(session.files.is_pattern(entry) for entry in session.files.outputs)
+    assert not any(entry.is_pattern() for entry in session.files.outputs)
     assert not session.files.failed_files
 
 
@@ -763,7 +763,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     assert tuple(session._remote_result_entries()) == (
         ("output", (stream, stream, output)), ("cache", (cache,)),
     )
-    assert not files.is_pattern(stream)
+    assert not stream.is_pattern()
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -789,7 +789,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     assert member.local_path == str(source)
     assert member.kind == "file"
     assert member.availability_state == "available"
-    assert not files.is_pattern(member)
+    assert not member.is_pattern()
     assert all(version.digest is None for version in files.input_versions)
     if remote:
         assert member.remote_path == str(tmp_path / "remote" / source.name)

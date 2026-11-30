@@ -74,7 +74,7 @@ def _entry_references(record, entries, *, remote):
         if target is None:
             continue
         identities = (target,) if remote else local_path_identities(target)
-        pattern = files.is_pattern(entry)
+        pattern = entry.is_pattern()
         for identity in identities:
             yield entry, FileReference(identity, pattern, entry.kind in ("directory", "tree"))
 
@@ -158,7 +158,7 @@ def _reservation_accesses(record, *, remote=None):
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
     reads = {ref for _, ref in _entry_references(
-        record, (entry for entry in files.caches if not files.is_pattern(entry)),
+        record, (entry for entry in files.caches if not entry.is_pattern()),
         remote=False,
     )}
     # A recorded directory is a namespace declaration, not a content version.

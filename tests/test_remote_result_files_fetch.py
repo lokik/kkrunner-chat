@@ -2261,7 +2261,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     session = FileSession.from_attachment(target, record.files)
     frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
-    assert {entry.local_path for entry in frozen.outputs if not frozen.is_pattern(entry)} == expected
+    assert {entry.local_path for entry in frozen.outputs if not entry.is_pattern()} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
     record = manager.store.get(record.id)
     assert record.files == frozen
