@@ -1388,6 +1388,58 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     assert notified == [run.result]
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("historical", [False, True])
+def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, committed, historical):
+    from kkrunner import ExecutionSpec
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.runs.records import RunRecord
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        tracked=manager, process_result=lambda _: pytest.fail("No processor before collection"),
+    )
+    if historical:
+        record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
+        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+
+    failure = OSError("discovery checkpoint uncertain")
+    original = RunRecord.update_files
+    writes = []
+
+    def publish(record, **fields):
+        state = fields.get("file_state")
+        if state == RunFileState.COLLECTING:
+            writes.append(state)
+            if committed:
+                original(record, **fields)
+            raise failure
+        assert state != RunFileState.FAILED
+        return original(record, **fields)
+
+    async def finalize(*args, **kwargs):
+        pytest.fail("Collection cannot start before its checkpoint is confirmed")
+
+    monkeypatch.setattr(RunRecord, "update_files", publish)
+    monkeypatch.setattr(FileSession, "finalize_async", finalize)
+    with pytest.raises(OSError) as caught:
+        if historical:
+            manager.collect_files(record)
+        else:
+            run.run()
+    assert caught.value is failure
+    saved = manager.store.get(record.id if historical else run.id)
+    assert saved.file_state == (RunFileState.COLLECTING if committed else RunFileState.DISCOVERING)
+    assert saved.files.captured_at is None
+    assert writes == [RunFileState.COLLECTING]
+    owner = manager.store.observation_lock(saved)
+    assert owner.acquire(blocking=False)
+    owner.release()
+    if not historical:
+        assert run.record == saved
+
+
 @pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED])
 def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypatch, phase):
     from kkrunner import ExecutionSpec
