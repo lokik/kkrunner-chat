@@ -139,11 +139,13 @@ async def _run(spec):
                     file_error = f"Failed to close process input: {exc}"
         outcome = status_reply(RunState.RUNNING)
         cancelled = False
-        output_error = asyncio.get_running_loop().create_future()
+        output_error = None
 
         def report_output_error(exc):
-            if not output_error.done():
-                output_error.set_result(exc)
+            nonlocal output_error
+            if output_error is None:
+                output_error = exc
+                streams.request_stop()
 
         async def pump(source, kind):
             discard = False
@@ -180,19 +182,19 @@ async def _run(spec):
         completion = asyncio.create_task(finish_output())
         try:
             done, _ = await asyncio.wait(
-                [completion, output_error, streams.stop_requested], return_when=asyncio.FIRST_COMPLETED,
+                [completion, streams.stop_requested], return_when=asyncio.FIRST_COMPLETED,
             )
             if completion not in done:
                 # Native termination is independent of draining the pipes.
                 # Attached live-only output can finish draining afterwards.
-                if not exited.done() and not output_error.done():
+                if not exited.done() and output_error is None:
                     cancelled = True
                 await _stop_process_group(process.pid, exited)
             outcome = await completion
-            if output_error.done():
-                file_error = f"Failed to write process output: {output_error.result()}"
+            if output_error is not None:
+                file_error = f"Failed to write process output: {output_error}"
         finally:
-            tasks = [completion, output_error, *pumps]
+            tasks = [completion, *pumps]
             for task in tasks:
                 if not task.done():
                     task.cancel()
