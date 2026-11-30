@@ -105,7 +105,6 @@ class Job:
         self._observation_stopped = Event()
         self._output_observers = OutputObservers(output_listener)
         self._output_requested = None
-        self._output_error = None
 
     @property
     def backend_id(self):
@@ -118,7 +117,7 @@ class Job:
     @property
     def output_error(self):
         """A client delivery error is independent of the backend's outcome."""
-        return self._output_error
+        return self.execution.output_error
 
     @property
     def state(self):
@@ -242,7 +241,7 @@ class Job:
                 self._observation_lost("Observation detached", before=before)
                 return
             except Exception as exc:
-                self._output_error = self._output_error or exc
+                self.execution.output_error = self.execution.output_error or exc
                 queried = self._run.record
                 observed = queried.observed_status()
                 if not observed.state.is_terminal or observed.output_pending:
@@ -257,7 +256,6 @@ class Job:
             except BaseException as exc:
                 self._observation_lost(str(exc), before=before)
                 raise
-            self._output_error = self._output_error or self.execution.output_error
             if not status.state.is_terminal and not self.state.is_terminal:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
@@ -276,7 +274,7 @@ class Job:
                 try:
                     await self.execution.close()
                 except BaseException as exc:
-                    self._output_error = self._output_error or exc
+                    self.execution.output_error = self.execution.output_error or exc
             finally:
                 with self._lock:
                     if self._cancel_task is cancel_task and isinstance(cancel_task, asyncio.Task):
@@ -310,7 +308,7 @@ class Job:
                     if not self._observation_stopped.is_set():
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
-                    self._output_error = self._output_error or exc
+                    self.execution.output_error = self.execution.output_error or exc
             with self._lock:
                 self._loop = None
                 future = self._cancel_future if self._cancel_task is None else None

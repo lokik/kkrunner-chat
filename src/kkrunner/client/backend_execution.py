@@ -58,6 +58,7 @@ class _Execution:
         self.target = transport
         # An observer of an existing job does not own its lifetime.
         self._detached = attachment or backend.implementation.default_detached
+        # First delivery or observation-cleanup error for this client binding.
         self.output_error = None
         self._follow_options = {
             "stdout_offset": 0, "stderr_offset": 0,
@@ -137,7 +138,7 @@ class _Execution:
             facts = await self._call.wait_with_output(output_requested)
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
-            self.output_error = OSError(facts["output_error"])
+            self.output_error = self.output_error or OSError(facts["output_error"])
             return status
         # A late request can cross the terminal frame. Complete named-stream
         # replay from the bytes already delivered, without another backend wait.
@@ -153,10 +154,10 @@ class _Execution:
                         **self._follow_options, subscription=output_requested,
                     )
                 except Exception as exc:
-                    self.output_error = exc
+                    self.output_error = self.output_error or exc
                 else:
                     if replay.get("output_error") is not None:
-                        self.output_error = OSError(replay["output_error"])
+                        self.output_error = self.output_error or OSError(replay["output_error"])
         return status
 
     async def status(self, backend_id):

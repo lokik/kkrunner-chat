@@ -154,6 +154,32 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     assert job.output_error is error
 
 
+@pytest.mark.parametrize("binding_fails", [False, True])
+def test_observation_retains_first_delivery_error(monkeypatch, binding_fails):
+    job = _managed_job()
+    delivery = OSError("native delivery failed")
+    cleanup = OSError("transport cleanup failed")
+    decoder = OSError("decoder cleanup failed")
+
+    async def finished(*args, **kwargs):
+        if binding_fails:
+            job.execution.output_error = delivery
+        return ExecutionStatus(RunState.FINISHED, return_code=0)
+
+    async def close():
+        raise cleanup
+
+    def close_decoder():
+        raise decoder
+
+    monkeypatch.setattr(job.execution, "observe", finished)
+    monkeypatch.setattr(job.execution, "close", close)
+    monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
+    assert drive_native(job).return_code == 0
+    expected = delivery if binding_fails else cleanup
+    assert job.output_error is job.execution.output_error is expected
+
+
 def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):
     error = OSError("cannot close output")
     output = _TrackedOutput(str(tmp_path / "out.txt"), error=error)
