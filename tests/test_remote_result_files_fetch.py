@@ -965,7 +965,8 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     assert restored.files.outputs[0].availability_state == "available"
 
 
-def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypatch):
+@pytest.mark.parametrize("remote_content", ["original", "changed"])
+def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypatch, remote_content):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -977,7 +978,7 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     alias.write_text("original")
     version = FileVersion.capture(alias, require_digest=True)
     alias.unlink()
-    (remote / "actual" / "result.dat").write_text("changed")
+    (remote / "actual" / "result.dat").write_text(remote_content)
     (remote / "actual" / "second.dat").write_text("second result")
     attempts = []
 
@@ -991,8 +992,9 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             outputs=(
-                FileEntry(str(local / "actual" / "*.dat"), str(remote / "actual" / "*.dat")),
+                FileEntry(str(local / "actual" / "result.dat"), str(remote / "actual" / "result.dat")),
                 FileEntry(str(alias), str(remote / "actual" / "result.dat")),
+                FileEntry(str(local / "actual" / "second.dat"), str(remote / "actual" / "second.dat")),
             ),
             output_versions=(version,),
             mapping=FileMapping(str(local), str(remote)),
@@ -1001,12 +1003,19 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
-    assert not alias.exists()
     assert (local / "actual" / "second.dat").read_text() == "second result"
     assert attempts.count(str(local / "actual" / "result.dat")) == 1
     assert len(attempts) == 2
-    assert all(entry.availability_state == "failed" for entry in restored.files.outputs)
-    assert all("overwritten" in entry.availability_message for entry in restored.files.outputs)
+    first, second, unrelated = restored.files.outputs
+    assert unrelated.availability_state == "available"
+    if remote_content == "original":
+        assert alias.read_text() == "original"
+        assert first.availability_state == second.availability_state == "available"
+    else:
+        assert not alias.exists()
+        assert first.availability_state == second.availability_state == "failed"
+        assert first.availability_message == second.availability_message
+        assert "overwritten" in first.availability_message
 
 
 def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypatch):

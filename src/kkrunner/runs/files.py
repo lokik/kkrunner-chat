@@ -109,13 +109,10 @@ async def retrieve_result_files(record, *, reserve):
     result_paths = {entry.local_path for entry in record.files.result_files}
     result_paths.update(os.fspath(version.path) for version in record.files.output_versions)
 
-    expected = {}
-
-    # Resolve concrete identities before reserving anything; pass the same
-    # entries to reservation and transfer.
-    planned = {}
-    errors = {}
-    by_destination = {}
+    # Each destination has one transfer, one agreed digest and all its
+    # requested aliases. Resolution and validation precede reservation.
+    transfers = {}
+    updates = {}
     try:
         resolved = await access.resolve_result_files_async(record, missing)
     except (OSError, SubprocessError) as exc:
@@ -123,13 +120,13 @@ async def retrieve_result_files(record, *, reserve):
         resolved = dict.fromkeys(missing, exc)
     for path in missing:
         entry = resolved.get(path)
-        if isinstance(entry, (OSError, SubprocessError)):
-            errors[path] = str(entry)
+        if isinstance(entry, (OSError, SubprocessError)) or entry is None:
+            if path in result_paths:
+                message = (str(entry) if entry is not None
+                           else f"Historical file was not retrieved: {path}")
+                updates[path] = (FileAvailabilityState.FAILED.value, message)
             continue
-        if entry is None:
-            errors[path] = f"Historical file was not retrieved: {path}"
-            continue
-        previous = by_destination.setdefault(entry.local_path, entry)
+        previous, expected_digest, aliases = transfers.get(entry.local_path, (entry, None, []))
         if previous.remote_path != entry.remote_path:
             raise ValueError(f"Different historical sources map to {entry.local_path}")
         # Every alias of the canonical destination must enforce its digest.
@@ -137,30 +134,23 @@ async def retrieve_result_files(record, *, reserve):
             digest = digests.get(os.path.abspath(key))
             if digest is None:
                 continue
-            prior = expected.setdefault(entry.local_path, digest)
-            if prior != digest:
+            if expected_digest is not None and expected_digest != digest:
                 raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
-        planned[path] = entry.local_path
+            expected_digest = digest
+        aliases.append(path)
+        transfers[entry.local_path] = (previous, expected_digest, aliases)
 
     from contextlib import nullcontext
-    scope = reserve(record, tuple(by_destination.values())) if by_destination else nullcontext()
+    scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
     with scope:
-        # Transfer each reserved destination once; failures are isolated
-        # from other destinations and reported for all its aliases.
-        failures = {}
-        for entry in by_destination.values():
-            path = entry.local_path
+        for entry, expected_digest, aliases in transfers.values():
             try:
-                await access.download_result_file(entry, expected_digest=expected.get(path))
+                await access.download_result_file(entry, expected_digest=expected_digest)
             except (OSError, SubprocessError, RuntimeError) as exc:
-                failures[path] = str(exc)
-        for path, destination in planned.items():
-            if destination in failures:
-                errors[path] = failures[destination]
-        updates = {
-            os.fspath(path): (FileAvailabilityState.FAILED.value if path in errors
-                             else FileAvailabilityState.AVAILABLE.value, errors.get(path))
-            for path in dict.fromkeys((*errors, *planned))
-            if path in result_paths
-        }
+                outcome = (FileAvailabilityState.FAILED.value, str(exc))
+            else:
+                outcome = (FileAvailabilityState.AVAILABLE.value, None)
+            for path in aliases:
+                if path in result_paths:
+                    updates[path] = outcome
         return _update_file_availabilities(record, updates)
