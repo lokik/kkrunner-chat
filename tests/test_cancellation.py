@@ -682,3 +682,49 @@ def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monk
         assert job.state == RunState.CANCELLED
 
     run_on_client_loop_sync(scenario)
+
+
+@pytest.mark.parametrize("error_type", [OSError, SystemExit])
+def test_native_cleanup_drains_failed_cancellation_without_replacing_observation(error_type):
+    run, execution, _ = _controlled_job(already_running=True)
+    error = error_type("cancel failed")
+
+    async def scenario():
+        entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        closed = []
+
+        async def cancel(backend_id, *, detached):
+            entered.set()
+            await release.wait()
+            raise error
+
+        async def observe(backend_id, on_output, **options):
+            await entered.wait()
+            observed.set()
+            return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+        async def close():
+            closed.append(future.done())
+
+        execution.cancel = cancel
+        execution.observe = observe
+        execution.close = close
+        observation = asyncio.create_task(run._execute_native(follow_options=native_observation(run)))
+        await asyncio.sleep(0)
+        future = run.cancel()
+        try:
+            await asyncio.wait_for(observed.wait(), 5)
+            assert not closed
+            assert not future.done()
+        finally:
+            release.set()
+        with pytest.raises(error_type) as caught:
+            await asyncio.wait_for(asyncio.wrap_future(future), 5)
+        assert caught.value is error
+        await asyncio.wait_for(observation, 5)
+        assert closed == [True]
+        assert run.state is RunState.FINISHED
+        assert run.return_code == 0
+        assert run._cancel_task is None
+
+    run_on_client_loop_sync(scenario)
