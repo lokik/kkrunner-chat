@@ -215,7 +215,8 @@ class ExecutionClient:
         return directory, files
 
     def file_session(self, plan):
-        """Create a standalone file session from a file declaration."""
+        """Create a mapped standalone file session from a file declaration."""
         directory, files = self._submission_files(plan)
-        return FileSession(self.target, files, directory,
-                           mapping=plan.mapping.canonicalized(self.target))
+        session = FileSession(self.target, files, directory)
+        session.map_submission(plan.mapping.canonicalized(self.target))
+        return session
