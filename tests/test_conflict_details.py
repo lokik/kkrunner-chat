@@ -417,6 +417,58 @@ assert filesystem_namespace(remote) == ("ssh", "cluster")
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
 
 
+def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, monkeypatch):
+    from kkrunner.files.versions import FileVersion
+    from kkrunner.runs import conflicts
+
+    actual = tmp_path / "actual"
+    alias = tmp_path / "data[1]"
+    alias.symlink_to(actual)
+    record = RunManager().new_record(directory=tmp_path, files=FileManifest(
+        input_members=(FileEntry(alias, version=FileVersion(alias, None)),),
+    ))
+    original = conflicts.local_path_identities
+    calls = []
+
+    def project(path):
+        calls.append(str(path))
+        return original(path)
+
+    monkeypatch.setattr(conflicts, "local_path_identities", project)
+    assert conflicts.referenced_paths(record, remote=False) == {
+        FileReference(str(alias)), FileReference(str(actual)),
+    }
+    assert calls == [str(alias)]
+
+
+def test_history_retains_distinct_captured_path_of_relative_entry(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner import RunFileState, RunState
+    from kkrunner.files.versions import FileVersion
+    from kkrunner.runs.conflicts import referenced_paths
+
+    monkeypatch.chdir(tmp_path)
+    captured = tmp_path / "data[1]"
+    directory = tmp_path / "other"
+    record = replace(
+        RunManager().new_record(directory=directory, files=FileManifest(
+            input_members=(FileEntry("data[1]", version=FileVersion(captured, None)),),
+            captured_at="2026-11-29T12:00:00+00:00",
+        )),
+        state=RunState.FINISHED, file_state=RunFileState.READY,
+    )
+    declared = directory / "data[1]"
+    assert referenced_paths(record, remote=False) == {
+        FileReference(str(declared)), FileReference(str(captured)),
+    }
+    for path, expected in ((captured, True), (declared, False)):
+        writer = RunManager().new_record(directory=directory, files=FileManifest(
+            stdout=FileEntry(path),
+        ))
+        assert submission_conflicts(record, writer) == expected
+        assert submission_conflicts(writer, record) == expected
+
+
 def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     from dataclasses import replace
 

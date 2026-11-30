@@ -126,11 +126,14 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
     return reads, writes
 
 
-def _version_references(files):
-    """Project captured local identities without sorting or expanding patterns."""
-    return {FileReference(identity)
-            for path in files.versions_by_path
-            for identity in local_path_identities(path)}
+def _add_version_references(files, references):
+    """Add captured paths not already projected from the owning entries."""
+    paths = {os.path.normpath(entry.version.path)
+             for entry in (*(files.input_members or ()), *files.collected_output_entries)
+             if entry.version is not None}
+    for path in paths:
+        if FileReference(path) not in references:
+            references.update(FileReference(identity) for identity in local_path_identities(path))
 
 
 def _reservation_accesses(record, *, remote=None):
@@ -158,13 +161,13 @@ def _reservation_accesses(record, *, remote=None):
         record, (entry for entry in files.caches if not files.is_pattern(entry)),
         remote=False,
     )}
-    reads.update(_version_references(files))
     # A recorded directory is a namespace declaration, not a content version.
     reads.update(ref for _, ref in _entry_references(
         record, (entry for entry in (*files.input_entries, *files.collected_output_entries)
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
     ))
+    _add_version_references(files, reads)
     return reads, set()
 
 
@@ -190,7 +193,7 @@ def referenced_paths(record, *, remote=None):
         remote = _location(record).directory.remote is not None
     references = {ref for _, ref in _entry_references(record, record.files.entries, remote=remote)}
     if not remote:
-        references.update(_version_references(record.files))
+        _add_version_references(record.files, references)
     return references
 
 
