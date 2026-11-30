@@ -269,3 +269,93 @@ def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
     manager.reserve(first)
     with pytest.raises(DuplicateSubmissionError):
         manager.reserve(second)
+
+
+@pytest.mark.parametrize("overlap", [True, False], ids=["same-output", "disjoint-outputs"])
+def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkeypatch, overlap):
+    import subprocess
+    import sys
+    import time
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    (tmp_path / "work").mkdir()
+    script = """
+import sys, time
+from pathlib import Path
+from kkrunner import ExecutionSpec, RunStore
+from kkrunner.backends import SupervisedBackend
+from kkrunner.client import ExecutionClient
+from kkrunner.runs import DuplicateSubmissionError
+from kkrunner.runs.manager import RunManager
+
+root, name, output = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+manager = RunManager(RunStore(root / "runs"))
+run = ExecutionClient(SupervisedBackend).create_run(
+    ExecutionSpec(
+        (sys.executable, "-u", "-c",
+         "import sys, time; from pathlib import Path\\n"
+         "deadline = time.monotonic() + 60\\n"
+         "while not Path(sys.argv[1]).exists():\\n"
+         "    if time.monotonic() >= deadline: raise TimeoutError('not released')\\n"
+         "    time.sleep(.05)\\n"
+         "print(sys.argv[2])", str(root / "release"), name),
+        directory=root / "work",
+        output_file=root / "work" / output,
+    ),
+    tracked=manager, detached=True,
+)
+(root / ("ready-" + name)).touch()
+deadline = time.monotonic() + 20
+while not (root / "start").exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError("not started")
+    time.sleep(.05)
+decision = root / ("decision-" + name)
+try:
+    run.submit()
+except DuplicateSubmissionError as exc:
+    decision.write_text("conflict " + exc.conflicts[0].id)
+else:
+    decision.write_text("accepted " + run.id)
+    assert run.wait().return_code == 0
+"""
+    outputs = ("one.out", "one.out" if overlap else "two.out")
+    names = ("one", "two")
+    children = []
+
+    def await_markers(prefix):
+        deadline = time.monotonic() + 25
+        while not all((tmp_path / (prefix + name)).exists() for name in names):
+            assert all(child.poll() in (None, 0) for child in children)
+            assert time.monotonic() < deadline, f"Missing {prefix} markers"
+            time.sleep(.05)
+
+    try:
+        for name, output in zip(names, outputs):
+            children.append(subprocess.Popen(
+                [sys.executable, "-c", script, str(tmp_path), name, output],
+            ))
+        await_markers("ready-")
+        (tmp_path / "start").touch()
+        await_markers("decision-")
+    finally:
+        (tmp_path / "start").touch()
+        (tmp_path / "release").touch()
+        for child in children:
+            try:
+                child.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+
+    assert [child.returncode for child in children] == [0, 0]
+    decisions = [(tmp_path / ("decision-" + name)).read_text().split() for name in names]
+    accepted = {name: run_id for name, (status, run_id) in zip(names, decisions) if status == "accepted"}
+    conflicts = [run_id for status, run_id in decisions if status == "conflict"]
+    assert len(accepted) == (1 if overlap else 2)
+    assert conflicts == (list(accepted.values()) if overlap else [])
+    store = RunStore(tmp_path / "runs")
+    for name, output in zip(names, outputs):
+        if name in accepted:
+            assert store.get(accepted[name]).state == RunState.FINISHED
+            assert (tmp_path / "work" / output).read_text().strip() == name
