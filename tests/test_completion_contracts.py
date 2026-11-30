@@ -1035,9 +1035,51 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
         source.write_bytes(b"changed input")
     elif evidence == "uncaptured_missing":
         source.unlink()
-    files = FileManifest(input=FileEntry(source), input_versions=versions, captured_at=captured)
+    members = None if captured is None else tuple(FileEntry(v.path, version=v) for v in versions)
+    files = FileManifest(input=FileEntry(source), input_members=members, captured_at=captured)
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.input_file == (str(source) if expected else None)
+
+
+@pytest.mark.parametrize("change", ["none", "root_missing", "member_symlink", "file_changed"])
+def test_captured_directory_input_uses_common_directory_observation(tmp_path, monkeypatch, change):
+    from kkrunner.files import FileVersion
+    from kkrunner.files import versions
+    from kkrunner.runs.processing import captured_outcome
+
+    root = tmp_path / "input"
+    child = root / "child"
+    child.mkdir(parents=True)
+    source = child / "data"
+    source.write_text("original")
+    files = FileManifest(
+        input=FileEntry(root, kind="tree"),
+        input_members=(
+            FileEntry(root, kind="directory", availability_state="available"),
+            FileEntry(child, kind="directory", availability_state="available"),
+            FileEntry(source, version=FileVersion.capture(source)),
+        ),
+    )
+    if change == "root_missing":
+        root.rename(tmp_path / "moved")
+    elif change == "member_symlink":
+        moved = tmp_path / "moved"
+        child.rename(moved)
+        child.symlink_to(moved, target_is_directory=True)
+    elif change == "file_changed":
+        source.write_text("changed")
+
+    checked = []
+    observe = versions.directory_state
+
+    def counted(path):
+        checked.append(path)
+        return observe(path)
+
+    monkeypatch.setattr(versions, "directory_state", counted)
+    outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert outcome.input_file == (str(root) if change == "none" else None)
+    assert checked == ([str(root)] if change == "root_missing" else [str(root), str(child)])
 
 
 @pytest.mark.parametrize("processing_required", [False, True])

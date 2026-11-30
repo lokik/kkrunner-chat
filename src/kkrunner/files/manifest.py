@@ -7,7 +7,7 @@ from enum import Enum
 from itertools import chain
 from typing import Optional
 
-from kkrunner.files.versions import FileState, FileVersion
+from kkrunner.files.versions import FileState, FileVersion, directory_state
 
 
 class FileAvailabilityState(str, Enum):
@@ -658,23 +658,12 @@ class FileManifest:
     def state(self):
         if self.captured_at is None:
             return FileState.CURRENT
-        import os
-        import stat
-
+        directories = (entry.local_path for entry in self.collected_output_entries
+                       if entry.kind == "directory" and entry.availability_state == "available"
+                       and entry.local_path is not None)
         state = FileState.CURRENT
-        for entry in self.collected_output_entries:
-            if entry.kind != "directory" or entry.availability_state != "available" or entry.local_path is None:
-                continue
-            try:
-                if not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
-                    return FileState.OVERWRITTEN
-            except FileNotFoundError:
-                if state is FileState.CURRENT:
-                    state = FileState.MISSING
-            except OSError:
-                state = FileState.UNAVAILABLE
-        for version in self.output_versions:
-            observed = version.state()
+        for observed in chain(map(directory_state, directories),
+                              (version.state() for version in self.output_versions)):
             if observed is FileState.OVERWRITTEN:
                 return observed
             if observed is FileState.UNAVAILABLE or (
