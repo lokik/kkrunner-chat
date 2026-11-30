@@ -99,7 +99,7 @@ def _freeze_historical_outputs(record):
 
 def _download_discovered(access, run, paths):
     async def download():
-        source_directory, resolved = await access.resolve_result_files_async(run, paths)
+        source_directory, resolved = access.resolve_result_files(run, paths)
         for entry in resolved.values():
             if entry is not None:
                 assert isinstance(entry, FileEntry)
@@ -250,7 +250,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
         processing_required=True,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        asyncio.run(executor.resolve_result_files_async(run, (local_path,)))
+        executor.resolve_result_files(run, (local_path,))
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
@@ -645,7 +645,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
         ),
     )
     access = FileAccess(client.target)
-    source_directory, resolved = asyncio.run(access.resolve_result_files_async(record, (destination,)))
+    source_directory, resolved = access.resolve_result_files(record, (destination,))
     entry = resolved[destination]
     with pytest.raises(FileExistsError):
         asyncio.run(_download_resolved(access, entry, source_directory=source_directory))
@@ -795,7 +795,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
 
     from kkrunner.files.versions import file_digest
 
-    source_directory, resolved = asyncio.run(access.resolve_result_files_async(run, (destination,)))
+    source_directory, resolved = access.resolve_result_files(run, (destination,))
     entry = resolved[destination]
     with pytest.raises(OSError, match="overwritten"):
         asyncio.run(_download_resolved(access, entry, source_directory=source_directory, expected_digest="wrong-digest"))
@@ -1872,7 +1872,7 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
 
 
 
-def test_historical_retrieval_with_literal_mapped_root(tmp_path):
+def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -1889,7 +1889,19 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path):
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
+    calls = []
+    original = FileAccess.resolve_result_files
+
+    def resolve(self, run, paths):
+        # Mapping performs local filesystem validation, not async target I/O.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        calls.append(tuple(paths))
+        return original(self, run, paths)
+
+    monkeypatch.setattr(FileAccess, "resolve_result_files", resolve)
     restored = manager.retrieve_result_files(record)
+    assert calls == [(str(output),)]
     assert output.read_text() == "historical"
     assert restored.files.stdout.availability_state == "available"
 
@@ -1974,7 +1986,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(FileContext, "_resolved_remote_root", unexpected_query)
     paths = tuple(local / name for name in names)
-    source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, paths))
+    source_directory, resolved = FileAccess(target).resolve_result_files(record, paths)
     assert source_directory == str(remote)
     # Even absent remote files are resolved; transfer owns existence checks.
     for path in paths:
@@ -2006,7 +2018,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
             outputs=(FileEntry(path, remote / path.name, version=version),) if role == "output" else (),
         ),
     )
-    source_directory, resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, (path,)))
+    source_directory, resolved = FileAccess(target).resolve_result_files(record, (path,))
     entry = resolved[path]
     assert entry.local_path == str(path)
     assert entry.remote_path == str(remote / path.name)
@@ -2313,7 +2325,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     monkeypatch.setattr(file_transport, "get_files", _batch_download(LoopbackFileTransfer.get_file))
     access = FileAccess(target)
-    root, resolved = asyncio.run(access.resolve_result_files_async(record, (destination,)))
+    root, resolved = access.resolve_result_files(record, (destination,))
     assert root == str(remote)
     source.unlink()
     source.symlink_to(outside)

@@ -17,6 +17,7 @@ from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files import transport
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.records import _changed_record
+from kkrunner.support.async_utils import run_blocking
 
 
 def receipt_ready_to_acknowledge(run):
@@ -150,7 +151,7 @@ async def retrieve_result_files(record, *, reserve):
     transfers = {}
     updates = {}
     try:
-        source_directory, resolved = await access.resolve_result_files_async(record, missing)
+        source_directory, resolved = await run_blocking(access.resolve_result_files, record, missing)
     except (OSError, SubprocessError) as exc:
         # A context-level failure affects every requested path.
         source_directory, resolved = None, dict.fromkeys(missing, exc)

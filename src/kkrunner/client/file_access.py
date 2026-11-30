@@ -56,7 +56,7 @@ class FileAccess:
             return local_snapshot(path, destination=destination)
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 
-    async def resolve_result_files_async(self, run, files):
+    def resolve_result_files(self, run, files):
         """Map requested literal paths without observing the remote files."""
         self._validate_target(run)
         results = {}
