@@ -16,7 +16,7 @@ def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
         raise ValueError("result parsing failed")
 
     execution.observe = fail
-    execution.status = fail
+    job.client.status_async = fail
     asyncio.run(job._execute_native(follow_options=native_observation(job)))
     assert isinstance(job._output_error, ValueError)
     assert job.state == RunState.UNKNOWN

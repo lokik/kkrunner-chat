@@ -912,8 +912,8 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
         assert not hasattr(execution, "backend_id")
-        await execution.status("accepted")
-        assert calls == [("status", ["accepted"])]
+        assert not hasattr(execution, "status")
+        assert calls == []
 
     asyncio.run(scenario())
 

@@ -88,7 +88,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
         raise ConnectionError("remote STATUS unavailable")
 
     monkeypatch.setattr(job._binding, "observe", disconnected)
-    monkeypatch.setattr(job._binding, "status", unavailable)
+    monkeypatch.setattr(job.client, "status_async", unavailable)
     drive_native(job)
     assert job.state is RunState.UNKNOWN
     assert output.close_calls == 0

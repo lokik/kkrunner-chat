@@ -332,10 +332,10 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     run._record_native(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
                       backend_id="native")
 
-    async def unknown(backend_id):
-        return ExecutionStatus(RunState.UNKNOWN, message="old connection error")
+    async def unknown(execution):
+        return (ExecutionStatus(RunState.UNKNOWN, message="old connection error"),)
 
-    monkeypatch.setattr(job._binding, "status", unknown)
+    monkeypatch.setattr(job.client, "status_async", unknown)
     assert run.refresh() == RunState.UNKNOWN
     assert run.failure_message == "old connection error"
     run._record_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",
