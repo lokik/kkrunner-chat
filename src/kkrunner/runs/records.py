@@ -397,6 +397,8 @@ class RunStore:
         return directory / f"{record.id}.json"
 
     def _move_record(self, source, destination):
+        if source == destination:
+            return
         if destination.exists():
             raise CorruptRunRecord(destination, "duplicate run identity across date shards")
         durable_mkdir(destination.parent, parents=True, exist_ok=True, mode=0o700)
@@ -466,10 +468,6 @@ class RunStore:
             return os.fspath(value)
         raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
-    def _finish_move(self, path, destination):
-        if path != destination:
-            self._move_record(path, destination)
-
     def _write_unlocked(self, record, *, previous_path=None):
         destination = self._path(record)
         path = destination
@@ -496,7 +494,7 @@ class RunStore:
             sort_keys=True,
             default=self._json_default,
         )
-        self._finish_move(path, destination)
+        self._move_record(path, destination)
         return record
 
     @contextmanager
@@ -533,7 +531,7 @@ class RunStore:
             validate_record_identity(latest, record)
             updated = latest._apply_update(updater)
             if updated is latest:
-                self._finish_move(previous_path, self._path(latest))
+                self._move_record(previous_path, self._path(latest))
                 return latest
             return self._write_unlocked(updated, previous_path=previous_path)
 
@@ -555,7 +553,7 @@ class RunStore:
             if current.project_id != expected_project_id:
                 raise ValueError(f"Run {run_id!r} belongs to a different project now")
             if current.project_id == project_id:
-                self._finish_move(previous_path, self._path(current))
+                self._move_record(previous_path, self._path(current))
                 return current
             return self._write_unlocked(replace(current, project_id=project_id),
                                         previous_path=previous_path)
