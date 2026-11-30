@@ -38,10 +38,10 @@ def _freeze_historical_outputs(record):
 
 def _download_discovered(access, run, paths):
     async def download():
-        groups = await access.resolve_result_groups_async(run, paths)
-        for entries in groups.values():
-            assert isinstance(entries, tuple)
-            for entry in entries:
+        resolved = await access.resolve_result_files_async(run, paths)
+        for entry in resolved.values():
+            if entry is not None:
+                assert isinstance(entry, FileEntry)
                 try:
                     await access.download_result_file(entry)
                 except FileExistsError:
@@ -192,7 +192,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
         processing_required=True,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        asyncio.run(executor.resolve_result_groups_async(run, (local_path,)))
+        asyncio.run(executor.resolve_result_files_async(run, (local_path,)))
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
@@ -576,7 +576,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
         ),
     )
     access = FileAccess(client.target)
-    entry, = asyncio.run(access.resolve_result_groups_async(record, (destination,)))[destination]
+    entry = asyncio.run(access.resolve_result_files_async(record, (destination,)))[destination]
     with pytest.raises(FileExistsError):
         asyncio.run(access.download_result_file(entry))
     if existing == "dangling_link":
@@ -723,7 +723,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
 
     from kkrunner.files.versions import file_digest
 
-    entry, = asyncio.run(access.resolve_result_groups_async(run, (destination,)))[destination]
+    entry = asyncio.run(access.resolve_result_files_async(run, (destination,)))[destination]
     with pytest.raises(OSError, match="overwritten"):
         asyncio.run(access.download_result_file(entry, expected_digest="wrong-digest"))
     assert not destination.exists()
@@ -1856,14 +1856,14 @@ def test_historical_exact_file_discovery_batches_without_losing_literal_names(tm
 
     monkeypatch.setattr(SshTarget, "query_files", query)
     paths = tuple(local / name for name in names)
-    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, paths))
+    resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, paths))
     assert len(calls) == 1
     assert len(calls[0]) == 3
     for path in paths[:2]:
-        entry, = groups[path]
+        entry = resolved[path]
         assert entry.local_path == str(path)
         assert entry.remote_path == str(remote / path.name)
-    assert groups[paths[2]] == ()
+    assert resolved[paths[2]] is None
 
 
 @pytest.mark.parametrize("outcome", ("available", "missing", "error"))
@@ -1904,20 +1904,20 @@ def test_historical_aliases_share_single_exact_query(tmp_path, monkeypatch, outc
 
     monkeypatch.setattr(SshTarget, "query_files", query)
     requested = (*paths, extra) if failed_batch else paths
-    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, requested))
+    resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, requested))
     if failed_batch:
         assert calls == [(str(source), str(extra_source)), str(source), str(extra_source)]
-        entry, = groups[extra]
+        entry = resolved[extra]
         assert entry.remote_path == str(extra_source)
     else:
         assert calls == [str(source)]
     for path in paths:
         if outcome == "error":
-            assert groups[path] is error
+            assert resolved[path] is error
         elif outcome == "missing":
-            assert groups[path] == ()
+            assert resolved[path] is None
         else:
-            entry, = groups[path]
+            entry = resolved[path]
             assert entry.local_path == str(path)
             assert entry.remote_path == str(source)
 
@@ -1944,8 +1944,8 @@ def test_historical_version_paths_are_literal_without_declarations(tmp_path, rol
             **{role: (version,)},
         ),
     )
-    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, (path,)))
-    entry, = groups[path]
+    resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, (path,)))
+    entry = resolved[path]
     assert entry.local_path == str(path)
     assert entry.remote_path == str(remote / path.name)
 
@@ -2053,13 +2053,13 @@ def test_historical_aliases_share_one_literal_magic_name_observation(tmp_path, m
         return await LocalTarget.query_files(self, sources, root=root, digest=digest)
 
     monkeypatch.setattr(SshTarget, "query_files", query)
-    groups = asyncio.run(FileAccess(target).resolve_result_groups_async(record, aliases))
+    resolved = asyncio.run(FileAccess(target).resolve_result_files_async(record, aliases))
     assert calls == [str(remote / "part-[*].dat")]
     if query_error:
-        assert all(isinstance(groups[path], PermissionError) for path in aliases)
+        assert all(isinstance(resolved[path], PermissionError) for path in aliases)
     else:
         for path in aliases:
-            entry, = groups[path]
+            entry = resolved[path]
             assert entry.local_path == path
             assert entry.remote_path == str(member)
 

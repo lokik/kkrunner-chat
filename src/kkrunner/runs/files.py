@@ -111,46 +111,42 @@ async def retrieve_result_files(record, *, reserve):
 
     expected = {}
 
-    # Resolve all concrete pairs before reserving anything. Expansion is
-    # read-only; the exact same pairs are passed to the transfer below.
+    # Resolve concrete identities before reserving anything; pass the same
+    # entries to reservation and transfer.
     planned = {}
     errors = {}
     by_destination = {}
     try:
-        groups = await access.resolve_result_groups_async(record, missing)
+        resolved = await access.resolve_result_files_async(record, missing)
     except (OSError, SubprocessError) as exc:
-        # A context-level failure affects every requested declaration.
-        groups = dict.fromkeys(missing, exc)
+        # A context-level failure affects every requested path.
+        resolved = dict.fromkeys(missing, exc)
     for path in missing:
-        entries = groups.get(path, ())
-        if isinstance(entries, (OSError, SubprocessError)):
-            errors[path] = str(entries)
+        entry = resolved.get(path)
+        if isinstance(entry, (OSError, SubprocessError)):
+            errors[path] = str(entry)
             continue
-        if not entries:
+        if entry is None:
             errors[path] = f"Historical file was not retrieved: {path}"
             continue
-        for entry in entries:
-            previous = by_destination.setdefault(entry.local_path, entry)
-            if previous.remote_path != entry.remote_path:
-                raise ValueError(f"Different historical sources map to {entry.local_path}")
-            # An exact declaration may retain an alias, whereas a
-            # wildcard resolves to a canonical transfer destination.
-            # Every route to that destination must enforce its digest.
-            for key in (path, entry.local_path):
-                digest = digests.get(os.path.abspath(key))
-                if digest is None:
-                    continue
-                prior = expected.setdefault(entry.local_path, digest)
-                if prior != digest:
-                    raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
-        planned[path] = entries
+        previous = by_destination.setdefault(entry.local_path, entry)
+        if previous.remote_path != entry.remote_path:
+            raise ValueError(f"Different historical sources map to {entry.local_path}")
+        # Every alias of the canonical destination must enforce its digest.
+        for key in (path, entry.local_path):
+            digest = digests.get(os.path.abspath(key))
+            if digest is None:
+                continue
+            prior = expected.setdefault(entry.local_path, digest)
+            if prior != digest:
+                raise ValueError(f"Conflicting historical versions map to {entry.local_path}")
+        planned[path] = entry.local_path
 
     from contextlib import nullcontext
     scope = reserve(record, tuple(by_destination.values())) if by_destination else nullcontext()
     with scope:
-        # Transfer each reserved destination once, regardless of how
-        # many declarations refer to it. One failed member must not
-        # prevent the remaining members of a wildcard from being restored.
+        # Transfer each reserved destination once; failures are isolated
+        # from other destinations and reported for all its aliases.
         failures = {}
         for entry in by_destination.values():
             path = entry.local_path
@@ -158,11 +154,9 @@ async def retrieve_result_files(record, *, reserve):
                 await access.download_result_file(entry, expected_digest=expected.get(path))
             except (OSError, SubprocessError, RuntimeError) as exc:
                 failures[path] = str(exc)
-        for path, entries in planned.items():
-            message = next((failures[entry.local_path] for entry in entries
-                            if entry.local_path in failures), None)
-            if message is not None:
-                errors[path] = message
+        for path, destination in planned.items():
+            if destination in failures:
+                errors[path] = failures[destination]
         updates = {
             os.fspath(path): (FileAvailabilityState.FAILED.value if path in errors
                              else FileAvailabilityState.AVAILABLE.value, errors.get(path))
