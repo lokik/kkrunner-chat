@@ -135,37 +135,6 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     assert fingerprints == [path, path]
 
 
-def test_manifest_merge_reuses_request_only_with_unchanged_input_evidence(tmp_path):
-    from dataclasses import replace
-    from kkrunner.files import FileEntry, FileManifest
-
-    path = tmp_path / "input"
-    path.write_bytes(b"input")
-    original = FileVersion.capture(path)
-    saved = FileManifest(input=FileEntry(str(path)), input_members=(FileEntry(str(path), version=original),))
-    requested = replace(saved, outputs=(FileEntry(str(tmp_path / "output")),))
-    assert saved.merge_result(requested) is requested
-
-    # Equal but independently reconstructed versions are not the owner.
-    reconstructed = replace(requested, input_members=(replace(saved.input_members[0], version=replace(original)),))
-    assert reconstructed.input_versions == saved.input_versions
-    assert saved.merge_result(reconstructed).input_members is saved.input_members
-
-    # Equal contents do not imply an equal original stat observation.
-    info = path.stat()
-    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    later = FileVersion.capture(path)
-    assert later == original
-    assert later.fingerprint != original.fingerprint
-    changed = replace(requested, input_members=(replace(saved.input_members[0], version=later),))
-    merged = saved.merge_result(changed)
-    assert merged.input_versions[0].fingerprint == original.fingerprint
-    assert merged.outputs == requested.outputs
-
-    missing = replace(requested, input_members=())
-    assert saved.merge_result(missing).input_versions == (original,)
-
-
 @pytest.mark.parametrize("strict", [False, True])
 def test_capture_does_not_retry_io_errors(tmp_path, monkeypatch, strict):
     from kkrunner.files import versions
@@ -338,25 +307,6 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
         assert files.input_version(name) is first
     assert files.input_version(alias) is None
     assert files.input_version(tmp_path / "missing.dat") is None
-
-
-def test_result_merge_never_compares_committed_input_versions(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from kkrunner.files.manifest import FileEntry, FileManifest
-
-    path = tmp_path / "input"
-    path.write_bytes(b"input")
-    original = FileVersion.capture(path)
-    saved = FileManifest(input_members=(FileEntry(path, version=original),))
-    requested = replace(saved, input_members=(replace(saved.input_members[0], version=replace(original)),))
-
-    def unexpected(*args):
-        pytest.fail("Result publication must not compare input provenance")
-
-    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
-    merged = saved.merge_result(requested)
-    assert merged.input_members is saved.input_members
-    assert FileManifest().merge_result(requested) is requested
 
 
 @pytest.mark.parametrize("failure", ["none", "transfer", "capture"])

@@ -363,15 +363,17 @@ def test_manifest_merge_failure_releases_reservation_and_preserves_files(tmp_pat
     output = tmp_path / "out"
     output.write_text("result")
     job.finish(RunState.FINISHED)
-    merge = FileManifest.merge_result
+    from kkrunner.runs import records
+    change = records._changed_record
 
-    def reject_capture(self, files):
-        if files.captured_at is not None:
-            raise OSError("manifest merge failed")
-        return merge(self, files)
+    def reject_capture(record, **fields):
+        files = fields.get("files")
+        if files is not None and files.captured_at is not None:
+            raise OSError("manifest publication failed")
+        return change(record, **fields)
 
-    monkeypatch.setattr(FileManifest, "merge_result", reject_capture)
-    with pytest.raises(OSError, match="manifest merge failed"):
+    monkeypatch.setattr(records, "_changed_record", reject_capture)
+    with pytest.raises(OSError, match="manifest publication failed"):
         run.wait()
 
     assert output.read_text() == "result"

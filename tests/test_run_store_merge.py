@@ -68,54 +68,40 @@ def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expe
     assert manager.update(running, ExecutionStatus(RunState.FINISHED, return_code=0)) == refined
 
 
-def test_manifest_merge_preserves_captured_evidence(tmp_path):
-    from dataclasses import replace
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.versions import FileVersion
+@pytest.mark.parametrize("memory", [False, True])
+def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_path, memory):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.files.availability import capture_result_files
 
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    peer = RunManager(store)
     source = tmp_path / "input"
     source.write_text("submitted input")
     baseline = FileVersion.capture(source)
-    unresolved = FileManifest(inputs=(FileEntry(tmp_path / "in*", kind="pattern"),),
-                              outputs=(FileEntry(local_path=str(tmp_path / "*.out"), kind="pattern"),))
-    current = replace(unresolved, inputs=(), input_members=(FileEntry(source, version=baseline),))
-    resolved = replace(unresolved,
-                       outputs=(FileEntry(local_path=str(tmp_path / "one.out")),))
+    output = tmp_path / "out"
+    output.write_text("result")
+    manifest = FileManifest(
+        input=FileEntry(source), input_members=(FileEntry(source, version=baseline),),
+        outputs=(FileEntry(output),),
+    )
+    record = store.save(manager.new_record(directory=tmp_path, files=manifest))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
 
-    merged = current.merge_result(resolved)
-    assert merged.outputs == resolved.outputs
-    assert merged.input_versions == (baseline,)
-    assert merged.inputs == ()
-
-    captured = replace(merged, captured_at="2026-01-01T00:00:00+00:00")
-    assert captured.merge_result(resolved) is captured
-
-
-def test_manifest_merge_preserves_original_input_fingerprints(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.versions import FileVersion
-
-    path = tmp_path / "input"
-    path.write_text("unchanged")
-    baseline = FileVersion.capture(path)
-    original = FileManifest(input_members=(FileEntry(path, version=baseline),))
-    same = replace(original, outputs=(FileEntry(path),))
-    assert original.merge_result(same) is same
-
-    changed_stat = replace(baseline, fingerprint=baseline.fingerprint._replace(
-        mtime_ns=baseline.fingerprint.mtime_ns + 1,
-    ))
-    assert changed_stat == baseline
-    for incoming in ((changed_stat,), (), (baseline, baseline),
-                     (replace(baseline, digest="different"),)):
-        requested = replace(same, input_members=tuple(FileEntry(path, version=v) for v in incoming))
-        merged = original.merge_result(requested)
-        assert merged.input_members is original.input_members
-        assert merged.input_versions[0].fingerprint == baseline.fingerprint
-        assert merged.outputs == same.outputs
-
-    equivalent = replace(same, input_members=(FileEntry(path, version=replace(baseline)),))
-    assert original.merge_result(equivalent).input_members is original.input_members
+    with store.observation_lock(record):
+        owned = store.get(record.id)
+        source.write_text("new input")
+        captured = capture_result_files(owned.files)
+        # Another client can refine native facts but cannot collect files.
+        native = peer.update(owned, ExecutionStatus(RunState.FINISHED, return_code=7))
+        assert native.return_code == 7
+        published = owned.update_files(files=captured, file_state=RunFileState.DONE)
+        assert published.return_code == 7
+        assert published.files == captured
+        assert published.files.input_versions[0].fingerprint == baseline.fingerprint
+        assert published.files.input_versions[0].digest == baseline.digest
+    assert store.get(record.id).files.input_versions[0].fingerprint == baseline.fingerprint
 
 
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
