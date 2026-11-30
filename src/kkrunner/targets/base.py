@@ -1,4 +1,4 @@
-"""Low-level asynchronous command and file targets."""
+"""Low-level asynchronous command and RPC targets."""
 
 from __future__ import annotations
 
@@ -13,16 +13,11 @@ from kkrunner.targets.contracts import Operation
 
 
 class Target:
-    """Run commands and move files on one target machine.
+    """Run commands and invoke operations on one target machine.
 
-    Target operations are asynchronous because remote execution is mostly
-    I/O. Only targets supporting file transfer implement the transfer methods.
-    ``put_files()`` and ``get_files()`` accept exact relative paths or explicit
-    source/destination pairs, with separate roots for the two filesystems.
-    Downloads return file versions; batch uploads return destination-keyed digests.
-    Pattern expansion belongs to the caller. Filesystem and transport I/O
-    failures raise OSError (including its specific filesystem subclasses);
-    raw command execution via run() retains its subprocess contract.
+    Operations are asynchronous because remote execution is mostly I/O.
+    Binary streams transport data without interpreting its contents.
+    Raw command execution via run() retains its subprocess contract.
     """
 
     is_local = False
@@ -87,23 +82,6 @@ class Target:
     async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
         """Invoke a remote operation with one binary stream."""
         raise NotImplementedError
-
-    # File operations delegate to the file layer, not a transport implementation.
-    async def put_files(self, files, source_directory, destination_directory, *, digest=True):
-        """Upload exact files; digest selects all, none, or destination paths."""
-        from kkrunner.files.transport import put_files
-        return await put_files(self, files, source_directory, destination_directory, digest=digest)
-
-    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
-        """Publish exact files and return destination-keyed FileVersions.
-
-        With digest=False, receipts contain only metadata identity.
-        If supplied, published receives each verified local publication, even
-        when a later publication fails. An invalid archive publishes nothing.
-        """
-        from kkrunner.files.transport import get_files
-        return await get_files(self, files, source_directory, destination_directory,
-                               published=published, digest=digest)
 
 
 

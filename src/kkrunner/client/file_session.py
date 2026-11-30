@@ -295,8 +295,8 @@ class FileSession:
             item.selected = True
 
         if uploads:
-            received = await transport.put_files(
-                uploads, source_directory=self.context.local_root,
+            received = await file_transport.put_files(
+                transport, uploads, source_directory=self.context.local_root,
                 destination_directory=remote_root,
                 digest=[target for _, target in uploads
                         if self._needs_input_digest(group[target], digest_inputs)],
@@ -488,8 +488,8 @@ class FileSession:
         destinations = {local: directory_entry_path(local) for _, local in downloads}
         received = {}
         try:
-            await transport.get_files(
-                [(remote, destinations[local]) for remote, local in downloads],
+            await file_transport.get_files(
+                transport, [(remote, destinations[local]) for remote, local in downloads],
                 source_directory=root, destination_directory=self.context.local_root,
                 published=received, digest=kind == "output" and digest_regular_files,
             )

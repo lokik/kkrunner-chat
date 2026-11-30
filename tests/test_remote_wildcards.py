@@ -862,7 +862,7 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected)
     monkeypatch.setattr(file_transport, "get_file", unexpected)
-    monkeypatch.setattr(type(target), "get_files", unexpected)
+    monkeypatch.setattr(file_transport, "get_files", unexpected)
     session = FileSession(
         FileContext(target, files.mapping), files, WorkingDirectory(local, remote),
     )
