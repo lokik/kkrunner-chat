@@ -1018,8 +1018,8 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
         raise OSError("capture interrupted")
 
     monkeypatch.setattr(availability, "snapshot_result_files", interrupt)
-    from kkrunner.client import file_session
-    monkeypatch.setattr(file_session, "run_on_client_loop_sync",
+    from kkrunner.files import transport as file_transport
+    monkeypatch.setattr(file_transport, "run_on_client_loop_sync",
                         lambda *args, **kwargs: pytest.fail("Local collection must not enter client loop"))
     fields, error = collect_result_files(record, publish_progress=publish)
     assert isinstance(error, OSError)

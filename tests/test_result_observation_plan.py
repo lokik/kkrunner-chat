@@ -115,7 +115,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
                 (local / entry.local_path.rsplit("/", 1)[-1]).write_text("same")
         return result
 
-    async def unexpected_upload(*args, **kwargs):
+    def unexpected_upload(*args, **kwargs):
         pytest.fail("Identical inputs must be retained")
 
     monkeypatch.setattr(transport, "query_target_files", observe)
@@ -140,7 +140,7 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
         source.unlink()
         return result
 
-    async def unexpected_upload(*args, **kwargs):
+    def unexpected_upload(*args, **kwargs):
         pytest.fail("A disappeared input cannot be uploaded")
 
     monkeypatch.setattr(transport, "query_target_files", observe)
@@ -178,7 +178,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     def observe(target, paths, *, digest=False):
         return query_files(paths, digest=digest)
 
-    async def upload(target, pairs, *, source_directory, destination_directory, digest):
+    def upload(target, pairs, *, source_directory, destination_directory, digest):
         assert pairs == [(str(local), str(remote))]
         remote.write_bytes(local.read_bytes())
         return {str(remote): original(remote)}
@@ -214,7 +214,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
         calls.append(("query", list(paths), digest))
         return query_files(paths, digest=digest)
 
-    async def upload(target, pairs, *, source_directory, destination_directory, digest):
+    def upload(target, pairs, *, source_directory, destination_directory, digest):
         calls.append(("upload", pairs, digest))
         return {destination: "new-digest" for _, destination in pairs}
 

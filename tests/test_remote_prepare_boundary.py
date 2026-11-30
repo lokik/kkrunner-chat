@@ -236,8 +236,8 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return LocalTarget().run(argv, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", local_run)
-    async def local_upload(self, *args, **kwargs):
-        return await LoopbackFileTransfer().put_files(*args, **kwargs)
+    def local_upload(self, *args, **kwargs):
+        return LoopbackFileTransfer().put_files(*args, **kwargs)
 
     monkeypatch.setattr(file_transport, "put_files", local_upload)
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
@@ -461,7 +461,7 @@ def test_close_discards_only_unused_submission_declaration(tmp_path):
 def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch):
     from subprocess import CompletedProcess
     from threading import get_ident
-    from kkrunner.client import file_session
+    from kkrunner.files import transport as file_transport
     from kkrunner.support import client_loop
 
     caller = get_ident()
@@ -484,7 +484,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
 
     monkeypatch.setattr(SshTarget, "run", run)
     monkeypatch.setattr(SshTarget, "call", unexpected)
-    monkeypatch.setattr(file_session, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(file_transport, "run_on_client_loop_sync", unexpected)
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     session = client.file_session(spec.file_plan)
     request = session.prepare_submission(spec=spec)

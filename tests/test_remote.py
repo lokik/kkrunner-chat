@@ -32,12 +32,12 @@ def transfer_log(monkeypatch):
     log = SimpleNamespace(uploads=[], downloads=[], batches=[])
 
     def observe(operation, direction, entries):
-        async def transfer(target, files, source_directory, destination_directory, **kwargs):
+        def transfer(target, files, source_directory, destination_directory, **kwargs):
             files = files if isinstance(files, (str, Path)) else tuple(files)
             pairs = observed_pairs(files, source_directory, destination_directory)
             entries.extend(pairs)
             log.batches.append((direction, tuple(pairs), kwargs))
-            return await operation(target, files, source_directory, destination_directory, **kwargs)
+            return operation(target, files, source_directory, destination_directory, **kwargs)
         return transfer
 
     monkeypatch.setattr(transport, "put_files", observe(transport.put_files, "put", log.uploads))
@@ -2227,11 +2227,11 @@ def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch, transfe
     monkeypatch.setattr(LoopbackFileTransfer, "put_file", unexpected)
     monkeypatch.setattr(LoopbackFileTransfer, "get_file", unexpected)
 
-    async def check():
-        await transport.put_files(target, names, source, remote)
-        await transport.get_files(target, names, remote, destination)
+    def check():
+        transport.put_files(target, names, source, remote)
+        transport.get_files(target, names, remote, destination)
 
-    asyncio.run(check())
+    check()
     assert operations == [receive_and_publish_archive, send_archive]
     assert transfer_log.uploads == [(source / name, remote / name) for name in names]
     assert transfer_log.downloads == [(remote / name, destination / name) for name in names]
