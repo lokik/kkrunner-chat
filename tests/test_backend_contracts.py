@@ -297,7 +297,7 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
 @pytest.mark.parametrize("failure", ["transport", "invalid", "cardinality", "missing_state", "bad_state"])
-def test_status_query_contract_is_shared_by_client_refresh_and_attach(monkeypatch, tmp_path, kind, failure):
+def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
     import asyncio
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import ExecutionBinding
@@ -336,7 +336,7 @@ def test_status_query_contract_is_shared_by_client_refresh_and_attach(monkeypatc
             assert first.message == "Cannot query execution status: disconnected"
             assert await asyncio.to_thread(run.refresh) == RunState.UNKNOWN
             assert run.record.observed_status() == first
-            _, initial = await client.open_execution_async(execution)
+            initial, = await client.status_async(execution)
             assert initial == first
         else:
             message = {
@@ -347,28 +347,5 @@ def test_status_query_contract_is_shared_by_client_refresh_and_attach(monkeypatc
                 await client.status_async(execution)
             with pytest.raises(ValueError, match=message):
                 await asyncio.to_thread(run.refresh)
-            with pytest.raises(ValueError, match=message):
-                await client.open_execution_async(execution)
 
     asyncio.run(check())
-
-
-def test_attach_uses_client_status_without_a_live_binding(monkeypatch, tmp_path):
-    import asyncio
-    from kkrunner.client import ExecutionClient
-    from kkrunner.client.backend_execution import ExecutionBinding
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    client = ExecutionClient("direct")
-    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
-                                  backend_id="opaque", backend=client.backend)
-
-    async def query(*executions):
-        assert executions == (execution,)
-        return (ExecutionStatus(RunState.RUNNING),)
-
-    monkeypatch.setattr(client, "status_async", query)
-    assert not hasattr(ExecutionBinding, "status")
-    binding, status = asyncio.run(client.open_execution_async(execution))
-    assert binding._call is None
-    assert status.state == RunState.RUNNING

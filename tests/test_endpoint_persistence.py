@@ -66,16 +66,12 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
     openings = []
 
-    async def fake_open(client, execution):
+    async def query(client, *executions):
+        execution, = executions
         openings.append((client, execution))
-        from kkrunner.client.backend_execution import ExecutionBinding
+        return (ExecutionStatus(RunState.RUNNING),)
 
-        binding = ExecutionBinding(
-            client.backend, client.target,
-        )
-        return binding, ExecutionStatus(RunState.RUNNING)
-
-    monkeypatch.setattr(ExecutionClient, "open_execution_async", fake_open)
+    monkeypatch.setattr(ExecutionClient, "status_async", query)
     restarted = RunManager(store)
     attached = restarted.attach(record.id, process_result=lambda outcome: outcome)
     try:
@@ -87,6 +83,8 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
         assert attached._file_session is None
         assert attached.backend_id == "native-job-42"
         assert attached._loop is None
+        assert attached._binding._call is None
+        assert len(openings) == 1
     finally:
         attached.close()
 

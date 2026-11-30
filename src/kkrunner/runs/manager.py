@@ -745,6 +745,7 @@ class RunManager:
         callback=None, output_listener=None, owned_resources=None,
     ):
         """Open a tracked Run without resubmitting or observing its backend job."""
+        from kkrunner.client.backend_execution import ExecutionBinding
         from kkrunner.runs.run import Run
         store, owner = self._claim_client_files(run)
         try:
@@ -760,9 +761,9 @@ class RunManager:
             if record.execution.backend_id is None:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
-            binding, status = await client.open_execution_async(record.execution)
+            status, = await client.status_async(record.execution)
             attached = Run(
-                binding, client=client, manager=self, record=record,
+                ExecutionBinding(client.backend, client.target), client=client, manager=self, record=record,
                 process_result=process_result, callback=callback, owned_resources=owned_resources,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )

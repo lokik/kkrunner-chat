@@ -65,7 +65,10 @@ async def open_native_run_parts(endpoint, execution, manifest, *, output_listene
     from kkrunner import RunFileState
     from kkrunner.runs.records import RunRecord
 
-    binding, status = await endpoint.open_execution_async(execution)
+    from kkrunner.client.backend_execution import ExecutionBinding
+
+    status, = await endpoint.status_async(execution)
+    binding = ExecutionBinding(endpoint.backend, endpoint.target)
     record = RunRecord.new(directory=execution.directory, target=execution.target,
                            backend=execution.backend, files=manifest, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
