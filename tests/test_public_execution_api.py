@@ -659,3 +659,10 @@ print("live-after", file=sys.stderr, flush=True)
         assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
     finally:
         (tmp_path / "resume").touch()
+
+
+def test_application_resources_are_not_part_of_attachment_contract():
+    import inspect
+
+    for operation in (RunManager.attach, RunManager.attach_async):
+        assert "owned_resources" not in inspect.signature(operation).parameters

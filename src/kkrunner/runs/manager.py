@@ -685,16 +685,16 @@ class RunManager:
 
     def attach(
         self, run, *, process_result=None, client=None,
-        callback=None, output_listener=None, owned_resources=None,
+        callback=None, output_listener=None,
     ):
         return run_coro_sync(self.attach_async(
             run, process_result=process_result, client=client, callback=callback,
-            output_listener=output_listener, owned_resources=owned_resources,
+            output_listener=output_listener,
         ))
 
     async def attach_async(
         self, run, *, process_result=None, client=None,
-        callback=None, output_listener=None, owned_resources=None,
+        callback=None, output_listener=None,
     ):
         """Open a tracked Run without resubmitting or observing its backend job."""
         from kkrunner.client.backend_execution import ExecutionBinding
@@ -716,7 +716,7 @@ class RunManager:
             status, = await client.status_async(record.execution)
             attached = Run(
                 ExecutionBinding(client.backend, client.target), client=client, manager=self, record=record,
-                process_result=process_result, callback=callback, owned_resources=owned_resources,
+                process_result=process_result, callback=callback,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )
         except BaseException:
