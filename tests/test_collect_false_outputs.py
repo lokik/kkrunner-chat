@@ -164,7 +164,8 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
     files = capture_result_files(files)
     assert not files.failed_files
     assert not files.output_versions
-    assert files.outputs[1].availability_state == "skipped"
+    assert len(files.outputs) == 1
+    assert files.availability_state == "skipped"
 
 
 @pytest.mark.parametrize("excluded", ("scratch.dat", "scratch*.dat"))
@@ -237,8 +238,7 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     assert matching_file(run.files, local / "input.dat") is None
     assert matching_file(run.files, local / "protected" / "inside.dat") is None
     assert matching_file(run.files, local / "cache.dat") is not None
-    pattern = next(entry for entry in run.files.outputs if entry.local_path == str(local / "input*.dat"))
-    assert pattern.availability_state == "skipped"
+    assert not any(run.files.is_pattern(entry) for entry in run.files.outputs)
 
 
 def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):

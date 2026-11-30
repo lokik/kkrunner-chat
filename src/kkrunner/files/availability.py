@@ -135,13 +135,17 @@ def _local_availability(kind, entry, state, required):
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
     """Freeze concrete results and decide requiredness before synchronization.
 
-    Wildcard availability records discovery, not transfer progress. Directory
-    roots are concrete entries, and absent roots are never created. Required
-    declarations promote every selected member to required, independent of
-    declaration order. Only concrete entries participate in later collection.
+    Successful wildcard declarations are replaced by their concrete members.
+    Directory roots remain concrete entries, and absent roots are never created.
+    Required declarations promote every selected member to required, independent
+    of declaration order. Failed declarations are retained only for diagnostics.
     """
     remote = remote_to_local is not None
-    known = {entry.local_path: entry.availability_state for entry in files.result_files}
+    # A glob expression is not an identity: another glob can match a literal
+    # pathname containing exactly the same characters.
+    entries = tuple(entry for _, group in files.result_entry_groups() for entry in group
+                    if entry.local_path is not None and not files.is_pattern(entry))
+    known = {entry.local_path: entry.availability_state for entry in entries}
     concrete = {
         (kind, entry.local_path): entry.remote_path if remote else entry.local_path
         for kind, entries in files.result_entry_groups()
@@ -150,12 +154,13 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         and entry.local_path is not None and (not remote or entry.remote_path is not None)
         and not files.is_pattern(entry)
     }
-    member_kinds = {entry.local_path: entry.kind for entry in files.result_files
-                    if entry.local_path is not None and not files.is_pattern(entry)}
+    member_kinds = {entry.local_path: entry.kind for entry in entries}
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
     new_outputs, new_caches, changes = [], [], {}
+    retired = {"output": set(), "cache": set()}
+    failed_patterns = {"output": [], "cache": []}
     required_paths = set()
     for kind, declaration, matches in observations:
         pattern = declaration.local_path
@@ -196,25 +201,44 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 local_available = True
 
         if remote:
-            # A present directory root still needs local publication. A glob
-            # has no corresponding local file and is resolved right here.
-            if not is_directory or not matched:
-                changes[pattern] = ("available" if collected else "skipped", None)
+            # A present directory root still needs local publication.
+            result = ("skipped", None) if not matched else None
         else:
             # Excluded matches are not missing mandatory outputs. Preserve
             # existing explicit/stream availability, never republish it here.
             state = "available" if local_available else "skipped"
             result = (("skipped", None) if matched and not collected else
                       _local_availability(kind, declaration, state, require_outputs))
-            changes[pattern] = result
-            known[pattern] = result[0]
 
-    return replace(
+        if is_directory:
+            if result is not None:
+                changes[pattern] = result
+                if not remote:
+                    known[pattern] = result[0]
+        else:
+            retired[kind].add((declaration.local_path, declaration.remote_path))
+            if result is not None and result[0] == "failed":
+                failed_patterns[kind].append(replace(
+                    declaration, availability_state=result[0], availability_message=result[1],
+                ))
+
+    def retained(kind, entry):
+        return not (files.is_pattern(entry)
+                    and (entry.local_path, entry.remote_path) in retired[kind])
+
+    manifest = replace(
         files, outputs=tuple(
             replace(entry, optional=False) if entry.optional and entry.local_path in required_paths else entry
-            for entry in (*files.outputs, *new_outputs)
-        ), caches=(*files.caches, *new_caches),
+            for entry in (*files.outputs, *new_outputs) if retained("output", entry)
+        ), caches=tuple(entry for entry in (*files.caches, *new_caches)
+                        if retained("cache", entry)),
     ).with_file_availabilities(changes)
+    # Diagnostics are not concrete paths. Append them after applying path-keyed
+    # updates so a literal member cannot mask a failed declaration.
+    if failed_patterns["output"] or failed_patterns["cache"]:
+        manifest = replace(manifest, outputs=(*manifest.outputs, *failed_patterns["output"]),
+                           caches=(*manifest.caches, *failed_patterns["cache"]))
+    return manifest
 
 
 def discover_local_files(files, *, include_streams=True, require_outputs=True):
