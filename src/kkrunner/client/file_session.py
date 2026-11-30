@@ -406,7 +406,7 @@ class FileSession:
         )
 
     async def _collect_regular_files(self, candidates, observed, local_info, *,
-                                     kind, mark, digest_regular_files=True):
+                                     kind, mark, progress, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
         transport = self.context.target
         compare = kind == "output" or self.context.output_files == FileSyncPolicy.NEVER
@@ -431,7 +431,8 @@ class FileSession:
                                  if item["status"] == "ok" and item["type"] == "file" else None)
                     available = transfer = signature is not None and signature != entry.remote_baseline
                 if transfer:
-                    downloads.append((remote, local))
+                    # Preserve the explicit destination's parent alias semantics.
+                    downloads.append((remote, local, directory_entry_path(local)))
                 else:
                     mark(local, "available" if available else "skipped",
                          version=version if kind == "output" else None)
@@ -442,24 +443,30 @@ class FileSession:
         if not downloads:
             return
         root = self._files.mapping.remote_root
-        # Preserve the explicit destination's parent alias semantics while
-        # publishing only within the established local mapping root.
-        destinations = await run_blocking(
-            lambda: {local: directory_entry_path(local) for _, local in downloads},
-        )
+        conditions = {}
+        if kind == "output":
+            for _, local, destination in downloads:
+                previous = progress.get(os.path.abspath(local), {}).get("version")
+                if previous is not None and previous.digest is not None:
+                    conditions[destination] = (True, previous.digest)
         received = {}
         receipt_error = None
+        options = dict(results=received, digest=kind == "output" and digest_regular_files)
+        if conditions:
+            options["conditions"] = conditions
+            if not options["digest"]:
+                options["digest"] = tuple(conditions)
         try:
             await file_transport.get_files(
-                transport, [(remote, destinations[local]) for remote, local in downloads],
+                transport, [(remote, destination) for remote, _, destination in downloads],
                 source_directory=root, destination_directory=self.context.local_root,
-                results=received, digest=kind == "output" and digest_regular_files,
+                **options,
             )
         finally:
             # Even a failed batch may have published verified files.
             # Reject inconsistent evidence independently of later receipts.
-            for _, local in downloads:
-                version = received.get(destinations[local])
+            for _, local, destination in downloads:
+                version = received.get(destination)
                 if version is not None:
                     try:
                         mark(local, "available", version=version if kind == "output" else None)
@@ -469,7 +476,7 @@ class FileSession:
                             receipt_error = exc
         if receipt_error is not None:
             raise receipt_error
-        if received.keys() != set(destinations.values()):
+        if received.keys() != {destination for _, _, destination in downloads}:
             raise OSError("Incomplete result publication receipt")
 
     async def _collect_remote_results(self, required, *, digest_regular_files=True):
@@ -533,7 +540,7 @@ class FileSession:
                     await run_blocking(ensure_directories, paths, root=self.context.local_root, create=create)
                 await self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
-                    mark=mark, digest_regular_files=digest_regular_files,
+                    mark=mark, progress=progress, digest_regular_files=digest_regular_files,
                 )
                 if paths:
                     existing = await run_blocking(

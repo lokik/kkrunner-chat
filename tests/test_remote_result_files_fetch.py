@@ -2550,7 +2550,10 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
                      file_state=RunFileState.COLLECTING)
     failure = OSError("transport failed after publication")
 
-    async def download(target, pairs, source_directory, destination_directory, *, results, digest=True):
+    async def download(target, pairs, source_directory, destination_directory, *, results, digest=True, conditions=None):
+        assert conditions == {str(first): (True, original.digest)}
+        # Deliberately violate the publication condition in this double to
+        # test the defensive receipt boundary independently.
         assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
         for source, destination in pairs:
             results[str(destination)] = await LoopbackFileTransfer.get_file(
@@ -2598,3 +2601,43 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
     )
     _, resolved = FileAccess(target).resolve_result_files(record, (path,))
     assert resolved[path].remote_path == literal.remote_path
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_path, changed):
+    from dataclasses import replace
+    from kkrunner.execution import ExecutionStatus
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    path = local / "out"
+    path.write_text("original result")
+    original = FileVersion.capture(path, require_digest=True)
+    path.unlink()
+    (remote / path.name).write_text("different result" if changed else "original result")
+    record = RunRecord.new(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        files=FileManifest(
+            stdout=FileEntry(path, remote / path.name, version=original, availability_state="available"),
+            mapping=FileMapping(local, remote, output_sync="always"),
+        ),
+    )
+    record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
+                     file_state=RunFileState.COLLECTING)
+    assert not record.requires_file_digests
+    fields, error = asyncio.run(collect_result_files(record))
+    files = fields["files"]
+    if changed:
+        assert isinstance(error, OSError)
+        assert "overwritten" in str(error)
+        assert not path.exists()
+        assert files.stdout.availability_state == "failed"
+        assert files.stdout.version is original
+        assert files.captured_at is None
+    else:
+        assert error is None
+        assert path.read_text() == "original result"
+        assert files.stdout.version.digest == original.digest
+        assert files.stdout.version.is_current()
+        assert files.captured_at is not None
