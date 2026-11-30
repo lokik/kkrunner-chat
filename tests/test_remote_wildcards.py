@@ -149,7 +149,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     )
     session = FileSession(Target(), files, WorkingDirectory(local, remote))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    asyncio.run(session.discover_async(status))
+    session.discover(status)
     result = asyncio.run(session.finalize_async(status, sync=False))
     assert calls == [tuple(str(remote / name) for name in names)]
     assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
@@ -670,11 +670,11 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     calls = []
 
     class Observed(_OperationLoopbackTransport):
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             from kkrunner.files.queries import discover_members
             if operation.resolve() is discover_members:
                 calls.append(tuple(path for path, _ in args[0]))
-            return await super().call_async(operation, *args, **kwargs)
+            return super().call(operation, *args, **kwargs)
 
     files = FileManifest(outputs=tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations)),
@@ -683,13 +683,13 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if not present:
         with pytest.raises(FileNotFoundError, match="did not match any files"):
-            asyncio.run(session.discover_async(status))
+            session.discover(status)
         assert calls == [(pattern,)]
         assert session.files.failed_files
         assert not session.files.outputs
         assert all(entry.kind == "pattern" for entry in session.files.failed_declarations)
         return
-    asyncio.run(session.discover_async(status))
+    session.discover(status)
     member = str(local / "part-one.dat")
     assert calls == [(pattern,)]
     concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
@@ -815,7 +815,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     with pytest.raises(ValueError, match="concrete result manifest"):
         asyncio.run(session.finalize_async(status, sync=False))
-    asyncio.run(session.discover_async(status))
+    session.discover(status)
     assert all(entry.kind in ("file", "directory")
                for entry in session.files.outputs)
     (parent / "part-later.dat").write_text("later")
