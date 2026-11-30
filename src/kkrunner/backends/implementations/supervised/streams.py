@@ -399,12 +399,12 @@ def output_callback(stdout, stderr, offsets, *, live_only=()):
         previous = offsets[kind]
         if previous is not None and offset != previous and not (kind in live_only and offset > previous):
             raise ValueError("Supervisor FOLLOW offset mismatch")
-        offsets[kind] = offset + len(data)
         sink = streams[kind]
         result = sink.write(data)
         if inspect.isawaitable(result):
             await result
         sink.flush()
+        offsets[kind] = offset + len(data)
 
     return on_chunk
 
