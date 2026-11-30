@@ -1,3 +1,4 @@
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import asyncio
@@ -479,7 +480,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         tmp_path, declared_input_files=("file*.dat",),
         declared_output_files=("*.dat",),
     )
-    staging_directory, session = client.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
@@ -724,7 +725,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
             local / "part-o*.dat",
         ),
     )
-    staging_directory, session = executor.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(executor, spec.file_plan)
     if present:
         _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
         member = local / "part-one.dat"
@@ -780,7 +781,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
     ),
     )
-    staging_directory, session = ExecutionClient(target=target).file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(ExecutionClient(target=target), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     files = staged_files
     member, = files.inputs.entries

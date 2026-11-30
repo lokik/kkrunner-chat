@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from ._helpers import native_run, save_snapshot
+from ._helpers import mapped_file_session, native_run, save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
@@ -107,7 +107,7 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     processed = []
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory="."))
-    runner = native_run(raw, client.file_session(spec.file_plan), client=client, spec=spec,
+    runner = native_run(raw, mapped_file_session(client, spec.file_plan), client=client, spec=spec,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None
@@ -227,7 +227,7 @@ def test_remote_session_requires_named_primary_streams(tmp_path, value):
     client = ExecutionClient(DirectBackend, target=SshTarget("example.org"))
     spec = ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), input_file=value))
     with pytest.raises(ValueError, match="Remote execution requires named files"):
-        client.file_session(spec.file_plan)
+        mapped_file_session(client, spec.file_plan)
     with pytest.raises(ValueError, match="named file"):
         local_execution_request(ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), stdin=value)))
 

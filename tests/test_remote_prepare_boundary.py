@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
@@ -39,7 +40,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(spec, tracked=manager, metadata={"example": {"task": "DOS"}})
-    staging_directory, session = client.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec.file_plan)
     directory, expected = staging_directory, session.files
     target = str(remote / "local")
     assert directory.target == target
@@ -88,7 +89,7 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     )
     local = FileManifest.from_plan(spec.file_plan)
     client = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    staging_directory, session = client.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec.file_plan)
     working, manifest = staging_directory, session.files
     assert working.target == str(remote / "local")
 
@@ -139,7 +140,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
-    staging_directory, session = client.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert request["output_declarations"] == [
         [str(remote / "work" / "one.dat"), "file"],
@@ -488,7 +489,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
     monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
-    staging_directory, session = client.file_session(spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec.file_plan)
     request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert request["directory"] == "/home/user"
     assert commands == [("sh", "-c", 'printf "%s" "$HOME"'),
