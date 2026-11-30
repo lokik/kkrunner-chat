@@ -1420,14 +1420,14 @@ def test_archive_receive_and_publish_are_separate_operations(tmp_path):
     assert digest == hashlib.sha256(b"payload").hexdigest()
     assert fingerprint == stat_identity(temporary.stat())
     with pytest.raises(OSError, match="overwritten"):
-        publish_archive(receipts, expected_digest="wrong")
+        publish_archive(receipts, conditions={"result": (True, "wrong")})
     assert not receipts
     assert result.read_bytes() == b"old"
     assert list(destination.iterdir()) == [result]
 
     archive.seek(0)
     receipts = receive_archive(destination, stream=archive, names=["result"])
-    assert publish_archive(receipts, expected_digest=digest) == {
+    assert publish_archive(receipts, conditions={"result": (True, digest)}) == {
         "result": (stat_identity(result.stat()), digest)
     }
     assert not receipts
@@ -1671,3 +1671,38 @@ def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatc
 
     asyncio.run(check())
     assert observed == [receive_and_publish_archive, send_archive, send_archive]
+
+
+@pytest.mark.parametrize("failure", ["digest", "exists"])
+def test_archive_publication_conditions_apply_to_individual_members(tmp_path, failure):
+    from io import BytesIO
+    from kkrunner.files.transfer import send_archive, receive_archive, publish_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "blocked").write_bytes(b"first")
+    (source / "accepted").write_bytes(b"second")
+    (destination / "accepted").write_bytes(b"old")
+    blocked = destination / "blocked"
+    if failure == "exists":
+        blocked.write_bytes(b"keep")
+    archive = BytesIO()
+    send_archive(source, stream=archive, files=["blocked", "accepted"])
+    archive.seek(0)
+    receipts = receive_archive(destination, stream=archive, names=["blocked", "accepted"])
+    conditions = {
+        "blocked": (False, "wrong" if failure == "digest" else file_digest(source / "blocked")),
+        "accepted": (True, file_digest(source / "accepted")),
+    }
+    published = {}
+    with pytest.raises(OSError if failure == "digest" else FileExistsError):
+        publish_archive(receipts, conditions=conditions, published=published)
+    assert not receipts
+    assert set(published) == {"accepted"}
+    assert (destination / "accepted").read_bytes() == b"second"
+    if failure == "exists":
+        assert blocked.read_bytes() == b"keep"
+    else:
+        assert not blocked.exists()
+    assert not list(destination.glob(".*.tmp"))
