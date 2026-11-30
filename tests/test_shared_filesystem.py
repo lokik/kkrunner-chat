@@ -26,7 +26,7 @@ class SharedMount(LocalTarget):
     is_local = False
     supports_file_transfer = True
 
-    async def run(self, argv, **kwargs):
+    def run(self, argv, **kwargs):
         assert argv[:3] == ("mkdir", "-p", "--")
         Path(argv[3]).mkdir(parents=True, exist_ok=True)
 

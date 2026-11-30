@@ -40,7 +40,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     target = str(remote / "local")
     assert directory.target == target
 
-    async def mkdir(self, argv, **kwargs):
+    def mkdir(self, argv, **kwargs):
         assert tuple(argv) == ("mkdir", "-p", "--", target)
 
     monkeypatch.setattr(SshTarget, "run", mkdir)
@@ -124,7 +124,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
     ),
     )
     class NoTransferTransport(SshTarget):
-        async def run(self, *args, **kwargs):
+        def run(self, *args, **kwargs):
             pass
 
         def call(self, operation, *args, **kwargs):
@@ -185,7 +185,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
 def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict):
     """Invalid declarations fail at construction, before any transport access."""
     class NoSideEffectTransport(SshTarget):
-        async def run(self, *args, **kwargs):
+        def run(self, *args, **kwargs):
             pytest.fail("Remote command executed before manifest validation")
 
         async def call_stream(self, *args, **kwargs):
@@ -232,8 +232,8 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     target = tmp_path / "target"
     local.mkdir()
     (local / "input").write_text("data")
-    async def local_run(self, argv, **kwargs):
-        return await LocalTarget().run(argv, **kwargs)
+    def local_run(self, argv, **kwargs):
+        return LocalTarget().run(argv, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", local_run)
     async def local_upload(self, *args, **kwargs):
@@ -360,7 +360,7 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
     ),
     ))
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Unstarted cancellation must not resolve the remote root")
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
@@ -433,11 +433,14 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     root.unlink()
     root.symlink_to(second, target_is_directory=True)
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("A changed mapping must not reach remote execution or staging")
 
+    async def unexpected_submit(*args, **kwargs):
+        unexpected(*args, **kwargs)
+
     monkeypatch.setattr(SshTarget, "run", unexpected)
-    monkeypatch.setattr(run._binding, "submit", unexpected)
+    monkeypatch.setattr(run._binding, "submit", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
     assert run.spec is spec
@@ -453,3 +456,40 @@ def test_close_discards_only_unused_submission_declaration(tmp_path):
     assert run.state is RunState.NEW
     with pytest.raises(RuntimeError, match="no submission declaration"):
         run.run()
+
+
+def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+    from threading import get_ident
+    from kkrunner.client import file_session
+    from kkrunner.support import client_loop
+
+    caller = get_ident()
+    commands = []
+    target = SshTarget("cluster")
+    client = ExecutionClient(target=target)
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(
+        directory=tmp_path, mapping=FileMapping(tmp_path),
+        input_sync="never", output_sync="never", output_file="stdout",
+    ))
+
+    def run(self, argv, **kwargs):
+        assert self is target
+        assert get_ident() == caller
+        commands.append(tuple(argv))
+        return CompletedProcess(argv, 0, stdout=b"/home/user", stderr=b"")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("No archive transfer or client loop is required")
+
+    monkeypatch.setattr(SshTarget, "run", run)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(file_session, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
+    session = client.file_session(spec.file_plan)
+    request = session.prepare_submission(spec=spec)
+    assert request["directory"] == "/home/user"
+    assert commands == [("sh", "-c", 'printf "%s" "$HOME"'),
+                        ("mkdir", "-p", "--", "/home/user")]
+    assert target.home_directory() == "/home/user"
+    assert len(commands) == 2

@@ -37,7 +37,7 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
     )
     calls = []
 
-    async def resolve(self, root):
+    def resolve(self, root):
         calls.append(root)
         assert root == "~"
         return "/home/user"

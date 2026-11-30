@@ -127,9 +127,9 @@ def test_direct_ssh_query_source_reports_metadata(tmp_path):
     target = tmp_path / "a.txt"
     target.write_bytes(b"123")
     req = json.dumps({"paths": [str(target)], "root": None, "digest": True})
-    result = asyncio.run(LocalTarget().run((sys.executable, "-c", _QUERY_SOURCE), input=json.dumps({
+    result = LocalTarget().run((sys.executable, "-c", _QUERY_SOURCE), input=json.dumps({
         "args": [[str(target)]], "kwargs": {"root": None, "digest": True},
-    }).encode()))
+    }).encode())
     value = operation_result(result.stdout.decode())
     assert value[0]["status"] == "ok"
     assert value[0]["size"] == 3

@@ -138,7 +138,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     from kkrunner.execution import ExecutionStatus
 
     class FilesOnlyTransport(_OperationLoopbackTransport):
-        async def run(self, argv, **_kwargs):
+        def run(self, argv, **_kwargs):
             assert argv[:3] == ("mkdir", "-p", "--")
             Path(argv[3]).mkdir(parents=True, exist_ok=True)
 
@@ -1137,7 +1137,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     remote.mkdir()
 
     class Target(_OperationLoopbackTransport):
-        async def home_directory(self):
+        def home_directory(self):
             assert not home_queries, "The run already has a resolved mapping"
             home_queries.append(True)
             return str(remote)

@@ -90,8 +90,7 @@ class SshTarget(Target):
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
-            result = subprocess.run(self._command(command), input=payload,
-                                    capture_output=True, check=True)
+            result = self.run(command, input=payload)
         return operation_result(result.stdout)
 
     async def call_async(self, operation: Operation, *args, **kwargs):
@@ -102,7 +101,7 @@ class SshTarget(Target):
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
-            result = await self.run(command, input=payload)
+            result = await self._run_async(command, input=payload)
         return operation_result(result.stdout)
 
     host: str
@@ -142,11 +141,11 @@ class SshTarget(Target):
         close_pool(self)
         super().close()
 
-    async def home_directory(self):
+    def home_directory(self):
         cache = self.runtime_cache
         if Target.home_directory not in cache:
             with _transport_errors("home directory lookup"):
-                cache[Target.home_directory] = await super().home_directory()
+                cache[Target.home_directory] = super().home_directory()
         return cache[Target.home_directory]
 
     def _command(self, argv, cwd=None):
@@ -163,7 +162,11 @@ class SshTarget(Target):
             stderr=asyncio.subprocess.PIPE,
         )
 
-    async def run(self, argv, *, cwd=None, input=None, check=True):
+    def run(self, argv, *, cwd=None, input=None, check=True):
+        return subprocess.run(tuple(self._command(argv, cwd)), input=input,
+                              capture_output=True, check=check)
+
+    async def _run_async(self, argv, *, cwd=None, input=None, check=True):
         command = self._command(argv, cwd)
         process = await self.start(
             argv,
