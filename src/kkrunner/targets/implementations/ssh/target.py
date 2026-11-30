@@ -239,17 +239,25 @@ class SshTarget(Target):
         source = Path(source)
         if source.is_symlink() or not source.is_dir():
             raise ValueError(f"Directory source is invalid: {source}")
-        await self._transfer_directory(source, destination, upload=True)
+        return await self._transfer_directory(source, destination, upload=True)
 
     async def get_directory(self, source, destination):
-        await self._transfer_directory(source, destination, upload=False)
+        return await self._transfer_directory(source, destination, upload=False)
 
     async def _transfer_directory(self, source, destination, *, upload):
         compression = await self._archive_compression()
         producer = self._archive_command(send_archive, source, compression, remote=not upload, tree=True)
         consumer = self._archive_command(receive_archive, destination, compression, remote=upload, tree=True)
         with _transport_errors("directory transfer"):
-            await self._transfer_tar(producer, consumer)
+            receipt = await self._transfer_tar(producer, consumer)
+        try:
+            digest = json.loads(receipt)
+        except (ValueError, TypeError) as exc:
+            raise OSError("Invalid directory transfer receipt") from exc
+        if (not isinstance(digest, str) or len(digest) != 64
+                or any(ch not in "0123456789abcdef" for ch in digest)):
+            raise OSError("Invalid directory transfer receipt")
+        return digest
 
     async def snapshot_file(self, source, *, destination=None):
         if destination is None:

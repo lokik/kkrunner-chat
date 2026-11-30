@@ -149,7 +149,20 @@ def directory_entries(root):
 
 
 @portable
-@depends_on(directory_entries, stat_identity)
+def update_directory_digest(digest, name, kind, size):
+    """Frame one directory member identically for observation and transfer."""
+    import os
+
+    relative = os.fsencode(name)
+    digest.update(b"D" if kind == "directory" else b"F")
+    digest.update(len(relative).to_bytes(8, "big"))
+    digest.update(relative)
+    if kind == "file":
+        digest.update(size.to_bytes(8, "big"))
+
+
+@portable
+@depends_on(directory_entries, stat_identity, update_directory_digest)
 def directory_digest(root):
     """Content digest of a tree, including dotfiles and empty directories.
 
@@ -177,12 +190,8 @@ def directory_digest(root):
         path = os.path.join(root, name)
         identity = stat_identity(info)
         observations.append((path, identity))
-        relative = os.fsencode(name)
-        digest.update(b"D" if kind == "directory" else b"F")
-        digest.update(len(relative).to_bytes(8, "big"))
-        digest.update(relative)
+        update_directory_digest(digest, name, kind, info.st_size)
         if kind == "file":
-            digest.update(info.st_size.to_bytes(8, "big"))
             with open(path, "rb") as stream:
                 if stat_identity(os.fstat(stream.fileno())) != identity:
                     raise OSError(errno.EAGAIN, "Directory member changed while observing contents", path)

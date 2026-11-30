@@ -268,7 +268,7 @@ class FileSession:
                 if local_digest is None or remote_digest is None:
                     raise ValueError(f"Cannot compare directory input contents: {source} -> {target}")
             if policy.should_transfer(local_digest, remote_digest):
-                await transport.put_directory(source, target)
+                digest = await transport.put_directory(source, target)
                 remote_exists = transferred = True
             elif policy == FileSyncPolicy.CHANGED and remote_exists:
                 digest = remote_digest

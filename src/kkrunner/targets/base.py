@@ -90,11 +90,11 @@ class Target:
         raise NotImplementedError
 
     async def put_directory(self, source, destination):
-        """Transfer a complete directory tree."""
+        """Transfer a complete directory tree and return its content digest."""
         raise NotImplementedError
 
     async def get_directory(self, source, destination):
-        """Retrieve and replace a complete directory tree."""
+        """Retrieve and replace a complete directory tree, returning its digest."""
         raise NotImplementedError
 
     async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True):
