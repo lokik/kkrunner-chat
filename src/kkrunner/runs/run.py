@@ -342,13 +342,12 @@ class Run:
                     with self._lock:
                         self._record = self._record.update_files(**fields)
 
+                # Transfer ownership before entering collection, including
+                # exceptional exits. It closes the supplied streams on entry.
+                session, self._file_session = self._file_session, None
                 fields, error = await collect_result_files(
-                    record, session=self._file_session,
-                    publish_progress=publish_progress,
+                    record, session=session, publish_progress=publish_progress,
                 )
-                # Collection consumes stream ownership even when it fails.
-                # Retain only the classified manifest until it is committed.
-                self._file_session = None
                 completion = fields
                 state = fields["file_state"]
                 if state == RunFileState.FAILED:

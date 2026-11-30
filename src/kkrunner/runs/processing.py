@@ -53,12 +53,20 @@ async def collect_result_files(record, *, session=None, publish_progress=None,
 
     Live and historical callers use the committed producer decision. Only
     the live caller can supply a session that already owns application streams.
+    Collection takes that ownership on entry, including exceptional exits.
     Do not open a filesystem session if the recorded decision is sufficient.
     The caller publishes the returned fields after its own resource cleanup.
     """
     from subprocess import SubprocessError
 
     from kkrunner.client.file_session import FileSession
+
+    close_error = None
+    if session is not None:
+        try:
+            session.close()
+        except Exception as exc:
+            close_error = exc
 
     status = record.observed_status()
     if not status.state.is_terminal or status.output_pending:
@@ -75,16 +83,11 @@ async def collect_result_files(record, *, session=None, publish_progress=None,
         )
 
     fields = classify(files)
-    # Release the supplied session's streams before any collection or
-    # completion. A lazily restored session never owns application streams.
-    if session is not None:
-        try:
-            session.close()
-        except Exception as exc:
-            if status.file_error is not None:
-                # A stream-close error cannot replace the producer error.
-                return fields, OSError(status.file_error)
-            return classify(files.fail_pending_files(str(exc)), exc), exc
+    if close_error is not None:
+        if status.file_error is not None:
+            # A stream-close error cannot replace the producer error.
+            return fields, OSError(status.file_error)
+        return classify(files.fail_pending_files(str(close_error)), close_error), close_error
     if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
         return fields, None
 
