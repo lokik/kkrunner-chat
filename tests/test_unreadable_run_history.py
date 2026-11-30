@@ -99,3 +99,32 @@ def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monk
     assert not historical_path.exists()
     assert store.get(retry.id) == retry
     assert store.runs(active=True) == (retry,)
+
+
+@pytest.mark.parametrize("operation", ["get", "update", "reassign", "forget"])
+def test_locked_record_operations_leave_corrupt_history_untouched(tmp_path, operation):
+    store = RunStore(tmp_path / "runs")
+    record = _record(RunManager(store), tmp_path, "bad")
+    path = _corrupt_state(store, record)
+    original = path.read_bytes()
+    operations = {
+        "get": lambda: store.get(record.id),
+        "update": lambda: store.update(record, lambda _: pytest.fail("corrupt transition")),
+        "reassign": lambda: store.reassign_project(record.id, "other", expected_project_id=None),
+        "forget": lambda: store.forget(record, force=True),
+    }
+    with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
+        operations[operation]()
+    assert path.read_bytes() == original
+    # Failed decoding must release the per-ID lock as well as the store lock.
+    from kkrunner.support.file_locks import FileLock
+    lock = FileLock(store._run_lock_path(record.id))
+    assert lock.acquire(blocking=False)
+    lock.release()
+
+
+def test_read_of_missing_store_does_not_create_layout(tmp_path):
+    store = RunStore(tmp_path / "absent")
+    with pytest.raises(FileNotFoundError):
+        store.get("missing")
+    assert not store.directory.exists()
