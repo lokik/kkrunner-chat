@@ -908,21 +908,66 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
 
 def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
     tree = tmp_path / "tree"
-    tree.mkdir()
+    directory = tree / "empty"
+    directory.mkdir(parents=True)
     member = tree / "a.dat"
     member.touch()
+    calls = []
+    original = os.lstat
+
+    def observe(path, *args, **kwargs):
+        if os.fspath(path) in (str(member), str(directory)):
+            calls.append(os.fspath(path))
+        return original(path, *args, **kwargs)
+
+    original_stat = os.stat
+
+    def stat_member(path, *args, **kwargs):
+        if os.fspath(path) == str(member):
+            pytest.fail("A known tree member does not require another stat")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_member)
+    monkeypatch.setattr(os, "lstat", observe)
+    groups = queries.discover_members([
+        (str(tree), "tree"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
+        (str(directory), "directory"), (str(member), "directory"),
+    ])
+    assert groups[1] == groups[2] == [(str(member), "file")]
+    assert groups[3] == [(str(directory), "directory")]
+    assert groups[4] == []
+    assert sorted(calls) == sorted((str(member), str(directory)))
+
+
+@pytest.mark.parametrize("directory_first", [False, True])
+def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatch, directory_first):
+    directory = tmp_path / "dir"
+    directory.mkdir()
+    source = tmp_path / "source"
+    source.touch()
+    (tmp_path / "file-link").symlink_to(source)
+    (tmp_path / "dir-link").symlink_to(directory, target_is_directory=True)
+    (tmp_path / "missing-link").symlink_to(tmp_path / "missing")
+    names = ("source", "dir", "file-link", "dir-link", "missing-link")
+    paths = {str(tmp_path / name) for name in names}
+    calls = []
     original = os.stat
 
     def observe(path, *args, **kwargs):
-        if os.fspath(path) == str(member):
-            pytest.fail("A known tree member does not require another stat")
+        if os.fspath(path) in paths:
+            calls.append(os.path.basename(os.fspath(path)))
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    groups = queries.discover_members([
-        (str(tree), "tree"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
-    ])
-    assert groups[1] == groups[2] == [(str(member), "file")]
+    kinds = ("directory", "file") if directory_first else ("file", "directory")
+    declarations = [(str(tmp_path / name), kind) for kind in kinds for name in names]
+    groups = dict(zip(declarations, queries.discover_members(declarations)))
+    for path, kind in declarations:
+        name = os.path.basename(path)
+        expected = ((kind == "file" and name in ("source", "file-link"))
+                    or (kind == "directory" and name == "dir"))
+        assert groups[path, kind] == ([(path, kind)] if expected else [])
+    assert calls == (list(names[2:]) if directory_first else list(names))
 
 
 def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):
