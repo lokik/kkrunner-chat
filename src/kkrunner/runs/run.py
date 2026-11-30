@@ -251,8 +251,8 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    def _failed_files(self, phase, exc):
-        self._exception = exc
+    @staticmethod
+    def _failed_files(phase, exc):
         return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
                     file_message=str(exc))
 
@@ -355,14 +355,11 @@ class Run:
                         self._record = self._record.update_files(**fields)
 
                 # Staging owns application streams, not result collection.
-                session, self._file_session = self._file_session, None
                 close_error = None
-                if session is not None:
-                    try:
-                        session.close()
-                    except Exception as exc:
-                        close_error = exc
-                del session
+                try:
+                    self._close_file_session()
+                except Exception as exc:
+                    close_error = exc
                 fields, error = await collect_result_files(
                     record, close_error=close_error, publish_progress=publish_progress,
                 )
@@ -389,6 +386,7 @@ class Run:
                 return
             except BaseException as exc:
                 self.result = None
+                self._exception = exc
                 completion = self._failed_files(FailurePhase.POSTPROCESSING, exc)
                 return
             self.result, completion, error = process_captured_outcome(self._record, self._process_result)
@@ -551,8 +549,7 @@ class Run:
                 local_io = None
                 if not self._file_session.is_local:
                     # The committed manifest is sufficient for remote collection.
-                    session, self._file_session = self._file_session, None
-                    session.close()
+                    self._close_file_session()
                 elif self.client.backend.implementation.execution_mode == "direct":
                     from kkrunner.client.execution_request import local_call_io
 
@@ -583,9 +580,7 @@ class Run:
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
-                session, self._file_session = self._file_session, None
-                if session is not None:
-                    session.close()
+                self._close_file_session()
                 self._release_observation()
         except BaseException as exc:
             if self._finish_failed_submission(exc):
@@ -606,6 +601,7 @@ class Run:
         definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
         cancelled = definitely_absent and record.state == RunState.CANCELLED
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
+        files = self.files if self._file_session is None else self._file_session.files
         with self._end_file_ownership(suppress_errors=True) as close_error:
             if close_error is not None:
                 import logging
@@ -613,8 +609,6 @@ class Run:
                     "File cleanup after failed submission also failed: %s", close_error,
                 )
             if definitely_absent:
-                session = self._file_session
-                files = record.files if session is None else session.files
                 if not submitted and not cancelled:
                     fields = dict(
                         files=files.skip_pending_files(),
@@ -635,6 +629,12 @@ class Run:
             # Otherwise retain the files needed by a possibly live producer.
         return cancelled
 
+    def _close_file_session(self):
+        """Consume staging stream ownership before invoking application cleanup."""
+        session, self._file_session = self._file_session, None
+        if session is not None:
+            session.close()
+
     @contextmanager
     def _end_file_ownership(self, *, preserve=True, suppress_errors=False):
         """Close streams, allow a final record commit, then release resources and ownership.
@@ -644,17 +644,13 @@ class Run:
         """
         try:
             try:
-                if self._file_session is not None:
-                    self._file_session.close()
+                self._close_file_session()
             except BaseException as exc:
                 close_error = exc
             else:
                 close_error = None
             yield close_error
         finally:
-            # File progress has been published; the working session is no
-            # longer owned by this handle, even if resource cleanup fails.
-            self._file_session = None
             self._staging_context = None
             try:
                 self._release_resources(preserve=preserve, suppress_errors=suppress_errors)

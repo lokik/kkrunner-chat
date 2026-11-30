@@ -481,6 +481,7 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
     close_calls = []
 
     def failed_cleanup():
+        assert run._file_session is None
         close_calls.append(True)
         raise OSError("cleanup also failed")
 
@@ -1016,3 +1017,27 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
     assert fields["file_state"] is (RunFileState.READY if processing_required else RunFileState.DONE)
     assert record.file_state is RunFileState.DISCOVERING
     assert record.files.captured_at is None
+
+
+def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_path):
+    from kkrunner.runs.base import ExecutionSpec
+    from kkrunner.execution import FailurePhase
+    from types import SimpleNamespace
+    import asyncio
+
+    run = ExecutionClient().create_run(ExecutionSpec(("true",), directory=tmp_path))
+    run._record = run.record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    original = OSError("observation failed")
+    run._exception = original
+
+    def close():
+        assert run._file_session is None
+        raise OSError("stream close failed")
+
+    run._file_session = SimpleNamespace(close=close)
+    asyncio.run(run._settle_async(None))
+    assert run.exception is original
+    assert run.file_state == RunFileState.FAILED
+    assert run.file_failure_phase == FailurePhase.DISCOVERY
+    assert run.record.file_message == "stream close failed"
+    assert run._file_session is None
