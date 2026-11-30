@@ -401,14 +401,22 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     pattern = FileEntry(tmp_path / "*.dat")
     exact = FileEntry(tmp_path / "exact.dat", remote_path="/remote/exact.dat")
     skipped = FileEntry(tmp_path / "skipped.dat", collect=False)
-    stream = FileEntry(tmp_path / "stdout.dat")
+    stream = FileEntry(tmp_path / "stdout*.dat")
+    cached = FileEntry(tmp_path / "cached.dat")
+    cache_pattern = FileEntry(tmp_path / "cache-*.dat")
+    ignored_pattern = FileEntry(tmp_path / "ignored*.txt", collect=False)
     manifest = FileManifest(
-        stdout=stream, outputs=(pattern, exact, skipped),
-        caches=(CacheEntry(FileEntry(remote_path="/remote/only")),),
+        stdout=stream, outputs=(pattern, exact, skipped, ignored_pattern),
+        caches=(CacheEntry(cache_pattern), CacheEntry(cached),
+                CacheEntry(FileEntry(remote_path="/remote/only"))),
     )
     assert matching_file(manifest, stream.local_path) is stream
     assert matching_file(manifest, exact.local_path) is exact
     assert matching_file(manifest, skipped.local_path) is None
+    assert matching_file(manifest, cached.local_path) is cached
+    assert matching_file(manifest, tmp_path / "cache-part.dat") is cache_pattern
+    assert matching_file(manifest, tmp_path / "stdout-other.dat") is pattern
+    assert matching_file(manifest, tmp_path / "ignored-one.txt") is None
     assert matching_file(manifest, tmp_path / "another.dat") is pattern
 
 

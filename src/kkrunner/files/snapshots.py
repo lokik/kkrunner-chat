@@ -14,20 +14,18 @@ from kkrunner.files.paths import declaration_matches, file_path, has_file_magic,
 def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
-    candidates = chain.from_iterable(entries for _, entries in manifest.result_entry_groups())
-    for entry in candidates:
+    groups = manifest.result_entry_groups()
+    for entry in chain.from_iterable(entries for _, entries in groups):
         if entry.local_path is not None and os.path.abspath(entry.local_path) == path:
             return entry
 
-    def matches(entry):
-        return manifest.is_pattern(entry) and path_matches(path, os.path.abspath(entry.local_path))
-
-    for entry in manifest.outputs:
-        if entry.collect and matches(entry):
-            if not manifest.output_excluded(path):
-                return entry
-            break  # Exclusion applies to every output pattern, but not caches.
-    return next((cache.file for cache in manifest.caches if matches(cache.file)), None)
+    for kind, entries in groups:
+        for entry in entries:
+            if manifest.is_pattern(entry) and path_matches(path, os.path.abspath(entry.local_path)):
+                if kind != "output" or not manifest.output_excluded(path):
+                    return entry
+                break  # Exclusion applies to every output pattern, but not caches.
+    return None
 
 
 def snapshot_request(manifest, directory, file, destination):
