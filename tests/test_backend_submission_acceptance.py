@@ -95,7 +95,7 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
 
 @pytest.mark.parametrize("backend", ["direct", "kkrunner"])
 @pytest.mark.parametrize("stage", ["open", "acceptance"])
-def test_live_submission_error_distinguishes_open_and_acceptance(backend, stage):
+def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage):
     failure = OSError("connection lost")
 
     class Call:
@@ -113,15 +113,54 @@ def test_live_submission_error_distinguishes_open_and_acceptance(backend, stage)
     async def exercise():
         binding = ExecutionBinding(configured_backend(backend), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
-        if backend == "direct" and stage == "open":
+        with pytest.raises(OSError) as error:
+            await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+        assert error.value is failure
+        assert binding._call is (call if stage == "acceptance" else None)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
+    calls = []
+    resources = ({}, None)
+    failure = ValueError("invalid local stream")
+
+    def local_io(detached):
+        assert detached is True
+        calls.append("validate")
+        if not valid:
+            raise failure
+        return resources
+
+    class Call:
+        async def submission(self):
+            return {"remote_id": "accepted", "state": "running"}
+
+    class Target:
+        async def open_call(self, operation, request, on_output, **options):
+            assert options["local_io"] is resources
+            calls.append("open")
+            return Call()
+
+    async def exercise():
+        binding = ExecutionBinding(configured_backend("direct"), Target())
+        options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
+        if valid:
+            identity, _ = await binding.submit(
+                {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
+            )
+            assert identity == "accepted"
+            assert calls == ["validate", "open"]
+        else:
             with pytest.raises(SubmissionNotStarted) as error:
-                await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+                await binding.submit(
+                    {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
+                )
             assert error.value.__cause__ is failure
             assert error.value.status.failure_phase.value == "launch"
-        else:
-            with pytest.raises(OSError) as error:
-                await binding.submit({}, lambda *_: None, detached=True, follow_options=options)
-            assert error.value is failure
-        assert binding._call is (call if stage == "acceptance" else None)
+            assert calls == ["validate"]
+            assert binding._call is None
 
     asyncio.run(exercise())

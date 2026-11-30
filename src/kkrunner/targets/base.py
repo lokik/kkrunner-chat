@@ -44,6 +44,7 @@ class Target:
                         observe_only=False, output=True):
         """Open an invocation with explicitly requested local I/O and output.
 
+        Local I/O, when supplied, is an already validated (files, stdin) pair.
         An observation-only invocation has no in-band cancellation commands;
         closing its connection releases the observation.
         """

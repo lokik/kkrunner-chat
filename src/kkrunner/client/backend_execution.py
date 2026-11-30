@@ -9,7 +9,6 @@ or file synchronization.
 from __future__ import annotations
 
 import warnings
-from functools import partial
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
@@ -75,27 +74,28 @@ class ExecutionBinding:
             "backend_options": dict(self.backend.options), "detached": detached,
         }
         direct = hasattr(self.backend.implementation, "stream")
-        if direct or (not submit_only and hasattr(self.backend.implementation, "submit_and_follow")):
+        if direct:
             try:
-                if direct and any(follow_options[key] not in (None, 0)
-                                  for key in ("stdout_offset", "stderr_offset")):
+                if any(follow_options[key] not in (None, 0)
+                       for key in ("stdout_offset", "stderr_offset")):
                     raise ValueError("Session-bound execution requires empty output streams")
-                # Attached Direct delivers native pipes even without listeners.
-                output = (direct and not detached) or (
-                    not submit_only and (output_requested is None or output_requested.enabled)
-                )
-                self._call = await self.target.open_call(
-                    self._operation("stream" if direct else "submit_and_follow"),
-                    request, self._output_receiver(on_output, follow_options),
-                    observe_only=not direct, output=output,
-                    local_io=partial(local_io, detached) if direct and local_io is not None else None,
-                )
+                local_io = local_io(detached) if local_io is not None else None
             except Exception as exc:
-                if not direct:
-                    raise
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
-            # A lost acceptance reply does not establish that launch failed.
+        if direct or (not submit_only and hasattr(self.backend.implementation, "submit_and_follow")):
+            # Attached Direct delivers native pipes even without listeners.
+            output = (direct and not detached) or (
+                not submit_only and (output_requested is None or output_requested.enabled)
+            )
+            # Neither opening a transport nor losing its acceptance reply
+            # establishes that the native producer was not launched.
+            self._call = await self.target.open_call(
+                self._operation("stream" if direct else "submit_and_follow"),
+                request, self._output_receiver(on_output, follow_options),
+                observe_only=not direct, output=output,
+                local_io=local_io if direct else None,
+            )
             facts = await self._call.submission()
         else:
             facts = await self.target.call(self._operation("submit"), request)
