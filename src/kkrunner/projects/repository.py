@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Iterator, Iterable, Mapping
 from uuid import UUID, uuid4
@@ -378,14 +378,7 @@ class ProjectRepository:
             durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
             durable_write_json(
                 self._json_path(project.id),
-                {
-                    "schema_version": _PROJECT_SCHEMA_VERSION,
-                    "id": project.id,
-                    "generation": project.generation,
-                    "name": project.name,
-                    "parent_id": project.parent_id,
-                    "directory": project.directory,
-                },
+                {"schema_version": _PROJECT_SCHEMA_VERSION, **asdict(project)},
                 mode=0o600,
                 indent=2,
             )

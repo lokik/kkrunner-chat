@@ -96,6 +96,14 @@ def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
     json_files = sorted(repository.directory.glob("*.json"))
     assert [path.stem for path in json_files] == sorted([parent.id, child.id])
     assert repository.project(child.id).parent_id == parent.id
+    assert json.loads(repository._json_path(child.id).read_text(encoding="utf-8")) == {
+        "schema_version": 2,
+        "id": child.id,
+        "generation": 1,
+        "name": "Child",
+        "parent_id": parent.id,
+        "directory": None,
+    }
     # Constructing a Project already canonicalizes external UUID spellings.
     from uuid import UUID
     edited = Project(id=str(UUID(parent.id)).upper(), generation=parent.generation, name="Renamed")
