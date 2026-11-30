@@ -290,10 +290,7 @@ class FileSession:
 
     def _remote_result_entries(self):
         """Group transferable declarations, excluding remote-only cache observations."""
-        for kind, entries in (
-            ("output", self._files.collected_output_entries),
-            ("cache", (cache.file for cache in self._files.caches)),
-        ):
+        for kind, entries in self._files.result_entry_groups():
             yield kind, tuple(entry for entry in entries if entry.collect
                               and entry.local_path is not None and entry.remote_path is not None)
 
