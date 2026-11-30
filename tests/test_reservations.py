@@ -164,6 +164,44 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
     assert peer.get(record.id).state == RunState.FAILED
 
 
+@pytest.mark.parametrize("memory", [False, True])
+def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, monkeypatch, memory):
+    from kkrunner import MemoryRunStore, RunState
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.runs import FailurePhase
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    old = FileManifest(stdout=FileEntry(tmp_path / "old"))
+    new = FileManifest(stdout=FileEntry(tmp_path / "new"))
+    historical = store.save(replace(
+        manager.new_record(directory=tmp_path, files=old),
+        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
+        file_failure_phase=FailurePhase.DOWNLOAD,
+    ))
+    active = manager.reserve(manager.new_record(directory=tmp_path, files=new))
+    active = active.update_native(ExecutionStatus(RunState.RUNNING))
+
+    checked = []
+    check = manager._check_conflicts
+
+    def observe(candidate, stores):
+        checked.append(candidate)
+        check(candidate, stores)
+
+    monkeypatch.setattr(manager, "_check_conflicts", observe)
+    with manager._history_edit(historical) as current:
+        with pytest.raises(DuplicateSubmissionError) as error:
+            asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new))
+        assert error.value.conflicts == (active,)
+        assert store.get(current.id) == current
+        assert checked[-1].files == new
+        manager.mark_failed(active)
+        published = asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new))
+    assert published == checked[-1] == store.get(historical.id)
+    assert published.files == new
+
+
 def test_processing_reserves_cache_members_without_content_versions(tmp_path):
     from kkrunner import RunState
 

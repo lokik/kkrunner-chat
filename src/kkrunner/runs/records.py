@@ -235,20 +235,25 @@ class RunRecord:
         Once captured, file evidence is immutable; historical restoration
         updates availability separately under its own ownership.
         """
-        def update(latest):
-            changes = {}
-            if files is not None and latest.files.captured_at is None:
-                changes["files"] = files
-            if file_state is not None:
-                changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
-                               file_message=file_message)
-                if not file_state.is_terminal:
-                    changes["finished_at"] = None
-                elif latest.is_active:
-                    changes["finished_at"] = _now()
-            return _changed_record(latest, **changes)
+        return self.update(lambda latest: latest._with_files(
+            files=files, file_state=file_state, file_failure_phase=file_failure_phase,
+            file_message=file_message,
+        ))
 
-        return self.update(update)
+    def _with_files(self, *, files=None, file_state=None, file_failure_phase=None,
+                    file_message=None):
+        """Compute the file transition without publishing it."""
+        changes = {}
+        if files is not None and self.files.captured_at is None:
+            changes["files"] = files
+        if file_state is not None:
+            changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
+                           file_message=file_message)
+            if not file_state.is_terminal:
+                changes["finished_at"] = None
+            elif self.is_active:
+                changes["finished_at"] = _now()
+        return _changed_record(self, **changes)
 
     def begin_submission(self):
         """Publish the irreversible submission boundary, locally or in history."""
