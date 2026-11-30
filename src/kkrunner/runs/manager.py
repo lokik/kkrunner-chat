@@ -139,8 +139,8 @@ class RunManager:
             try:
                 require_submission_recovery(record.execution.backend, record.execution.submission_key)
                 client = self.client_for(record)
-                recovery = await client.recover_submission_async(
-                    record.execution,
+                recovery = await run_blocking(
+                    client.recover_submission, record.execution,
                     submitted_at=record.updated_at,
                 )
             except UnsupportedCapability as exc:

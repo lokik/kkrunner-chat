@@ -29,7 +29,7 @@ class _RecoveringExecutor(ExecutionClient):
             for item in executions
         )
 
-    async def recover_submission_async(self, execution, *, submitted_at=None):
+    def recover_submission(self, execution, *, submitted_at=None):
         self.recovery_calls.append((execution.submission_key, execution, submitted_at))
         if isinstance(self.recovered, Exception):
             raise self.recovered
@@ -51,12 +51,16 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = _record(manager, client, tmp_path)
 
-    async def no_receipt(name, *args, **kwargs):
-        assert name == "recover"
+    from threading import get_ident
+    caller = get_ident()
+
+    def no_receipt(target, operation, *args, **kwargs):
+        assert get_ident() == caller
+        assert operation.method == "recover"
         return None
 
-    monkeypatch.setattr(client, "_invoke", no_receipt)
-    recovery = asyncio.run(client.recover_submission_async(record.execution))
+    monkeypatch.setattr(type(client.target), "call", no_receipt)
+    recovery = client.recover_submission(record.execution)
     assert recovery is None
 
 
@@ -65,24 +69,24 @@ def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, re
     client = ExecutionClient(SupervisedBackend)
     record = _record(RunManager(), client, tmp_path)
 
-    async def recover(*args, **kwargs):
+    def recover(*args, **kwargs):
         return reply
 
-    monkeypatch.setattr(client, "_invoke", recover)
+    monkeypatch.setattr(type(client.target), "call", recover)
     with pytest.raises(RuntimeError, match="no valid remote_id"):
-        asyncio.run(client.recover_submission_async(record.execution))
+        client.recover_submission(record.execution)
 
 
 def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypatch):
     client = ExecutionClient(SupervisedBackend)
     record = _record(RunManager(), client, tmp_path)
 
-    async def recover(*args, **kwargs):
+    def recover(*args, **kwargs):
         raise NotImplementedError("scheduler cannot recover")
 
-    monkeypatch.setattr(client, "_invoke", recover)
+    monkeypatch.setattr(type(client.target), "call", recover)
     with pytest.raises(UnsupportedCapability, match="scheduler cannot recover"):
-        asyncio.run(client.recover_submission_async(record.execution))
+        client.recover_submission(record.execution)
 
 
 @pytest.mark.parametrize(
@@ -167,12 +171,12 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
         submission_key=key,
     ))
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Recovery is unavailable; no backend operation should run")
 
-    monkeypatch.setattr(client, "_invoke", unexpected)
+    monkeypatch.setattr(type(client.target), "call", unexpected)
     with pytest.raises(UnsupportedCapability, match=message):
-        asyncio.run(client.recover_submission_async(record.execution))
+        client.recover_submission(record.execution)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.UNKNOWN
     assert recovered.message == message
@@ -192,7 +196,7 @@ def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkey
     record = manager.reserve(_record(manager, client, tmp_path))
     acknowledged = []
 
-    async def recover(*args, **kwargs):
+    def recover(*args, **kwargs):
         return {"remote_id": "late-job", "status": reply}
 
     async def acknowledge(execution):
@@ -202,7 +206,7 @@ def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkey
     async def unexpected(*args):
         pytest.fail("A malformed status must not trigger another backend query")
 
-    monkeypatch.setattr(client, "recover_submission_async", recover)
+    monkeypatch.setattr(client, "recover_submission", recover)
     monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
     monkeypatch.setattr(client, "status_async", unexpected)
     with pytest.raises(error):
@@ -244,8 +248,8 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
 
     monkeypatch.setattr(manager.store, "_write_unlocked", counted)
 
-    async def invoke(name, key, backend_options, **kwargs):
-        assert name == "recover"
+    def invoke(target, operation, key, backend_options, **kwargs):
+        assert operation.method == "recover"
         assert key == record.execution.submission_key
         assert backend_options == {"cluster": "test"}
         assert kwargs["submitted_at"] == record.updated_at
@@ -260,7 +264,8 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         calls.extend(executions)
         return (ExecutionStatus(RunState.QUEUED),)
 
-    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    monkeypatch.setattr(client, "acknowledge_submission_async", lambda execution: asyncio.sleep(0, result=True))
     monkeypatch.setattr(client, "status_async", status)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.QUEUED

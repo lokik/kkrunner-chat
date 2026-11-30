@@ -92,8 +92,11 @@ def test_unsupported_recovery_is_rejected_before_transport_use(location):
         ExecutionClient(backend) if location == "local"
         else ExecutionClient(backend, target=SshTarget("invalid.invalid"))
     )
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+    metadata = ExecutionMetadata(endpoint.target, WorkingDirectory("."), backend=endpoint.backend,
+                                 submission_key="key")
     with pytest.raises(UnsupportedCapability):
-        asyncio.run(endpoint.recover_submission_async(object()))
+        endpoint.recover_submission(metadata)
 
 
 def test_package_layout_and_ssh_operation_are_class_based():
@@ -264,7 +267,7 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
 @pytest.mark.parametrize("kind, supported", [
     ("direct", False), ("psij", False), ("kkrunner", True), ("slurm", True),
 ])
-def test_submission_recovery_dispatch_uses_native_operation(kind, supported):
+def test_submission_recovery_dispatch_uses_native_operation(kind, supported, monkeypatch):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
     client = ExecutionClient(kind)
@@ -272,17 +275,21 @@ def test_submission_recovery_dispatch_uses_native_operation(kind, supported):
                                  submission_key="key")
     calls = []
 
-    async def invoke(name, key, options, *, submitted_at):
-        calls.append((name, key, options, submitted_at))
+    from threading import get_ident
+    caller = get_ident()
+
+    def invoke(target, operation, key, options, *, submitted_at):
+        assert get_ident() == caller
+        calls.append((operation.method, key, options, submitted_at))
         return {"remote_id": "recovered"}
 
-    client._invoke = invoke
+    monkeypatch.setattr(type(client.target), "call", invoke)
     if supported:
-        assert asyncio.run(client.recover_submission_async(metadata, submitted_at="now")) == {
+        assert client.recover_submission(metadata, submitted_at="now") == {
             "remote_id": "recovered",
         }
         assert calls == [("recover", "key", dict(client.backend.options), "now")]
     else:
         with pytest.raises(UnsupportedCapability, match="no submission recovery"):
-            asyncio.run(client.recover_submission_async(metadata))
+            client.recover_submission(metadata)
         assert not calls
