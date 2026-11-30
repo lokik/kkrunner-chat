@@ -688,17 +688,10 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     from kkrunner.client.file_session import _StagedInput
 
     plan = {remote: _StagedInput(FileEntry(local_path=local, remote_path=remote, kind=kind),
-                                 True, True, selected=True)
+                                 True, True)
             for remote, (local, kind) in paths.items()}
-    # A concrete declaration excluded by staging must not be captured even
-    # when the target pathname exists.
-    skipped = remote / "not-selected.dat"
-    skipped.write_text("unselected")
-    plan[str(skipped)] = _StagedInput(
-        FileEntry(tmp_path / skipped.name, skipped), False, True,
-    )
     try:
-        _, versions = asyncio.run(session._capture_staged_files(
+        _, _, versions = asyncio.run(session._capture_staged_files(
             session.files, plan, sync=False,
         ))
     finally:

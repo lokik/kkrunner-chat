@@ -2098,3 +2098,30 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
             assert version.path.read_text() == version.path.name
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.ALWAYS))
+def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path, policy):
+    from kkrunner import FileSpec
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    (remote / "kept.dat").write_text("retained")
+    if policy == FileSyncPolicy.ALWAYS:
+        (local / "kept.dat").write_text("retained")
+    spec = ExecutionSpec(
+        ("unused", "kept.dat", "missing.dat"), directory=local,
+        input_files=(FileSpec("kept.dat", optional=True), FileSpec("missing.dat", optional=True)),
+        staging=_launch(local, remote, input_files=policy),
+    )
+    session = _executor().file_session(spec)
+    try:
+        request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+        assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
+        assert {version.path for version in session.files.input_versions} == {local / "kept.dat"}
+        assert {entry.local_path for entry in session.files.inputs} == {
+            str(local / "kept.dat"), str(local / "missing.dat"),
+        }
+    finally:
+        session.close()

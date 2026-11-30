@@ -644,7 +644,8 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         path.write_text("input")
     spec = ExecutionSpec(
         ("program",), directory=tmp_path,
-        input_files=(FileSpec("part-*.dat", optional=True), "part-a*.dat", "missing-*"),
+        input_files=(FileSpec("part-*.dat", optional=True), "part-a*.dat", "missing-*",
+                     FileSpec("missing.dat", optional=True)),
     )
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
     calls = []
@@ -661,7 +662,6 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
     assert calls == list(plan)
     assert plan[str(first)].required
     assert not plan[str(second)].required
-    assert all(item.selected for item in plan.values())
 
 
 
@@ -747,7 +747,6 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
     plan = asyncio.run(session._resolve_inputs(session.files))
     assert plan[str(path)].required
-    assert plan[str(path)].selected
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     entry, = (entry for entry in session.files.inputs if entry.local_path == str(path))
     assert not entry.discovered
