@@ -607,13 +607,11 @@ class Run:
                             file_message=str(exc),
                         )
                     else:
-                        if session is not None:
-                            transfers = not session.files_are_local
-                        elif self._staging_context is not None:
-                            transfers = self._staging_context.transfers_files
-                        else:
-                            transfers = requires_file_transfer(record.execution.target,
-                                                               shared_filesystem=files.shared_filesystem)
+                        # Only existing file failures need a collection phase.
+                        # Unmapped declarations have no such failures.
+                        transfers = requires_file_transfer(
+                            record.execution.target, shared_filesystem=files.shared_filesystem,
+                        )
                         fields = skipped_collection_fields(files, transfers_files=transfers)
                     cleanup_error = self._persist_completion(self._record, **fields)
                     if cleanup_error is not None:
