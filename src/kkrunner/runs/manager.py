@@ -133,8 +133,7 @@ class RunManager:
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
     async def _recover_submitting_async(self, record):
-        with self._try_file_ownership(record) as (store, owned):
-            record = resolve_record(record, store)
+        with self._try_file_ownership(record) as (record, owned):
             if not owned or not record.execution.available or not self._needs_submission_recovery(record):
                 return record
             client = self.client_for(record)
@@ -178,8 +177,7 @@ class RunManager:
 
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
-        with self._try_file_ownership(record) as (store, owned):
-            latest = resolve_record(record, store)
+        with self._try_file_ownership(record) as (latest, owned):
             if not owned or latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return latest.update_files(
@@ -380,11 +378,12 @@ class RunManager:
         return store, owner if owner.acquire(blocking=False) else None
 
     @contextmanager
-    def _try_file_ownership(self, record):
-        """Attempt file ownership without waiting or replacing the snapshot."""
+    def _try_file_ownership(self, record, *, read_busy=True):
+        """Attempt ownership and read current history, optionally skipping a busy record."""
         store, owner = self._acquire_file_ownership(record)
         try:
-            yield store, owner is not None
+            latest = resolve_record(record, store) if owner is not None or read_busy else None
+            yield latest, owner is not None
         finally:
             if owner is not None:
                 owner.release()
@@ -395,8 +394,8 @@ class RunManager:
         if record.file_state != RunFileState.COLLECTING:
             yield None
             return
-        with self._try_file_ownership(record) as (store, owned):
-            yield resolve_record(record, store) if owned else None
+        with self._try_file_ownership(record, read_busy=False) as (latest, _):
+            yield latest
 
     def _apply_file_observation(self, current):
         if current.file_state != RunFileState.COLLECTING or not current.state.is_terminal:
@@ -645,8 +644,7 @@ class RunManager:
             if record.state.is_terminal and record.file_state == RunFileState.COLLECTING:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
-                with self._try_file_ownership(record) as (store, owned):
-                    latest = resolve_record(record, store)
+                with self._try_file_ownership(record) as (latest, owned):
                     acknowledge = False
                     if (owned and latest.file_state == RunFileState.COLLECTING
                             and (latest.file_failure_phase == FailurePhase.OUTPUT or latest.execution.target.available)):
