@@ -69,11 +69,10 @@ def _persisted(args):
     if args.action == "follow" and (args.stdout_path or args.stderr_path):
         raise ValueError("Explicit stream paths require --remote-id")
     from kkrunner.runs.observation import follow_record, record_facts, status_record
-    from kkrunner.support.client_loop import run_on_client_loop_sync
 
     record = _record(args)
     if args.action == "follow":
-        return run_on_client_loop_sync(follow_record, record, _emit_output, from_start=args.from_start)
+        return follow_record(record, _emit_output, from_start=args.from_start)
     if args.action == "status":
         return status_record(record)
     from kkrunner.runs.manager import RunManager

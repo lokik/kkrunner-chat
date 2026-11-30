@@ -235,7 +235,6 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
 
 
 def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_path):
-    import asyncio
     from types import SimpleNamespace
     from kkrunner import RunState
     from kkrunner.runs.observation import follow_record
@@ -254,8 +253,7 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
     )
     seen = []
-    facts = asyncio.run(follow_record(record, lambda data, kind: seen.append((data, kind)),
-                                      from_start=True))
+    facts = follow_record(record, lambda data, kind: seen.append((data, kind)), from_start=True)
     assert seen == [(b"finished output", "out")]
     assert facts["state"] == "finished"
     assert facts["file_state"] == "ready"
@@ -292,10 +290,15 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason)
 
 
 @pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay"])
-def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
-    import asyncio
+def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch, streams):
     from kkrunner import RunState, RunFileState
     from kkrunner.runs.observation import follow_record
+    from kkrunner.support import client_loop
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Captured replay must not enter the client loop")
+
+    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
 
     out, err, other = (tmp_path / name for name in ("out", "err", "result"))
     out.write_bytes(b"stdout")
@@ -332,7 +335,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, streams):
             replacement.replace(err)
 
     def replay():
-        return asyncio.run(follow_record(record, receive, from_start=True))
+        return follow_record(record, receive, from_start=True)
     if streams == "stale":
         with pytest.raises(ValueError, match="Captured output has changed"):
             replay()
@@ -428,7 +431,8 @@ def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch
 
 def test_cli_persisted_follow_uses_shared_loop(monkeypatch):
     import asyncio
-    from kkrunner.runs import observation
+    from kkrunner import RunState
+    from kkrunner.client import backend_execution
     from kkrunner.support.client_loop import run_on_client_loop_sync
     from kkrunner_cli import client
 
@@ -436,15 +440,25 @@ def test_cli_persisted_follow_uses_shared_loop(monkeypatch):
         return asyncio.get_running_loop()
 
     shared = run_on_client_loop_sync(current_loop)
-    record = object()
+    backend, target = object(), SimpleNamespace(is_local=True)
+    record = SimpleNamespace(
+        state=RunState.RUNNING,
+        execution=SimpleNamespace(backend=SimpleNamespace(implementation=backend),
+                                  target=target, backend_id="native-id", available=True),
+        files=SimpleNamespace(stream_paths=lambda **kwargs: ("out", None)),
+    )
     monkeypatch.setattr(client, "_record", lambda args: record)
 
-    async def observe(actual, *args, **kwargs):
-        assert actual is record
+    async def observe(actual_backend, actual_target, identity, callback, **kwargs):
+        assert (actual_backend, actual_target, identity, callback) == (
+            backend, target, "native-id", client._emit_output,
+        )
         assert asyncio.get_running_loop() is shared
+        assert kwargs == {"stdout_path": "out", "stderr_path": None,
+                          "stdout_offset": 0, "stderr_offset": None}
         return {"state": "finished"}
 
-    monkeypatch.setattr(observation, "follow_record", observe)
+    monkeypatch.setattr(backend_execution, "follow_native", observe)
     assert client._persisted(SimpleNamespace(host=None, action="follow", stdout_path=None,
                                                stderr_path=None, from_start=True)) == {"state": "finished"}
 
@@ -489,3 +503,41 @@ def test_saved_status_does_not_enter_client_loop(monkeypatch, capsys, terminal):
     facts = client.main(["--store", "/runs", "status", "record"])
     assert facts["state"] == record.state.value
     assert json.loads(capsys.readouterr().out) == facts
+
+
+def test_historical_replay_freezes_multichunk_range_before_callback(tmp_path, monkeypatch):
+    from kkrunner import RunFileState, RunState
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.support import client_loop
+    from kkrunner_cli import client
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Captured replay must not enter the client loop")
+
+    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
+    out = tmp_path / "out"
+    data = b"x" * (65536 + 10)
+    out.write_bytes(data)
+    record = SimpleNamespace(
+        state=RunState.FINISHED, is_active=False,
+        files=FileManifest(captured_at="captured",
+                           stdout=FileEntry(out, version=FileVersion.capture(out))),
+        file_state=RunFileState.DONE, return_code=0, message=None, failure_phase=None,
+        file_failure_phase=None, file_message=None,
+    )
+    monkeypatch.setattr(client, "_record", lambda args: record)
+    seen = []
+
+    def receive(chunk, kind):
+        assert kind == "out"
+        seen.append(chunk)
+        if len(seen) == 1:
+            with out.open("ab") as stream:
+                stream.write(b"later output")
+
+    monkeypatch.setattr(client, "_emit_output", receive)
+    assert client.main(["--store", "/runs", "follow", "record"])["state"] == "finished"
+    assert seen == []
+    assert client.main(["--store", "/runs", "follow", "record", "--from-start"])["state"] == "finished"
+    assert len(seen) == 2
+    assert b"".join(seen) == data

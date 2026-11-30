@@ -1,11 +1,10 @@
 """Read-only observation of a recorded execution, without lifecycle ownership."""
 
-import asyncio
 import os
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.streams import select_stream_paths
-from kkrunner.support.growing_file_tail import close_output_sources, follow_growing_files
+from kkrunner.support.growing_file_tail import close_output_sources, output_sizes, read_output_chunks
 
 
 def record_facts(record, *, status=None):
@@ -40,11 +39,12 @@ def status_record(record):
     return record_facts(record, status=decode_job_status(reply))
 
 
-async def follow_record(record, on_output, *, from_start=False):
+def follow_record(record, on_output, *, from_start=False):
     """Observe native output or replay captured streams without updating history.
 
-    on_output receives (bytes, "out" or "err"). Historical replay is limited
-    to captured versions still current on the local filesystem.
+    The synchronous on_output callback receives (bytes, "out" or "err").
+    Historical replay is limited to captured versions still current on the
+    local filesystem; only live native observation enters the client loop.
     """
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
@@ -64,13 +64,15 @@ async def follow_record(record, on_output, *, from_start=False):
                 # must not follow a replacement path or a later append.
                 for kind, path in paths.items():
                     sources[kind] = open(path, "rb", buffering=0)
-                completion = asyncio.get_running_loop().create_future()
-                completion.set_result(None)
-                if not await follow_growing_files(
-                    paths, lambda kind, data: on_output(data, kind), completion,
-                    offsets=dict.fromkeys(paths, 0), sources=sources, poll_interval=.2,
-                ):
-                    raise OSError("Captured output could not be fully replayed")
+                limits = output_sizes(paths, sources)
+                offsets = dict.fromkeys(paths, 0)
+                while any(offsets[kind] < size for kind, size in limits.items()):
+                    copied = False
+                    for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
+                        on_output(data, kind)
+                        copied = True
+                    if not copied:
+                        raise OSError("Captured output could not be fully replayed")
             finally:
                 close_output_sources(sources)
         return record_facts(record)
@@ -83,9 +85,10 @@ async def follow_record(record, on_output, *, from_start=False):
 
     stdout, stderr = record.files.stream_paths(remote=not execution.target.is_local)
     from kkrunner.client.backend_execution import follow_native
+    from kkrunner.support.client_loop import run_on_client_loop_sync
 
-    return await follow_native(
-        execution.backend.implementation, execution.target,
+    return run_on_client_loop_sync(
+        follow_native, execution.backend.implementation, execution.target,
         execution.backend_id, on_output, stdout_path=stdout, stderr_path=stderr,
         stdout_offset=0 if from_start and stdout is not None else None,
         stderr_offset=0 if from_start and stderr is not None else None,
