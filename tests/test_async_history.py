@@ -1,0 +1,112 @@
+"""History I/O must not monopolize an asyncio loop or abandon file ownership."""
+
+import asyncio
+from threading import Event
+
+import pytest
+
+from kkrunner import MemoryRunStore, RunManager, RunStore, RunState, RunFileState
+from kkrunner.execution import ExecutionStatus
+from tests._helpers import save_snapshot
+
+
+def test_refresh_history_scan_does_not_block_loop(monkeypatch):
+    manager = RunManager(MemoryRunStore())
+    entered, release = Event(), Event()
+    original = manager.store.runs
+
+    def scan(**kwargs):
+        entered.set()
+        assert release.wait(10)
+        return original(**kwargs)
+
+    monkeypatch.setattr(manager.store, "runs", scan)
+
+    async def scenario():
+        task = asyncio.create_task(manager.refresh_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert not task.done()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_cancelled_history_lookup_releases_acquired_file_ownership(tmp_path, monkeypatch, memory):
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
+    manager = RunManager(store)
+    record = manager.store.save(manager.new_record(directory=tmp_path))
+    owner = store.observation_lock(record)
+    entered, release = Event(), Event()
+    original = store.get
+
+    def get(run_id):
+        entered.set()
+        assert release.wait(10)
+        return original(run_id)
+
+    monkeypatch.setattr(store, "get", get)
+
+    async def scenario():
+        task = asyncio.create_task(manager.collect_files_async(record))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert not owner.acquire(blocking=False)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert owner.acquire(blocking=False)
+        owner.release()
+
+    asyncio.run(scenario())
+
+
+def test_native_cancellation_publication_finishes_before_async_waiter_returns(tmp_path, monkeypatch):
+    from kkrunner.client import backend_execution
+
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("native-job"))
+    entered, release = Event(), Event()
+    original = store.update
+
+    def update(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return original(*args, **kwargs)
+
+    async def cancel(*args, **kwargs):
+        return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
+
+    monkeypatch.setattr(store, "update", update)
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+
+    async def scenario():
+        task = asyncio.create_task(manager.cancel_async(record))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert not task.done()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert store.get(record.id).state == RunState.CANCELLED
+        assert store.get(record.id).file_state == RunFileState.WAITING
+
+    asyncio.run(scenario())
