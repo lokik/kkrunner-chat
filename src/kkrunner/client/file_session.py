@@ -301,14 +301,9 @@ class FileSession:
         for target, entry in candidates.items():
             source = entry.local_path
             remote = observed.get(target)
-            if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
-                remote = None
-            if policy == FileSyncPolicy.CHANGED:
-                local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
-            else:
-                remote_value = None if remote is None else remote["size"]
-                info = (_local_stat(source, regular_only=True)
-                        if policy == FileSyncPolicy.MISSING and remote is None else None)
+            local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info.get(target))
+            if policy == FileSyncPolicy.MISSING and remote_value is None:
+                info = _local_stat(source, regular_only=True)
                 local_value = None if info is None else info.st_size
             if local_value is None and remote_value is None:
                 if not entry.optional:
@@ -317,7 +312,7 @@ class FileSession:
                 continue
             if policy.should_transfer(local_value, remote_value):
                 uploads.append((source, target))
-            elif remote is not None and "digest" in remote:
+            elif remote_value is not None and "digest" in remote:
                 digests[target] = remote["digest"]
 
         if uploads:
