@@ -3,6 +3,7 @@
 import asyncio
 import os
 import posixpath
+from pathlib import Path
 from subprocess import SubprocessError
 
 from kkrunner.client.file_context import FileContext
@@ -53,7 +54,7 @@ class FileAccess:
         path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
         if local:
             if files.mapping is not None:
-                relative_local_path(path, files.mapping.local_root)
+                relative_local_path(path, Path(files.mapping.local_root).expanduser().resolve())
             return local_snapshot(path, destination=destination)
         return _run_sync(self._snapshot_file(files, path, entry, destination))
 

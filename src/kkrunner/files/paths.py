@@ -32,15 +32,14 @@ def file_path(value, directory=None, *, required=False):
     return os.path.abspath(path)
 
 
-def relative_local_path(path, local_root):
-    """Resolve a local path and enforce the run's mapped root boundary."""
+def relative_local_path(path, resolved_root):
+    """Resolve a local path against an already canonical mapping root."""
     path = Path(path).expanduser().resolve()
-    root = Path(local_root).expanduser().resolve()
     try:
-        return path.relative_to(root)
+        return path.relative_to(resolved_root)
     except ValueError as exc:
         raise ValueError(
-            f"Local path {path} is outside mapped root {root}; specify local_root/remote_root explicitly"
+            f"Local path {path} is outside mapped root {resolved_root}; specify local_root/remote_root explicitly"
         ) from exc
 
 
