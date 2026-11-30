@@ -93,9 +93,6 @@ class _Executor(ExecutionClient):
         self.status_calls.append(runs)
         return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
 
-    async def status_async(self, *runs):
-        return self.status(*runs)
-
 def _spec(tmp_path, *, dataset="case"):
     return ExecutionSpec(
         argv=("test-executable",),
