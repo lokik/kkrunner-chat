@@ -820,8 +820,7 @@ def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, trans
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING, FileSyncPolicy.CHANGED))
 def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_path, monkeypatch, policy, transfer_log):
-    from kkrunner.client import file_session
-    from kkrunner.files import queries
+    from kkrunner.files import queries, versions
     from kkrunner.files.versions import file_digest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -866,7 +865,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         remote_hashes.append(Path(path).name)
         return file_digest(path)
 
-    monkeypatch.setattr(file_session, "file_digest", observe_hash)
+    monkeypatch.setattr(versions, "file_digest", observe_hash)
     monkeypatch.setattr(queries, "file_digest", observe_remote_hash)
     session = client.file_session(spec)
     asyncio.run(session.prepare_submission_async(spec=spec))
@@ -896,7 +895,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
 
 @pytest.mark.parametrize("change", ("disappear", "equal-size"))
 def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypatch, change):
-    from kkrunner.client import file_session
+    from kkrunner.files import versions
     from kkrunner.files.versions import file_digest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -928,7 +927,7 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
         hashes.append(Path(path))
         return file_digest(path, **kwargs)
 
-    monkeypatch.setattr(file_session, "file_digest", observe_hash)
+    monkeypatch.setattr(versions, "file_digest", observe_hash)
     spec = ExecutionSpec(
         ("unused",), directory=local, input_files=("input.dat",),
         staging=_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
@@ -943,7 +942,6 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
 
 @pytest.mark.parametrize("rewrite", [False, True])
 def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rewrite):
-    from kkrunner.client import file_session
     from kkrunner.files import availability, versions
     from kkrunner.files.versions import file_digest
     from kkrunner.execution import ExecutionStatus
@@ -971,10 +969,6 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
         (local / name).write_text("old")
         (remote / name).write_text("new " + name)
 
-    def unexpected_hash(*args, **kwargs):
-        pytest.fail("ALWAYS output staging must not compare local contents")
-
-    monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
     hashes = []
 
     def observe_hash(path, **kwargs):

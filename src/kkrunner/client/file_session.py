@@ -22,7 +22,7 @@ from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
 from kkrunner.files.queries import (
     checked_files, discover_members, ensure_directories, local_file_signature, query_files,
 )
-from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
+from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
 
@@ -76,6 +76,23 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
             observed.update((item["path"], item) for item in
                             await file_transport.query_target_files(target, needed, digest=True))
     return observed, local_info
+
+
+def _file_pair_evidence(local, remote, info):
+    """Return comparable local/remote identities and any captured local version."""
+    local_value = None if info is None else info.st_size
+    remote_value = (remote["size"] if remote is not None and remote["status"] == "ok"
+                    and remote["type"] == "file" else None)
+    version = None
+    if local_value is not None and remote_value is not None and (
+            local_value == remote_value or not stat.S_ISREG(info.st_mode)):
+        remote_value = remote["digest"]
+        try:
+            version = FileVersion.capture(local, require_digest=True)
+        except FileNotFoundError:
+            pass
+        local_value = None if version is None else version.digest
+    return local_value, remote_value, version
 
 
 class FileSession:
@@ -269,24 +286,13 @@ class FileSession:
             remote = observed.get(target)
             if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
                 remote = None
-            if policy == FileSyncPolicy.MISSING:
-                if remote is not None:
-                    if "digest" in remote:
-                        digests[target] = remote["digest"]
-                    continue
-                local_value = local_file_signature(source)
-            elif policy == FileSyncPolicy.CHANGED:
-                info = local_info[target]
-                local_value = None if info is None else info.st_size
-                if remote is not None and local_value == remote["size"]:
-                    local_value = file_digest(source, missing_ok=True)
-                    remote_value = remote["digest"]
-                else:
-                    remote_value = None if remote is None else remote["size"]
+            if policy == FileSyncPolicy.CHANGED:
+                local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
             else:
-                local_value = local_values[target]
-            if policy != FileSyncPolicy.CHANGED:
                 remote_value = None if remote is None else remote["size"]
+                signature = (local_values[target] if policy == FileSyncPolicy.ALWAYS else
+                             local_file_signature(source) if remote is None else None)
+                local_value = None if signature is None else signature[0]
             if local_value is None and remote_value is None:
                 if not entry.optional:
                     raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
@@ -403,9 +409,11 @@ class FileSession:
                 continue
             version = None
             if compare:
-                transfer, version = self._output_file_action(
-                    local, item, info=local_info.get(remote),
-                )
+                local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
+                transfer = self.context.output_files.should_transfer(remote_value, local_value)
+                # Retaining a different local copy does not publish this result.
+                if transfer or local_value != remote_value:
+                    version = None
                 available = transfer or version is not None
             else:
                 signature = (tuple(item["fingerprint"])
@@ -535,27 +543,6 @@ class FileSession:
                               for entry in manifest.outputs),
                 caches=tuple(publish(entry) for entry in manifest.caches),
             )
-
-    def _output_file_action(self, local, entry, *, info):
-        """Return whether to transfer and the identity of a matching retained file."""
-        if entry["status"] != "ok" or entry["type"] != "file":
-            return False, None
-        policy = self.context.output_files
-        source, destination = entry["size"], None
-        version = None
-        if policy != FileSyncPolicy.ALWAYS and info is not None:
-            destination = info.st_size
-            # Unequal lengths are already sufficient comparison evidence.
-            if not stat.S_ISREG(info.st_mode) or source == destination:
-                source = entry["digest"]
-                try:
-                    version = FileVersion.capture(local, require_digest=True)
-                except FileNotFoundError:
-                    pass
-                destination = None if version is None else version.digest
-        transfer = policy.should_transfer(source, destination)
-        # A retained but different local copy is not this calculation's output.
-        return transfer, version if not transfer and source == destination else None
 
     async def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
                                     sync, digest_inputs=True):
