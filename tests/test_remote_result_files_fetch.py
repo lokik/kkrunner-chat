@@ -2141,7 +2141,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
 @pytest.mark.parametrize("exists", [False, True])
 def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monkeypatch, exists):
     import os
-    from kkrunner.runs.files import _missing_result_files
+    from kkrunner.runs.files import _historical_files
 
     path = tmp_path / "result.dat"
     path.write_text("before")
@@ -2163,7 +2163,7 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
         return original_stat(value, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", stat)
-    assert tuple(_missing_result_files(files)) == (() if exists else (str(path),))
+    assert tuple(_historical_files(files)[0]) == (() if exists else (str(path),))
     assert calls == [str(path)]
 
 
@@ -2173,7 +2173,7 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
     tmp_path, monkeypatch, exists, captured_input,
 ):
     import os
-    from kkrunner.runs.files import _missing_result_files
+    from kkrunner.runs.files import _historical_files
 
     path = tmp_path / "stdout[1].log"
     path.write_text("result")
@@ -2192,14 +2192,14 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
         return original(value, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    assert tuple(_missing_result_files(files)) == (() if exists else (str(path),))
+    assert tuple(_historical_files(files)[0]) == (() if exists else (str(path),))
     assert calls == [str(path)]
 
 
 @pytest.mark.parametrize("captured", [False, True])
 @pytest.mark.parametrize("include_outputs", [False, True])
 def test_history_checks_entry_paths_without_version_projections(tmp_path, monkeypatch, captured, include_outputs):
-    from kkrunner.runs.files import _missing_result_files
+    from kkrunner.runs.files import _historical_files
 
     source, unused, result, pending = (tmp_path / name for name in
                                        ("source", "unused", "result", "pending"))
@@ -2225,11 +2225,14 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
         expected.append(str(result))
         if not captured:
             expected.append(str(pending))
-    assert tuple(_missing_result_files(files, include_outputs=include_outputs)) == tuple(expected)
+    missing, versions, result_paths = _historical_files(files, include_outputs=include_outputs)
+    assert tuple(missing) == tuple(expected)
+    assert versions == {str(source): source_entry.version, str(result): result_entry.version}
+    assert result_paths == set(expected) - {str(source)}
 
 
 def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path, monkeypatch):
-    from kkrunner.runs.files import _missing_result_files
+    from kkrunner.runs.files import _historical_files
 
     monkeypatch.chdir(tmp_path)
     files = FileManifest(
@@ -2238,7 +2241,7 @@ def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path
                                   for name in ("z", "a")),
                             captured_at="2026-11-30T12:00:00+00:00"),
     )
-    assert tuple(_missing_result_files(files)) == tuple(str(tmp_path / name)
+    assert tuple(_historical_files(files)[0]) == tuple(str(tmp_path / name)
                                                  for name in ("input", "a", "z"))
 
 
@@ -2302,7 +2305,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("role", ["input", "output"])
 def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkeypatch, role):
-    from kkrunner.runs.files import _missing_result_files
+    from kkrunner.runs.files import _historical_files
 
     pattern = FileEntry(str(tmp_path / "*.dat"), kind="pattern")
     files = (FileManifest(inputs=(pattern,)) if role == "input" else
@@ -2313,7 +2316,7 @@ def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkey
 
     monkeypatch.setattr("glob.glob", unexpected)
     monkeypatch.setattr("os.path.isfile", unexpected)
-    assert _missing_result_files(files) == {}
+    assert _historical_files(files)[0] == {}
 
 
 def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path, monkeypatch):
@@ -2611,9 +2614,9 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
             mapping=FileMapping(local, remote),
         ),
     )
-    from kkrunner.runs.files import _missing_result_files
+    from kkrunner.runs.files import _historical_files
 
-    selected = _missing_result_files(record.files)
+    selected, _, _ = _historical_files(record.files)
     assert selected == {str(path): literal.remote_path}
     _, resolved = FileAccess(target).resolve_result_files(record, selected)
     assert dict(resolved)[str(path)].remote_path == literal.remote_path
@@ -2786,3 +2789,23 @@ def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, mon
     with pytest.raises(ValueError, match="outside source root"):
         retrieve_result_files(record, reserve=unexpected)
     assert not first.exists() and not second.exists()
+
+
+def test_excluded_output_evidence_still_protects_historical_input(tmp_path):
+    from kkrunner.runs.files import _historical_files
+
+    path = tmp_path / "in-place"
+    path.write_text("before")
+    before = FileVersion.capture(path)
+    path.write_text("final")
+    final = FileVersion.capture(path)
+    path.unlink()
+    files = FileManifest(
+        inputs=InputFiles((FileEntry(path, "/remote/input", version=before),)),
+        outputs=OutputFiles((FileEntry(path, "/remote/output", version=final),),
+                            captured_at="2026-11-30T12:00:00+00:00"),
+    )
+    missing, versions, result_paths = _historical_files(files, include_outputs=False)
+    assert missing == {str(path): "/remote/input"}
+    assert versions == {str(path): final}
+    assert result_paths == {str(path)}
