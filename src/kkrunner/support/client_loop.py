@@ -11,6 +11,8 @@ import os
 from concurrent.futures import Future
 from threading import Lock, Thread
 
+from kkrunner.support.async_utils import wait_for_completion
+
 
 _lock = Lock()
 _loop = None
@@ -118,14 +120,7 @@ async def run_on_client_loop(function, /, *args, **kwargs):
         return await function(*args, **kwargs)
     future, cancel = _submit(loop, function, args, kwargs)
     wrapped = asyncio.wrap_future(future)
-    interrupted = None
-    while not wrapped.done():
-        try:
-            await asyncio.wait((wrapped,))
-        except asyncio.CancelledError as exc:
-            if interrupted is None:
-                cancel()
-            interrupted = exc
+    interrupted = await wait_for_completion(wrapped, on_cancel=cancel)
     if interrupted is not None:
         wrapped.exception()
         raise interrupted
