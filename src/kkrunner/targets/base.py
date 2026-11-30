@@ -30,10 +30,6 @@ class Target:
     available = True
     host: str | None
 
-    def transfers_files(self, *, shared_filesystem=False):
-        """Whether the workspace requires a separate target file copy."""
-        return self.supports_file_transfer and not shared_filesystem
-
     def close(self):
         """Release transport resources, if any."""
 

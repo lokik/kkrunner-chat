@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 from kkrunner.files.paths import relative_local_path
+from kkrunner.files.transport import requires_file_transfer
 from kkrunner.client.staging import StagingSpec
 
 
@@ -21,7 +22,7 @@ class FileContext:
         self.target = target
         self.filesystem_id = staging.filesystem_id
         self.shared_filesystem = staging.shared_filesystem
-        self.transfers_files = self.target.transfers_files(shared_filesystem=self.shared_filesystem)
+        self.transfers_files = requires_file_transfer(target, shared_filesystem=self.shared_filesystem)
         if isinstance(staging, FileMapping):
             # A recorded mapping is an established namespace, not a new
             # staging request. Do not silently adopt a retargeted local root.

@@ -10,6 +10,7 @@ from threading import RLock
 
 from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability, decode_job_status
 from kkrunner.files.manifest import FileEntry, FileManifest
+from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReservation, conflicting_runs
 from kkrunner.runs import files as run_files
@@ -312,7 +313,7 @@ class RunManager:
             conflict_stores = ()
         else:
             execution = remote_of.execution
-            if not execution.target.transfers_files(shared_filesystem=remote_of.files.shared_filesystem):
+            if not requires_file_transfer(execution.target, shared_filesystem=remote_of.files.shared_filesystem):
                 raise ValueError("File mutation requires a separate target filesystem")
             if execution.directory.remote is None:
                 raise ValueError("Remote file mutation requires a target working directory")
@@ -338,8 +339,8 @@ class RunManager:
             # Recovery must not implicitly download from a separate filesystem.
             target = record.execution.target
             return (record.file_failure_phase == FailurePhase.OUTPUT
-                    or target.available and not target.transfers_files(
-                        shared_filesystem=record.files.shared_filesystem,
+                    or target.available and not requires_file_transfer(
+                        target, shared_filesystem=record.files.shared_filesystem,
                     ))
         if not record.execution.available:
             return False
@@ -407,7 +408,7 @@ class RunManager:
             files = current.files
             fields = collection_fields(
                 files, status=current.observed_status(), processing_required=current.processing_required,
-                transfers_files=current.execution.target.transfers_files(shared_filesystem=files.shared_filesystem),
+                transfers_files=requires_file_transfer(current.execution.target, shared_filesystem=files.shared_filesystem),
             )
             return self._publish_collection(current, fields)
 
