@@ -228,11 +228,17 @@ class RunRecord:
 
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None):
-        """Publish only file progress while the caller owns the file lifecycle."""
+        """Publish the complete file snapshot produced under exclusive file ownership.
+
+        The caller derives it from the current owned manifest (or prepares
+        the initial submission). Native observations may update independently.
+        Once captured, file evidence is immutable; historical restoration
+        updates availability separately under its own ownership.
+        """
         def update(latest):
             changes = {}
-            if files is not None:
-                changes["files"] = latest.files.merge_result(files)
+            if files is not None and latest.files.captured_at is None:
+                changes["files"] = files
             if file_state is not None:
                 changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                                file_message=file_message)

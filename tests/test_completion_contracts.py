@@ -74,16 +74,20 @@ def test_completion_callback_receives_finished_result(tmp_path):
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_postprocessing_completion_does_not_merge_session_manifest(tmp_path, monkeypatch, fails):
+def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypatch, fails):
     from kkrunner import ExecutionSpec
+    from kkrunner.runs import RunRecord
 
-    def unexpected(*args):
-        pytest.fail("Postprocessing completion must not merge a file session manifest")
+    update_files = RunRecord.update_files
+
+    def publish(record, **fields):
+        assert fields.get("files") is None
+        return update_files(record, **fields)
 
     def process(outcome):
         assert outcome.return_code == 0
         # The captured manifest is already committed before processing starts.
-        monkeypatch.setattr(FileManifest, "merge_result", unexpected)
+        monkeypatch.setattr(RunRecord, "update_files", publish)
         if fails:
             raise ValueError("parser failed")
         return "parsed"
@@ -616,7 +620,8 @@ def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
         raise OSError("history unavailable")
 
     if failure == "prepare_record":
-        monkeypatch.setattr(FileManifest, "merge_result", fail)
+        from kkrunner.runs import records
+        monkeypatch.setattr(records, "_changed_record", fail)
     else:
         monkeypatch.setattr(manager.store, "update", fail)
     with pytest.raises(OSError, match="history unavailable"):
@@ -625,7 +630,7 @@ def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_path, monkeypatch, tracked):
+def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tmp_path, monkeypatch, tracked):
     from kkrunner import ExecutionSpec
 
     if tracked:
@@ -643,16 +648,18 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
     path.write_text("answer")
     manifest = FileManifest(stdout=FileEntry(str(path)))
     calls = []
-    merge = FileManifest.merge_result
+    from kkrunner.runs import records
 
-    def counted(self, requested):
-        calls.append(requested)
-        return merge(self, requested)
+    change = records._changed_record
+
+    def counted(record, **fields):
+        calls.append(fields.get("files"))
+        return change(record, **fields)
 
     run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     if tracked:
         manager.store.reassign_project(record.id, "new-project", expected_project_id=None)
-    monkeypatch.setattr(FileManifest, "merge_result", counted)
+    monkeypatch.setattr(records, "_changed_record", counted)
     if tracked:
         with manager.store.observation_lock(record):
             run._set_file_state(files=manifest, file_state=RunFileState.DONE)
@@ -661,7 +668,7 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
     else:
         run._set_file_state(files=manifest, file_state=RunFileState.DONE)
     assert run.exception is None
-    assert len(calls) == 1
+    assert len(calls) == 1 and calls[0] is manifest
     assert run.files.stdout.local_path == str(path)
     assert run.return_code == 0
     assert run.file_state == RunFileState.DONE

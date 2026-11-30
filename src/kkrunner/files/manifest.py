@@ -449,22 +449,6 @@ class FileManifest:
             self.failed_declarations,
         )), None)
 
-    def merge_result(self, requested: FileManifest):
-        """Accept a newer manifest without discarding captured evidence."""
-        if self.captured_at is not None:
-            # Immutable historical evidence: an old runner must not replace
-            # the captured digests with its uncaptured in-memory manifest.
-            return self
-        if self.input_members is not None and (
-                self.input_members is not requested.input_members
-                or self.input is not requested.input or self.inputs is not requested.inputs
-                or self.stdin is not requested.stdin):
-            # Result publication cannot replace committed input materialization,
-            # even if it is empty or contains no captured versions.
-            return replace(requested, input_members=self.input_members,
-                           input=self.input, inputs=(), stdin=self.stdin)
-        return requested
-
     def skip_pending_files(self):
         """Skip unresolved files without retracting already published files."""
         return self.map_entries(
