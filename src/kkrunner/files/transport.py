@@ -12,7 +12,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.files.queries import _sources, checked_files, query_files
 from kkrunner.files.snapshots import local_snapshot, snapshot_destination, stream_snapshot
 from kkrunner.files.transfer import (
-    archive_compressions, relative_file_pairs, send_archive, receive_archive,
+    archive_compressions, relative_file_pairs, relative_transfer_name, send_archive, receive_archive,
     publish_archive, discard_archive, receive_and_publish_archive,
 )
 from kkrunner.files.versions import FileVersion
@@ -60,28 +60,21 @@ async def _transfer_files(target, files, source_directory, destination_directory
     names = tuple(name for _, name in pairs)
     expected = set(names)
     hashed = (expected if digest else set()) if isinstance(digest, bool) else {
-        name for _, name in relative_file_pairs(
-            digest, destination_root, destination_root,
-            source_path=destination_path, destination_path=destination_path,
-        )
+        relative_transfer_name(path, destination_root, destination_path)
+        for path in _sources(digest)
     }
     if not hashed <= expected:
         raise ValueError("Digest requested for a file outside the transfer")
     publication = {}
     for path, condition in (conditions or {}).items():
-        (_, name), = relative_file_pairs(
-            (path,), destination_root, destination_root,
-            source_path=destination_path, destination_path=destination_path,
-        )
+        name = relative_transfer_name(path, destination_root, destination_path)
         if name not in expected or name in publication:
             raise ValueError(f"Invalid publication condition: {path}")
         if condition[1] is not None and name not in hashed:
             raise ValueError("Expected digest requires content hashing")
         publication[name] = condition
-    if results is None:
-        results = {}
     if not pairs:
-        return results
+        return {} if results is None else results
     selection = True if hashed == expected else sorted(hashed)
     compression = await archive_compression(target)
     if upload:
@@ -102,6 +95,8 @@ async def _transfer_files(target, files, source_directory, destination_directory
         return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
                 for _, target in pairs}
 
+    if results is None:
+        results = {}
     receipts = {}
 
     def receive(*, stream):
