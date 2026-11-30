@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import shutil
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,8 +97,8 @@ class SupervisorStreams:
     """One event loop writes the spools and fans out output to followers.
 
     Output parent directories are prepared by the launcher.
-    start() takes ownership of the supplied socket's dedicated temporary
-    parent directory; never pass a shared directory.
+    The caller owns the socket's parent directory; this class owns only
+    the endpoint, connections and opened streams.
     """
 
     def __init__(self, channels):
@@ -377,8 +376,6 @@ class SupervisorStreams:
         for channel in self.channels.values():
             if channel.spool is not None:
                 channel.spool.close()
-        if self.socket_path is not None:
-            shutil.rmtree(os.path.dirname(self.socket_path), ignore_errors=True)
 
 
 async def follow_socket(path, offsets, stdout, stderr, *, live_only=(),

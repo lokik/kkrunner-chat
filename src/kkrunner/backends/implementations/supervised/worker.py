@@ -253,22 +253,22 @@ def main():
     fd = spec["handshake_fd"]
     socket_dir = None
     try:
-        identity = ProcessIdentity.read(os.getpid())
-        if identity is None:
-            raise RuntimeError("Unable to verify the started remote process identity")
-        socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
-        spec["socket_path"] = os.path.join(socket_dir, "socket")
-        spec["receipt_id"] = uuid4().hex
-        remote_id = encode_handle({
-            "kind": "kkrunner",
-            "identity": identity.to_dict(),
-            "receipt_id": spec["receipt_id"],
-            "socket_path": spec["socket_path"],
-        })
-        if spec["submission_key"] is not None:
-            publish_submission(spec["submission_key"], remote_id)
-    except BaseException as exc:
         try:
+            identity = ProcessIdentity.read(os.getpid())
+            if identity is None:
+                raise RuntimeError("Unable to verify the started remote process identity")
+            socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
+            spec["socket_path"] = os.path.join(socket_dir, "socket")
+            spec["receipt_id"] = uuid4().hex
+            remote_id = encode_handle({
+                "kind": "kkrunner",
+                "identity": identity.to_dict(),
+                "receipt_id": spec["receipt_id"],
+                "socket_path": spec["socket_path"],
+            })
+            if spec["submission_key"] is not None:
+                publish_submission(spec["submission_key"], remote_id)
+        except BaseException as exc:
             # No producer could have started.
             if isinstance(exc, Exception):
                 _send_submission(os.fdopen(fd, "w", encoding="utf-8"),
@@ -276,11 +276,11 @@ def main():
                                               error=str(exc)), None)
             else:
                 os.close(fd)
-        finally:
-            if socket_dir is not None:
-                shutil.rmtree(socket_dir, ignore_errors=True)
-        raise
-    return asyncio.run(_run(spec, remote_id))
+            raise
+        return asyncio.run(_run(spec, remote_id))
+    finally:
+        if socket_dir is not None:
+            shutil.rmtree(socket_dir, ignore_errors=True)
 
 
 if __name__ == '__main__':

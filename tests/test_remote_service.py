@@ -362,16 +362,13 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
         directory = Path(handle["socket_path"]).parent
         assert directory.is_dir()
         captured.append(remote_id)
-        try:
-            if tracked:
-                assert remote_mailbox.recover_submission(key) == {"remote_id": remote_id}
-            else:
-                assert not list((tmp_path / "state").rglob("*.json"))
-            remote_process_worker._send_submission(
-                os.fdopen(wr, "w", encoding="utf-8"), messages.status_reply(RunState.RUNNING), remote_id,
-            )
-        finally:
-            directory.rmdir()
+        if tracked:
+            assert remote_mailbox.recover_submission(key) == {"remote_id": remote_id}
+        else:
+            assert not list((tmp_path / "state").rglob("*.json"))
+        remote_process_worker._send_submission(
+            os.fdopen(wr, "w", encoding="utf-8"), messages.status_reply(RunState.RUNNING), remote_id,
+        )
         return 42
 
     monkeypatch.setattr(remote_process_worker, "_run", run)
@@ -379,6 +376,7 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
     with os.fdopen(rd, "rb") as response:
         assert remote_process_worker.main() == 42
         assert json.load(response) == dict(messages.status_reply(RunState.RUNNING), remote_id=captured[0])
+    assert not Path(decode_handle(captured[0])["socket_path"]).parent.exists()
 
 
 def test_detached_supervisor_survives_launcher_loss_after_spawn(tmp_path, monkeypatch):
@@ -730,8 +728,8 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         assert outcome["failure_phase"] == FailurePhase.LAUNCH.value
         assert outcome["return_code"] == 127
         assert "socket" in outcome["error"].lower() or "pipe" in outcome["error"].lower()
-        if failure != "stream_start":
-            assert not os.path.exists(os.path.dirname(worker_socket_path))
+        assert os.path.isdir(os.path.dirname(worker_socket_path))
+        assert not os.path.exists(worker_socket_path)
         if failure == "active_state":
             assert "active state publication failed" in outcome["error"]
         if failure == "startup_cleanup":

@@ -13,16 +13,20 @@ import pytest
 from kkrunner.backends.implementations.supervised import worker as remote_process_worker
 
 
-def _spec(tmp_path, handshake_fd, *, detached, argv=None):
-    return {
-        "argv": argv or [sys.executable, "-c", "import time; time.sleep(20)"],
-        "directory": str(tmp_path),
-        "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
-        "receipt_id": "a" * 32,
-        "handshake_fd": handshake_fd,
-        "socket_path": os.path.join(tempfile.mkdtemp(prefix="kkrunner-test-"), "socket"),
-        "detached": detached,
-    }
+@pytest.fixture
+def _spec():
+    with tempfile.TemporaryDirectory(prefix="kkrunner-test-") as directory:
+        def make(tmp_path, handshake_fd, *, detached, argv=None):
+            return {
+                "argv": argv or [sys.executable, "-c", "import time; time.sleep(20)"],
+                "directory": str(tmp_path),
+                "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
+                "receipt_id": "a" * 32,
+                "handshake_fd": handshake_fd,
+                "socket_path": os.path.join(tempfile.mkdtemp(dir=directory), "socket"),
+                "detached": detached,
+            }
+        yield make
 
 
 def _initial_connection(spec):
@@ -65,7 +69,7 @@ def test_stop_group_preserves_native_exit_future(monkeypatch, leader_exits, grou
 
 
 @pytest.mark.parametrize("output", [False, True])
-def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, output):
+def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, output, _spec):
 
     async def check():
         captured = []
@@ -92,7 +96,7 @@ def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("live_only", [False, True])
-def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_only):
+def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_only, _spec):
 
     async def check():
         captured = []
@@ -134,7 +138,7 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
     asyncio.run(check())
 
 
-def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, monkeypatch):
+def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, monkeypatch, _spec):
 
     async def check():
         captured = []
@@ -198,7 +202,7 @@ def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, 
     asyncio.run(check())
 
 
-def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
+def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch, _spec):
 
     async def check():
         captured = []
@@ -229,8 +233,7 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
     ],
 )
 def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
-    tmp_path, monkeypatch, failure, expected_message
-):
+    tmp_path, monkeypatch, failure, expected_message, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
     from kkrunner.runs.base import FailurePhase, RunState
 
@@ -286,7 +289,7 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
         assert len(read_attempts) == 1
 
 
-def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkeypatch):
+def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkeypatch, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
     reported = []
@@ -317,7 +320,7 @@ def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkey
     assert outcome["file_error"] == "Failed to write process output: output unavailable"
 
 
-def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch):
+def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
     observed = []
@@ -354,7 +357,7 @@ def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monk
 
 
 @pytest.mark.parametrize("merged", [False, True])
-def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
+def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
 
     chunks = []
@@ -402,7 +405,7 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
     assert reported[0]["state"] == "finished"
 
 
-def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monkeypatch):
+def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monkeypatch, _spec):
     async def check():
         entered = asyncio.Event()
         observed = []
@@ -423,7 +426,7 @@ def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monke
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 2)
             assert observed == []
-            assert not Path(spec["socket_path"]).parent.exists()
+            assert not Path(spec["socket_path"]).exists()
         finally:
             if not task.done():
                 task.cancel()
@@ -433,7 +436,7 @@ def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monke
     asyncio.run(check())
 
 
-def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkeypatch):
+def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkeypatch, _spec):
     """Non-OSError failures before child creation still belong to LAUNCH."""
     from kkrunner.runs.base import FailurePhase, RunState
 
@@ -464,7 +467,7 @@ def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkey
 
 
 @pytest.mark.parametrize("error_type", [OSError, RuntimeError])
-def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monkeypatch, error_type):
+def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monkeypatch, error_type, _spec):
     reported = []
     original = remote_process_worker._set_active_state
 
@@ -495,7 +498,7 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
 
 
 @pytest.mark.parametrize("named_stderr", [False, True])
-def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads(tmp_path, monkeypatch, named_stderr):
+def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads(tmp_path, monkeypatch, named_stderr, _spec):
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def check():
@@ -563,7 +566,7 @@ async def _wait_for_pending_exit(socket_path):
 
 
 @pytest.mark.parametrize("disconnect", [False, True])
-def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatch, disconnect):
+def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatch, disconnect, _spec):
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import receive
 
@@ -644,7 +647,7 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
     asyncio.run(check())
 
 
-def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, monkeypatch):
+def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, monkeypatch, _spec):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import receive
@@ -709,7 +712,7 @@ def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, 
     asyncio.run(check())
 
 
-def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_path, monkeypatch):
+def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_path, monkeypatch, _spec):
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
@@ -761,7 +764,7 @@ def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_pat
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
-def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch, exit_code):
+def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_output(tmp_path, monkeypatch, exit_code, _spec):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.remote.handles import encode_handle
@@ -822,7 +825,7 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
     asyncio.run(check())
 
 
-def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monkeypatch):
+def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monkeypatch, _spec):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.implementations.supervised import mailbox
     from kkrunner.backends.implementations.supervised.streams import receive
@@ -886,7 +889,7 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
 
 
 @pytest.mark.parametrize("detached", [False, True])
-def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, detached):
+def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, detached, _spec):
     async def check():
         captured = []
         monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome))
@@ -914,7 +917,7 @@ def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, d
 
 
 @pytest.mark.parametrize("detached", [False, True])
-def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, detached):
+def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, detached, _spec):
     from kkrunner.backends.implementations.supervised.streams import receive
 
     async def check():
@@ -950,7 +953,7 @@ def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatc
     asyncio.run(check())
 
 
-def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch):
+def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch, _spec):
     import builtins
 
     source = tmp_path / "input"
