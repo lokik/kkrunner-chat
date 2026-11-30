@@ -781,8 +781,14 @@ class Run:
             with self._lock:
                 self._record = (refreshed if self._record is record else
                                 resolve_record(record, record.store))
-        elif self.backend_id is not None:
-            self._job.refresh_status()
+        elif record.execution.backend_id is not None:
+            if not (record.state.is_terminal and record.return_code is not None
+                    and record.file_state != RunFileState.WAITING):
+                from kkrunner.support.async_utils import run_coro_sync
+
+                observed = run_coro_sync(self._job.execution.status(record.execution.backend_id))
+                if observed is not None:
+                    self._record_native(observed, before=record)
         return self.state
 
     def stop_observation(self):

@@ -16,6 +16,12 @@ from tests._helpers import native_job, native_run, prepare_native_submission, dr
 from kkrunner.runs.base import FailurePhase
 
 
+def _refresh(job):
+    """Refresh through the owning Run and inspect committed native facts."""
+    job._run.refresh()
+    return job._run.record.observed_status()
+
+
 class _BackendExecution:
     """One controllable backend binding; the real Job owns its lifecycle."""
 
@@ -116,12 +122,12 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path):
     assert result is job._run.record
     assert result.return_code == 0
     assert job.backend_id == "opaque-job"
-    # status() is passive; refresh_status() explicitly invokes the backend.
+    # status() is passive; Run.refresh() explicitly invokes the backend.
     status = job.status()
     assert status.state is RunState.FINISHED
     assert status.return_code == 0
     assert execution.status_calls == 0
-    assert job.refresh_status() == status
+    assert _refresh(job) == status
     assert execution.status_calls == 0
     assert not hasattr(job, "_output_targets")
     assert not hasattr(job, "_cache_targets")
@@ -475,7 +481,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path):
     execution.observe = observe
     request = _configure(job, tmp_path)
     drive_native(job, request=request, submit_only=True)
-    query = Thread(target=lambda: refreshed.append(job.refresh_status()), daemon=True)
+    query = Thread(target=lambda: refreshed.append(_refresh(job)), daemon=True)
     query.start()
     try:
         assert entered.wait(5)
@@ -614,7 +620,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         assert await job.execute() is None
         release.set()
         assert (await cancellation).state == RunState.RUNNING
-        assert job.refresh_status() == job._run.record.observed_status()
+        assert _refresh(job) == job._run.record.observed_status()
         assert job._run.record.return_code == 0
 
     asyncio.run(scenario())
@@ -737,7 +743,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path):
         future = pool.submit(drive_native, job)
         try:
             assert entered.wait(5)
-            assert job.refresh_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
+            assert _refresh(job) == ExecutionStatus(RunState.FINISHED, return_code=0)
         finally:
             release.set()
         record = future.result(timeout=5)
@@ -760,7 +766,7 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final):
     execution.status = status
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
     before = job.status()
-    observed = job.refresh_status()
+    observed = _refresh(job)
     assert observed.state == RunState.FINISHED
     assert observed.return_code == 0
     assert not observed.output_pending
@@ -780,7 +786,7 @@ def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path):
 
     execution.status = status
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
-    assert job.refresh_status().return_code == 7
+    assert _refresh(job).return_code == 7
     assert job.state == RunState.FAILED
 
 
@@ -825,7 +831,7 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path):
 
     execution.status = status
     job = native_job(execution, backend_id="existing", initial_status=execution.native_status)
-    query = Thread(target=job.refresh_status)
+    query = Thread(target=job._run.refresh)
     query.start()
     try:
         assert entered.wait(5)
@@ -853,7 +859,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
     job.stop_observation()
     drive_native(job)
     assert job.state == RunState.UNKNOWN
-    assert job.refresh_status().state == RunState.UNKNOWN
+    assert _refresh(job).state == RunState.UNKNOWN
 
 
 @pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])

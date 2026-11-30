@@ -147,18 +147,6 @@ class Job:
     def has_output_listeners(self):
         return self._output_observers.has_listeners and not self._observation_stopped.is_set()
 
-    def refresh_status(self):
-        with self._lock:
-            record = self._run.record
-            before = record.observed_status()
-            if before.state.is_terminal and before.return_code is not None and not before.output_pending:
-                return before
-        observed = _run_sync(self.execution.status(record.execution.backend_id))
-        with self._lock:
-            if observed is not None:
-                self._run._record_native(observed, before=record)
-            return self._run.record.observed_status()
-
     def _observation_lost(self, message, *, before=None, backend_id=None):
         with self._lock:
             record = self._run.record
