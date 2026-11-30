@@ -52,7 +52,7 @@ class SupervisedBackend(Backend):
     name = "kkrunner"
     execution_mode = "managed"
     default_detached = True
-    _supports = frozenset({
+    supports = frozenset({
         BackendCapability.REATTACH, BackendCapability.STATUS, BackendCapability.RECOVER,
         BackendCapability.INDEPENDENT_OUTCOME,
         BackendCapability.CANCEL, BackendCapability.SUBMIT_AND_FOLLOW, BackendCapability.ACKNOWLEDGE,

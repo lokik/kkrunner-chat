@@ -109,7 +109,7 @@ class Backend:
     name: ClassVar[str] = ""
     default_options: ClassVar[Tuple[Tuple[str, Optional[str]], ...]] = ()
     execution_mode = "direct"
-    _supports: ClassVar[frozenset[BackendCapability]] = frozenset()
+    supports: ClassVar[frozenset[BackendCapability]] = frozenset()
     default_detached = False
 
     @classmethod
@@ -125,11 +125,6 @@ class Backend:
             raise TypeError("Backend options require string keys and scalar JSON values")
         json.dumps(defaults, allow_nan=False)
         return defaults
-
-    @classmethod
-    def supports_options(cls, options):
-        """Capabilities for validated options, without creating an execution backend."""
-        return cls._supports
 
     @classmethod
     def reference_unavailable_reason(cls, capability, backend_id, *, stream_paths=()):

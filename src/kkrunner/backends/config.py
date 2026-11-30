@@ -30,12 +30,10 @@ class BackendConfig:
         from kkrunner.backends import backend_class
         return backend_class(self.name)
 
-    @cached_property
+    @property
     def supports(self):
-        """Capabilities derived once from immutable options."""
-        if not self.available:
-            return frozenset()
-        return self.implementation.supports_options(dict(self.options))
+        """Static guarantees of the selected implementation."""
+        return self.implementation.supports if self.available else frozenset()
 
     def reference_unavailable_reason(self, capability, backend_id, *, stream_paths=()):
         """Explain why a saved reference cannot offer a backend action, if known.

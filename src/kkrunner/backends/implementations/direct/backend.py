@@ -25,7 +25,7 @@ class DirectBackend(Backend):
     name = "direct"
     prepare_mpi = staticmethod(prepare_mpi)
 
-    _supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
+    supports = frozenset({BackendCapability.CANCEL, BackendCapability.STATUS, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
 
     status = staticmethod(direct_status)
 

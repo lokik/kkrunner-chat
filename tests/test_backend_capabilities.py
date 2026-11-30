@@ -18,7 +18,7 @@ MANAGED = frozenset({BackendCapability.REATTACH, BackendCapability.RECOVER, Back
                      BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME})
 
 
-def test_capabilities_are_immutable_and_configuration_specific():
+def test_capabilities_are_immutable_and_backend_specific():
     assert BackendConfig("direct").supports == frozenset({BackendCapability.STATUS, BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
     assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.SUBMIT_AND_FOLLOW, BackendCapability.ACKNOWLEDGE, BackendCapability.FLEXIBLE_DETACHMENT}
     assert BackendConfig("slurm").supports == MANAGED | {BackendCapability.BATCH_STATUS}
@@ -26,7 +26,9 @@ def test_capabilities_are_immutable_and_configuration_specific():
     assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED - {BackendCapability.RECOVER}
     for name in ("pbs", "local", "flux"):
         assert BackendConfig("psij", {"executor_name": name}).supports == MANAGED - {BackendCapability.RECOVER}
-    assert BackendConfig("psij", {"executor_name": "slurm", "url": "ssh://scheduler"}).supports == MANAGED - {BackendCapability.RECOVER}
+    assert BackendConfig("psij", {"executor_name": "slurm", "url": "ssh://scheduler"}).supports is PsijBackend.supports
+    assert BackendConfig("psij", {"executor_name": "pbs"}).supports is PsijBackend.supports
+    assert not BackendConfig("unavailable").supports
 
 
 def test_backend_owns_its_options_without_a_second_endpoint_copy():
@@ -138,11 +140,11 @@ def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("configuration must not construct a backend")
 
-    expected = backend.supports_options(backend.validate_options())
+    expected = backend.supports
     monkeypatch.setattr(backend, "__new__", unexpected)
     config = BackendConfig(backend.name)
     assert dict(config.options) == backend.validate_options()
-    assert config.supports == expected
+    assert config.supports is expected
     assert ExecutionClient(config).backend is config
 
 
