@@ -2,7 +2,7 @@ from kkrunner import FilePlan
 from threading import Event
 from types import SimpleNamespace
 
-from tests._helpers import live_cancel
+from tests._helpers import live_cancel, NativeBinding
 
 import pytest
 
@@ -15,9 +15,10 @@ from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
-class _Runner:
+class _Runner(NativeBinding):
 
     def __init__(self):
+        super().__init__()
         self.state = RunState.NEW
         self._done = Event()
         self.result = SimpleNamespace(return_code=None)
@@ -40,7 +41,7 @@ class _Runner:
         self.state = RunState.QUEUED
         return "job", self.status("job"), None
 
-    async def observe(self, backend_id, on_output, **options):
+    async def _observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
         return self.status(backend_id), None
 

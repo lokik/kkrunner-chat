@@ -2,6 +2,15 @@
 
 import asyncio
 
+from kkrunner.client.backend_execution import ExecutionBinding
+
+
+class NativeBinding(ExecutionBinding):
+    """Use the real observation boundary with injected native operations."""
+
+    def __init__(self):
+        super().__init__(None, None)
+
 
 def live_cancel(function):
     """Test double for a process-owning live cancellation operation."""

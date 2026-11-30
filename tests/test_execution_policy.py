@@ -11,7 +11,7 @@ from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.client.execution_request import target_request
-from tests._helpers import local_execution_request
+from tests._helpers import local_execution_request, NativeBinding
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest
 from kkrunner.files.paths import file_path
@@ -87,14 +87,14 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
     assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
 
 
-class _UnknownExecution:
+class _UnknownExecution(NativeBinding):
 
 
     def submit(self, request, on_output, **options):
         from kkrunner.execution import ExecutionStatus
         return "native", ExecutionStatus(RunState.QUEUED), None
 
-    async def observe(self, backend_id, on_output, **options):
+    async def _observe(self, backend_id, on_output, **options):
         from kkrunner.execution import ExecutionStatus
         return ExecutionStatus(RunState.UNKNOWN), None
 

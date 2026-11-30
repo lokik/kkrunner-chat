@@ -45,7 +45,7 @@ def replay_observer(monkeypatch):
         await asyncio.sleep(0)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(ExecutionBinding, "observe", observe)
+    monkeypatch.setattr(ExecutionBinding, "_observe", observe)
 
 
 def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer):

@@ -34,9 +34,7 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
-from kkrunner.support.client_loop import (
-    require_sync_caller, wait_on_client_loop,
-)
+from kkrunner.support.client_loop import require_sync_caller
 
 
 _logger = logging.getLogger(__name__)
@@ -91,12 +89,11 @@ class Run:
         self._binding = execution
         self._native_scope = None
         self._cancel_future = None
-        self._observer = None
         self._observation_stopped = Event()
         self._output_observers = OutputObservers(
             output_listener, on_subscription_change=self._output_listeners_changed,
         )
-        self._output_requested = None
+        self._output_subscription = OutputSubscription(lambda: self._has_output_listeners)
         if initial_status is not None:
             self._record_native(initial_status)
 
@@ -755,9 +752,7 @@ class Run:
         self._output_observers.remove(callback)
 
     def _output_listeners_changed(self):
-        subscription = self._output_requested
-        if subscription is not None:
-            subscription.notify()
+        self._output_subscription.notify()
 
     def _observed_output(self, data, kind):
         if not self._observation_stopped.is_set():
@@ -773,21 +768,6 @@ class Run:
             return interrupted
         return None
 
-    async def _observe_native(self, before, *, follow_options):
-        with self._control_lock:
-            if self._observation_stopped.is_set() and self._can_stop_observation():
-                return None
-            self._observer = asyncio.current_task()
-        try:
-            return await self._binding.observe(
-                before.execution.backend_id, self._observed_output,
-                output_requested=self._output_requested, follow_options=follow_options,
-                detached=before.detached,
-            )
-        finally:
-            with self._control_lock:
-                self._observer = None
-
     def _monitor_native(self, request, on_submitted=None, *, follow_options, submit_only=False, local_io=None):
         before = self.record
         if request is not None:
@@ -796,7 +776,7 @@ class Run:
                 identity, status, interrupted = self._binding.submit(
                     dict(request, submission_key=before.execution.submission_key),
                     self._observed_output, detached=before.detached,
-                    output_requested=self._output_requested,
+                    output_requested=None if submit_only else self._output_subscription,
                     submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                 )
             except SubmissionNotStarted as exc:
@@ -826,15 +806,14 @@ class Run:
         before = self.record
         interrupted = None
         try:
-            # No native work is needed if the caller has already detached.
-            # The live observer checks again when registering its task to
-            # cover a stop racing this dispatch.
-            reply = None
-            if not (self._observation_stopped.is_set() and self._can_stop_observation()):
-                completed, interrupted = wait_on_client_loop(
-                    self._observe_native, before, follow_options=follow_options,
-                )
-                reply = completed.result()
+            reply, error, interrupted = self._binding.observe(
+                before.execution.backend_id, self._observed_output,
+                detached=before.detached, follow_options=follow_options,
+                output_requested=self._output_subscription,
+                stop_requested=self._observation_stopped.is_set if self._can_stop_observation() else None,
+            )
+            if error is not None:
+                raise error
         except BaseException as exc:
             recover = isinstance(exc, Exception)
             stopped = isinstance(exc, asyncio.CancelledError) and self._observation_stopped.is_set()
@@ -880,7 +859,6 @@ class Run:
     def _close_native(self):
         with self._control_lock:
             self._native_scope = "closing"
-            self._output_requested = None
             cancellation = self._cancel_future
             self._control_lock.notify_all()
         interrupted = None
@@ -929,8 +907,6 @@ class Run:
                         RunState.CANCELLED, message="Cancelled before backend submission",
                     ))
                     raise
-            with self._control_lock:
-                self._output_requested = None if submit_only else OutputSubscription(lambda: self._has_output_listeners)
             completed = False
             try:
                 try:
@@ -1048,10 +1024,9 @@ class Run:
             if self._observation_stopped.is_set():
                 return
             self._observation_stopped.set()
-            observer = self._observer
         self._output_listeners_changed()
-        if observer is not None and self._can_stop_observation():
-            observer.get_loop().call_soon_threadsafe(observer.cancel)
+        if self._can_stop_observation():
+            self._binding.stop_observation()
 
 
 __all__ = ["Run"]

@@ -93,7 +93,7 @@ def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, m
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     def unexpected():
         pytest.fail("An untracked run must not claim or release file ownership")
 
@@ -274,7 +274,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
         pytest.fail("Collection requires successful stream closure")
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     monkeypatch.setattr(FileSession, "finalize", unexpected_collection)
     with pytest.raises(OSError, match="close failed"):
         run.run()
@@ -297,7 +297,7 @@ def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monk
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     assert not hasattr(run, "status")
     result = run.run()
     assert result.state is RunState.FINISHED
@@ -325,7 +325,7 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
                     file_failure_phase=FailurePhase.FILES, file_message=str(failure)), failure
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     monkeypatch.setattr(run_module, "collect_result_files", collect)
     with pytest.raises(OSError, match="collection failed"):
         run.run()
@@ -376,7 +376,7 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
         return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     with pytest.raises(ProcessingPending, match="still being published") as first:
         run.run()
     assert first.value is run.exception
@@ -625,7 +625,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job._binding, "submit", submit)
-    monkeypatch.setattr(job._binding, "observe", observe)
+    monkeypatch.setattr(job._binding, "_observe", observe)
     run.run()
     assert len(observed) == 1
     assert observed[0].state == RunState.FINISHED
@@ -650,7 +650,7 @@ def test_observation_interrupted_after_acceptance_is_not_submission_failure(tmp_
         raise asyncio.CancelledError("observation interrupted")
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     # Python 3.9 may discard the message when propagating cancellation
     # across a Task boundary. The native identity and outcome must survive.
     with pytest.raises(asyncio.CancelledError):
@@ -677,7 +677,7 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
         pytest.fail("No identity to observe")
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     with pytest.raises(ObservationUnavailable, match="no execution identity"):
         run.run()
     assert run.backend_id is None
@@ -1215,7 +1215,7 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
 
     monkeypatch.setattr(run._binding, "submit", submit)
     monkeypatch.setattr(run._binding, "cancel", cancel)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     monkeypatch.setattr(manager, "_apply_file_observation", unexpected)
 
     assert run.run().state == RunState.CANCELLED
