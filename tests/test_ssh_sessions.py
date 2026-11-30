@@ -432,10 +432,10 @@ def test_close_target_cancels_pending_calls_without_closing_other_target(loopbac
 
             await _until(enqueued)
             with sessions._CHANGED:
-                tokens = tuple(old_pool._pending)
-                assert not any(token.is_set() for token in tokens)
+                assert all(state is not sessions._CANCELLED for state in old_pool._pending.values())
             target.close()
-            assert all(token.is_set() for token in tokens)
+            with sessions._CHANGED:
+                assert all(state is sessions._CANCELLED for state in old_pool._pending.values())
             results = await asyncio.wait_for(
                 asyncio.gather(first, queued, return_exceptions=True), 5,
             )
@@ -621,6 +621,27 @@ def test_cancelled_session_handshake_reaps_worker(monkeypatch):
         assert session.process.poll() is not None
     finally:
         sessions.close_pool(target)
+
+
+def test_repeated_lease_cancellation_aborts_only_once(loopback):
+    from unittest.mock import Mock
+
+    pool = sessions.SshSessionPool(loopback)
+    token = object()
+    session = Mock()
+    try:
+        with sessions._CHANGED:
+            pool._pending[token] = session
+            pool._cancel(token)
+            pool._cancel(token)
+            assert pool._pending[token] is sessions._CANCELLED
+            session.abort.assert_called_once_with()
+            del pool._pending[token]
+            pool._cancel(token)
+            assert not pool._pending
+            session.abort.assert_called_once_with()
+    finally:
+        pool._shutdown()
 
 
 def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
