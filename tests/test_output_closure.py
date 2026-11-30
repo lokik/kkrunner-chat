@@ -53,7 +53,7 @@ def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acqu
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     if acquire:
         run.run()
     run.close()
@@ -79,7 +79,7 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(run._binding, "submit", submit)
-    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(run._binding, "_observe", observe)
     with pytest.raises(OSError, match="cannot close output"):
         run.run()
     run.close()
@@ -113,7 +113,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
     async def unavailable(backend_id):
         raise ConnectionError("remote STATUS unavailable")
 
-    monkeypatch.setattr(job._binding, "observe", disconnected)
+    monkeypatch.setattr(job._binding, "_observe", disconnected)
     monkeypatch.setattr(job.client, "status_async", unavailable)
     drive_native(job)
     assert job.state is RunState.UNKNOWN
@@ -142,7 +142,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, caplog, 
         if finish_fails:
             raise errors[1]
 
-    monkeypatch.setattr(job._binding, "observe", observe)
+    monkeypatch.setattr(job._binding, "_observe", observe)
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
     if monitor_fails:
         # Task cancellation is not guaranteed to preserve exception identity.
@@ -168,7 +168,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     def close_decoder():
         raise error
 
-    monkeypatch.setattr(job._binding, "observe", finished)
+    monkeypatch.setattr(job._binding, "_observe", finished)
     monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
     result = drive_native(job)
     assert result is job.record
@@ -188,7 +188,7 @@ def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monk
     def close_binding():
         return OSError("close interrupted"), None
 
-    monkeypatch.setattr(job._binding, "observe", finished)
+    monkeypatch.setattr(job._binding, "_observe", finished)
     monkeypatch.setattr(job._binding, "close", close_binding)
     result = drive_native(job)
     assert result is job.record
@@ -214,7 +214,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job._binding, "submit", submit)
-    monkeypatch.setattr(job._binding, "observe", finished)
+    monkeypatch.setattr(job._binding, "_observe", finished)
     with pytest.raises(OSError, match="cannot close output"):
         run.run()
     assert job.state is RunState.FINISHED

@@ -69,14 +69,14 @@ def test_cancel_control_respects_call_ownership(transport, observe_only, write_f
 
 @pytest.mark.parametrize("write_fails", [False, True])
 def test_completion_forwarding_survives_subscription_control_write(write_fails):
-    from kkrunner.client.contracts import OutputSubscription
+    from tests._helpers import MutableSubscription
 
     async def exercise():
         call = _Call(output=False)
         loop = asyncio.get_running_loop()
         terminal, completion = loop.create_future(), loop.create_future()
         changing, released = asyncio.Event(), asyncio.Event()
-        subscription = OutputSubscription(True)
+        subscription = MutableSubscription(True)
         call._task = terminal
         commands = []
 
@@ -105,7 +105,7 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
 
 
 def test_completion_control_failure_does_not_cancel_invocation():
-    from kkrunner.client.contracts import OutputSubscription
+    from tests._helpers import MutableSubscription
 
     async def exercise():
         call = _Call()
@@ -116,7 +116,7 @@ def test_completion_control_failure_does_not_cancel_invocation():
         completion.set_result({"state": "finished"})
         with pytest.raises(OSError, match="cannot send completion"):
             await asyncio.wait_for(call.wait(
-                OutputSubscription(True), completion=lambda: completion,
+                MutableSubscription(True), completion=lambda: completion,
             ), 1)
         assert not call._task.done()
         call._task.cancel()
@@ -125,14 +125,14 @@ def test_completion_control_failure_does_not_cancel_invocation():
 
 
 def test_terminal_reply_retires_pending_completion_and_subscription():
-    from kkrunner.client.contracts import OutputSubscription
+    from tests._helpers import MutableSubscription
 
     async def exercise():
         call = _Call()
         loop = asyncio.get_running_loop()
         call._task, completion = loop.create_future(), loop.create_future()
         call._send_control = AsyncMock()
-        subscription = OutputSubscription(True)
+        subscription = MutableSubscription(True)
         waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -213,12 +213,12 @@ def test_cancelled_submission_wait_does_not_cancel_acceptance_or_invocation():
 
 
 def test_cancelled_output_wait_does_not_cancel_invocation():
-    from kkrunner.client.contracts import OutputSubscription
+    from tests._helpers import MutableSubscription
 
     async def exercise():
         call = _Call()
         call._task = asyncio.get_running_loop().create_future()
-        subscription = OutputSubscription(True)
+        subscription = MutableSubscription(True)
         waiting = asyncio.create_task(call.wait(subscription))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -332,7 +332,7 @@ def test_plain_wait_creates_no_control_tasks(monkeypatch):
 
 @pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
 def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
-    from kkrunner.client.contracts import OutputSubscription
+    from tests._helpers import MutableSubscription
 
     async def exercise():
         call = _Call(output=False)
@@ -351,7 +351,7 @@ def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
 
         monkeypatch.setattr(asyncio, "create_task", unexpected)
         completion = AsyncMock()
-        subscription = OutputSubscription(True)
+        subscription = MutableSubscription(True)
         if outcome == "finished":
             assert await call.wait(subscription, completion=completion) is facts
         elif outcome == "failed":

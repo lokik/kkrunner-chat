@@ -6,7 +6,7 @@ import pytest
 
 from kkrunner.backends import configured_backend
 from kkrunner.client.backend_execution import ExecutionBinding
-from kkrunner.client.contracts import OutputSubscription
+from tests._helpers import MutableSubscription
 from kkrunner.execution import RunState
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from threading import get_ident
@@ -20,7 +20,7 @@ from threading import get_ident
 ])
 def test_live_call_uses_subscription_only_for_named_output(backend, detached):
     def exercise():
-        subscription = OutputSubscription(False)
+        subscription = MutableSubscription(False)
         calls = []
         attached_pipe = backend == "direct" and not detached
 
@@ -56,7 +56,7 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
         )
         subscription.set(True)
         status, error = run_on_client_loop_sync(
-            binding.observe, identity, lambda *_: None, detached=detached, follow_options=options,
+            binding._observe, identity, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
         )
         assert interrupted is None
@@ -204,7 +204,7 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure(transp
 def test_existing_call_ownership_drives_observation_and_cancellation(observe_only):
     """The live invocation, not the backend's methods, owns these decisions."""
     async def exercise():
-        subscription = OutputSubscription(True)
+        subscription = MutableSubscription(True)
         calls = []
 
         class Call:
@@ -226,7 +226,7 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
         binding = ExecutionBinding(configured_backend(backend), Target())
         binding._call = Call()
         binding._call.observe_only = observe_only
-        status, error = await binding.observe(
+        status, error = await binding._observe(
             "accepted", lambda *_: None, detached=False,
             follow_options=dict(stdout_path=None, stderr_path=None,
                                 stdout_offset=0, stderr_offset=0),

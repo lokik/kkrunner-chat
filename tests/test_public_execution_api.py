@@ -266,7 +266,7 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
         observations.append(backend_id)
         return await original(self, backend_id, *args, **kwargs)
 
-    monkeypatch.setattr(ExecutionBinding, "observe", observe)
+    monkeypatch.setattr(ExecutionBinding, "_observe", observe)
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(
             (sys.executable, "-c", "print(42)"),
@@ -374,7 +374,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     def unexpected_configuration(*args, **kwargs):
         pytest.fail("A published terminal Run needs no observation configuration or file session")
 
-    monkeypatch.setattr(run._binding, "observe", unexpected)
+    monkeypatch.setattr(run._binding, "_observe", unexpected)
     from kkrunner.client.file_session import FileSession
     monkeypatch.setattr(FileSession, "observation", unexpected_configuration)
     monkeypatch.setattr(FileSession, "from_attachment", unexpected_configuration)

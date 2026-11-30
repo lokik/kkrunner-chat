@@ -48,7 +48,7 @@ async def inspect_invocation(argument, stdout, stderr, **options):
     ("observe", True), ("observe", False),
 ])
 def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
-    from kkrunner.client.contracts import OutputSubscription
+    from tests._helpers import MutableSubscription
 
     monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
     target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
@@ -63,7 +63,7 @@ def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
             finally:
                 await call.close()
         else:
-            subscription = None if mode == "follow" else OutputSubscription(output)
+            subscription = None if mode == "follow" else MutableSubscription(output)
             facts = await target.follow(operation, argument, lambda *_: None,
                                         subscription=subscription, stdout_offset=7)
         assert facts == {
