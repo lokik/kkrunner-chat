@@ -314,6 +314,36 @@ def test_queued_batch_backs_off_until_running(monkeypatch):
         assert later - earlier >= multiple * interval
 
 
+def test_completed_waiter_does_not_reset_queued_batch_backoff(monkeypatch):
+    calls = []
+    interval = 0.03
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", interval)
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
+    queued, completed = handle("1"), handle("2")
+
+    async def call(self, operation, ids):
+        calls.append((set(ids), time.monotonic()))
+        return [
+            status_reply(RunState.FINISHED, 0)
+            if identity == completed or len(calls) == 3 else status_reply(RunState.QUEUED)
+            for identity in ids
+        ]
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+
+    async def run():
+        target = LocalTarget()
+        return await asyncio.gather(
+            waits.wait_slurm(target, queued),
+            waits.wait_slurm(target, completed),
+        )
+
+    facts = asyncio.run(asyncio.wait_for(run(), 3))
+    assert all(fact["return_code"] == 0 for fact in facts)
+    assert [ids for ids, _ in calls] == [{queued, completed}, {queued}, {queued}]
+    assert calls[2][1] - calls[1][1] >= 2 * interval
+
+
 def test_mixed_activity_keeps_one_batch_for_all_waiters(monkeypatch):
     calls = []
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
