@@ -403,3 +403,24 @@ def test_each_project_content_change_advances_generation_once(tmp_path, monkeypa
     monkeypatch.setattr(repository, "_write", unexpected)
     assert repository.save(edited, expected_generation=original.generation, overwrite=True) == saved
     assert repository.save(saved, expected_generation=saved.generation) == saved
+
+
+def test_project_serialization_uses_declared_schema_for_subclasses(tmp_path):
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class ExtendedProject(Project):
+        client_note: str = "not persistent"
+
+    repository = ProjectRepository(tmp_path / "projects")
+    original = repository.create("Original")
+    edited = ExtendedProject(original.id, original.generation, "Renamed")
+    saved = repository.save(edited, expected_generation=original.generation)
+    expected = Project(original.id, original.generation + 1, "Renamed")
+    assert saved.generation == expected.generation
+    assert repository.project(original.id) == expected
+    assert repository.projects() == (expected,)
+    assert json.loads(repository._json_path(original.id).read_text(encoding="utf-8")) == {
+        "schema_version": 2, "id": expected.id, "generation": expected.generation,
+        "name": expected.name, "parent_id": None, "directory": None,
+    }
