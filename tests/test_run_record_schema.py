@@ -78,7 +78,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 15
+    assert loaded.schema_version == 16
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (

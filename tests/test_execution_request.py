@@ -121,7 +121,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     ),
     )
     manifest = FileManifest.from_plan(spec.file_plan)
-    assert manifest.inputs[0].kind == "tree" and manifest.inputs[0].optional
+    assert manifest.inputs[-1].kind == "tree" and manifest.inputs[-1].optional
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
     assert manifest.outputs[1].kind == "tree" and not manifest.outputs[1].collect
     assert manifest.caches[0].optional
@@ -308,7 +308,7 @@ def test_literal_directory_output_still_protects_contained_input(tmp_path):
     assert stale.read_text() == "old"
 
 
-def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_path):
+def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     from dataclasses import asdict, replace
     from kkrunner import FileSpec
     from kkrunner.files import FileManifest
@@ -326,10 +326,11 @@ def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_pa
     primary = str(tmp_path / "input[1]")
     assert files.input_file == primary
     assert files.input.write
-    assert len(files.inputs) == 1
-    assert files.input_entries == (files.input, *files.inputs)
+    assert len(files.inputs) == 2
+    assert files.input_entries is files.inputs
+    assert files.input is files.inputs[0]
     assert not files.input.is_pattern()
-    assert files.inputs[0].is_pattern()
+    assert files.inputs[1].is_pattern()
     assert files.output_excluded(primary)
     assert not files.output_excluded(str(tmp_path / "input1"))
     restored = FileManifest(**asdict(files))
@@ -1074,3 +1075,36 @@ def test_native_request_consumes_concrete_selection_once(tmp_path):
         "/remote/job/input.dat", "/remote/job/restart.dat", "/remote/job/absent.dat",
     ]
     assert request["protected_patterns"] == ["/remote/job/restart*"]
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_shared_named_input_roles_survive_materialization(tmp_path, present):
+    from dataclasses import asdict
+    from kkrunner.files import FileManifest
+    from kkrunner.client import ExecutionClient
+    from kkrunner.targets import LocalTarget
+
+    source = tmp_path / "shared.dat"
+    if present:
+        source.write_text("input")
+    spec = ExecutionSpec(("unused",), file_plan=FilePlan(
+        directory=tmp_path, input_file=source, stdin=source, input_files=(source,),
+    ))
+    directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    declared = session.files
+    assert declared.input is declared.stdin is declared.inputs[0]
+    assert len(declared.inputs) == 1
+    request = session.prepare_submission(directory, spec=spec, sync=False)
+    assert request["input_file"] == request["stdin"] == str(source)
+    files = session.files
+    assert isinstance(files.inputs, InputFiles)
+    assert files.input_file == files.stdin_path == str(source)
+    if present:
+        assert files.input is files.stdin is files.inputs.entries[0]
+        assert files.input.version is not None
+    else:
+        assert files.inputs == InputFiles()
+        assert files.input is files.stdin is None
+    encoded = asdict(files)
+    assert "input" not in encoded and "stdin" not in encoded
+    assert FileManifest(**json.loads(json.dumps(encoded))) == files

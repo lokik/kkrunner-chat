@@ -1302,8 +1302,8 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
         source.write_bytes(b"changed input")
     elif evidence == "uncaptured_missing":
         source.unlink()
-    inputs = () if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
-    files = FileManifest(input=FileEntry(source), inputs=inputs,
+    inputs = (FileEntry(source),) if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
+    files = FileManifest(input_path=source, inputs=inputs,
                          outputs=OutputFiles(captured_at=captured) if captured is not None else OutputDeclarations())
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.input_file == (str(source) if expected else None)
@@ -1321,7 +1321,7 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
     source = child / "data"
     source.write_text("original")
     files = FileManifest(
-        input=FileEntry(root, kind="tree"),
+        input_path=root,
         inputs=InputFiles((
             FileEntry(root, kind="directory", availability_state="available"),
             FileEntry(child, kind="directory", availability_state="available"),

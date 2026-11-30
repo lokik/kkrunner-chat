@@ -323,7 +323,7 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     alias = tmp_path / "alias"
     alias.symlink_to(first)
     primary = FileEntry(local_path=str(alias))
-    local = FileManifest(input=primary, stdin=primary)
+    local = FileManifest(input_path=primary.local_path, inputs=(primary,), stdin_path=primary.local_path)
     from kkrunner.files.manifest import FileMapping
     mapping = FileMapping(tmp_path.resolve(), "/remote")
     original = FileMapping.map_local
@@ -336,7 +336,8 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     monkeypatch.setattr(FileMapping, "map_local", observed)
     directory = WorkingDirectory(str(tmp_path))
     mapped, _ = mapping.map_footprint(local, directory)
-    assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/first"
+    assert mapped.input is mapped.stdin is mapped.inputs[0]
+    assert mapped.input.remote_path == "/remote/first"
     assert calls == [str(alias), str(tmp_path)]
 
     alias.unlink()
