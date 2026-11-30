@@ -138,3 +138,41 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
         assert calls == [operation]
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("transport", ["local", "ssh"])
+def test_detached_cancel_reads_native_outcome_after_control_write_failure(transport):
+    from unittest.mock import AsyncMock
+    from kkrunner.targets.calls import _Call
+    from kkrunner.targets.implementations.local.call import LocalCall
+    from kkrunner.targets.implementations.ssh.call import SshCall
+
+    async def exercise():
+        cls = LocalCall if transport == "local" else SshCall
+        call = cls.__new__(cls)
+        _Call.__init__(call)
+        call._send_control = AsyncMock(side_effect=OSError("control closed"))
+        call.close = AsyncMock()
+        call._task = asyncio.get_running_loop().create_future()
+        binding = ExecutionBinding(configured_backend("direct"), object())
+        binding._call = call
+        cancel = asyncio.create_task(binding.cancel("accepted", detached=True))
+        try:
+            await asyncio.sleep(0)
+            call._send_control.assert_awaited_once_with(b"cancel")
+            call.close.assert_not_awaited()
+            assert not cancel.done()
+            assert not call._task.done()
+            call._task.set_result({"state": "finished", "return_code": 0})
+            status = await cancel
+            assert status.state is RunState.FINISHED
+            assert status.return_code == 0
+            call.close.assert_not_awaited()
+        finally:
+            if not call._task.done():
+                call._task.cancel()
+            await asyncio.gather(cancel, return_exceptions=True)
+            await binding.close()
+        call.close.assert_awaited_once_with()
+
+    asyncio.run(exercise())
