@@ -101,6 +101,14 @@ requested concurrently. Before native submission, cancellation only latches
 the cancellation decision; the submission caller releases its resources.
 If the caller abandons an unstarted Run instead, it must call ``close()``.
 File ownership and reservation checks between tracked runs are unchanged.
+Preprocessing, input validation, result processing and submission/completion
+callbacks execute in worker threads, not on the asyncio event loop. They
+are synchronous functions and must not require a particular caller thread.
+Cancellation of the async operation waits for any executing callback before
+releasing its file reservation or application resources. A completed result
+processing attempt publishes its actual outcome even if the async caller
+was cancelled while the processor was running. Output listeners still run
+on the observation path and must return promptly.
 Native execution facts and producer publication evidence are held only in
 the RunRecord.
 ``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed
