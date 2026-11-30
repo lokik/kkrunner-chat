@@ -529,13 +529,15 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
-                if self._file_session.is_local:
-                    local_io = partial(self._file_session.local_call_io, self._spec)
-                else:
+                local_io = None
+                if not self._file_session.is_local:
                     # The committed manifest is sufficient for remote collection.
                     self._file_session.close()
                     self._file_session = None
-                    local_io = None
+                elif self.client.backend.implementation.execution_mode == "direct":
+                    from kkrunner.client.execution_request import local_call_io
+
+                    local_io = partial(local_call_io, self._spec, self.execution.directory)
                 follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise

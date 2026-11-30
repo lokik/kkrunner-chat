@@ -754,3 +754,24 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert entry.write
     assert len(session.files.input_versions) == 1
     session.close()
+
+
+def test_local_io_is_independent_of_staging_session(tmp_path):
+    from kkrunner.client.execution_request import local_call_io
+
+    directory = WorkingDirectory(tmp_path)
+    stdin = io.BytesIO(b"input")
+    with (tmp_path / "out").open("w+b") as output:
+        spec = ExecutionSpec(("true",), directory=tmp_path, stdin=stdin,
+                             output_file=output, error_file="err")
+        assert local_call_io(spec, directory) == ({"out": output}, stdin)
+        assert local_call_io(spec, directory, detached=True, use_stdin=False) == ({"out": output}, None)
+        assert not output.closed
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, stdin="input", output_file=3,
+                         error_file=io.BytesIO())
+    streams, live_stdin = local_call_io(spec, directory)
+    assert streams == {"out": 3, "err": spec.error_file}
+    assert live_stdin is None
+    with pytest.raises(ValueError):
+        local_call_io(spec, directory, detached=True)
