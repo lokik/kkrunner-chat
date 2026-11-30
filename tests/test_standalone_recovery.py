@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -324,7 +324,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
     assert pending.files.captured_at is None
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (status,)))
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)))
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
     assert completed.files.captured_at is not None

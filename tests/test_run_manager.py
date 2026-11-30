@@ -86,10 +86,13 @@ class _Executor(ExecutionClient):
     async def acknowledge_submission_async(self, key, execution):
         pass
 
+    def acknowledge(self, execution):
+        pass
+
     async def acknowledge_async(self, record):
         pass
 
-    async def status_async(self, *runs):
+    def status(self, *runs):
         self.status_calls.append(runs)
         return tuple((ExecutionStatus(RunState.RUNNING) for run in runs))
 
@@ -405,7 +408,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         return_code=0,
         files=capture_result_files(stale.files),
     )
-    status = executor.status_async
+    status = executor.status
     get = manager.store.get
     reads = []
 
@@ -413,12 +416,12 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         reads.append(run_id)
         return get(run_id)
 
-    async def query(*attachments):
+    def query(*attachments):
         assert not reads
-        return await status(*attachments)
+        return status(*attachments)
 
     monkeypatch.setattr(manager.store, "get", read)
-    monkeypatch.setattr(executor, "status_async", query)
+    monkeypatch.setattr(executor, "status", query)
     assert manager.refresh((stale,)) == (current,)
     assert executor.status_calls == [(stale.execution,)]
 

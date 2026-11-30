@@ -30,6 +30,9 @@ class _Executor(ExecutionClient):
         self.status_value = status
         self.failure_phase = failure_phase
 
+    def acknowledge(self, execution):
+        return None
+
     async def acknowledge_async(self, record):
         # This suite verifies state projection, not remote receipt transport.
         return None
@@ -37,7 +40,7 @@ class _Executor(ExecutionClient):
     async def acknowledge_submission_async(self, key, execution):
         return None
 
-    async def status_async(self, *runs):
+    def status(self, *runs):
         return tuple(
             ExecutionStatus(
                 state=self.status_value,
@@ -337,10 +340,10 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     run._record_native(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
                       backend_id="native")
 
-    async def unknown(execution):
+    def unknown(execution):
         return (ExecutionStatus(RunState.UNKNOWN, message="old connection error"),)
 
-    monkeypatch.setattr(job.client, "status_async", unknown)
+    monkeypatch.setattr(job.client, "status", unknown)
     assert run.refresh() == RunState.UNKNOWN
     assert run.failure_message == "old connection error"
     run._record_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",

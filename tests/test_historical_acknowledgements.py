@@ -107,11 +107,11 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     monkeypatch.setattr(client, "acknowledge_submission", lambda execution: acknowledged.append(execution.submission_key))
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda execution: pytest.fail("Refresh must not ACK active submission")))
 
-    async def status(*runs):
+    def status(*runs):
         queries.extend(run.backend_id for run in runs)
         return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
 
-    monkeypatch.setattr(client, "status_async", status)
+    monkeypatch.setattr(client, "status", status)
     assert manager.refresh()[0].state == RunState.RUNNING
     assert manager.refresh()[0].state == RunState.RUNNING
     assert queries == ["active-job", "active-job"]
@@ -187,16 +187,16 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     monkeypatch.setattr(client, "recover_submission", lambda *a, **k: {"remote_id": "recovered-job"})
     acknowledged = []
 
-    async def acknowledge(execution):
+    def acknowledge(execution):
         assert execution.backend_id == "recovered-job"
         assert manager.store.get(record.id).execution == execution
         acknowledged.append(execution.submission_key)
 
-    async def status(*runs):
+    def status(*runs):
         raise OSError("disconnected before status")
 
-    monkeypatch.setattr(client, "acknowledge_submission_async", acknowledge)
-    monkeypatch.setattr(client, "status_async", status)
+    monkeypatch.setattr(client, "acknowledge_submission", acknowledge)
+    monkeypatch.setattr(client, "status", status)
     with pytest.raises(OSError, match="disconnected before status"):
         manager.refresh((record,))
     assert acknowledged == [record.execution.submission_key]

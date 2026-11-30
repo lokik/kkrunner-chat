@@ -2,7 +2,7 @@ from kkrunner.files import InputFiles
 from ._helpers import use_test_client
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -1177,14 +1177,14 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     status = ExecutionStatus(state)
-    observe = AsyncMock(return_value=(status,))
-    monkeypatch.setattr(client, "status_async", observe)
+    observe = Mock(return_value=(status,))
+    monkeypatch.setattr(client, "status", observe)
     if operation == "complete":
         updated = manager.complete(record, status)
-        observe.assert_not_awaited()
+        observe.assert_not_called()
     else:
         updated = manager.refresh((record,), retrieve_ended=True)[0]
-        observe.assert_awaited_once()
+        observe.assert_called_once()
     saved = manager.store.get(record.id)
     assert saved == updated
     assert saved.state == state
@@ -1636,7 +1636,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *runs: (
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (
         ExecutionStatus(RunState.FINISHED),
     )))
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)

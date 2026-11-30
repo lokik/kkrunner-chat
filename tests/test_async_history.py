@@ -1,8 +1,5 @@
 """History I/O must not monopolize an asyncio loop or abandon file ownership."""
 
-from kkrunner import FilePlan
-import asyncio
-from threading import Event
 
 import pytest
 
@@ -11,70 +8,43 @@ from kkrunner.execution import ExecutionStatus
 from tests._helpers import save_snapshot
 
 
-def test_refresh_history_scan_does_not_block_loop(monkeypatch):
+def test_refresh_history_scan_stays_on_caller_thread(monkeypatch):
+    from threading import get_ident
+
     manager = RunManager(MemoryRunStore())
-    entered, release = Event(), Event()
+    caller = get_ident()
     original = manager.store.runs
+    calls = []
 
     def scan(**kwargs):
-        entered.set()
-        assert release.wait(10)
+        assert get_ident() == caller
+        calls.append(kwargs)
         return original(**kwargs)
 
     monkeypatch.setattr(manager.store, "runs", scan)
-
-    async def scenario():
-        task = asyncio.create_task(manager.refresh_async())
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not task.done()
-            task.cancel()
-            await asyncio.sleep(0)
-            assert not task.done()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-
-    asyncio.run(scenario())
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Empty refresh needs no event loop"))
+    assert manager.refresh() == ()
+    assert calls == [{"active": True}]
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_cancelled_history_lookup_releases_acquired_file_ownership(tmp_path, monkeypatch, memory):
+def test_interrupted_history_lookup_releases_acquired_file_ownership(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = store.save(manager.new_record(directory=tmp_path))
     owner = store.observation_lock(record)
-    entered, release = Event(), Event()
-    original = store.get
 
     def get(run_id):
-        entered.set()
-        assert release.wait(10)
-        return original(run_id)
+        assert not owner.acquire(blocking=False)
+        raise KeyboardInterrupt("history lookup interrupted")
 
     monkeypatch.setattr(store, "get", get)
-
-    async def acquire():
-        async with manager._try_file_ownership_async(record, required=True):
-            pytest.fail("Cancelled acquisition must not enter the ownership scope")
-
-    async def scenario():
-        task = asyncio.create_task(acquire())
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not owner.acquire(blocking=False)
-            task.cancel()
-            await asyncio.sleep(0)
-            assert not task.done()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        assert owner.acquire(blocking=False)
-        owner.release()
-
-    asyncio.run(scenario())
+    with pytest.raises(KeyboardInterrupt, match="history lookup interrupted"):
+        with manager._try_file_ownership(record, required=True):
+            pytest.fail("Interrupted lookup must not enter the ownership scope")
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 
 @pytest.mark.parametrize("memory", [False, True])

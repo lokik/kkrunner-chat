@@ -7,7 +7,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -153,7 +153,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     state = RunState.FINISHED if return_code == 0 else RunState.FAILED
     phase = None if return_code == 0 else FailurePhase.EXECUTION
     message = None if return_code == 0 else "program failed"
-    monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *records: tuple(
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *records: tuple(
         ExecutionStatus(state,
                   return_code=return_code, failure_phase=phase, message=message)
         for record in records
@@ -237,7 +237,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
         try:
             assert entered.wait(5)
             for state in (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED):
-                monkeypatch.setattr(client, "status_async", AsyncMock(side_effect=lambda *records: tuple(
+                monkeypatch.setattr(client, "status", Mock(side_effect=lambda *records: tuple(
                     ExecutionStatus(state,
                               return_code=0 if state == RunState.FINISHED else None)
                     for record in records
@@ -289,7 +289,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
         future = pool.submit(run.wait)
         try:
             assert entered.wait(5)
-            monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(
+            monkeypatch.setattr(client, "status", Mock(return_value=(
                 ExecutionStatus(RunState.QUEUED, message="requeued"),
             )))
             assert run.refresh() == RunState.QUEUED

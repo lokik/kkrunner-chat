@@ -140,8 +140,8 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("shared-job"),
     )
-    from unittest.mock import AsyncMock
-    monkeypatch.setattr(client, "status_async", AsyncMock(return_value=(
+    from unittest.mock import AsyncMock, Mock
+    monkeypatch.setattr(client, "status", Mock(return_value=(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     )))
     from kkrunner.client.file_access import FileAccess
