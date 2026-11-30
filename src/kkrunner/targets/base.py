@@ -102,9 +102,10 @@ class Target:
         return await get_file(self, source, destination, source_directory=source_directory,
                               expected_digest=expected_digest, overwrite=overwrite, digest=digest)
 
-    async def put_files(self, files, source_directory, destination_directory):
+    async def put_files(self, files, source_directory, destination_directory, *, digest=True):
+        """Upload exact files; digest selects all, none, or destination paths."""
         from kkrunner.files.transport import put_files
-        return await put_files(self, files, source_directory, destination_directory)
+        return await put_files(self, files, source_directory, destination_directory, digest=digest)
 
     async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
         """Publish exact files and return destination-keyed FileVersions.

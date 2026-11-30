@@ -105,16 +105,30 @@ async def _transfer_files(target, files, source_directory, destination_directory
         return {}
     compression = await archive_compression(target)
     if upload:
+        names = {name for _, name in pairs}
+        if isinstance(digest, bool):
+            hashed = names if digest else set()
+        else:
+            hashed = {name for _, name in relative_file_pairs(
+                digest, destination_root, destination_root,
+                source_path=PurePosixPath, destination_path=PurePosixPath,
+            )}
+            if not hashed <= names:
+                raise ValueError("Digest requested for a file outside the upload")
         digests = await target.call_stream(
             Operation.standalone(receive_archive), os.fspath(destination_root), compression,
+            digest=True if hashed == names else sorted(hashed),
             stream_from=partial(send_archive, source_root, compression=compression, files=pairs),
         )
-        if not isinstance(digests, dict) or digests.keys() != {target for _, target in pairs}:
+        if not isinstance(digests, dict) or digests.keys() != names:
             raise OSError("Incomplete file transfer receipt")
-        if any(not isinstance(digest, str) or len(digest) != 64
-               or any(ch not in "0123456789abcdef" for ch in digest)
-               for digest in digests.values()):
-            raise OSError("Invalid file transfer digest")
+        for name, value in digests.items():
+            if name in hashed:
+                if (not isinstance(value, str) or len(value) != 64
+                        or any(ch not in "0123456789abcdef" for ch in value)):
+                    raise OSError("Invalid file transfer digest")
+            elif value is not None:
+                raise OSError("Unexpected file transfer digest")
         return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
                 for _, target in pairs}
 
@@ -152,8 +166,10 @@ async def _transfer_files(target, files, source_directory, destination_directory
             for receipt in receipts.values()}
 
 
-async def put_files(target, files, source_directory, destination_directory):
-    return await _transfer_files(target, files, source_directory, destination_directory, upload=True)
+async def put_files(target, files, source_directory, destination_directory, *, digest=True):
+    """Upload files; hash all, none, or selected exact destination paths."""
+    return await _transfer_files(target, files, source_directory, destination_directory,
+                                 upload=True, digest=digest)
 
 
 async def get_files(target, files, source_directory, destination_directory, *, published=None, digest=True):

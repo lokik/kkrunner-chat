@@ -287,6 +287,8 @@ class FileSession:
             received = await transport.put_files(
                 uploads, source_directory=self.context.local_root,
                 destination_directory=remote_root,
+                digest=[target for _, target in uploads
+                        if self._needs_input_digest(group[target], digest_inputs)],
             )
             for target, digest in received.items():
                 if target in group:

@@ -79,8 +79,17 @@ class LoopbackFileTransfer(LocalTarget):
                 published[path] = version
         return result
 
-    async def put_files(self, files, source_directory, destination_directory):
-        return await self._transfer_files(files, source_directory, destination_directory, self.put_file)
+    async def put_files(self, files, source_directory, destination_directory, *, digest=True):
+        root = Path(destination_directory).expanduser().resolve()
+        selected = digest if isinstance(digest, bool) else {
+            root / name for _, name in relative_file_pairs(digest, root, root)
+        }
+
+        async def transfer(source, destination):
+            needed = selected if isinstance(selected, bool) else destination in selected
+            return await self.put_file(source, destination, digest=needed)
+
+        return await self._transfer_files(files, source_directory, destination_directory, transfer)
 
     async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
         return await self._transfer_files(files, source_directory, destination_directory,
