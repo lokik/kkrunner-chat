@@ -148,7 +148,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     request = _configure(job, tmp_path)
     closing, release = Event(), Event()
     observations = []
-    original_observe = execution.observe
+    original_observe = execution._observe
 
     async def observe(*args, **kwargs):
         observations.append(True)
@@ -1077,7 +1077,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
 
         execution = ExecutionBinding(configured_backend(backend_name), Transport())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        status, error = await execution.observe("accepted", lambda *_: None, follow_options=options, detached=True)
+        status, error = await execution._observe("accepted", lambda *_: None, follow_options=options, detached=True)
         assert error is None
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
