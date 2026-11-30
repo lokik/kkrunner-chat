@@ -1,7 +1,6 @@
 """Backend outcome and client file delivery have independent lifecycles."""
 
 from kkrunner import FilePlan
-import asyncio
 import subprocess
 
 import pytest
@@ -227,7 +226,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     directory = WorkingDirectory(spec.file_plan.directory)
     session = FileSession(client.target, FileManifest.from_plan(spec.file_plan, directory=directory.local),
                           directory, mapping=mapping)
-    asyncio.run(session.submission_footprint_async())
+    session.submission_footprint()
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")

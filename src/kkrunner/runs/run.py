@@ -517,7 +517,7 @@ class Run:
                                   mapping=mapping)
             del mapping
             if manager is not None:
-                directory, files = run_on_client_loop_sync(session.submission_footprint_async)
+                directory, files = session.submission_footprint()
                 record = self._record
                 if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -544,8 +544,8 @@ class Run:
                 if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
             # Only disk-backed history requires a durability barrier.
-            request = run_on_client_loop_sync(
-                session.prepare_submission_async, spec=self._spec,
+            request = session.prepare_submission(
+                spec=self._spec,
                 allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,

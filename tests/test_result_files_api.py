@@ -3,7 +3,6 @@
 from kkrunner import FilePlan
 from ._helpers import discover_and_collect
 
-import asyncio
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
@@ -94,7 +93,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         ),
         )
         part_files = ExecutionClient(DirectBackend).file_session(spec.file_plan)
-        asyncio.run(part_files.prepare_submission_async(spec=spec, allow_live_streams=True))
+        part_files.prepare_submission(spec=spec, allow_live_streams=True)
         before = part_files.files
         assert source.read_text() == "launch input"
         assert before.input_version(source).digest == file_digest(source)
