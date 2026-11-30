@@ -558,7 +558,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
         stream.write("original")
     manifest = run.record.files.with_file_availabilities({pattern: ("available", None)})
     manifest = replace(manifest, outputs=(
-        *manifest.outputs, FileEntry(original, availability_state="available", source_pattern=pattern),
+        *manifest.outputs, FileEntry(original, availability_state="available", discovered=True),
     ))
     saved = save_snapshot(
         run.record, state=RunState.FINISHED, return_code=0,
