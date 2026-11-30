@@ -612,6 +612,8 @@ class FileSession:
     async def _query_output_candidates(self, candidates):
         """Hash only concrete outputs which may retain an existing local copy."""
         policy = self.context.output_files
+        if not candidates:
+            return (), set()
         paths = [remote for _, remote in candidates]
         compared = {
             remote for local, remote in candidates
@@ -620,14 +622,13 @@ class FileSession:
             )
         }
         transport = self.context.target
-        observed = {}
-        for digest in (True, False):
-            group = [path for path in paths if (path in compared) == digest]
-            if group:
-                observed.update((item["path"], item) for item in
-                                await transport.query_files(group, digest=digest))
+        digest = compared == set(paths)
+        if compared and not digest:
+            digest = dict.fromkeys(path for path in paths if path in compared)
+        observed = {item["path"]: item for item in
+                    await transport.query_files(paths, digest=digest)}
         if policy not in (FileSyncPolicy.ALWAYS, FileSyncPolicy.NEVER):
-            # A local copy can appear while either query is in flight.
+            # A local copy can appear while the query is in flight.
             # Re-observe just those newly comparable regular files.
             while True:
                 appeared = [

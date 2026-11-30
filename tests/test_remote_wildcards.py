@@ -563,7 +563,7 @@ def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("local_copy", ["absent", "present", "during-query", "during-recheck"])
+@pytest.mark.parametrize("local_copy", ["absent", "present", "both-present", "during-query", "during-recheck"])
 def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy, local_copy):
     from .test_remote import _SpyTransport
 
@@ -575,8 +575,10 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     paths = {first_remote, second_remote}
     calls = []
 
-    if local_copy == "present":
+    if local_copy in ("present", "both-present"):
         first.write_text("local")
+    if local_copy == "both-present":
+        second.write_text("local")
 
     class Observed(_SpyTransport):
         async def query_files(self, sources, *, root=None, digest=False):
@@ -598,13 +600,14 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     assert runner.run().return_code == 0
     assert calls == {
         "absent": [(paths, False)],
-        "present": [({first_remote}, True), ({second_remote}, False)],
+        "present": [(paths, {first_remote: None})],
+        "both-present": [(paths, True)],
         "during-query": [(paths, False), ({first_remote}, True)],
         "during-recheck": [(paths, False), ({first_remote}, True), ({second_remote}, True)],
     }[local_copy]
     preserved = local_copy != "absent" and policy == FileSyncPolicy.MISSING
     assert first.read_text() == ("local" if preserved else "a")
-    second_preserved = local_copy == "during-recheck" and policy == FileSyncPolicy.MISSING
+    second_preserved = local_copy in ("both-present", "during-recheck") and policy == FileSyncPolicy.MISSING
     assert second.read_text() == ("local" if second_preserved else "b")
     entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
     assert entries[str(first)] == ("skipped" if preserved else "available")
