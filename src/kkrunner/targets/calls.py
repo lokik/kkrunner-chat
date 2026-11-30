@@ -36,16 +36,13 @@ class _Call:
 
     def _start(self, coroutine):
         self._task = asyncio.create_task(coroutine)
-        self._task.add_done_callback(self._completed)
-
-    def _completed(self, task):
-        if not self._accepted.done():
-            self._accepted.set_result(None)
 
     async def submission(self):
         """Acceptance facts, or the completed result if launch was rejected."""
-        facts = await asyncio.shield(self._accepted)
-        return await self.wait() if facts is None else facts
+        await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
+        if self._accepted.done():
+            return self._accepted.result()
+        return self._task.result()
 
     async def wait(self):
         return await asyncio.shield(self._task)
@@ -78,12 +75,12 @@ class _Call:
             facts = await completion
             await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
 
-        waiting = asyncio.shield(self._task)
-        tasks = [waiting, asyncio.create_task(forward_output())]
+        waiting = self._task
+        tasks = [asyncio.create_task(forward_output())]
         if completion is not None:
             tasks.append(asyncio.create_task(notify()))
         try:
-            pending = set(tasks)
+            pending = {waiting, *tasks}
             while not waiting.done():
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 if waiting in done:
