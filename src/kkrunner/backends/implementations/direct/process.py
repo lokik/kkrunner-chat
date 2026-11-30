@@ -1,6 +1,7 @@
 """Portable observations of a direct process and its original process group."""
 
 
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -141,12 +142,11 @@ def observe_process(remote_id):
 
 
 @portable
-@depends_on(observe_process)
+@depends_on(observe_process, status_reply)
 def direct_status(remote_id: str):
     """Observe termination of the whole job, without asserting success."""
     state, error = observe_process(remote_id)
-    return {"state": state, "return_code": None,
-            "failure_phase": None, "error": error}
+    return status_reply(state, error=error)
 
 
 @portable

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend, BackendCapability
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.files.availability import prepare_target_outputs
@@ -85,7 +86,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_linux_process, parse_cancel_identity)
+    @depends_on(observe_linux_process, parse_cancel_identity, status_reply)
     def cancel(remote_id: str, *, timeout: float = 1.0):
         """Signal the original direct process group using a verified Linux identity.
 
@@ -100,24 +101,16 @@ class DirectBackend(Backend):
         if type(timeout) not in (int, float) or not 0 <= timeout <= 30:
             raise ValueError("Cancellation timeout must be between 0 and 30 seconds")
 
-        def reply(state, message=None):
-            return {
-                "state": state,
-                "return_code": None,
-                "failure_phase": None,
-                "error": message,
-            }
-
         current, error = observe_linux_process(pid, start, boot)
         if current == "finished":
-            return reply("finished", "The original process is no longer running; exit status unavailable")
+            return status_reply("finished", error="The original process is no longer running; exit status unavailable")
         if current != "running":
-            return reply("unknown", error)
+            return status_reply("unknown", error=error)
 
         try:
             os.killpg(pid, signal.SIGTERM)
         except ProcessLookupError:
-            return reply("finished", "Process exited before cancellation; exit status unavailable")
+            return status_reply("finished", error="Process exited before cancellation; exit status unavailable")
 
         def wait_for_exit(duration):
             deadline = time.monotonic() + duration
@@ -142,16 +135,16 @@ class DirectBackend(Backend):
                 current, error = wait_for_exit(min(1.0, max(0.1, timeout)))
 
         if current == "finished":
-            return reply("cancelled")
-        return reply(
+            return status_reply("cancelled")
+        return status_reply(
             "running" if current == "running" else "unknown",
-            "Cancellation signal sent; termination not yet verified"
+            error="Cancellation signal sent; termination not yet verified"
             if current == "running" else error,
         )
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, validate_executable, read_proc_stat)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, validate_executable, read_proc_stat, status_reply)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -190,10 +183,7 @@ class DirectBackend(Backend):
         output_drained = False
 
         def outcome(state, code=None, *, phase=None, error=None):
-            return {
-                "state": state, "return_code": code, "failure_phase": phase,
-                "error": error, "remote_id": identity,
-            }
+            return dict(status_reply(state, code, failure_phase=phase, error=error), remote_id=identity)
 
         async def execute():
             nonlocal identity, cancelled, observation_error, output_drained

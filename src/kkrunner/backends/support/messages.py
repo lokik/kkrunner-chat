@@ -7,7 +7,6 @@ paths and opaque handles, never client file manifests or live I/O objects.
 from __future__ import annotations
 
 import os
-from enum import Enum
 from typing import List, Optional, TypedDict
 
 from kkrunner.execution import MpiSpec, RunState
@@ -135,14 +134,17 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
     return result
 
 
+@portable
 def status_reply(
-    state: RunState, return_code: Optional[int] = None, *,
+    state: RunState | str, return_code: Optional[int] = None, *,
     failure_phase: Optional[str] = None, error: Optional[str] = None,
     output_pending: bool = False, file_error: Optional[str] = None,
 ) -> StatusReply:
-    """Encode pure backend facts without adding client Run information."""
+    """Encode pure backend facts, including source-portable string states."""
+    from enum import Enum
+
     reply = {
-        "state": state.value,
+        "state": state.value if isinstance(state, Enum) else state,
         "return_code": return_code,
         "failure_phase": failure_phase.value if isinstance(failure_phase, Enum) else failure_phase,
         "error": error,
