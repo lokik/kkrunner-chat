@@ -7,6 +7,7 @@ postprocessing.  RunRecord is the authority for committed execution and file fac
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 from threading import RLock
 
@@ -305,14 +306,12 @@ class Run:
                         raise
                     self._exception = exc
                     status = self._job.status()
-            self.result = ExecutionOutcome.from_files(self.files, status)
             if not status.state.is_terminal:
-                if self._exception is not None:
-                    self.result = None
+                if self._exception is None:
+                    self.result = ExecutionOutcome.from_files(self.files, status)
                 return
             if status.output_pending:
                 pending = ProcessingPending("Backend output is still being published")
-                self.result = None
                 return
             if self.file_state == RunFileState.POSTPROCESSING:
                 pending = ProcessingPending("Interrupted processing requires explicit retry")
@@ -368,43 +367,39 @@ class Run:
         """Release resources, publish completion, and then release file ownership."""
         receipt = None
         try:
-            self._file_session.close()
-        except BaseException as exc:
-            if self._exception is None:
-                self._exception = exc
-            if (self.state.is_terminal and self._record.is_active
-                    and (completion is None or completion["file_state"] != RunFileState.FAILED)):
-                completion = self._failed_files(collection_failure_phase(not self._file_session.files_are_local), exc)
-        try:
-            record = self._record
-            if record.is_active and completion is not None:
-                completion.setdefault("files", self._file_session.files)
-                try:
-                    # Application resource cleanup must not hold the native
-                    # operation lock. Only the record commit is serialized.
-                    cleanup_error = self._persist_completion(record, **completion)
-                except BaseException:
+            with self._end_file_ownership(suppress_errors=True) as close_error:
+                if close_error is not None:
+                    if self._exception is None:
+                        self._exception = close_error
+                    if (self.state.is_terminal and self._record.is_active
+                            and (completion is None or completion["file_state"] != RunFileState.FAILED)):
+                        completion = self._failed_files(
+                            collection_failure_phase(not self._file_session.files_are_local), close_error,
+                        )
+                record = self._record
+                if record.is_active and completion is not None:
+                    completion.setdefault("files", self._file_session.files)
+                    try:
+                        # Commit before releasing the file reservation.
+                        cleanup_error = self._persist_completion(record, **completion)
+                    except BaseException:
+                        if record.store is not None:
+                            with self._lock:
+                                self._record = resolve_record(record, record.store)
+                        raise
+                    if cleanup_error is not None and self._exception is None:
+                        self._exception = cleanup_error
                     if record.store is not None:
-                        with self._lock:
-                            self._record = resolve_record(record, record.store)
-                    raise
-                if cleanup_error is not None and self._exception is None:
-                    self._exception = cleanup_error
-                if record.store is not None:
-                    receipt = self._record
-            elif record.store is not None:
-                with self._lock:
-                    self._record = resolve_record(record, record.store)
-                    if self._record.file_state == RunFileState.READY:
                         receipt = self._record
+                elif record.store is not None:
+                    with self._lock:
+                        self._record = resolve_record(record, record.store)
+                        if self._record.file_state == RunFileState.READY:
+                            receipt = self._record
         except BaseException as exc:
             if self._exception is None:
                 self._exception = exc
-        finally:
-            if self._owned_resources is not None:
-                self._release_resources(preserve=True, suppress_errors=True)
         try:
-            self._release_observation()
             # Receipt cleanup is independent of file ownership. A slow or
             # unavailable backend must not prevent another client claiming
             # already captured files for processing.
@@ -425,17 +420,8 @@ class Run:
                 import logging
                 logging.getLogger(__name__).exception("Completion observer failed")
             finally:
-                self._settled = True
-
-    def _close_files_after_failed_submission(self):
-        """Cleanup must not replace the submission error or skip its record."""
-        try:
-            self._file_session.close()
-        except BaseException as cleanup_error:
-            import logging
-            logging.getLogger(__name__).warning(
-                "File cleanup after failed submission also failed: %s", cleanup_error,
-            )
+                with self._lock:
+                    self._settled = True
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
@@ -542,19 +528,29 @@ class Run:
                 self._file_session.close()
                 self._release_observation()
         except BaseException as exc:
-            # A preflight error is provably before Job.submit(). Once the
-            # boundary has been crossed, only SubmissionNotStarted proves
-            # that nothing launched. Every other failure is uncertain.
-            # The committed record is the authority for crossing the boundary.
-            record = self._record
-            submitted = (record.state != RunState.NEW
-                         and not (record.state == RunState.CANCELLED
-                                  and record.execution.backend_id is None))
-            definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
-            self._close_files_after_failed_submission()
-            cancelled = definitely_absent and self.state == RunState.CANCELLED
-            self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
-            try:
+            # Completion owns accepted observations; do not settle them twice.
+            if self._settled:
+                raise
+            if self._finish_failed_submission(exc):
+                raise self._exception from exc
+            raise
+
+    def _finish_failed_submission(self, exc):
+        """Settle a rejected, cancelled or uncertain submission without notifying completion."""
+        record = self._record
+        submitted = (record.state != RunState.NEW
+                     and not (record.state == RunState.CANCELLED
+                              and record.execution.backend_id is None))
+        definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
+        cancelled = definitely_absent and record.state == RunState.CANCELLED
+        self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
+        try:
+            with self._end_file_ownership(suppress_errors=True) as close_error:
+                if close_error is not None:
+                    import logging
+                    logging.getLogger(__name__).warning(
+                        "File cleanup after failed submission also failed: %s", close_error,
+                    )
                 if definitely_absent:
                     failed = not submitted and not cancelled
                     cleanup_error = self._persist_completion(
@@ -566,18 +562,46 @@ class Run:
                     )
                     if cleanup_error is not None:
                         raise cleanup_error
-                else:
-                    # Job owns native submission and observation facts. A
-                    # local cleanup failure after acceptance cannot invalidate
-                    # an already observed execution state.
-                    self._release_resources(preserve=True, suppress_errors=True)
+                # Otherwise retain the files needed by a possibly live producer.
+        finally:
+            with self._lock:
+                self._settled = True
+        return cancelled
 
+    def _claim_idle_cancellation(self):
+        """Called under the native-operation lock after committing pre-launch cancellation."""
+        if self._busy or self._settled:
+            return False
+        self._busy = True
+        return True
+
+    def _finish_idle_cancellation(self):
+        try:
+            self._finish_failed_submission(asyncio.CancelledError("Run was cancelled before submission"))
+        finally:
+            with self._lock:
+                self._busy = False
+
+    @contextmanager
+    def _end_file_ownership(self, *, preserve=True, suppress_errors=False):
+        """Close streams, allow a final record commit, then release resources and ownership.
+
+        The caller decides how a stream-close failure affects its operation.
+        A completion commit may consume the resources before releasing the reservation.
+        """
+        try:
+            try:
+                self._file_session.close()
+            except BaseException as exc:
+                close_error = exc
+            else:
+                close_error = None
+            yield close_error
+        finally:
+            try:
+                self._release_resources(preserve=preserve, suppress_errors=suppress_errors)
             finally:
                 self._release_observation()
-                self._settled = True
-            if cancelled:
-                raise self._exception from exc
-            raise
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
@@ -680,13 +704,9 @@ class Run:
                 await self._finish_async()
             except BaseException:
                 if not self._settled:
-                    try:
-                        self._file_session.close()
-                    finally:
-                        try:
-                            self._release_resources(preserve=True, suppress_errors=True)
-                        finally:
-                            self._release_observation()
+                    with self._end_file_ownership(suppress_errors=True) as close_error:
+                        if close_error is not None:
+                            raise close_error
                 raise
         finally:
             with self._lock:
@@ -740,30 +760,12 @@ class Run:
             if self._busy and not self._settled:
                 raise RuntimeError(f"Cannot close resources while Run is {self.state.value}")
             self._closed = True
-        try:
-            self._file_session.close()
-        finally:
-            try:
-                self._release_resources(preserve=self.backend_id is not None)
-            finally:
-                self._release_observation()
+        with self._end_file_ownership(preserve=self.backend_id is not None) as close_error:
+            if close_error is not None:
+                raise close_error
 
     def cancel(self):
-        result = self._job.cancel()
-        with self._lock:
-            cancelled_before_submit = (
-                not self._busy and not self._settled
-                and self.backend_id is None and self.state == RunState.CANCELLED
-            )
-            if cancelled_before_submit:
-                self._exception = asyncio.CancelledError("Run was cancelled before submission")
-                self._settled = True
-        if cancelled_before_submit:
-            self._close_files_after_failed_submission()
-            self._release_resources(suppress_errors=True)
-            self._set_file_state(RunFileState.DONE, files=self._file_session.files.skip_pending_files())
-            return result
-        return result
+        return self._job.cancel()
 
 
 __all__ = ["Run"]

@@ -97,6 +97,43 @@ def test_public_run_latches_cancel_before_submit(tmp_path):
         run.run()
 
 
+def test_idle_cancellation_does_not_settle_before_resource_cleanup(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from kkrunner import RunFileState
+
+    entered, release = Event(), Event()
+
+    class Resource:
+        def close(self):
+            entered.set()
+            assert release.wait(5)
+
+    run = ExecutionClient().create_run(
+        ExecutionSpec(("true",), directory=tmp_path),
+        owned_resources=ExecutionResources(Resource()),
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(run.cancel)
+        try:
+            assert entered.wait(5)
+            pending = run.cancel()
+            assert not pending.done()
+            assert run.state is RunState.CANCELLED
+            assert not run._settled
+            with pytest.raises(RuntimeError, match="active caller"):
+                run.wait()
+            with pytest.raises(RuntimeError, match="Cannot close resources"):
+                run.close()
+        finally:
+            release.set()
+        assert first.result(timeout=5) is pending
+        assert pending.result(timeout=5) is None
+
+    assert run.file_state == RunFileState.DONE
+    with pytest.raises(asyncio.CancelledError):
+        run.wait()
+
+
 def test_cancel_during_submit_is_dispatched_after_submission():
     job, execution, request = _controlled_job()
     errors = []
