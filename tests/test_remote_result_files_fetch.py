@@ -34,6 +34,15 @@ def loopback_file_transport(monkeypatch):
     monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
+    async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
+        from functools import partial
+        return await LoopbackFileTransfer._transfer_files(
+            self, files, source_directory, destination_directory,
+            partial(self.get_file, digest=digest), published=published,
+        )
+
+    monkeypatch.setattr(SshTarget, "get_files", get_files)
+
 
 def _freeze_historical_outputs(record):
     session = FileSession.from_attachment(record.execution.target, record.execution, record.files)

@@ -125,6 +125,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(name)
     calls = []
+    transfers = []
 
     class Target(_OperationLoopbackTransport):
         async def query_files(self, sources, *, root=None, digest=False):
@@ -132,6 +133,11 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
             if root is None:
                 calls.append(sources)
             return await super().query_files(sources, root=root, digest=digest)
+
+        async def get_files(self, files, source_directory, destination_directory, **kwargs):
+            files = tuple(files)
+            transfers.append(files)
+            return await super().get_files(files, source_directory, destination_directory, **kwargs)
 
     files = FileManifest(
         outputs=(
@@ -146,6 +152,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path):
     result = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0),
                                                 sync=False))
     assert calls == [tuple(str(remote / name) for name in names)]
+    assert transfers == [tuple((str(remote / name), str(local / name)) for name in names)]
     assert all((local / name).read_text() == name for name in names)
     assert {str(version.path) for version in result.output_versions} == {
         str(local / name) for name in names
@@ -352,8 +359,7 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
             return await super().put_files(files, source_directory, destination_directory)
 
         async def get_files(self, files, source_directory, destination_directory, *, digest=True, published=None):
-            assert not digest, "Cache downloads have no content digest consumer"
-            batches.append(("get", tuple(files)))
+            batches.append(("output" if digest else "cache", tuple(files)))
             return await super().get_files(files, source_directory, destination_directory,
                                            digest=digest, published=published)
 
@@ -370,12 +376,15 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
     _processed_run(executor, spec).run()
     names = ("tau-one.dat", "tau-two.dat")
     expected = {(workdir / name, remote_root / "calculation" / name) for name in names}
-    assert [kind for kind, _ in batches] == ["put", "get"]
+    assert [kind for kind, _ in batches] == ["put", "output", "cache"]
     assert {tuple(map(Path, pair)) for pair in batches[0][1]} == expected | {
         (workdir / name, remote_root / "calculation" / name)
         for name in ("input.txt", "explicit.dat")
     }
-    assert {tuple(map(Path, pair)) for pair in batches[1][1]} == {(remote, local) for local, remote in expected}
+    assert {tuple(map(Path, pair)) for pair in batches[1][1]} == {
+        (remote_root / "calculation" / "output.txt", workdir / "output.txt")
+    }
+    assert {tuple(map(Path, pair)) for pair in batches[2][1]} == {(remote, local) for local, remote in expected}
     assert all((workdir / name).read_text() == "updated" for name in names)
 
 
