@@ -217,24 +217,20 @@ async def follow_file_output(read, sizes, offsets, emit, terminal, wait, *, acti
             result = terminal()
             if inspect.isawaitable(result):
                 result = await result
-            if result is not None:
-                if not active():
-                    return result, False
-                limits = sizes()
-                # Bytes can appear after the preceding read, but before the
-                # terminal observation. Attempt the frozen range immediately.
-                if not copied and any(size and (offsets[kind] is None or offsets[kind] < size)
-                                      for kind, size in limits.items()):
-                    continue
         if result is not None:
-            if not active():
+            just_completed = limits is None
+            if just_completed and active():
+                limits = sizes()
+            if not active() or limits is None:
                 return result, False
             if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
                    for kind, size in limits.items()):
                 return result, True
             if not copied:
-                # The producer is done: an unreadable or removed remainder
-                # cannot be delivered, and must not keep the observer alive.
+                # Bytes may have appeared since the preceding read. Try the
+                # newly frozen range once before declaring it undeliverable.
+                if just_completed:
+                    continue
                 return result, False
         if copied:
             await asyncio.sleep(0)

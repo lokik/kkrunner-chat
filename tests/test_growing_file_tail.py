@@ -812,3 +812,51 @@ def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path):
         assert path.stat().st_size > len(original)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("already_completed", [False, True])
+@pytest.mark.parametrize("size, offset", [(0, None), (5, None), (5, 0), (5, 5)])
+def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset):
+    from kkrunner.support.growing_file_tail import follow_file_output
+
+    reads = []
+    snapshots = []
+
+    def read(limits):
+        reads.append(limits)
+        return ()
+
+    def sizes():
+        snapshots.append(True)
+        return {"out": size}
+
+    async def wait():
+        pytest.fail("A known terminal range must not wait for further output")
+
+    drained = size == 0 or offset == size
+    result = asyncio.run(follow_file_output(
+        read, sizes, {"out": offset}, lambda *_: pytest.fail("No data available"),
+        lambda: "finished", wait, active=lambda: True,
+        result="finished" if already_completed else None,
+    ))
+    assert result == ("finished", drained)
+    assert snapshots == [True]
+    frozen = {"out": size}
+    assert reads == ([frozen] if already_completed else [None] if drained else [None, frozen])
+
+
+def test_terminal_drain_respects_stop_during_size_snapshot():
+    from kkrunner.support.growing_file_tail import follow_file_output
+
+    stopped = False
+
+    def sizes():
+        nonlocal stopped
+        stopped = True
+        return {"out": 0}
+
+    assert asyncio.run(follow_file_output(
+        lambda _: (), sizes, {"out": 0}, lambda *_: None,
+        lambda: "finished", lambda: pytest.fail("Unexpected wait"),
+        active=lambda: not stopped,
+    )) == ("finished", False)
