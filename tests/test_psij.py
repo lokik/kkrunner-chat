@@ -508,3 +508,38 @@ def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp
     if controlled:
         expected["output_drained"] = False
     assert asyncio.run(observe()) == expected
+
+
+@pytest.mark.parametrize("mpi, parallel, use_stdin, expected_parallel", [
+    (True, None, False, False),
+    ("auto", None, False, False),
+    (("custom-mpi",), None, False, False),
+    (False, ("parallel",), False, False),
+    ("auto", ("parallel",), True, True),
+    (4, ("parallel",), False, True),
+    (("custom-mpi",), ("parallel",), False, True),
+])
+def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdin, expected_parallel):
+    import shlex
+    from kkrunner.backends.implementations.slurm.backend import _submission
+    from kkrunner.backends.support.messages import normalize_request
+
+    spec = ExecutionSpec(
+        ("serial",), mpi_argv=parallel, mpi=MpiSpec.from_value(mpi),
+        mpi_uses_stdin=use_stdin, stdin="input", directory=str(tmp_path),
+    )
+    request = normalize_request(request_at(tmp_path, spec=spec))
+    native = prepare_job(PSIJ, request).spec
+    args, script = _submission(request, {"cluster": None}, "kkrunner:test")
+    expected = "parallel" if expected_parallel else "serial"
+    assert [native.executable, *native.arguments][-1] == expected
+    assert shlex.split(script.splitlines()[1])[-1] == expected
+    stdin = str(tmp_path / "input") if not expected_parallel or use_stdin else None
+    assert native.stdin_path == stdin
+    assert "--input=" + (stdin or "/dev/null") in args
+    if not expected_parallel:
+        assert native.executable == "serial"
+        assert native.launcher is None
+        assert native.resources is None
+        assert shlex.split(script.splitlines()[1]) == ["exec", "serial"]
+        assert "--ntasks=1" in args

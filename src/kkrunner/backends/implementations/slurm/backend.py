@@ -11,7 +11,7 @@ from uuid import uuid4
 from kkrunner.backends.contracts import Backend, BackendCapability, SubmissionNotStarted
 from kkrunner.backends.support.messages import normalize_request, status_reply, native_status_reply
 from kkrunner.backends.support.process import mpi_launcher_arguments
-from kkrunner.backends.support.scheduler import prepare_outputs
+from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.growing_file_tail import controlled_named_files
@@ -29,15 +29,9 @@ def _submission(request, options, name):
         raise ValueError("Slurm job arrays and SBATCH_WAIT are not supported")
     if not cluster and (os.environ.get("SBATCH_CLUSTERS") or os.environ.get("SLURM_CLUSTERS")):
         raise ValueError("Select one Slurm cluster using the backend cluster option")
-    mpi = request["mpi"]
-    use_mpi = request["mpi_argv"] is not None and (
-        mpi["required"] or mpi["autodetect"] or mpi["launcher"]
-    )
-    argv = request["argv"]
-    if use_mpi:
-        argv = [*mpi_launcher_arguments(mpi["launcher"] or ["srun"], mpi["process_count"]),
-                *request["mpi_argv"]]
-    stdin = request["stdin"] if not use_mpi or request["mpi_uses_stdin"] else None
+    argv, stdin, mpi = scheduler_payload(request)
+    if mpi is not None:
+        argv = [*mpi_launcher_arguments(mpi["launcher"] or ["srun"], mpi["process_count"]), *argv]
     # Slurm interprets percent substitutions in I/O filename patterns.
     def filename(path):
         return (path or "/dev/null").replace("%", "%%")
@@ -49,7 +43,7 @@ def _submission(request, options, name):
         "--error=" + filename(request["error_file"]),
         "--job-name=" + name,
     )
-    count = mpi["process_count"] if use_mpi else 1
+    count = mpi["process_count"] if mpi is not None else 1
     if count is not None:
         args += (f"--ntasks={count}",)
     script = "#!/bin/sh\nexec " + shlex.join(argv) + "\n"
