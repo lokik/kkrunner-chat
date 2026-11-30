@@ -11,7 +11,7 @@ from kkrunner.files.streams import open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files, observe_file_subscription
 
-from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
+from .process import direct_status, observe_linux_process, parse_cancel_identity, read_proc_stat, wait_detached_process
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
@@ -145,7 +145,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, validate_executable)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, validate_executable, read_proc_stat)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -319,8 +319,7 @@ class DirectBackend(Backend):
                     # after the original SSH/client session has disappeared.
                     # Do not require KKRunner or psutil on the target host.
                     try:
-                        with open(f"/proc/{child.pid}/stat", encoding="ascii") as source:
-                            fields = source.read().rsplit(")", 1)[1].split()
+                        fields = read_proc_stat(f"/proc/{child.pid}/stat")
                         with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
                             boot_id = source.read().strip()
                         from uuid import UUID

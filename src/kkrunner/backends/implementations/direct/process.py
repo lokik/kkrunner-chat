@@ -27,6 +27,14 @@ def parse_cancel_identity(remote_id):
 
 
 @portable
+def read_proc_stat(path):
+    """Read procfs fields after the parenthesized process name."""
+    with open(path, encoding="ascii") as source:
+        return source.read().rsplit(")", 1)[1].split()
+
+
+@portable
+@depends_on(read_proc_stat)
 def observe_linux_process(pid, start, boot):
     """Observe the original group using a parsed Linux process identity."""
     import os
@@ -40,8 +48,7 @@ def observe_linux_process(pid, start, boot):
         if current_boot != boot:
             return "finished", "Process belongs to an earlier boot; exit code unavailable"
         try:
-            with open(f"/proc/{pid}/stat", encoding="ascii") as source:
-                fields = source.read().rsplit(")", 1)[1].split()
+            fields = read_proc_stat(f"/proc/{pid}/stat")
             if int(fields[19]) != start:
                 return "finished", "Original process identity ended; exit code unavailable"
             if int(fields[2]) != pid or int(fields[3]) != pid:
@@ -56,8 +63,7 @@ def observe_linux_process(pid, start, boot):
                 if not entry.name.isdecimal():
                     continue
                 try:
-                    with open(entry.path + "/stat", encoding="ascii") as source:
-                        fields = source.read().rsplit(")", 1)[1].split()
+                    fields = read_proc_stat(entry.path + "/stat")
                 except FileNotFoundError:
                     continue
                 if int(fields[2]) != pid or fields[0] in ("Z", "X", "x"):
