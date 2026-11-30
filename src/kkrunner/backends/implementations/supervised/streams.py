@@ -340,7 +340,6 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
             ConnectionAbortedError, BrokenPipeError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
     relay = None
-    control_eof = False
     try:
         if connection is None:
             try:
@@ -351,22 +350,22 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                 raise SupervisorConnectionError(str(exc)) from exc
         if control is not None:
             async def forward_control():
-                nonlocal control_eof
                 try:
                     while line := await control.readline():
                         writer.write(line)
                         await writer.drain()
-                    control_eof = True
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
-        frames = receive(reader)
-        try:
+        async with aclosing(receive(reader)) as frames:
             while True:
                 try:
                     kind, offset, data = await frames.__anext__()
                 except SupervisorConnectionError:
-                    if not control_eof:
+                    # A normally returned relay means control EOF. Its task
+                    # already records the distinction from a failed relay.
+                    if (relay is None or not relay.done() or relay.cancelled()
+                            or relay.exception() is not None):
                         raise
                     # We deliberately closed this observation. It establishes
                     # neither successful execution nor a terminal receipt.
@@ -383,13 +382,15 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                     raise ValueError("Supervisor FOLLOW offset mismatch")
                 await deliver_output(sinks[kind], data)
                 offsets[kind] = offset + len(data)
-        finally:
-            await frames.aclose()
     finally:
         if relay is not None:
-            relay.cancel()
-            await asyncio.gather(relay, return_exceptions=True)
-        writer.close()
+            if not relay.done():
+                relay.cancel()
+                await asyncio.gather(relay, return_exceptions=True)
+            elif not relay.cancelled():
+                relay.exception()
+        if not writer.is_closing():
+            writer.close()
         try:
             await writer.wait_closed()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):

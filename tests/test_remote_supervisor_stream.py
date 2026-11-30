@@ -1543,3 +1543,55 @@ def test_supervisor_rejects_invalid_terminal_facts_as_protocol_error(payload):
             await receive(reader).__anext__()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("reason", ["control_eof", "control_error", "terminal"])
+def test_follow_socket_uses_relay_outcome_for_disconnect(_socket_path, reason):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
+
+    async def check():
+        path = _socket_path()
+        control_entered = asyncio.Event()
+        peer_closed = asyncio.Event()
+
+        class Control:
+            async def readline(self):
+                control_entered.set()
+                if reason == "control_error":
+                    raise OSError("control reader failed")
+                if reason == "control_eof":
+                    return b""
+                await asyncio.Future()
+
+        async def send(reader, writer):
+            try:
+                assert await reader.readline()
+                if reason == "terminal":
+                    await control_entered.wait()
+                    writer.write(STREAM_MAGIC + encode_frame(
+                        "terminal", {"state": "finished", "return_code": 0},
+                    ))
+                    await writer.drain()
+                await reader.read()
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                finally:
+                    peer_closed.set()
+
+        async with await asyncio.start_unix_server(send, path):
+            following = follow_socket(
+                path, {"out": 0}, io.BytesIO(), None,
+                paths={"out": "saved"}, control=Control(),
+            )
+            if reason == "control_error":
+                with pytest.raises(SupervisorConnectionError):
+                    await asyncio.wait_for(following, 2)
+            else:
+                facts = await asyncio.wait_for(following, 2)
+                assert facts["state"] == ("unknown" if reason == "control_eof" else "finished")
+            assert control_entered.is_set()
+            await asyncio.wait_for(peer_closed.wait(), 2)
+
+    asyncio.run(check())
