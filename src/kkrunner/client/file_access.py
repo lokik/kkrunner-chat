@@ -85,8 +85,8 @@ class FileAccess:
             return ()
         selected = set(paths)
         declared = {}
-        for entry in run.files.concrete_entries:
-            if entry.remote_path is None or entry.remote_path not in selected:
+        for entry in run.files.namespace_entries():
+            if entry.remote_path is None or entry.remote_path not in selected or entry.is_pattern():
                 continue
             kind = "directory" if entry.kind == "tree" else entry.kind
             previous = declared.setdefault(entry.remote_path, kind)

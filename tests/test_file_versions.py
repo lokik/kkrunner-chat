@@ -347,8 +347,8 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         assert completed.output_versions == (version,)
         assert completed.caches == tuple(replace(entry, remote_baseline=None) for entry in files.caches)
         assert not any(entry.remote_baseline is not None for entry in completed.caches)
-        assert [(entry.local_path, entry.remote_path) for entry in completed.concrete_entries] == [
-            (entry.local_path, entry.remote_path) for entry in files.concrete_entries
+        assert [(entry.local_path, entry.remote_path) for entry in completed.namespace_entries()] == [
+            (entry.local_path, entry.remote_path) for entry in files.namespace_entries()
         ]
         assert snapshot_result_files(completed, sync=False) is completed
 
@@ -430,38 +430,6 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     assert updated == version
     assert captured.publish_results(versions={str(path): updated}).stdout.version is updated
 
-
-
-def test_final_version_index_reads_concrete_entries_without_projections(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
-
-    source = tmp_path / "source"
-    shared = tmp_path / "shared"
-    output = tmp_path / "output"
-
-    def entry(path, digest):
-        return FileEntry(path, version=FileVersion(path, None, digest))
-
-    first = entry(source, "first")
-    later_input = entry(source, "later-input")
-    before = entry(shared, "before")
-    stream = entry(shared, "stream")
-    after = entry(shared, "after")
-    result = entry(output, "result")
-    files = FileManifest(
-        inputs=InputFiles((first, later_input, before)), outputs=OutputDeclarations((result, after), stdout=stream),
-    )
-
-    def unexpected(self):
-        pytest.fail("The final index must not construct role-specific projections")
-
-    monkeypatch.setattr(FileManifest, "input_versions", property(unexpected))
-    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
-    versions = files.versions_by_path
-    assert versions.keys() == {str(source), str(shared), str(output)}
-    assert versions[str(source)] is first.version
-    assert versions[str(shared)] is after.version
-    assert versions[str(output)] is result.version
 
 
 @pytest.mark.parametrize("digest", [False, True])

@@ -739,20 +739,9 @@ class FileManifest:
         return (*((self.input,) if self.input is not None else ()), *self.inputs,
                 *((self.stdin,) if self.stdin is not None else ()))
 
-    @property
-    def entries(self):
-        """All manifest entries, including uncollected and remote-only files.
-
-        Unlike result_files, this view does not filter or deduplicate by local
-        path. Callers that need a namespace rather than collected results
-        must see both sides of every entry.
-        """
-        return (*self.input_entries, *self.outputs, *self.caches, *self.stream_entries)
-
-    @property
-    def concrete_entries(self):
-        """Literal paths, including the roots of declared trees."""
-        return tuple(entry for entry in self.entries if not entry.is_pattern())
+    def namespace_entries(self):
+        """Iterate all declared or selected names, including remote-only and uncollected entries."""
+        return chain(self.input_entries, self.outputs, self.caches, self.stream_entries)
 
     @property
     def input_files(self):
@@ -795,16 +784,6 @@ class FileManifest:
                 # projection, including the last entry for identical names.
                 if previous is None or version.path >= previous.path:
                     versions[path] = version
-        return versions
-
-    @property
-    def versions_by_path(self):
-        """Final captured version per literal path, without sorting."""
-        versions = {}
-        for version in self.input_versions:
-            versions.setdefault(str(version.path), version)
-        versions.update((str(entry.version.path), entry.version)
-                        for entry in self.collected_output_entries if entry.version is not None)
         return versions
 
     @property
