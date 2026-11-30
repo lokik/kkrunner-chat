@@ -558,12 +558,10 @@ class RunManager:
                     # An interrupted waiter may have lost the return value of
                     # an already committed claim. File ownership excludes any
                     # other processor; roll back only if this claim exists.
-                    current = resolve_record(record, record.store)
-                    if current.file_state == RunFileState.POSTPROCESSING:
-                        current.update(lambda latest: _changed_record(
-                            latest, file_state=record.file_state, finished_at=record.finished_at,
-                            file_failure_phase=record.file_failure_phase, file_message=record.file_message,
-                        ))
+                    record.update(lambda latest: _changed_record(
+                        latest, file_state=record.file_state, finished_at=record.finished_at,
+                        file_failure_phase=record.file_failure_phase, file_message=record.file_message,
+                    ) if latest.file_state == RunFileState.POSTPROCESSING else latest)
                     raise
             result, fields, error = process_captured_outcome(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
