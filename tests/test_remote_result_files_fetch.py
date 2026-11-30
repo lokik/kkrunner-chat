@@ -2484,11 +2484,11 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     publish = FileManifest.publish_results
     publications = []
 
-    def observe_publication(self, *, availability=None, versions=None):
-        if versions is not None:
+    def observe_publication(self, *, availability=None, versions=None, captured_at=None):
+        if versions is not None and captured_at is None:
             assert availability
             publications.append(True)
-        return publish(self, availability=availability, versions=versions)
+        return publish(self, availability=availability, versions=versions, captured_at=captured_at)
 
     monkeypatch.setattr(FileManifest, "publish_results", observe_publication)
     monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))

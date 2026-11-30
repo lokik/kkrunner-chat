@@ -514,7 +514,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     output = FileEntry(path, availability_state="pending")
     cache = FileEntry(path, availability_state="pending")
     scratch = FileEntry(path, collect=False)
-    files = FileManifest(stdout=output, outputs=OutputDeclarations((scratch,), (cache,)))
+    files = FileManifest(outputs=OutputDeclarations((scratch,), (cache,), stdout=output))
     published = files.publish_results(
         availability={str(path): ("available", None)}, versions={str(path): version},
     )
@@ -549,3 +549,35 @@ def test_file_state_reads_final_literal_versions_without_sorted_projection(tmp_p
     assert files.state is FileState.CURRENT
     path.write_text("different")
     assert files.state is FileState.OVERWRITTEN
+
+
+def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import manifest as model
+    from kkrunner.files.availability import snapshot_result_files
+
+    path = tmp_path / "out"
+    path.write_text("result")
+    output = FileEntry(path, availability_state="available")
+    remote_cache = FileEntry(remote_path="/remote/old-cache", remote_baseline=(1, 2))
+    unchanged = FileEntry(tmp_path / "cache", availability_state="available")
+    files = FileManifest(outputs=OutputFiles((output,), (remote_cache, unchanged)))
+    original_replace = model.replace
+    updates = []
+
+    def observe_replace(instance, **changes):
+        if isinstance(instance, (FileManifest, OutputFiles)):
+            updates.append(type(instance))
+        return original_replace(instance, **changes)
+
+    monkeypatch.setattr(model, "replace", observe_replace)
+    captured = snapshot_result_files(files, sync=False)
+    assert updates == [OutputFiles, FileManifest]
+    assert captured.captured_at is not None
+    assert captured.outputs[0].version.is_current()
+    assert captured.caches[0].remote_baseline is None
+    assert captured.caches[0].remote_path == remote_cache.remote_path
+    assert captured.caches[1] is unchanged
+    assert files.caches[0] is remote_cache
+    assert files.outputs[0] is output
+    assert files.captured_at is None

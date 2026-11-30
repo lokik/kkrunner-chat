@@ -427,13 +427,4 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
             raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
     versions = snapshot_paths(paths, sync=sync, previous=result_files.outputs.normalized_versions(),
                               digest_regular_files=digest_regular_files)
-    result_files = result_files.publish_results(versions=versions)
-    return replace(
-        result_files,
-        outputs=replace(
-            result_files.outputs, captured_at=datetime.now(timezone.utc).isoformat(),
-            # Keep the cache namespace, but retire its transfer baselines.
-            caches=tuple(replace(entry, remote_baseline=None) if entry.remote_baseline is not None else entry
-                         for entry in result_files.caches),
-        ),
-    )
+    return result_files.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat())
