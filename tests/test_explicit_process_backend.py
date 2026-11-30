@@ -36,8 +36,9 @@ def test_supervised_mode_is_explicit_and_persistable(tmp_path):
 def test_native_client_capabilities_match_backend(tmp_path):
     direct = ExecutionClient()
     supervised = ExecutionClient(SupervisedBackend)
-    assert direct.backend.implementation.execution_mode == "direct"
-    assert callable(supervised.open_execution_async)
+    assert callable(direct.backend.implementation.stream)
+    assert callable(supervised.backend.implementation.submit)
+    assert not hasattr(supervised.backend.implementation, "stream")
 
 
 def test_backend_status_uses_shared_state_enum_without_client_phases():

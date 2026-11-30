@@ -106,7 +106,6 @@ class Backend:
     """
 
     name: ClassVar[str] = ""
-    execution_mode = "direct"
     supports: ClassVar[frozenset[BackendCapability]] = frozenset()
     default_detached = False
 

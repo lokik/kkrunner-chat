@@ -62,7 +62,6 @@ class SlurmBackend(Backend):
     """Native batch jobs on one Slurm cluster per execution target."""
 
     name = "slurm"
-    execution_mode = "managed"
     default_detached = True
     supports = frozenset({
         BackendCapability.REATTACH, BackendCapability.RECOVER,

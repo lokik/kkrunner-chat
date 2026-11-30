@@ -64,9 +64,6 @@ class ExecutionBinding:
     """One client owner of an optional live backend invocation."""
 
     def __init__(self, backend, transport):
-        mode = backend.implementation.execution_mode
-        if mode not in ("direct", "managed"):
-            raise ValueError(f"Unknown backend execution mode: {mode!r}")
         self.backend = backend
         self.target = transport
         self._call = None
@@ -77,7 +74,7 @@ class ExecutionBinding:
             "submission_key": None, **request,
             "backend_options": dict(self.backend.options), "detached": detached,
         }
-        direct = self.backend.implementation.execution_mode == "direct"
+        direct = hasattr(self.backend.implementation, "stream")
         if direct or (not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports):
             try:
                 if direct and any(follow_options[key] not in (None, 0)
@@ -146,7 +143,7 @@ class ExecutionBinding:
                 subscription=output_requested,
             )
         elif output_requested is None or (
-            not detached and self.backend.implementation.execution_mode == "direct"
+            not detached and hasattr(self.backend.implementation, "stream")
         ):
             # A live attached Direct call delivers native pipes, not optional
             # named-file output. Do not send subscription controls or replay.
@@ -184,7 +181,7 @@ class ExecutionBinding:
     async def cancel(self, backend_id, *, detached):
         """Use the process-owning Direct call, otherwise the native identity."""
         call = self._call
-        if call is None or self.backend.implementation.execution_mode != "direct":
+        if call is None or not hasattr(self.backend.implementation, "stream"):
             return await cancel_native(self.backend, self.target, backend_id)
         if not detached:
             return await call.cancel()

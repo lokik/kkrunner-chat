@@ -75,8 +75,9 @@ def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
         assert not hasattr(run, "execute")
         assert callable(run._execute_native)
 
-    assert DirectBackend.execution_mode == "direct"
-    assert SupervisedBackend.execution_mode == PsijBackend.execution_mode == "managed"
+    assert hasattr(DirectBackend, "stream")
+    assert not hasattr(SupervisedBackend, "stream")
+    assert not hasattr(PsijBackend, "stream")
 
 
 def test_direct_reattachment_does_not_imply_submission_recovery():

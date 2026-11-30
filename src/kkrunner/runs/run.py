@@ -527,7 +527,7 @@ class Run:
             # Only disk-backed history requires a durability barrier.
             request = await session.prepare_submission_async(
                 spec=self._spec,
-                allow_live_streams=self.client.backend.implementation.execution_mode == "direct",
+                allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
             )
@@ -549,7 +549,7 @@ class Run:
                 else:
                     # Only the actual live handles survive local staging.
                     handles = staging.take_output_handles()
-                    if self.client.backend.implementation.execution_mode == "direct":
+                    if hasattr(self.client.backend.implementation, "stream"):
                         from kkrunner.client.execution_request import local_call_io
 
                         local_io = partial(local_call_io, self._spec, self.execution.directory)

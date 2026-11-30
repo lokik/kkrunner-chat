@@ -124,7 +124,7 @@ def drive_native(job, *, request=None, submit_only=False):
 
     local_io = (partial(local_call_io, job.spec, job.execution.directory)
                 if request is not None and job.spec is not None and job.client.target.is_local
-                and job.client.backend.implementation.execution_mode == "direct" else None)
+                and hasattr(job.client.backend.implementation, "stream") else None)
     asyncio.run(job._execute_native(request=request, submit_only=submit_only, local_io=local_io,
                             follow_options=native_observation(job, starting=request is not None)))
     return job.record
