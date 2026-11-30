@@ -12,7 +12,9 @@ from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files, observe_file_subscription
 
-from .process import direct_status, observe_linux_process, parse_cancel_identity, read_proc_stat, wait_detached_process
+from kkrunner.support.procfs import read_boot_id, read_proc_stat
+
+from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
@@ -140,7 +142,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -302,14 +304,8 @@ class DirectBackend(Backend):
                     # Do not require KKRunner or psutil on the target host.
                     try:
                         fields = read_proc_stat(f"/proc/{child.pid}/stat")
-                        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
-                            boot_id = source.read().strip()
-                        from uuid import UUID
-                        if (
-                            int(fields[2]) == child.pid
-                            and int(fields[3]) == child.pid
-                            and str(UUID(boot_id)) == boot_id
-                        ):
+                        boot_id = read_boot_id()
+                        if int(fields[2]) == child.pid and int(fields[3]) == child.pid:
                             identity = f"direct:{child.pid}:{int(fields[19])}:{boot_id}"
                     except (OSError, IndexError, ValueError):
                         pass  # Retain an opaque live-session reference.

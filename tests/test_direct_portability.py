@@ -136,14 +136,15 @@ def test_portable_is_declarative_only():
     assert example.__kkrunner_portable__ is True
 
 
-@pytest.mark.parametrize("name", ["normal", "a name with spaces", "name) with (parentheses)"])
+@pytest.mark.parametrize("name", [b"normal", b"a name with spaces", b"name) with (parentheses)",
+                                  "výpočet".encode("utf-8"), b"invalid\xff) name"])
 def test_proc_stat_parser_preserves_field_positions(tmp_path, name):
-    from kkrunner.backends.implementations.direct.process import read_proc_stat
+    from kkrunner.support.procfs import read_proc_stat
     from kkrunner.targets.implementations.ssh.source import portable_bundle
 
     path = tmp_path / "stat"
     fields = ["S", "1", "42", "42"] + ["0"] * 15 + ["12345"]
-    path.write_text(f"42 ({name}) " + " ".join(fields) + "\n", encoding="ascii")
+    path.write_bytes(b"42 (" + name + b") " + (" ".join(fields) + "\n").encode("ascii"))
     assert read_proc_stat(path) == fields
     entry, definitions = portable_bundle(read_proc_stat)
     namespace = {}

@@ -1,27 +1,22 @@
-"""Persistable process identity using psutil and the Linux kernel boot ID."""
+"""Persistable process identity using kernel start time on Linux."""
 
 from __future__ import annotations
 
 import math
+import os
+import sys
 from dataclasses import dataclass
-from pathlib import Path
 from uuid import UUID
+
+from kkrunner.support.procfs import read_boot_id, read_proc_stat
 
 
 # One microsecond covers epoch-float cancellation, well below a Linux clock tick.
 _TIME_TOLERANCE = 1e-6
-_READ_ATTEMPTS = 3
 
 
 def _same_time(first, second):
     return math.isclose(first, second, rel_tol=0.0, abs_tol=_TIME_TOLERANCE)
-
-
-def _read_boot_id():
-    try:
-        return str(UUID(Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()))
-    except (OSError, ValueError):
-        return None
 
 
 @dataclass(frozen=True)
@@ -78,29 +73,27 @@ class ProcessIdentity:
         """Read a live process identity, or return None when it cannot be verified."""
         if type(pid) is not int or pid <= 0:
             return None
+        if sys.platform.startswith("linux"):
+            try:
+                boot_id = read_boot_id()
+                fields = read_proc_stat(f"/proc/{pid}/stat")
+                if fields[0] in ("Z", "X", "x"):
+                    return None
+                ticks = int(fields[19])
+                return cls(pid, ticks / os.sysconf("SC_CLK_TCK"), "linux-boot", boot_id)
+            except (OSError, ValueError, IndexError, OverflowError):
+                return None
+
         import psutil
 
-        linux = psutil.LINUX
-        boot_id = _read_boot_id() if linux else None
-        if linux and boot_id is None:
-            return None  # A Linux PID/start-time pair cannot establish boot identity.
-        for _ in range(_READ_ATTEMPTS):
-            try:
-                # Older psutil also caches Linux boot time; refresh it before Process.
-                before = psutil.boot_time() if linux else 0.0
-                # create_time() is cached: each attempt needs a fresh Process.
-                process = psutil.Process(pid)
-                created = process.create_time()
-                if process.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD) or not process.is_running():
-                    return None
-                after = psutil.boot_time() if linux else 0.0
-                # A clock adjustment between reads would corrupt the subtraction.
-                if not _same_time(before, after):
-                    continue
-                return cls(pid, created - after, "linux-boot" if linux else "epoch", boot_id)
-            except (psutil.Error, OSError, ValueError, OverflowError, RuntimeError):
+        try:
+            process = psutil.Process(pid)
+            created = process.create_time()
+            if process.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD) or not process.is_running():
                 return None
-        return None
+            return cls(pid, created, "epoch")
+        except (psutil.Error, OSError, ValueError, OverflowError, RuntimeError):
+            return None
 
     def is_running(self):
         current = self.read(self.pid)
