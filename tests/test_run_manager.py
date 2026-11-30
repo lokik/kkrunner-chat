@@ -3,7 +3,7 @@ from ._helpers import use_test_client
 
 from subprocess import CalledProcessError
 from threading import Event
-from tests._helpers import live_cancel
+from tests._helpers import live_cancel, NativeBinding
 
 import pytest
 
@@ -20,9 +20,10 @@ from kkrunner.client import ExecutionClient
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-class _RawRunner:
+class _RawRunner(NativeBinding):
 
     def __init__(self, on_submit=None):
+        super().__init__()
         self.on_submit = on_submit
         self.state = RunState.NEW
         self.result = ExecutionOutcome(return_code=None)
@@ -46,7 +47,7 @@ class _RawRunner:
         self.state = RunState.QUEUED
         return "native-1", self.status("native-1"), None
 
-    async def observe(self, backend_id, on_output, **options):
+    async def _observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
         return self.status(backend_id), None
 

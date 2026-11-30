@@ -126,11 +126,10 @@ def test_incremental_decoder_is_created_only_for_new_stream(monkeypatch):
 @pytest.mark.parametrize("leave", ["remove", "fail", "stop"])
 def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monkeypatch):
     import asyncio
-    from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        subscription = job._output_requested = OutputSubscription(lambda: job._has_output_listeners)
+        subscription = job._output_subscription
         changes = []
         original_notify = subscription.notify
 
@@ -171,11 +170,10 @@ def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monke
 
 def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
     import asyncio
-    from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
         job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
-        subscription = job._output_requested = OutputSubscription(lambda: job._has_output_listeners)
+        subscription = job._output_subscription
         changes = []
 
         def listener(text, kind):

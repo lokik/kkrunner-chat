@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ._helpers import save_snapshot
+from ._helpers import save_snapshot, NativeBinding
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import ProcessingPending, RunFileState
@@ -20,10 +20,11 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-class _RawRunner:
+class _RawRunner(NativeBinding):
     can_stop_observation = True
 
     def __init__(self):
+        super().__init__()
         self.state = RunState.NEW
         self.result = ExecutionOutcome(return_code=0)
         self.exception = None
@@ -48,7 +49,7 @@ class _RawRunner:
         self.state = RunState.FINISHED
         return "job-1", self.status("job-1"), None
 
-    async def observe(self, backend_id, on_output, **options):
+    async def _observe(self, backend_id, on_output, **options):
         return self.status(backend_id), None
 
     async def cancel(self, backend_id):

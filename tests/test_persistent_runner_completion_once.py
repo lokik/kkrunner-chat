@@ -346,7 +346,7 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job._binding, "observe", observe)
+    monkeypatch.setattr(job._binding, "_observe", observe)
     attempted = []
 
     def fail_commit(record, updater):
