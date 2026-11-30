@@ -590,11 +590,13 @@ class RunManager:
         if records is None:
             options = {} if on_error is None else {"on_error": on_error}
             return tuple(self.store.runs(active=True, **options))
-        # A completed file snapshot may have been reopened by an explicit
-        # retry. Resolve it before deciding that no refresh is needed.
+        # Resolve caller-supplied snapshots that cannot be refreshed through
+        # a known native identity. This includes application processing and
+        # completed records that may have been reopened by an explicit retry.
         return tuple(
             resolve_record(record, self.store)
-            if ((record.state.is_terminal and not record.is_active)
+            if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                or (record.state.is_terminal and not record.is_active)
                 or (record.execution.backend_id is None and record.state != RunState.NEW
                     and record.is_active))
             else self._history_reference(record)
@@ -618,7 +620,6 @@ class RunManager:
                 if record.file_state == RunFileState.PREPROCESSING:
                     continue
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
-                current[key] = await run_blocking(resolve_record, record, self.store)
                 continue
             if record.state.is_terminal and record.file_state.is_finalizing:
                 # The producer's publication is already confirmed. Only the

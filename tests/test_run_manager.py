@@ -283,6 +283,39 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path):
     assert refreshed.state == RunState.RUNNING
     assert executor.status_calls == [(current.execution,)]
 
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("source", ["history", "processing", "completed"])
+def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memory, source):
+    from dataclasses import replace
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = manager.new_record(directory=tmp_path, processing_required=True)
+    ready = store.save(replace(
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.READY,
+        files=capture_result_files(record.files),
+    ))
+    completed = ready.update_files(file_state=RunFileState.FAILED)
+    current = completed.update_files(file_state=RunFileState.POSTPROCESSING)
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    if source == "history":
+        assert manager.refresh() == (current,)
+        assert reads == []
+    else:
+        snapshot = ready if source == "processing" else completed
+        assert manager.refresh((snapshot,)) == (current,)
+        assert reads == [record.id]
+
+
 def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
