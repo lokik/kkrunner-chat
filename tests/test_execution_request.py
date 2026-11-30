@@ -1,5 +1,6 @@
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
+from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 import asyncio
 import io
@@ -484,21 +485,23 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
 
     # JSON-style declarations and mutable collections still normalize.
     manifest = FileManifest(
-        input_members=[{"local_path": str(tmp_path / "input"),
-                        "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
+        inputs={"entries": [{"local_path": str(tmp_path / "input"),
+                             "version": {"path": str(tmp_path / "input"), "fingerprint": None}}]},
         outputs=({"local_path": str(tmp_path / "output"),
                   "version": {"path": str(tmp_path / "output"), "fingerprint": None}},),
         caches=[{"local_path": str(tmp_path / "cache")}],
     )
     updated = replace(manifest, captured_at="2026-01-01T00:00:00+00:00")
-    for name, cls in (("input_members", FileEntry), ("outputs", FileEntry),
-                      ("caches", FileEntry)):
+    assert isinstance(manifest.inputs, InputFiles)
+    assert type(manifest.inputs.entries) is tuple
+    assert isinstance(manifest.inputs.entries[0], FileEntry)
+    for name, cls in (("outputs", FileEntry), ("caches", FileEntry)):
         entries = getattr(manifest, name)
         assert type(entries) is tuple
         assert isinstance(entries[0], cls)
         assert getattr(updated, name) is entries
-    assert isinstance(manifest.input_members[0].version, FileVersion)
-    assert updated.input_members is manifest.input_members
+    assert isinstance(manifest.inputs.entries[0].version, FileVersion)
+    assert updated.inputs is manifest.inputs
     assert isinstance(manifest.outputs[0].version, FileVersion)
     assert updated.outputs[0].version is manifest.outputs[0].version
     changed = replace(updated, outputs=(*updated.outputs, {"local_path": str(tmp_path / "other")}))
@@ -774,8 +777,8 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert not plan[str(path)].optional
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     assert input_targets == {str(path)}
-    entry, = session.files.input_members
-    assert not session.files.inputs
+    entry, = session.files.inputs.entries
+    assert isinstance(session.files.inputs, InputFiles)
     assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
@@ -838,8 +841,8 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     )
     session = ExecutionClient().file_session(spec.file_plan)
     request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-    member, = session.files.input_members
-    assert not session.files.inputs
+    member, = session.files.inputs.entries
+    assert isinstance(session.files.inputs, InputFiles)
     assert member.local_path == str(first)
     assert not member.is_pattern()
     assert request["protected_files"] == [str(first)]
@@ -1016,7 +1019,7 @@ def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
 
 
 def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
-    from dataclasses import replace
+    from dataclasses import asdict
     from kkrunner import FileSpec
     from kkrunner.client import ExecutionClient
     from kkrunner.targets import LocalTarget
@@ -1028,15 +1031,17 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
     declared = session.files
     assert declared.inputs
-    assert declared.input_members is None
+    assert not isinstance(declared.inputs, InputFiles)
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-    assert session.files.inputs == session.files.input_members == ()
+    assert session.files.inputs == InputFiles()
     assert session.files.input_entries == ()
-    with pytest.raises(ValueError, match="cannot retain"):
-        replace(declared, input_members=())
-    # A stale pre-launch manifest cannot bring the declarations back.
-    merged = session.files.merge_result(declared)
-    assert merged.inputs == merged.input_members == ()
+    from kkrunner.files import FileManifest
+    restored = FileManifest(**json.loads(json.dumps(asdict(session.files))))
+    assert restored.inputs == InputFiles()
+    assert restored.input_entries == ()
+    assert declared.inputs
+    with pytest.raises(ValueError, match="require literal"):
+        InputFiles((FileEntry(tmp_path / "*.dat", kind="pattern"),))
 
 
 def test_native_request_consumes_concrete_selection_once(tmp_path):

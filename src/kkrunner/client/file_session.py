@@ -17,6 +17,7 @@ from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import (
     FileEntry,
     FileSyncPolicy,
+    InputFiles,
 )
 from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
 from kkrunner.files.queries import (
@@ -655,7 +656,7 @@ class FileSession:
         # Every member is literal, including names with glob metacharacters
         # and directory roots. The original declarations are no longer needed
         # after staging; native request preparation still uses its local manifest.
-        return replace(manifest, inputs=(), input_members=members, initial_caches=initial_caches)
+        return replace(manifest, inputs=InputFiles(members), initial_caches=initial_caches)
 
     def _flush_declared_handles(self, plan):
         """Use live descriptors only after the caller has reserved their paths."""

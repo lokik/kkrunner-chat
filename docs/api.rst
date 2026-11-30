@@ -55,6 +55,7 @@ Declared files
    FileEntry
    FileMapping
    FilePlan
+   InputFiles
    FileManifest
    FileSyncPolicy
    FileAvailabilityState

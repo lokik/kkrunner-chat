@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kkrunner.files import InputFiles
 import os
 
 import pytest
@@ -300,7 +301,7 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
     second = FileVersion.capture(source, require_digest=True)
     alias = tmp_path / "alias.dat"
     alias.symlink_to(source)
-    files = FileManifest(input_members=tuple(FileEntry(v.path, version=v) for v in (first, second)))
+    files = FileManifest(inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in (first, second))))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
@@ -391,7 +392,7 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     path.write_text("input")
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
-    files = FileManifest(input_members=(entry,), stdin=FileEntry(path))
+    files = FileManifest(inputs=InputFiles((entry,)), stdin=FileEntry(path))
     assert files.input_versions == (version,)
     assert files.input_version(path) is version
     with pytest.raises(ValueError, match="concrete local file"):
@@ -448,7 +449,7 @@ def test_final_version_index_reads_concrete_entries_without_projections(tmp_path
     after = entry(shared, "after")
     result = entry(output, "result")
     files = FileManifest(
-        input_members=(first, later_input, before),
+        inputs=InputFiles((first, later_input, before)),
         stdout=stream, outputs=(result, after),
     )
 

@@ -783,8 +783,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     session = ExecutionClient(target=target).file_session(spec.file_plan)
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
     files = session.files
-    member, = files.input_members
-    assert not files.inputs
+    member, = files.inputs.entries
     assert member.local_path == str(source)
     assert member.kind == "file"
     assert member.availability_state == "available"

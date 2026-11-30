@@ -164,6 +164,7 @@ def captured_outcome(files, status):
     """
     import os
     from kkrunner.runs.base import ExecutionOutcome
+    from kkrunner.files.manifest import InputFiles
 
     outcome = ExecutionOutcome.from_files(files, status)
     if outcome.input_file is not None:
@@ -184,7 +185,7 @@ def captured_outcome(files, status):
                 if (entry.local_path != path or entry.kind != "directory")
                 and (entry.availability_state == "available" or entry.version is not None)
             )
-        elif files.input_members is None and files.captured_at is None:
+        elif not isinstance(files.inputs, InputFiles) and files.captured_at is None:
             current = os.path.isfile(path)
         else:
             version = files.input_version(path)
