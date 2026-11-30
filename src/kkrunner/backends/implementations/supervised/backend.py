@@ -45,7 +45,6 @@ class SupervisedBackend(Backend):
     """Native target operations, independent of endpoints and transport."""
 
     name = "kkrunner"
-    execution_mode = "managed"
     default_detached = True
     supports = frozenset({
         BackendCapability.REATTACH, BackendCapability.STATUS, BackendCapability.RECOVER,

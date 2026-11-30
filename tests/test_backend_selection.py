@@ -65,7 +65,9 @@ def test_execution_binding_depends_only_on_backend(kind, direct):
     target = LocalTarget()
     binding = ExecutionBinding(backend, target)
     assert type(binding) is ExecutionBinding
-    assert (backend.implementation.execution_mode == "direct") is direct
+    assert hasattr(backend.implementation, "stream") is direct
+    assert hasattr(backend.implementation, "submit") is not direct
+    assert not hasattr(backend.implementation, "execution_mode")
     assert binding.backend is backend
     assert binding.target is target
     assert not hasattr(binding, "backend_id")

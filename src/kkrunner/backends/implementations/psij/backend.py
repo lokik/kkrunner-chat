@@ -86,7 +86,6 @@ class PsijBackend(Backend):
     """Native target operations, independent of endpoints and transport."""
 
     name = "psij"
-    execution_mode = "managed"
     default_detached = True
     @classmethod
     def validate_options(cls, *, executor_name="slurm", url=None, **options):
