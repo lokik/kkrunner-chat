@@ -340,7 +340,10 @@ def _native_changes(record, latest, status, *, backend_id=None):
     requested = status.state
     if not requested.is_terminal and (
         latest.execution.backend_id != record.execution.backend_id
-        or ExecutionStatus.from_record(latest) != ExecutionStatus.from_record(record)
+        or latest.state != record.state
+        or latest.return_code != record.return_code
+        or latest.failure_phase != record.failure_phase
+        or latest.message != record.message
         or (latest.state not in (RunState.NEW, RunState.SUBMITTING)
             and requested in (RunState.NEW, RunState.SUBMITTING))
     ):
