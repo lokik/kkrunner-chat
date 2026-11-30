@@ -284,7 +284,7 @@ def test_file_mapping_rejects_retargeted_canonical_root(tmp_path):
 def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypatch):
     from kkrunner.files.manifest import FileMapping
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("A recorded absolute root needs no target path resolution")
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)

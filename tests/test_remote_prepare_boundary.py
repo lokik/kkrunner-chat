@@ -360,7 +360,7 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
     ),
     ))
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Unstarted cancellation must not resolve the remote root")
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
@@ -433,11 +433,14 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     root.unlink()
     root.symlink_to(second, target_is_directory=True)
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("A changed mapping must not reach remote execution or staging")
 
+    async def unexpected_submit(*args, **kwargs):
+        unexpected(*args, **kwargs)
+
     monkeypatch.setattr(SshTarget, "run", unexpected)
-    monkeypatch.setattr(run._binding, "submit", unexpected)
+    monkeypatch.setattr(run._binding, "submit", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
     assert run.spec is spec

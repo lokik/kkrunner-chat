@@ -23,7 +23,7 @@ from kkrunner.runs.conflicts import submission_conflicts
 def test_default_remote_root_resolves_before_reservation_without_staging(tmp_path, monkeypatch):
     calls = []
 
-    async def fake_run(self, command, **kwargs):
+    def fake_run(self, command, **kwargs):
         calls.append(command)
         assert command == ("sh", "-c", 'printf "%s" "$HOME"')
         return SimpleNamespace(stdout=b"/home/tester\n")
