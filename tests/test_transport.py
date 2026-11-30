@@ -188,8 +188,12 @@ def test_ssh_batch_tar_upload_and_download_share_pipeline(tmp_path):
                         for name in ("one.dat", "two.dat")}
         received = await transport.get_files(("nested/one.dat", "nested/two.dat"), remote, downloaded)
         assert len(received) == 2
-        assert received == {str(downloaded / "nested" / name): file_digest(source / "nested" / name)
-                            for name in ("one.dat", "two.dat")}
+        assert {path: version.digest for path, version in received.items()} == {
+            str(downloaded / "nested" / name): file_digest(source / "nested" / name)
+            for name in ("one.dat", "two.dat")
+        }
+        assert all(version.is_current() and version.fingerprint is not None
+                   for version in received.values())
 
     asyncio.run(check())
     for name in ("one.dat", "two.dat"):
@@ -673,7 +677,8 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
         with os.fdopen(os.dup(producer_input.fileno()), "rb") as stream:
             assert json.load(stream) == [*names, list(renamed)]
         assert all(names[0] not in argument for argument in (*producer, *consumer))
-        return json.dumps({name: "0" * 64 for name in (*names, renamed[1])}).encode()
+        return json.dumps({name: ["0" * 64, [0, 0, 33188, 0, 0, 0]]
+                           for name in (*names, renamed[1])}).encode()
 
     transport._transfer_tar = transfer
     result = asyncio.run(transport.put_files(
@@ -1262,12 +1267,27 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
 
     async def check():
         expected = hashlib.sha256(b"stable result").hexdigest()
-        assert await transport.get_file(source, destination) == expected
+        version = await transport.get_file(source, destination)
+        assert version.digest == expected
+        assert version.fingerprint is not None and version.is_current()
         assert destination.read_bytes() == b"stable result"
         destination.unlink()
 
         with pytest.raises(OSError, match="overwritten"):
             await transport.get_file(source, destination, expected_digest="wrong", overwrite=False)
+        assert not destination.exists()
+
+        class RewritingTarget(Target):
+            async def get_files(self, *args, **kwargs):
+                receipts = await super().get_files(*args, **kwargs)
+                version, = receipts.values()
+                version.path.write_bytes(b"changed staged content")
+                return receipts
+
+        with pytest.raises(OSError, match="Staged file identity changed before publication"):
+            await RewritingTarget(compression=None).get_file(
+                source, destination, expected_digest=expected, overwrite=False,
+            )
         assert not destination.exists()
 
         class RacingTarget(Target):

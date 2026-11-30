@@ -7,6 +7,8 @@ from pathlib import Path
 
 from kkrunner.targets import LocalTarget
 from kkrunner.files.queries import file_digest, local_file_signature
+from kkrunner.files.fingerprints import file_fingerprint, published_identity
+from kkrunner.files.versions import FileVersion
 from kkrunner.files.staging import staged_directory, staged_local_file
 from kkrunner.files.transfer import relative_file_pairs, transfer_path
 
@@ -17,7 +19,8 @@ class LoopbackFileTransfer(LocalTarget):
     is_local = False
     supports_file_transfer = True
 
-    async def put_file(self, source, destination, *, expected_digest=None, overwrite=True):
+    @staticmethod
+    async def _copy_file(source, destination, *, expected_digest=None, overwrite=True):
         source = os.fspath(source)
         signature = local_file_signature(source)
         if signature is None:
@@ -30,10 +33,21 @@ class LoopbackFileTransfer(LocalTarget):
                 digest = file_digest(source)
                 if expected_digest is not None and expected_digest != digest:
                     raise OSError(f"Historical result files have been overwritten: {destination}")
-                return digest
+                return FileVersion(destination, file_fingerprint(source), digest)
         except FileNotFoundError:
             pass  # A new destination will be published by atomic replacement.
-        with staged_local_file(destination, overwrite=overwrite) as temporary:
+        fingerprint = None
+
+        def verify(path):
+            if file_fingerprint(path) != expected:
+                raise OSError("Staged file identity changed before publication")
+
+        def published(before, after):
+            nonlocal fingerprint
+            fingerprint = published_identity(expected, before, after)
+
+        with staged_local_file(destination, overwrite=overwrite, verify=verify,
+                               published=published) as temporary:
             await asyncio.to_thread(shutil.copyfile, source, temporary)
             digest = file_digest(temporary)
             if expected_digest is not None and expected_digest != digest:
@@ -42,10 +56,14 @@ class LoopbackFileTransfer(LocalTarget):
                 raise RuntimeError(f"Local file changed while copying: {source}")
             stat = temporary.stat()
             os.utime(temporary, ns=(stat.st_atime_ns, signature[1]))
-        return digest
+            expected = file_fingerprint(temporary)
+        return FileVersion(destination, fingerprint, digest)
 
-    # On a local filesystem both directions are the same stable copy.
-    get_file = put_file
+    async def put_file(self, source, destination, **kwargs):
+        return (await LoopbackFileTransfer._copy_file(source, destination, **kwargs)).digest
+
+    async def get_file(self, source, destination, **kwargs):
+        return await LoopbackFileTransfer._copy_file(source, destination, **kwargs)
 
     async def put_directory(self, source, destination):
         """Copy a whole tree before replacing the destination."""

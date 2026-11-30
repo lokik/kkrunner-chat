@@ -327,7 +327,9 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
         transport = _LoopbackSshTransport()
         assert await transport.expand_files("*.dat", alias) == (str(alias / "file.dat"),)
         transfers = await transport.get_files("file.dat", alias, destination)
-        assert transfers == {str(destination / "file.dat"): hashlib.sha256(b"payload").hexdigest()}
+        version = transfers[str(destination / "file.dat")]
+        assert version.digest == hashlib.sha256(b"payload").hexdigest()
+        assert version.is_current()
         assert (destination / "file.dat").read_bytes() == b"payload"
 
     asyncio.run(check())

@@ -16,6 +16,18 @@ def stat_identity(info):
             info.st_mtime_ns, info.st_ctime_ns)
 
 
+@portable
+def published_identity(expected, before, after):
+    """Keep content identity bound to the staged inode through publication.
+
+    Rename/link changes ctime; all other fingerprint fields must agree.
+    A later change to the published fingerprint requires content verification.
+    """
+    if tuple(expected) != before or before[:-1] != after[:-1]:
+        raise OSError("Staged file identity changed during publication")
+    return after
+
+
 class FileFingerprint(NamedTuple):
     """Metadata identity of one filesystem object at one point in time.
 

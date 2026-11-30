@@ -39,7 +39,7 @@ class _SpyTransport(_OperationLoopbackTransport):
 
     async def get_file(self, source, destination):
         self.downloads.append((Path(source), Path(destination)))
-        await super().get_file(source, destination)
+        return await super().get_file(source, destination)
 
 
 def _processed_run(executor, spec):
@@ -914,8 +914,10 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
         session.close()
 
 
-def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rewrite):
     from kkrunner.client import file_session
+    from kkrunner.files import availability, versions
     from kkrunner.files.versions import file_digest
     from kkrunner.execution import ExecutionStatus
 
@@ -944,7 +946,27 @@ def test_always_output_sync_does_not_hash_before_transfer(tmp_path, monkeypatch)
             pytest.fail("ALWAYS output staging must not compare local contents")
 
         monkeypatch.setattr(file_session, "file_digest", unexpected_hash)
-        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+        hashes = []
+
+        def observe_hash(path, **kwargs):
+            hashes.append(Path(path).name)
+            return file_digest(path, **kwargs)
+
+        def sync(path):
+            if rewrite and Path(path).name == "exact.dat":
+                Path(path).write_text("another producer")
+
+        monkeypatch.setattr(versions, "file_digest", observe_hash)
+        monkeypatch.setattr(availability, "sync_file_data", sync)
+        status = ExecutionStatus(RunState.FINISHED, return_code=0)
+        if rewrite:
+            with pytest.raises(OSError, match="Published output changed before capture"):
+                asyncio.run(session.finalize_async(status))
+            assert hashes == ["exact.dat"]
+            assert session.files.captured_at is None
+            return
+        files = asyncio.run(session.finalize_async(status))
+        assert not hashes
         assert {version.path.name for version in files.output_versions} == {
             "exact.dat", "part-1.dat", "part-2.dat",
         }
@@ -988,8 +1010,15 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
 
         monkeypatch.setattr(versions, "file_digest", observe_hash)
         monkeypatch.setattr(availability, "sync_file_data", sync)
-        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert sorted(hashes) == sorted((*names, *(("exact.dat",) if rewrite else ())))
+        status = ExecutionStatus(RunState.FINISHED, return_code=0)
+        if rewrite:
+            with pytest.raises(OSError, match="Published output changed before capture"):
+                asyncio.run(session.finalize_async(status))
+            assert session.files.captured_at is None
+            assert sorted(hashes) == sorted((*names, "exact.dat"))
+            return
+        files = asyncio.run(session.finalize_async(status))
+        assert sorted(hashes) == sorted(names)
         assert {version.path.name for version in files.output_versions} == set(names)
         for version in files.output_versions:
             assert version.digest == digest(version.path)
@@ -1028,7 +1057,7 @@ def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch
         monkeypatch.setattr(versions, "file_digest", observe_hash)
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         if policy == FileSyncPolicy.CHANGED:
-            assert sorted(hashes) == sorted(names)
+            assert hashes == []
             assert {version.path.name for version in files.output_versions} == set(names)
             assert all(version.is_current() for version in files.output_versions)
         else:

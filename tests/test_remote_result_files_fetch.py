@@ -498,7 +498,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
         assert {r.id for r in manager.store.runs()} == {record.id, reader.id, abandoned.id}
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(proposed)
-        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(SshTarget, "get_file", download)
     assert manager.retrieve_result_files(record).files.stdout.availability_state == "available"
@@ -984,7 +984,7 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
 
     async def download(self, source, destination, **kwargs):
         attempts.append(str(destination))
-        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(SshTarget, "get_file", download)
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -1047,7 +1047,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
 
     async def concurrent_writer(self, source, destination, **kwargs):
         Path(destination).write_text("another producer")
-        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(SshTarget, "get_file", concurrent_writer)
     restored = manager.retrieve_result_files(record)
@@ -1080,7 +1080,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     async def download(self, source, destination, **kwargs):
         if str(source) == str(remote / "stderr"):
             raise error
-        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(SshTarget, "get_file", download)
     client = ExecutionClient(target=SshTarget("loopback"))
@@ -1305,7 +1305,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
         calls.append(str(source))
         if fail_second and str(source) == str(remote / "second.cache"):
             raise OSError("second cache transfer failed")
-        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(SshTarget, "get_file", download)
     status = ExecutionStatus(RunState.FINISHED)
@@ -1327,7 +1327,8 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
 
 @pytest.mark.parametrize("kind", ["output", "cache"])
 @pytest.mark.parametrize("remove_source", [False, True])
-def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkeypatch, kind, remove_source):
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkeypatch, kind, remove_source, rewrite):
     from dataclasses import replace
     from kkrunner.files.manifest import CacheEntry
     from kkrunner.runs import RunManager
@@ -1355,11 +1356,13 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     fail_second = True
 
     async def download(self, pairs, source_directory, destination_directory):
+        received = {}
         for source, destination in pairs:
             calls.append(str(source))
             if fail_second and str(source) == str(remote / "second-1.dat"):
                 raise OSError("second pattern transfer failed")
-            await LoopbackFileTransfer.get_file(self, source, destination)
+            received[str(destination)] = await LoopbackFileTransfer.get_file(self, source, destination)
+        return received
 
     monkeypatch.setattr(SshTarget, "get_files", download)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -1368,8 +1371,12 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     assert isinstance(error, OSError)
     assert (local / "first-1.dat").read_text() == "first-1.dat"
     assert not (local / "second-1.dat").exists()
+    if kind == "output":
+        assert {version.path.name for version in partial.output_versions} == {"first-1.dat"}
     if remove_source:
         (remote / "first-1.dat").unlink()
+    if rewrite:
+        (local / "first-1.dat").write_text("another producer")
     (remote / "second-new.dat").write_text("unrelated later file")
 
     async def exact_queries_only(self, sources, *, root=None, digest=False):
@@ -1380,10 +1387,24 @@ def test_ended_collection_retry_keeps_published_pattern_members(tmp_path, monkey
     fail_second = False
     fields, error = asyncio.run(collect_result_files(replace(record, files=partial.retry_failed_files()), status))
     completed = fields["files"]
+    if rewrite and kind == "output":
+        assert isinstance(error, OSError)
+        assert "Published output changed before capture" in str(error)
+        assert completed.captured_at is None
+        first = next(version for version in completed.output_versions if version.path.name == "first-1.dat")
+        assert first.digest == partial.output_versions[0].digest
+        assert not first.is_current()
+        # A second retry must still reject the changed bytes.
+        fields, error = asyncio.run(collect_result_files(
+            replace(record, files=completed.retry_failed_files()), status,
+        ))
+        assert isinstance(error, OSError)
+        assert fields["files"].captured_at is None
+        return
     assert error is None
     assert {entry.availability_state for entry in completed.result_files} == {"available"}
     assert calls == [str(remote / name) for name in ("first-1.dat", "second-1.dat", "second-1.dat")]
-    assert (local / "first-1.dat").read_text() == "first-1.dat"
+    assert (local / "first-1.dat").read_text() == ("another producer" if rewrite else "first-1.dat")
     assert (local / "second-1.dat").read_text() == "second-1.dat"
     assert not (local / "second-new.dat").exists()
     if kind == "output":
@@ -1531,8 +1552,8 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         return await LocalTarget.query_files(self, sources, digest=digest)
 
     async def download(self, pairs, source_directory, destination_directory):
-        for source, destination in pairs:
-            await LoopbackFileTransfer.get_file(self, source, destination)
+        return {str(destination): await LoopbackFileTransfer.get_file(self, source, destination)
+                for source, destination in pairs}
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries_only)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
@@ -2145,11 +2166,11 @@ def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tm
 
     async def download(self, source, destination, **kwargs):
         calls.append(str(source))
-        await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
+        return await LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     async def download_batch(self, pairs, source_directory, destination_directory):
-        for source, destination in pairs:
-            await download(self, source, destination)
+        return {str(destination): await download(self, source, destination)
+                for source, destination in pairs}
 
     monkeypatch.setattr(SshTarget, "query_files", exact_queries)
     monkeypatch.setattr(SshTarget, "get_file", download)

@@ -98,12 +98,14 @@ class Target:
         raise NotImplementedError
 
     async def get_file(self, source, destination, *, expected_digest=None, overwrite=True):
+        """Publish a regular file and return its FileVersion."""
         raise NotImplementedError
 
     async def put_files(self, files, source_directory, destination_directory):
         raise NotImplementedError
 
     async def get_files(self, files, source_directory, destination_directory):
+        """Publish exact files and return destination-keyed FileVersions."""
         raise NotImplementedError
 
     async def query_files(self, sources, *, root=None, digest=False):
