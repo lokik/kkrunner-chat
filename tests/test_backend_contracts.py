@@ -233,8 +233,11 @@ def test_managed_batch_preserves_independent_observation_failures(monkeypatch, k
     facts = backend.status_many(["first", "missing", "scheduler", "last"])
     assert calls == ["first", "missing", "scheduler", "last"]
     assert [reply["state"] for reply in facts] == ["running", "unknown", "unknown", "running"]
-    assert "missing" in facts[1]["error"]
-    assert "scheduler" in facts[2]["error"]
+    from kkrunner.backends.support.messages import status_reply
+    assert facts[1] == status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing")
+    assert facts[2] == status_reply(
+        RunState.UNKNOWN, error=f"Cannot query execution status: {CalledProcessError(1, ['scheduler'])}",
+    )
     with pytest.raises(ValueError, match="invalid identity"):
         backend.status_many(["invalid"])
 
@@ -253,3 +256,30 @@ def test_direct_batch_runs_in_isolated_python(tmp_path):
     result = subprocess.run(command, input=operation_payload((identities,), {}),
                             text=True, capture_output=True, check=True, cwd=tmp_path)
     assert operation_result(result.stdout) == [DirectBackend.status(identity) for identity in identities]
+
+
+def test_portable_batch_isolates_failed_observation():
+    import json
+    import subprocess
+    import sys
+
+    from kkrunner.backends.support.messages import collect_statuses, status_reply
+    from kkrunner.targets.implementations.ssh.source import portable_bundle
+
+    name, sources = portable_bundle(collect_statuses)
+    script = "\n".join(source for _, source in sources)
+    script += """
+import json
+def observe(identity):
+    if identity == "missing":
+        raise OSError("missing")
+    return {"state": "running"}
+"""
+    script += f'print(json.dumps({name}(observe, ["first", "missing", "last"])))'
+    result = subprocess.run((sys.executable, "-I", "-S", "-c", script),
+                            text=True, capture_output=True, check=True)
+    assert json.loads(result.stdout) == [
+        {"state": "running"},
+        status_reply(RunState.UNKNOWN, error="Cannot query execution status: missing"),
+        {"state": "running"},
+    ]

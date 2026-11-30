@@ -10,7 +10,7 @@ import os
 from typing import List, Optional, TypedDict
 
 from kkrunner.execution import MpiSpec, RunState
-from kkrunner.support.decorators import portable
+from kkrunner.support.decorators import depends_on, portable
 
 
 class BackendOptions(TypedDict, total=False):
@@ -163,6 +163,7 @@ def native_status_reply(status) -> StatusReply:
 
 
 @portable
+@depends_on(status_reply)
 def collect_statuses(observe, remote_ids):
     """Observe independent identities on one target; preserve per-job I/O failures."""
     from subprocess import SubprocessError
@@ -172,7 +173,6 @@ def collect_statuses(observe, remote_ids):
         try:
             facts = observe(identity)
         except (OSError, SubprocessError) as exc:
-            facts = {"state": "unknown", "return_code": None, "failure_phase": None,
-                     "error": f"Cannot query execution status: {exc}"}
+            facts = status_reply("unknown", error=f"Cannot query execution status: {exc}")
         replies.append(facts)
     return replies
