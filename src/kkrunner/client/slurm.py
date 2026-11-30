@@ -28,7 +28,6 @@ class _Waiters:
     def __init__(self, target):
         self.target = target
         self.pending = {}
-        self.thread = Thread(target=self._run, name="kkrunner-slurm-wait", daemon=True)
 
     def _run(self):
         observed = {}
@@ -107,13 +106,10 @@ async def wait_slurm(target, identity, *, recent_output=None):
     with _condition:
         group = _groups.get(target)
         if group is None:
-            group = _groups[target] = _Waiters(target)
-            try:
-                group.thread.start()
-            except BaseException:
-                del _groups[target]
-                raise
-        # The worker cannot inspect its waiters until this lock is released.
+            group = _Waiters(target)
+            Thread(target=group._run, name="kkrunner-slurm-wait", daemon=True).start()
+            _groups[target] = group
+        # The worker cannot inspect its registration or waiters until this lock is released.
         group.pending[future] = (identity, 0, recent_output)
     try:
         return await asyncio.wrap_future(future)
