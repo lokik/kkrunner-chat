@@ -404,3 +404,25 @@ def test_failed_framed_observer_reports_transport_diagnostic_once(diagnostic):
         assert process.returncode == 2
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("accept_start, count", [(False, 1), (True, 1), (True, 2)])
+def test_framed_start_callback_is_single_use(accept_start, count):
+    started = {"state": "running", "remote_id": "job"}
+    terminal = {"state": "finished", "return_code": 0}
+    seen = []
+
+    async def check():
+        process = _FinishedCommand(
+            STREAM_MAGIC + _PROTOCOL.encode("started", started) * count
+            + _PROTOCOL.encode("terminal", terminal),
+        )
+        callback = seen.append if accept_start else None
+        if accept_start and count == 1:
+            assert await follow_framed_command(process, lambda *_: None, on_started=callback) == terminal
+        else:
+            with pytest.raises(StreamProtocolError, match="Unexpected execution-start frame"):
+                await follow_framed_command(process, lambda *_: None, on_started=callback)
+
+    asyncio.run(check())
+    assert seen == ([started] if accept_start else [])
