@@ -995,6 +995,10 @@ class Run:
     def _publish_cancellation(self, status, before):
         with self._lock:
             record = self._record_native(status, before=before)
+            if self._native_active and self._observation_lock is not None:
+                # The native scope drains this cancellation before releasing
+                # its file ownership. Its completion path owns file progress.
+                return
             if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
                 self._record = self.manager._apply_file_observation(record)
 

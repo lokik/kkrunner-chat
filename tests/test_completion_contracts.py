@@ -1184,6 +1184,41 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     assert observed == ["recovered"]
 
 
+def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch):
+    import asyncio
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch,
+                                     process_result=lambda _: pytest.fail("Cancelled run must not be processed"))
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    async def cancel(identity, *, detached):
+        assert identity == "native-1"
+        return ExecutionStatus(RunState.CANCELLED, return_code=-15)
+
+    async def observe(*args, **kwargs):
+        status = await asyncio.wait_for(asyncio.wrap_future(run.cancel()), 5)
+        assert status.state == RunState.CANCELLED
+        saved = manager.store.get(run.id)
+        assert saved.state == RunState.CANCELLED
+        assert run._observation_lock is not None
+        return status, None
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("The live Run already owns file completion")
+
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "cancel", cancel)
+    monkeypatch.setattr(run._binding, "observe", observe)
+    monkeypatch.setattr(manager, "_apply_file_observation", unexpected)
+
+    assert run.run().state == RunState.CANCELLED
+    saved = manager.store.get(run.id)
+    assert saved.file_state == RunFileState.DONE
+    assert run._observation_lock is None
+
+
 @pytest.mark.parametrize("fail_publication", [False, True])
 def test_tracked_cancel_has_one_future_until_file_observation_is_published(tmp_path, monkeypatch, fail_publication):
     import asyncio
