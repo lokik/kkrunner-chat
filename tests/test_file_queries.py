@@ -630,11 +630,21 @@ def test_remote_input_versions_batch_directory_digests(tmp_path):
         for name, kind in (("first", "directory"), ("input.dat", "file"),
                            ("missing", "directory"), ("second", "directory"))
     }
-    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True)
+    from kkrunner.client.file_session import _StagedInput
+
+    plan = {remote: _StagedInput(FileEntry(local_path=local, remote_path=remote, kind=kind),
+                                 True, True, selected=True)
             for remote, (local, kind) in paths.items()}
+    # A concrete declaration excluded by staging must not be captured even
+    # when the target pathname exists.
+    skipped = remote / "not-selected.dat"
+    skipped.write_text("unselected")
+    plan[str(skipped)] = _StagedInput(
+        FileEntry(tmp_path / skipped.name, skipped), False, True,
+    )
     try:
         _, versions = asyncio.run(session._capture_staged_files(
-            session.files, plan, dict.fromkeys(paths), sync=False,
+            session.files, plan, sync=False,
         ))
     finally:
         session.close()

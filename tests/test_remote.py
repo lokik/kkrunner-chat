@@ -1172,10 +1172,13 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
     paths = {str(path): (str(tmp_path / ("local-" + path.name)), kind)
              for path, kind in ((first, "directory"), (regular, "file"),
                                 (missing, "directory"), (second, "directory"))}
-    plan = {remote: (FileEntry(local_path=local, remote_path=remote, kind=kind), True, True)
+    from kkrunner.client.file_session import _StagedInput
+
+    plan = {remote: _StagedInput(FileEntry(local_path=local, remote_path=remote, kind=kind),
+                                 True, True, selected=True)
             for remote, (local, kind) in paths.items()}
     _, versions = asyncio.run(session._capture_staged_files(
-        session.files, plan, dict.fromkeys(paths), sync=False,
+        session.files, plan, sync=False,
     ))
     assert calls == [(str(first), str(missing), str(second))]
     assert [(v.path.name, v.kind, v.digest) for v in versions] == [
@@ -1218,7 +1221,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     context = SimpleNamespace(target=Target(), transfers_files=True,
                               input_files=FileSyncPolicy.NEVER, output_files=policy)
     session = FileSession(context, None, files=manifest, directory=WorkingDirectory(local))
-    caches, versions = asyncio.run(session._capture_staged_files(manifest, {}, {}, sync=False))
+    caches, versions = asyncio.run(session._capture_staged_files(manifest, {}, sync=False))
     assert versions == ()
     if policy == FileSyncPolicy.NEVER:
         assert caches is manifest.caches

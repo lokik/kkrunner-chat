@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from kkrunner.client.execution_request import local_request, require_named_files, target_request
@@ -35,6 +35,17 @@ def _local_directory_exists(path, *, role):
     if not stat.S_ISDIR(mode):
         raise ValueError(f"Local directory {role} is not a directory: {path}")
     return True
+
+
+@dataclass
+class _StagedInput:
+    """One concrete target path, its declaration and its staging receipt."""
+
+    entry: FileEntry
+    required: bool
+    is_input: bool
+    selected: bool = False
+    digest: str | None = None
 
 
 class FileSession:
@@ -111,39 +122,40 @@ class FileSession:
                     path = member.local_path if self.is_local else member.remote_path
                     previous = plan.get(path)
                     if previous is None:
-                        plan[path] = (member, required, role == "input")
+                        plan[path] = _StagedInput(member, required, role == "input")
                         continue
-                    first, mandatory, is_input = previous
+                    first = previous.entry
                     if first.local_path != member.local_path or first.kind != member.kind:
                         raise ValueError(f"Input target collision: {path}")
-                    plan[path] = (first, mandatory or required, is_input or role == "input")
+                    previous.required |= required
+                    previous.is_input |= role == "input"
         return plan
 
     async def _stage_inputs(self, plan, remote_root):
         """Apply one staging policy to all concrete input and cache files."""
         policy = self.context.input_files
-        used = {}
         if policy == FileSyncPolicy.NEVER:
-            for target, (entry, required, _) in plan.items():
+            for item in plan.values():
+                entry, required = item.entry, item.required
                 if not self.context.transfers_files:
                     # Local named inputs retain their existing missing-file
                     # contract; shared remote inputs require local presence.
                     if self.is_local and entry.availability_state == "available":
-                        used[target] = None
+                        item.selected = True
                         continue
                     exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
                     if entry.local_path is None or not exists(entry.local_path):
                         if required and not self.is_local:
                             raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
                         continue
-                used[target] = None
-            return used
+                item.selected = True
+            return
 
         # A disjoint directory does not affect pending regular-file work.
         # Flush only when the directory and a pending path overlap.
         regular = {}
         for target, declaration in plan.items():
-            entry, required, _ = declaration
+            entry, required = declaration.entry, declaration.required
             if entry.kind == "file":
                 regular[target] = declaration
                 continue
@@ -151,31 +163,31 @@ class FileSession:
             if any(directory in PurePosixPath(path).parents
                    or PurePosixPath(path) in directory.parents
                    for path in regular):
-                await self._stage_regular_inputs(regular, remote_root, used)
+                await self._stage_regular_inputs(regular, remote_root, plan)
                 regular.clear()
             exists, transferred, digest = await self._stage_directory(entry, required=required)
             if transferred:
                 # Publication invalidates observations of containing trees
                 # and of members replaced by this tree.
-                for path, previous_digest in used.items():
-                    if previous_digest is not None and (
+                for path, item in plan.items():
+                    if item.digest is not None and (
                         directory in PurePosixPath(path).parents
                         or PurePosixPath(path) in directory.parents
                     ):
-                        used[path] = None
-            if exists:
-                used[target] = digest
+                        item.digest = None
+            declaration.selected = exists
+            declaration.digest = digest
         if regular:
-            await self._stage_regular_inputs(regular, remote_root, used)
-        return {target: used[target] for target in plan if target in used}
+            await self._stage_regular_inputs(regular, remote_root, plan)
 
-    async def _stage_regular_inputs(self, plan, remote_root, used):
+    async def _stage_regular_inputs(self, group, remote_root, plan):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.context.input_files
         transport = self.context.target
         local_values = {}
         queries = {False: [], True: []}
-        for target, (entry, required, is_input) in plan.items():
+        for target, item in group.items():
+            entry, required, is_input = item.entry, item.required, item.is_input
             value = local_file_signature(entry.local_path)
             local_values[target] = value
             if policy == FileSyncPolicy.ALWAYS:
@@ -197,7 +209,8 @@ class FileSession:
                 )
 
         uploads = []
-        for target, (entry, required, _) in plan.items():
+        for target, item in group.items():
+            entry, required = item.entry, item.required
             source = entry.local_path
             local_value = local_values[target]
             remote = remote_files.get(target)
@@ -220,20 +233,23 @@ class FileSession:
                 # Only a transfer, not a retained overlapping declaration,
                 # invalidates an earlier containing directory digest.
                 for parent in PurePosixPath(target).parents:
-                    if str(parent) in used:
-                        used[str(parent)] = None
+                    if str(parent) in plan:
+                        plan[str(parent)].digest = None
                 # Exact declarations may use a local alias. The mapped
                 # root and the archive transfer still confine its source.
                 uploads.append((os.path.realpath(source), target))
-                used[target] = None
             else:
-                used[target] = remote.get("digest") if remote is not None else None
+                item.digest = remote.get("digest") if remote is not None else None
+            item.selected = True
 
         if uploads:
-            used.update(await transport.put_files(
+            received = await transport.put_files(
                 uploads, source_directory=self.context.local_root,
                 destination_directory=remote_root,
-            ))
+            )
+            for target, digest in received.items():
+                if target in group:
+                    group[target].digest = digest
 
     async def _stage_directory(self, entry, *, required):
         """Apply the input transfer policy to complete directory contents."""
@@ -625,26 +641,24 @@ class FileSession:
         from kkrunner.support.durability import fsync_directory, sync_file_data
 
         directories = set()
-        for entry, _, is_input in plan.values():
-            if is_input and entry.kind == "file" and os.path.isfile(entry.local_path):
+        for item in plan.values():
+            entry = item.entry
+            if item.is_input and entry.kind == "file" and os.path.isfile(entry.local_path):
                 sync_file_data(entry.local_path)
                 directories.add(os.path.dirname(entry.local_path))
         for directory in sorted(directories):
             fsync_directory(directory)
 
-    async def _capture_staged_files(self, manifest, plan, used, *, sync):
-        """Capture input provenance and cache baselines at one staging boundary."""
-        paths = {
-            target: (plan[target][0].local_path, plan[target][0].kind)
-            for target in used if plan[target][2]
-        }
+    async def _capture_staged_files(self, manifest, plan, *, sync):
+        """Complete the receipts of selected inputs and capture cache baselines."""
+        inputs = {target: item for target, item in plan.items() if item.selected and item.is_input}
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
             # Both local and shared staging have already selected the exact
             # members. The capture owns durability and strict validation.
             return manifest.caches, snapshot_paths(
-                {os.path.abspath(local): kind for local, kind in paths.values()},
+                {os.path.abspath(item.entry.local_path): item.entry.kind for item in inputs.values()},
                 sync=sync,
             )
 
@@ -653,24 +667,33 @@ class FileSession:
         if capture_caches:
             exact, signatures, cache_directories = await self._cache_observations(manifest)
         transport = self.context.target
-        digests = {target: digest for target, digest in used.items() if digest is not None}
-        files = [target for target, (_, kind) in paths.items()
-                 if kind == "file" and target not in digests]
+        files = [target for target, item in inputs.items()
+                 if item.entry.kind == "file" and item.digest is None]
         if files:
             observed = await transport.query_files(files, digest=True)
-            digests.update((item["path"], item["digest"]) for item in observed if "digest" in item)
+            for item in observed:
+                if "digest" in item:
+                    inputs[item["path"]].digest = item["digest"]
+
+        def staged_digest(path):
+            item = plan.get(path)
+            return item.digest if item is not None and item.selected else None
+
         directories = list(dict.fromkeys((
-            *(target for target, (_, kind) in paths.items()
-              if kind == "directory" and target not in digests),
-            *(target for target in cache_directories if target not in digests),
+            *(target for target, item in inputs.items()
+              if item.entry.kind == "directory" and item.digest is None),
+            *(target for target in cache_directories if staged_digest(target) is None),
         )))
-        if directories:
-            digests.update(await transport.call(Operation.standalone(directory_digests), directories))
+        receipts = (await transport.call(Operation.standalone(directory_digests), directories)
+                    if directories else {})
+        for target, digest in receipts.items():
+            if target in inputs:
+                inputs[target].digest = digest
 
         caches = manifest.caches
         if capture_caches:
             for path in cache_directories:
-                digest = digests[path]
+                digest = staged_digest(path) or receipts[path]
                 if digest is None:
                     raise ValueError(f"Cannot identify cache directory contents: {path}")
                 signatures[path] = ("directory", digest)
@@ -682,9 +705,8 @@ class FileSession:
             )
 
         versions = tuple(
-            FileVersion(local, fingerprint=None, digest=digest, kind=kind)
-            for target, (local, kind) in paths.items()
-            if (digest := digests.get(target)) is not None
+            FileVersion(item.entry.local_path, fingerprint=None, digest=item.digest, kind=item.entry.kind)
+            for item in inputs.values() if item.digest is not None
         )
         return caches, versions
 
@@ -752,12 +774,13 @@ class FileSession:
             if sync and self.context.transfers_files:
                 self._sync_upload_sources(plan)
             remote_root = None if self.is_local else manifest.mapping.remote_root
-            used = await self._stage_inputs(plan, remote_root)
-            caches, versions = await self._capture_staged_files(manifest, plan, used, sync=sync)
+            await self._stage_inputs(plan, remote_root)
+            caches, versions = await self._capture_staged_files(manifest, plan, sync=sync)
             if not self.is_local:
                 request = target_request(
                     self.spec, directory, manifest,
-                    staged_paths={target: plan[target][0].local_path for target in used},
+                    staged_paths={target: item.entry.local_path for target, item in plan.items()
+                                  if item.selected},
                 )
             self._files = replace(manifest, caches=caches, input_versions=versions)
             return request
