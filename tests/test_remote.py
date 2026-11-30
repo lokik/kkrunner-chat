@@ -2000,3 +2000,53 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
         }
     finally:
         session.close()
+
+
+@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
+@pytest.mark.parametrize("digest", [False, True])
+def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch, policy, digest):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import versions
+    from . import transfer_helpers
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    calls = []
+    hashes = []
+    original = transfer_helpers.file_digest
+
+    class Target(_OperationLoopbackTransport):
+        async def get_files(self, files, source_directory, destination_directory, **kwargs):
+            calls.append(kwargs["digest"])
+            return await super().get_files(files, source_directory, destination_directory, **kwargs)
+
+    def observe(path, **kwargs):
+        hashes.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(transfer_helpers, "file_digest", observe)
+    monkeypatch.setattr(versions, "file_digest", observe)
+    spec = ExecutionSpec(
+        ("unused",), directory=local, output_files=("result.dat", "part-*.dat"),
+        staging=_launch(local, remote, output_files=policy),
+    )
+    session = _executor(Target()).file_session(spec)
+    try:
+        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+        names = ("result.dat", "part-one.dat")
+        for name in names:
+            (remote / name).write_text(name)
+        files = asyncio.run(session.finalize_async(
+            ExecutionStatus(RunState.FINISHED, return_code=0),
+            sync=False, digest_regular_files=digest,
+        ))
+        assert calls == [digest]
+        assert len(hashes) == (len(names) if digest else 0)
+        assert {version.path.name for version in files.output_versions} == set(names)
+        for version in files.output_versions:
+            assert (version.digest is not None) == digest
+            assert version.is_current()
+            assert version.path.read_text() == version.path.name
+    finally:
+        session.close()
