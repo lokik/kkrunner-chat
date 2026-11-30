@@ -149,19 +149,15 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     remote = remote_to_local is not None
     # A glob expression is not an identity: another glob can match a literal
     # pathname containing exactly the same characters.
-    entries = tuple(entry for _, group in files.result_entry_groups() for entry in group
-                    if entry.local_path is not None and not files.is_pattern(entry))
-    known = {entry.local_path: entry.availability_state for entry in entries}
-    concrete = {
-        (kind, entry.local_path): entry.remote_path if remote else entry.local_path
-        for kind, entries in files.result_entry_groups()
-        for entry in entries
-        if entry.collect
-        and entry.local_path is not None and (not remote or entry.remote_path is not None)
-        and not files.is_pattern(entry)
-    }
-    member_kinds = {entry.local_path: "directory" if entry.kind == "tree" else entry.kind
-                    for entry in entries}
+    known = {}
+    concrete = {}
+    for role, entries in files.result_entry_groups():
+        for entry in entries:
+            if entry.local_path is None or entry.kind == "pattern":
+                continue
+            known[entry.local_path] = entry
+            if entry.collect and (not remote or entry.remote_path is not None):
+                concrete[role, entry.local_path] = entry.remote_path if remote else entry.local_path
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
@@ -194,19 +190,19 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 path, member_kind, remote=remote, map_other=map_other,
             )
             local = member.local_path
-            previous_kind = member_kinds.setdefault(local, member_kind)
-            if previous_kind != member_kind:
-                raise ValueError(f"Conflicting result member kinds: {local}")
-            if local not in known:
-                state = "pending" if remote else "available"
-                member = replace(member, availability_state=state, availability_message=None,
-                                 optional=kind == "cache" or declaration.optional, write=False)
-                known[local] = state
+            previous = known.get(local)
+            if previous is None:
+                member = replace(member, availability_state="pending" if remote else "available",
+                                 availability_message=None, optional=kind == "cache" or declaration.optional,
+                                 write=False)
+                known[local] = member
                 concrete[kind, local] = path
                 members[kind].append(member)
+            elif ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
+                raise ValueError(f"Conflicting result member kinds: {local}")
             if concrete.get((kind, local)) == path and kind == "output" and not declaration.optional:
                 required_paths.add(local)
-            if not remote and (known[local] == "available" or is_directory and local == pattern):
+            if not remote and (known[local].availability_state == "available" or is_directory and local == pattern):
                 local_available = True
 
         if remote and matched:
@@ -229,7 +225,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 replacement = replace(replacement or declaration,
                                       availability_state=result[0], availability_message=result[1])
             if is_directory and not remote:
-                known[pattern] = result[0]
+                known[pattern] = replacement
         replacements[declaration_key(kind, declaration)] = replacement
 
     def resolved_entries(role, entries):
