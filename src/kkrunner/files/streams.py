@@ -6,6 +6,31 @@ from kkrunner.support.decorators import portable
 
 
 @portable
+def select_stream_paths(paths, *, include_unnamed=False):
+    """Select distinct named channels in declaration order.
+
+    Unnamed channels are independent live streams when explicitly retained.
+    Compare absolute normalized path names, without resolving symlinks or
+    inspecting files that may not exist yet. Keep the first role of a merge.
+    """
+    import os
+
+    selected = {}
+    seen = set()
+    for kind, path in paths.items():
+        if path is None:
+            if include_unnamed:
+                selected[kind] = None
+            continue
+        path = os.fspath(path)
+        key = os.path.abspath(path)
+        if key not in seen:
+            selected[kind] = path
+            seen.add(key)
+    return selected
+
+
+@portable
 def open_new_output(path, mode="wb", *, buffering=-1):
     """Open a new named output without truncating an earlier reader's inode.
 

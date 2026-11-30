@@ -22,18 +22,6 @@ _LOW = 128 * 1024
 _MAX_REQUEST = 4096
 
 
-def stream_paths(stdout_path, stderr_path):
-    """Project declared output paths onto the actual FOLLOW channels."""
-    paths = {
-        "out": None if stdout_path is None else os.fspath(stdout_path),
-        "err": None if stderr_path is None else os.fspath(stderr_path),
-    }
-    if (paths["out"] is not None and paths["err"] is not None
-            and os.path.abspath(paths["out"]) == os.path.abspath(paths["err"])):
-        del paths["err"]
-    return paths
-
-
 def validate_offsets(paths, offsets):
     """Validate the FOLLOW cursor shape independently of available bytes."""
     if not isinstance(offsets, dict) or offsets.keys() != paths.keys():
