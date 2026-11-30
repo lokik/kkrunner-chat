@@ -818,3 +818,24 @@ def test_file_publication_decision_controls_ownership(tmp_path, state, pending, 
     lock = manager.store.observation_lock(record)
     assert lock.acquire(blocking=False)
     lock.release()
+
+
+def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_path, monkeypatch):
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner.targets import LocalTarget
+
+    manager = RunManager(MemoryRunStore())
+    client = ExecutionClient(DirectBackend)
+    record = manager.reserve(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+    ))
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("No native cancellation without an identity")
+
+    monkeypatch.setattr(LocalTarget, "call", unexpected)
+    with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
+        client.cancel(record.execution)
+    with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
+        manager.cancel(record.id)
+    assert manager.store.get(record.id) == record

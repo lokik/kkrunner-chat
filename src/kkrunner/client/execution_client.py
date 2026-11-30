@@ -212,8 +212,6 @@ class ExecutionClient:
         Return backend facts, not a synthetic terminal cancellation status.
         """
         self._validate_execution(execution)
-        if execution.backend_id is None:
-            raise ValueError("Run has no native execution identity")
         return await cancel_native(self.backend, self.target, execution.backend_id)
 
     async def recover_submission_async(self, execution, *, submitted_at=None):

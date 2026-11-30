@@ -750,8 +750,6 @@ class RunManager:
         record = resolve_record(run, self.store)
         if record.state.is_terminal:
             return record
-        if record.execution.backend_id is None:
-            raise UnsupportedCapability("No durable execution reference is available for cancellation")
         execution = record.execution
         if not execution.available:
             raise ValueError("Unsupported backend or transport; only local history is available")
