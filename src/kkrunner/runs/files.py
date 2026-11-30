@@ -81,35 +81,40 @@ def _missing_result_files(result_files, *, include_outputs=True):
     # Historical restoration never expands unresolved declarations.
     captured = result_files.captured_at is not None
     inputs = result_files.input_entries
-    paths = {os.fspath(entry.version.path): False for entry in inputs
-             if entry.version is not None}
+    paths = {}
+    for entry in inputs:
+        if entry.version is not None:
+            paths.setdefault(os.fspath(entry.version.path), (entry.remote_path, False))
     declarations = () if captured or paths else inputs
     if include_outputs:
         outputs = result_files.collected_output_entries
         if captured:
-            paths.update((os.fspath(path), False) for path in sorted(
-                entry.version.path for entry in outputs if entry.version is not None
-            ))
+            paths.update(
+                (os.fspath(entry.version.path), (entry.remote_path, False))
+                for entry in sorted((entry for entry in outputs if entry.version is not None),
+                                    key=lambda entry: entry.version.path)
+            )
         else:
             declarations += outputs
 
+    # Keep the recorded source with the selected literal destination.
     # Recorded identities require existence; uncaptured declarations need a
     # regular file. Preserve the stronger check for overlapping roles.
-    paths.update((entry.local_path, True) for entry in declarations
+    paths.update((entry.local_path, (entry.remote_path, True)) for entry in declarations
                  if entry.kind == "file" and entry.local_path is not None)
-    missing = []
-    for path, declared in paths.items():
+    missing = {}
+    for path, (remote, declared) in paths.items():
         try:
             info = os.stat(path)
         except FileNotFoundError:
-            missing.append(path)
+            missing[path] = remote
         except OSError:
             if declared:
-                missing.append(path)
+                missing[path] = remote
         else:
             if declared and not stat.S_ISREG(info.st_mode):
-                missing.append(path)
-    return tuple(missing)
+                missing[path] = remote
+    return missing
 
 
 def _update_file_availabilities(record, updates):
