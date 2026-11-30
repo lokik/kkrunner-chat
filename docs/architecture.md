@@ -20,7 +20,7 @@ shared contracts and invocation helpers remain in `kkrunner.targets`.
 
 Applications own input preparation, executable selection, file-template
 resolution, parsers, result types and their own metadata namespace. KKRunner
-depends on platformdirs and psutil, plus optional psij-python.
+depends on platformdirs, psutil on non-Linux platforms, and optional psij-python.
 
 FileSpec is an immutable declaration of a pathname and filesystem policy.
 Applications own file templates, callbacks and descriptive metadata.
