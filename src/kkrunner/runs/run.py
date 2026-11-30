@@ -321,8 +321,7 @@ class Run:
                         self._record = self._record.update_files(files=files)
 
                 fields, error = await collect_result_files(
-                    self._file_session, status,
-                    processing_required=self._record.processing_required,
+                    self._record, session=self._file_session,
                     on_resolved=persist_plan,
                     sync=self._durable,
                 )

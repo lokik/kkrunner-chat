@@ -1,5 +1,6 @@
 """The execution outcome and client file lifecycle are independent."""
 
+import asyncio
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -863,3 +864,73 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
     with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
         manager.cancel(record.id)
     assert manager.store.get(record.id) == record
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("decision", ["publication_error", "launch_failure", "captured"])
+def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, live, decision):
+    from kkrunner.client.file_session import FileSession
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.records import RunRecord
+
+    path = tmp_path / "out"
+    files = FileManifest(stdout=FileEntry(path, availability_state="pending"))
+    record = RunRecord.new(directory=tmp_path, files=files)
+    if decision == "captured":
+        files = snapshot_result_files(files.skip_pending_files())
+        record = replace(record, files=files)
+    status = (
+        ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
+        if decision == "launch_failure" else
+        ExecutionStatus(RunState.FINISHED, return_code=0,
+                        file_error="publisher lost" if decision == "publication_error" else None)
+    )
+    record = record.update_native(status)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("The committed producer decision needs no filesystem collection")
+    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    closed = []
+
+    class LiveSession:
+        files_are_local = True
+        finalize_async = unexpected
+
+        def close(self):
+            closed.append(True)
+
+    fields, error = asyncio.run(collect_result_files(
+        record, session=LiveSession() if live else None,
+    ))
+    assert error is None
+    assert closed == ([True] if live else [])
+    if decision == "publication_error":
+        assert fields["file_state"] == RunFileState.FAILED
+        assert fields["file_failure_phase"] == FailurePhase.OUTPUT
+        assert fields["files"].stdout.availability_state == "failed"
+    else:
+        assert fields["file_state"] == RunFileState.DONE
+        assert fields["files"].stdout.availability_state == "skipped"
+
+
+def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.runs.processing import collect_result_files
+
+    record = RunRecord.new(
+        directory=tmp_path,
+        files=FileManifest(stdout=FileEntry(tmp_path / "out", availability_state="pending")),
+    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
+
+    class BrokenSession:
+        files_are_local = True
+
+        def close(self):
+            raise OSError("close failed")
+
+    fields, error = asyncio.run(collect_result_files(record, session=BrokenSession()))
+    assert str(error) == fields["file_message"] == "publisher lost"
+    assert fields["file_failure_phase"] == FailurePhase.OUTPUT
+    assert fields["files"].stdout.availability_state == "failed"
