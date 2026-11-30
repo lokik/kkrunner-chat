@@ -84,7 +84,8 @@ def _update_file_availabilities(record, updates):
         files = latest.files.with_file_availabilities(updates)
         # Captured versions can identify a file without an existing declaration.
         missing = tuple(
-            FileEntry(local_path=path, availability_state=state, availability_message=message)
+            FileEntry(local_path=path, discovered=True,
+                      availability_state=state, availability_message=message)
             for path, (state, message) in updates.items() if path not in known
         )
         if missing:

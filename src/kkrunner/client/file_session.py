@@ -167,8 +167,11 @@ class FileSession:
                 previous.required |= member_required
                 previous.is_input |= role == "input"
                 previous.selected |= selected
-                if first.source_pattern is None and member.source_pattern is not None:
-                    previous.entry = replace(first, source_pattern=member.source_pattern)
+                if first.discovered and not member.discovered:
+                    previous.entry = replace(
+                        member, availability_state=first.availability_state or member.availability_state,
+                        write=first.write or member.write,
+                    )
         return plan
 
     def _needs_input_digest(self, item, digest_inputs):
@@ -363,7 +366,7 @@ class FileSession:
             return  # The collection plan validates all recorded members before I/O.
         patterns = [(kind, entry) for kind, entries in self._remote_result_entries()
                     for entry in entries if self._files.is_pattern(entry)
-                    or entry.kind == "directory" and entry.source_pattern is None]
+                    or entry.kind == "directory" and not entry.discovered]
         if not patterns:
             return
         from kkrunner.files.availability import record_result_patterns
@@ -516,10 +519,10 @@ class FileSession:
                     patterns.append(entry)
                 else:
                     concrete[entry.local_path] = entry
-                    if entry.kind == "directory" and entry.source_pattern is None:
+                    if entry.kind == "directory" and not entry.discovered:
                         patterns.append(entry)
             exact = tuple(entry for entry in concrete.values()
-                          if entry.source_pattern is None and entry.kind == "file")
+                          if not entry.discovered and entry.kind == "file")
             groups = [(entry, None) for entry in exact]
             candidates = {}
             for entry in exact:
@@ -537,7 +540,7 @@ class FileSession:
                 covered.update(paths)
                 for member in members:
                     candidates.setdefault(member.remote_path, (member, True))
-            if any(entry.source_pattern is not None and path not in covered
+            if any(entry.discovered and path not in covered
                    for path, entry in concrete.items()):
                 raise ValueError("Frozen result plan has a member without a declaration")
             plan.append((kind, groups, tuple(candidates.values())))
@@ -550,7 +553,7 @@ class FileSession:
         required = required and self.context.output_files != FileSyncPolicy.NEVER
         manifest = self._files
         before = {cache.file.remote_path: cache.before for cache in manifest.caches
-                  if cache.file.remote_path is not None and cache.file.source_pattern is None}
+                  if cache.file.remote_path is not None and cache.before is not None}
         progress = {}
         versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
 

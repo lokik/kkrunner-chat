@@ -61,10 +61,10 @@ def test_discovers_outputs_and_caches_with_independent_pattern_children(tmp_path
     found = discover_local_files(manifest)
     assert len(found.outputs) == 2
     assert found.outputs[0].availability_state == "available"
-    assert found.outputs[1].source_pattern == str(tmp_path / "out-*.dat")
+    assert found.outputs[1].discovered
     assert len(found.caches) == 2
     assert found.caches[0].file.availability_state == "available"
-    assert found.caches[1].file.source_pattern == str(tmp_path / "cache-*.pot")
+    assert found.caches[1].file.discovered
     assert discover_local_files(found) == found
 
 
@@ -342,14 +342,14 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
     import pytest
     from kkrunner.files.availability import capture_result_files
 
-    for kind, source_pattern in (("file", None), ("file", tmp_path / "*.dat"), ("directory", None)):
+    for kind, discovered in (("file", False), ("file", True), ("directory", False)):
         path = tmp_path / "result.dat"
         if kind == "directory":
             path.mkdir()
         else:
             path.write_text("result")
         entry = FileEntry(path, availability_state="available",
-                          source_pattern=source_pattern, kind=kind)
+                          discovered=discovered, kind=kind)
         files = FileManifest(outputs=(entry,))
         assert len(capture_result_files(files).output_versions) == (0 if kind == "directory" else 1)
         if kind == "directory":
@@ -542,8 +542,8 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     assert files.output_excluded(link)
     assert not files.output_excluded(result)
     found = discover_local_files(files)
-    assert {entry.local_path for entry in found.outputs if entry.source_pattern is not None} == {str(result)}
-    assert {entry.file.local_path for entry in found.caches if entry.file.source_pattern is not None} == {str(link)}
+    assert {entry.local_path for entry in found.outputs if entry.discovered} == {str(result)}
+    assert {entry.file.local_path for entry in found.caches if entry.file.discovered} == {str(link)}
 
     # A required output glob matching only protected cache files is skipped,
     # not failed and not expanded into output members.
@@ -552,7 +552,7 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     assert len(found.outputs) == 1
     assert found.outputs[0].availability_state == "skipped"
     assert found.outputs[0].availability_message is None
-    assert {entry.file.local_path for entry in found.caches if entry.file.source_pattern is not None} == {str(link)}
+    assert {entry.file.local_path for entry in found.caches if entry.file.discovered} == {str(link)}
 
 
 def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path):
@@ -662,10 +662,10 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert found.stdout == manifest.stdout
     assert [entry.local_path for entry in found.outputs] == [first, second, exact, *outputs]
     assert all(entry.availability_state == "available" for entry in found.outputs)
-    assert all(entry.source_pattern == first for entry in found.outputs[3:])
+    assert all(entry.discovered for entry in found.outputs[3:])
     assert [entry.file.local_path for entry in found.caches] == [cache_first, cache_second, *caches]
     assert all(entry.file.availability_state == "available" for entry in found.caches)
-    assert all(entry.file.source_pattern == cache_first for entry in found.caches[2:])
+    assert all(entry.file.discovered for entry in found.caches[2:])
     assert found.result_pattern_members == (
         ("output", first, tuple(sorted((*outputs, exact, failed)))),
         ("output", second, tuple(outputs)),
@@ -796,7 +796,7 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
         stdout=named, stderr=named,
         outputs=(
             pattern,
-            FileEntry(result, source_pattern=pattern.local_path, availability_state="available"),
+            FileEntry(result, discovered=True, availability_state="available"),
             FileEntry(skipped, availability_state="skipped"),
             FileEntry(uncollected, collect=False),
         ),

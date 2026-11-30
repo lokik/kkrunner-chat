@@ -38,7 +38,7 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     manifest = FileManifest(outputs=(
         FileEntry(local_path=str(wildcard), availability_state="available"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
-        FileEntry(local_path=str(current), source_pattern=str(wildcard), availability_state="available"),
+        FileEntry(local_path=str(current), discovered=True, availability_state="available"),
     ))
     captured = capture_result_files(manifest)
     assert tuple(str(version.path) for version in captured.output_versions) == (str(current),)
