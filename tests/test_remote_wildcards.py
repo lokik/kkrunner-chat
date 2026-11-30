@@ -627,16 +627,21 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     if present:
         (remote / "part-one.dat").write_text("result")
     pattern = str(remote / "part-*.dat")
-    declarations = tuple(str(path / "part-*.dat") for path in (local, local / "alias"))
+    narrower = str(remote / "part-o*.dat")
+    declarations = tuple(str(path / "part-*.dat") for path in (local, local / "alias")) + (
+        str(local / "part-o*.dat"),
+    )
     calls = []
 
     class Observed(_OperationLoopbackTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
-            calls.append(tuple(sources))
-            return query_files(sources, root=root, digest=digest)
+        async def call(self, operation, *args, **kwargs):
+            if operation.resolve() is query_files:
+                assert kwargs["grouped"]
+                calls.append(tuple(args[0]))
+            return await super().call(operation, *args, **kwargs)
 
-    files = FileManifest(outputs=tuple(FileEntry(path, pattern, optional=index == 0, availability_state="pending")
-                                       for index, path in enumerate(declarations)),
+    files = FileManifest(outputs=tuple(FileEntry(path, remote_pattern, optional=index == 0, availability_state="pending")
+                                       for index, (path, remote_pattern) in enumerate(zip(declarations, (pattern, pattern, narrower)))),
                          mapping=FileMapping(str(local), str(remote)))
     context = FileContext(Observed(), files.mapping)
     session = FileSession(context, None, files=files, directory=WorkingDirectory(local, remote))
@@ -644,19 +649,19 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         if not present:
             with pytest.raises(FileNotFoundError, match="did not match any files"):
                 asyncio.run(session._resolve_result_patterns(True, None))
-            assert calls == [(pattern,)]
+            assert calls == [(pattern, narrower)]
             assert session.files.remote_patterns_resolved is False
             assert not session.files.result_pattern_members
             return
         asyncio.run(session._resolve_result_patterns(True, None))
         member = str(local / "part-one.dat")
-        assert calls == [(pattern,)]
+        assert calls == [(pattern, narrower)]
         assert session.files.result_pattern_members == tuple(
             ("output", path, (member,)) for path in declarations
         )
         assert session.files.remote_patterns_resolved is True
         asyncio.run(session._resolve_result_patterns(True, None))
-        assert calls == [(pattern,)]
+        assert calls == [(pattern, narrower)]
     finally:
         session.close()
 

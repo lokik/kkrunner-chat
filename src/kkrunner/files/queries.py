@@ -47,7 +47,7 @@ def _file_kind(mode):
 
 @portable
 @depends_on(_sources, file_digest, _file_kind, stat_identity)
-def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
+def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, grouped=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
     Rooted callers may reject regular-file aliases using the same resolved
@@ -57,6 +57,8 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     A digest mapping selects concrete paths to hash: None means unconditional,
     an integer means only when the observed file size matches that value.
     Paths absent from the mapping are metadata-only.
+    Grouped rooted queries retain membership per requested pattern while
+    observing the union of concrete paths only once.
     """
     import errno
     import glob
@@ -67,6 +69,8 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
 
     if reject_file_aliases and root is None:
         raise ValueError("Rejecting file aliases requires a source root")
+    if grouped and root is None:
+        raise ValueError("Grouped queries require a source root")
     if root is None:
         paths = (os.fsdecode(path) for path in sources)
         real_root = None
@@ -74,7 +78,8 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
         absolute_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
         real_root = absolute_root.resolve()
         paths = {}
-        seen_patterns = set()
+        expansions = {}
+        membership = {}
         for source in sources:
             given = Path(os.fspath(source)).expanduser()
             path = given if given.is_absolute() else absolute_root / given
@@ -85,18 +90,18 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}")
-            # Only wildcard expansion needs its own deduplication. Exact
-            # names already share the ordered result-path dictionary.
-            if glob.has_magic(relative):
-                if pattern in seen_patterns:
-                    continue
-                seen_patterns.add(pattern)
-                # The root is a concrete directory, not part of the glob.
-                rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
-                for match in sorted(glob.glob(rooted_pattern, recursive=True)):
-                    paths[os.path.abspath(match)] = None
-            else:
-                paths[pattern] = None
+            if pattern not in expansions:
+                if glob.has_magic(relative):
+                    # The root is a concrete directory, not part of the glob.
+                    rooted_pattern = os.path.join(glob.escape(os.fspath(absolute_root)), relative)
+                    matches = tuple(dict.fromkeys(os.path.abspath(match)
+                                    for match in sorted(glob.glob(rooted_pattern, recursive=True))))
+                else:
+                    matches = (pattern,)
+                expansions[pattern] = matches
+                paths.update(dict.fromkeys(matches))
+            if grouped:
+                membership[os.fsdecode(source)] = expansions[pattern]
 
     observations = {}
     results = []
@@ -132,6 +137,9 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
             item = {"path": path, "status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
         observations[path] = item
         results.append(item)
+    if grouped:
+        return {source: [observations[path] for path in members]
+                for source, members in membership.items()}
     return results
 
 

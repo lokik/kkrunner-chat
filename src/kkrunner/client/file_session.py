@@ -19,7 +19,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.paths import expand_local_candidates, file_path, rooted_literal_pattern
-from kkrunner.files.queries import directory_digest, directory_digests, local_file_signature
+from kkrunner.files.queries import checked_files, directory_digest, directory_digests, local_file_signature, query_files
 from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -350,13 +350,18 @@ class FileSession:
             root = (manifest.mapping.remote_root if manifest.mapping is not None
                     else await self.context._resolved_remote_root())
             observations = []
-            by_pattern = {}
+            observed = await self.context.target.call(
+                Operation.standalone(query_files),
+                list(dict.fromkeys(entry.remote_path for _, entry in patterns)),
+                root=root, grouped=True,
+            )
+            by_pattern = {
+                pattern: tuple(item["path"] for item in checked_files(items)
+                               if item["status"] == "ok" and item["type"] == "file")
+                for pattern, items in observed.items()
+            }
             for kind, declaration in patterns:
                 pattern = declaration.remote_path
-                if pattern not in by_pattern:
-                    observed = await self.context.target.query_files([pattern], root=root)
-                    by_pattern[pattern] = tuple(item["path"] for item in observed
-                                                if item["status"] == "ok" and item["type"] == "file")
                 matches = by_pattern[pattern]
                 if not matches and kind == "output" and required and not declaration.optional:
                     raise FileNotFoundError(f"Declared remote output pattern did not match any files: {pattern}")

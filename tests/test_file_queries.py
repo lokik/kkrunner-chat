@@ -16,6 +16,34 @@ from kkrunner.targets import LocalTarget
 from .test_transport import _LoopbackSshTransport
 
 
+def test_grouped_rooted_queries_share_overlapping_observations(tmp_path, monkeypatch):
+    from kkrunner.targets.contracts import Operation
+
+    first = tmp_path / "part-a.dat"
+    second = tmp_path / "part-b.dat"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    patterns = ["part-*.dat", "part-a*.dat", "missing*.dat"]
+    calls = []
+    original = queries.file_digest
+
+    def observe(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(queries, "file_digest", observe)
+    grouped = queries.query_files(patterns, root=tmp_path, digest=True, grouped=True)
+    assert calls == list(map(str, (first, second)))
+    assert grouped[patterns[0]] == queries.query_files((first, second), digest=True)
+    assert grouped[patterns[1]] == grouped[patterns[0]][:1]
+    assert grouped[patterns[2]] == []
+    remote = asyncio.run(_LoopbackSshTransport().call(
+        Operation.standalone(queries.query_files), patterns,
+        root=str(tmp_path), digest=True, grouped=True,
+    ))
+    assert remote == grouped
+
+
 def test_directory_digest_covers_dotfiles_and_empty_directories(tmp_path):
     first, second = tmp_path / "first", tmp_path / "second"
     for directory in (first, second):
