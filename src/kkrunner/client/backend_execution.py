@@ -69,6 +69,14 @@ async def query_native_status_async(backend, target, identities):
     )
 
 
+def require_submission_recovery(backend, submission_key):
+    """Check recovery prerequisites without constructing a client or contacting a target."""
+    if not hasattr(backend.implementation, "recover"):
+        raise UnsupportedCapability("The selected backend has no submission recovery")
+    if submission_key is None:
+        raise UnsupportedCapability("No saved submission key")
+
+
 def _cancellation_operation(backend, backend_id):
     if backend_id is None:
         raise UnsupportedCapability("No independent cancellation is available for this execution")
