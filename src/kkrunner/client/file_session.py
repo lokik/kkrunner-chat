@@ -1,7 +1,7 @@
 """Client-side staging and terminal result-file synchronization.
 
-This session never submits, observes, waits for, or cancels a backend job. A
-Run owns the session and invokes it before and after a distinct Job.
+This session works on file declarations and materialized paths. It borrows
+application handles for staging but never owns their lifetime.
 """
 
 from __future__ import annotations
@@ -22,20 +22,18 @@ from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
 from kkrunner.files.queries import (
     checked_files, discover_members, ensure_directories, local_file_signature, query_files,
 )
-from kkrunner.files.streams import _close_distinct
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError, file_digest
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
 
 
 class FileSession:
-    """Own mapped files and local streams for exactly one client Run."""
+    """Work with the mapped files of one staging or collection operation."""
 
     def __init__(self, context, files, directory):
         self.context = context
         self._files = files
         self._directory = directory
-        self._streams = None
 
     @property
     def files(self):
@@ -644,14 +642,7 @@ class FileSession:
 
     async def prepare_submission_async(self, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
         """Stage the declared inputs and prepare a native request for this submission."""
-        # Run has acquired its reservation before entering this method.
-        # Borrowed output handles become owned together, before any flush
-        # or other file use. Named paths are opened by the backend.
-        if self._streams is None:
-            self._streams = tuple(
-                value for value in (spec.output_file, spec.error_file)
-                if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
-            )
+        # The caller has reserved the paths and owns the output handles.
         try:
             directory, manifest = await self.submission_footprint_async()
             if self.is_local:
@@ -691,8 +682,6 @@ class FileSession:
         if (not status.state.is_terminal or status.output_pending or status.file_error is not None
                 or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
             raise RuntimeError("File finalization requires confirmed uncaptured producer output")
-        if self._streams:
-            raise RuntimeError("File collection requires closed output handles")
 
     async def discover_async(self, status):
         """Resolve the result set before the owner commits its collection phase."""
@@ -750,12 +739,4 @@ class FileSession:
             self._files = self._files.fail_pending_files(str(exc))
             raise
 
-    def take_output_handles(self):
-        """Transfer ownership of the acquired output handles to the caller."""
-        streams, self._streams = self._streams, None
-        return streams or ()
-
-    def close(self):
-        """Release owned streams once, even if cleanup itself raises."""
-        _close_distinct(self.take_output_handles())
 

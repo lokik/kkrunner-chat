@@ -257,21 +257,18 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         staging=StagingSpec(local_root=local, remote_root=remote),
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec))
-        for name in ("input[1]", "cache[1]"):
-            assert (remote / name / "data.dat").read_text() == name
-        cache = session.files.caches[0]
-        assert cache.before == ("directory", directory_digest(remote / "cache[1]"))
-        assert len(session.files.caches) == 1
-        stale = remote / "stale.dat"
-        stale.write_text("stale")
-        prepare_target_outputs(request)
-        assert not stale.exists()
-        assert (remote / "input[1]" / "data.dat").is_file()
-        assert (remote / "cache[1]" / "data.dat").is_file()
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    for name in ("input[1]", "cache[1]"):
+        assert (remote / name / "data.dat").read_text() == name
+    cache = session.files.caches[0]
+    assert cache.before == ("directory", directory_digest(remote / "cache[1]"))
+    assert len(session.files.caches) == 1
+    stale = remote / "stale.dat"
+    stale.write_text("stale")
+    prepare_target_outputs(request)
+    assert not stale.exists()
+    assert (remote / "input[1]" / "data.dat").is_file()
+    assert (remote / "cache[1]" / "data.dat").is_file()
 
 
 @pytest.mark.parametrize("role", ["input_file", "output_file", "error_file"])
@@ -308,17 +305,14 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
         staging=StagingSpec(local_root=local, remote_root=remote),
     )
     session = ExecutionClient(DirectBackend, target=LoopbackSshTransport()).file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec))
-        assert not missing.exists()
-        assert str(missing) in request["protected_files"]
-        assert not request["protected_patterns"]
-        assert not session.files.input_versions
-        with pytest.raises(ValueError, match="Directory output contains input/cache"):
-            prepare_target_outputs(request)
-        assert stale.read_text() == "keep until preflight succeeds"
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    assert not missing.exists()
+    assert str(missing) in request["protected_files"]
+    assert not request["protected_patterns"]
+    assert not session.files.input_versions
+    with pytest.raises(ValueError, match="Directory output contains input/cache"):
+        prepare_target_outputs(request)
+    assert stale.read_text() == "keep until preflight succeeds"
 
 
 @pytest.mark.parametrize("valid", [False, True])

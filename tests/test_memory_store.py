@@ -387,7 +387,6 @@ def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(
 
     monkeypatch.setattr(client, "_invoke", invoke)
     monkeypatch.setattr(FileSession, "from_attachment", unexpected)
-    monkeypatch.setattr(FileSession, "close", unexpected)
     from kkrunner.runs import run as run_module
     monkeypatch.setattr(run_module, "_close_distinct", unexpected)
     run = manager.attach(record, client=client)

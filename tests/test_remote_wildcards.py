@@ -421,16 +421,13 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     session = FileSession(
         context, files, WorkingDirectory(local, remote),
     )
-    try:
-        files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
-        assert files.captured_at is not None
-        assert not files.failed_files
-        assert stale.read_text() == "unrelated old local data"
-        assert (local / "result-new.dat").read_text() == "current result"
-        assert not (local / "result-late.dat").exists()
-        assert tuple(version.path.name for version in files.output_versions) == ("result-new.dat",)
-    finally:
-        session.close()
+    files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    assert files.captured_at is not None
+    assert not files.failed_files
+    assert stale.read_text() == "unrelated old local data"
+    assert (local / "result-new.dat").read_text() == "current result"
+    assert not (local / "result-late.dat").exists()
+    assert tuple(version.path.name for version in files.output_versions) == ("result-new.dat",)
 
 
 @pytest.mark.parametrize("kind", ["output", "cache"])
@@ -485,14 +482,11 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         declared_output_files=("*.dat",),
     )
     session = client.file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec))
-        prepare_target_outputs(request)
-        assert (remote_workdir / original.name).read_text() == "input"
-        assert not stale.exists()
-        assert session.files.input_version(original).is_current()
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec))
+    prepare_target_outputs(request)
+    assert (remote_workdir / original.name).read_text() == "input"
+    assert not stale.exists()
+    assert session.files.input_version(original).is_current()
 
 
 
@@ -691,24 +685,21 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                          mapping=FileMapping(str(local), str(remote)))
     context = FileContext(Observed(), files.mapping)
     session = FileSession(context, files, WorkingDirectory(local, remote))
-    try:
-        if not present:
-            with pytest.raises(FileNotFoundError, match="did not match any files"):
-                asyncio.run(session._resolve_result_patterns(True))
-            assert calls == [(pattern,)]
-            assert session.files.failed_files
-            assert all(entry.kind == "pattern" for entry in session.files.outputs)
-            return
-        asyncio.run(session._resolve_result_patterns(True))
-        member = str(local / "part-one.dat")
+    if not present:
+        with pytest.raises(FileNotFoundError, match="did not match any files"):
+            asyncio.run(session._resolve_result_patterns(True))
         assert calls == [(pattern,)]
-        concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
-        assert [entry.local_path for entry in concrete] == [member]
-        assert not concrete[0].optional
-        assert not any(session.files.is_pattern(entry) for entry in session.files.outputs)
-        assert not session.files.failed_files
-    finally:
-        session.close()
+        assert session.files.failed_files
+        assert all(entry.kind == "pattern" for entry in session.files.outputs)
+        return
+    asyncio.run(session._resolve_result_patterns(True))
+    member = str(local / "part-one.dat")
+    assert calls == [(pattern,)]
+    concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
+    assert [entry.local_path for entry in concrete] == [member]
+    assert not concrete[0].optional
+    assert not any(session.files.is_pattern(entry) for entry in session.files.outputs)
+    assert not session.files.failed_files
 
 
 @pytest.mark.parametrize("present", (False, True))
@@ -737,19 +728,16 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
         ),
     )
     session = executor.file_session(spec)
-    try:
-        if present:
+    if present:
+        asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+        member = local / "part-one.dat"
+        assert session.files.input_version(member) is not None
+        assert (remote_root / "calculation" / member.name).read_text() == "input"
+    else:
+        with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
             asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-            member = local / "part-one.dat"
-            assert session.files.input_version(member) is not None
-            assert (remote_root / "calculation" / member.name).read_text() == "input"
-        else:
-            with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
-                asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        assert calls == [((str(local / "part-*.dat"), "pattern"),
-                          (str(local / "part-o*.dat"), "pattern"))]
-    finally:
-        session.close()
+    assert calls == [((str(local / "part-*.dat"), "pattern"),
+                      (str(local / "part-o*.dat"), "pattern"))]
 
 
 def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
@@ -771,13 +759,10 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
         mapping=FileMapping(local, remote))
     context = FileContext(_OperationLoopbackTransport(), files.mapping)
     session = FileSession(context, files, WorkingDirectory(local, remote))
-    try:
-        assert tuple(session._remote_result_entries()) == (
-            ("output", (stream, stream, output)), ("cache", (cache,)),
-        )
-        assert not files.is_pattern(stream)
-    finally:
-        session.close()
+    assert tuple(session._remote_result_entries()) == (
+        ("output", (stream, stream, output)), ("cache", (cache,)),
+    )
+    assert not files.is_pattern(stream)
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -796,20 +781,17 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         staging=StagingSpec(local_root=local, remote_root=tmp_path / "remote"),
     )
     session = ExecutionClient(target=target).file_session(spec)
-    try:
-        asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
-        files = session.files
-        member, = files.input_members
-        assert tuple(entry.local_path for entry in files.inputs) == (str(pattern),)
-        assert member.local_path == str(source)
-        assert member.kind == "file"
-        assert member.availability_state == "available"
-        assert not files.is_pattern(member)
-        assert all(version.digest is None for version in files.input_versions)
-        if remote:
-            assert member.remote_path == str(tmp_path / "remote" / source.name)
-    finally:
-        session.close()
+    asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
+    files = session.files
+    member, = files.input_members
+    assert tuple(entry.local_path for entry in files.inputs) == (str(pattern),)
+    assert member.local_path == str(source)
+    assert member.kind == "file"
+    assert member.availability_state == "available"
+    assert not files.is_pattern(member)
+    assert all(version.digest is None for version in files.input_versions)
+    if remote:
+        assert member.remote_path == str(tmp_path / "remote" / source.name)
 
 
 @pytest.mark.parametrize("tree", [False, True])

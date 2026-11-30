@@ -379,15 +379,12 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
         input_file=main, input_files=(main,), output_files=(stale,),
     )
     session = ExecutionClient().file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
-        assert request["input_file"] == str(main)
-        assert not request["protected_patterns"]
-        prepare_target_outputs(request)
-        assert main.read_text() == "primary input"
-        assert not stale.exists()
-    finally:
-        session.close()
+    request = asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
+    assert request["input_file"] == str(main)
+    assert not request["protected_patterns"]
+    prepare_target_outputs(request)
+    assert main.read_text() == "primary input"
+    assert not stale.exists()
 
 
 def test_file_context_uses_saved_mapping_directly(tmp_path):
@@ -606,24 +603,21 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     manifest = FileManifest.from_spec(spec, directory=directory.local)
     session = FileSession(context, manifest, directory)
     assert session.files is manifest
-    try:
-        assert session.working_directory is directory
-        assert {entry.local_path for entry in session.files.entries} == {
-            str(first / "work" / name) for name in (
-                "input.dat", "extra.dat", "stdout.log", "stderr.log",
-                "result-*.dat", "cache.dat",
-            )
-        }
-        mapped_directory, files = asyncio.run(session.submission_footprint_async())
-        request = target_request(spec, mapped_directory, files, staged_paths={
-            "/remote/first/work/input.dat": str(first / "work" / "input.dat"),
-        })
-        assert request["directory"] == "/remote/first/work"
-        assert request["argv"] == ["program", "/remote/first/work/input.dat"]
-        assert request["input_file"] == request["stdin"] == "/remote/first/work/input.dat"
-        assert request["output_file"] == "/remote/first/work/stdout.log"
-    finally:
-        session.close()
+    assert session.working_directory is directory
+    assert {entry.local_path for entry in session.files.entries} == {
+        str(first / "work" / name) for name in (
+            "input.dat", "extra.dat", "stdout.log", "stderr.log",
+            "result-*.dat", "cache.dat",
+        )
+    }
+    mapped_directory, files = asyncio.run(session.submission_footprint_async())
+    request = target_request(spec, mapped_directory, files, staged_paths={
+        "/remote/first/work/input.dat": str(first / "work" / "input.dat"),
+    })
+    assert request["directory"] == "/remote/first/work"
+    assert request["argv"] == ["program", "/remote/first/work/input.dat"]
+    assert request["input_file"] == request["stdin"] == "/remote/first/work/input.dat"
+    assert request["output_file"] == "/remote/first/work/stdout.log"
 
 
 def test_explicit_manifest_directory_must_be_absolute():
@@ -758,7 +752,6 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert not entry.optional
     assert entry.write
     assert len(session.files.input_versions) == 1
-    session.close()
 
 
 def test_local_io_is_independent_of_staging_session(tmp_path):
@@ -812,24 +805,21 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
         input_files=("part-*.dat",), output_files=("*.dat",),
     )
     session = ExecutionClient().file_session(spec)
-    try:
-        request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
-        member, = session.files.input_members
-        assert tuple(entry.local_path for entry in session.files.inputs) == (str(tmp_path / "part-*.dat"),)
-        assert member.local_path == str(first)
-        assert not session.files.is_pattern(member)
-        assert request["protected_files"] == [str(first)]
-        assert request["protected_patterns"] == []
-        assert request["argv"] == list(spec.argv)
+    request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
+    member, = session.files.input_members
+    assert tuple(entry.local_path for entry in session.files.inputs) == (str(tmp_path / "part-*.dat"),)
+    assert member.local_path == str(first)
+    assert not session.files.is_pattern(member)
+    assert request["protected_files"] == [str(first)]
+    assert request["protected_patterns"] == []
+    assert request["argv"] == list(spec.argv)
 
-        late = tmp_path / "part-later.dat"
-        late.write_text("stale output")
-        prepare_target_outputs(request)
-        assert first.read_text() == "input"
-        assert not late.exists()
-        assert not session.files.output_excluded(late)
-    finally:
-        session.close()
+    late = tmp_path / "part-later.dat"
+    late.write_text("stale output")
+    prepare_target_outputs(request)
+    assert first.read_text() == "input"
+    assert not late.exists()
+    assert not session.files.output_excluded(late)
 
 
 def test_target_output_types_are_not_inferred_from_literal_names(tmp_path):

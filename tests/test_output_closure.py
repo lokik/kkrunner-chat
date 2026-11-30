@@ -1,4 +1,4 @@
-"""Output streams belong to FileSession, not backend Job state."""
+"""Application output streams belong to the active submission, not file sessions."""
 
 from tests._helpers import native_run, drive_native
 
@@ -32,34 +32,52 @@ class _TrackedOutput:
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
 @pytest.mark.parametrize("merged", (False, True))
 @pytest.mark.parametrize("acquire", (False, True))
-def test_local_file_session_closes_only_acquired_output_handles(tmp_path, backend, merged, acquire):
+def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acquire, monkeypatch):
     stdout = _TrackedOutput(str(tmp_path / "stdout.out"))
     stderr = stdout if merged else _TrackedOutput(str(tmp_path / "stderr.err"))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=stdout, error_file=stderr)
-    part_files = ExecutionClient(backend).file_session(spec)
-    # Creating an unstarted session only borrows application streams.
+    run = ExecutionClient(backend).create_run(spec)
     assert stdout.close_calls == stderr.close_calls == 0
+
+    async def submit(*args, **kwargs):
+        from pathlib import Path
+        Path(stdout.name).write_text("output")
+        Path(stderr.name).write_text("output")
+        return "job-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     if acquire:
-        asyncio.run(part_files.prepare_submission_async(spec=spec, allow_live_streams=True))
-        assert stdout.close_calls == stderr.close_calls == 0
-    part_files.close()
-    part_files.close()
+        run.run()
+    run.close()
+    run.close()
     assert stdout.close_calls == stderr.close_calls == int(acquire)
 
 
 @pytest.mark.parametrize("other", ("handle", "path", "absent"))
-def test_file_session_close_releases_owned_handles_after_error(tmp_path, other):
+def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkeypatch):
     first = _TrackedOutput(str(tmp_path / "out"), error=OSError("cannot close output"))
     second = _TrackedOutput(str(tmp_path / "err"))
     stderr = {"handle": second, "path": str(tmp_path / "err"), "absent": None}[other]
     spec = ExecutionSpec(
         ("true",), directory=tmp_path, output_file=first, error_file=stderr,
     )
-    files = ExecutionClient().file_session(spec)
-    asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
+    run = ExecutionClient(SupervisedBackend).create_run(spec)
+
+    async def submit(*args, **kwargs):
+        return "job-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    monkeypatch.setattr(run._binding, "submit", submit)
+    monkeypatch.setattr(run._binding, "observe", observe)
     with pytest.raises(OSError, match="cannot close output"):
-        files.close()
-    files.close()
+        run.run()
+    run.close()
     assert first.close_calls == 1
     assert second.close_calls == int(other == "handle")
 
@@ -74,7 +92,7 @@ def _managed_job():
     return native_run(binding, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
 
-def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):
+def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch):
     output = _TrackedOutput(str(tmp_path / "output.out"))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output, error_file=output)
     files = ExecutionClient().file_session(spec)
@@ -92,7 +110,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     drive_native(job)
     assert job.state is RunState.UNKNOWN
     assert output.close_calls == 0
-    files.close()
+    output.close()
     assert output.close_calls == 1
 
 
@@ -190,16 +208,16 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
     spec = ExecutionSpec(
         ("true",), directory=tmp_path, output_file=output, error_file=output,
     )
-    part_files = ExecutionClient(backend).file_session(spec)
+    run = ExecutionClient(backend).create_run(spec)
 
     def fail(_self, spec):
         raise OSError("flush failed")
 
     monkeypatch.setattr(FileSession, "_flush_declared_handles", fail)
     with pytest.raises(SubmissionNotStarted, match="flush failed"):
-        asyncio.run(part_files.prepare_submission_async(spec=spec, allow_live_streams=True))
-    part_files.close()
-    part_files.close()
+        run.run()
+    run.close()
+    run.close()
     assert output.close_calls == 1
 
 
@@ -240,7 +258,7 @@ def test_failed_new_output_replacement_leaves_original_artifact(tmp_path, monkey
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_file_collection_requires_closed_output_handles(tmp_path):
+def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path = tmp_path / "out"
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
@@ -249,13 +267,10 @@ def test_file_collection_requires_closed_output_handles(tmp_path):
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
-    manifest = session.files
-    with pytest.raises(RuntimeError, match="requires closed output handles"):
-        asyncio.run(session.finalize_async(status))
-    assert session.files is manifest
+    assert not hasattr(session, "_streams")
     assert output.close_calls == 0
 
-    session.close()
+    output.close()
     asyncio.run(session.discover_async(status))
     result = asyncio.run(session.finalize_async(status))
     assert result.captured_at is not None
@@ -272,12 +287,12 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     output = _TrackedOutput(str(tmp_path / "out"), error=error)
     run = ExecutionClient(SupervisedBackend, target=target).create_run(
         ExecutionSpec(
-            ("true",), directory=tmp_path, output_file="out" if remote else output,
+            ("true",), directory=tmp_path, output_file=output,
             staging=StagingSpec(local_root=tmp_path, remote_root="/remote"),
         ),
         detached=True,
     )
-    closed, submitted = [], []
+    submitted = []
 
     if remote:
         async def prepare(session, **kwargs):
@@ -290,19 +305,11 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
         submitted.append(True)
         return "native-1", ExecutionStatus(RunState.RUNNING)
 
-    def fail_close(session):
-        closed.append(session)
-        assert not hasattr(run, "_file_session")
-        raise error
-
     monkeypatch.setattr(run._binding, "submit", submit)
-    if remote:
-        monkeypatch.setattr(FileSession, "close", fail_close)
 
     with pytest.raises(SubmissionNotStarted if remote else OSError, match="close failed"):
         run.submit()
-    assert len(closed) == int(remote)
-    assert output.close_calls == int(not remote)
+    assert output.close_calls == 1
     assert submitted == ([] if remote else [True])
     assert not hasattr(run, "_file_session")
     if remote:

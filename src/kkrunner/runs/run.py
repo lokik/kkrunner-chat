@@ -7,6 +7,7 @@ postprocessing.  RunRecord is the authority for committed execution and file fac
 from __future__ import annotations
 
 import asyncio
+import os
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import replace
@@ -535,6 +536,11 @@ class Run:
                 await run_blocking(self._preprocess)
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
+            # The active submission owns output handles from the first file use.
+            handles = tuple(
+                value for value in (self._spec.output_file, self._spec.error_file)
+                if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
+            )
             # Only disk-backed history requires a durability barrier.
             request = await session.prepare_submission_async(
                 spec=self._spec,
@@ -553,18 +559,15 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
                 local_io = None
-                staging, session = session, None
-                if not staging.is_local:
+                session = None
+                if not self.client.target.is_local:
                     # Remote producers never borrow client output handles.
-                    staging.close()
-                else:
-                    # Only the actual live handles survive local staging.
-                    handles = staging.take_output_handles()
-                    if hasattr(self.client.backend.implementation, "stream"):
-                        from kkrunner.client.execution_request import local_call_io
+                    closing, handles = handles, ()
+                    _close_distinct(closing)
+                elif hasattr(self.client.backend.implementation, "stream"):
+                    from kkrunner.client.execution_request import local_call_io
 
-                        local_io = partial(local_call_io, self._spec, self.execution.directory)
-                del staging
+                    local_io = partial(local_call_io, self._spec, self.execution.directory)
                 follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
@@ -595,11 +598,7 @@ class Run:
                 _close_distinct(closing)
                 self._release_observation()
         except BaseException as exc:
-            if session is not None:
-                files = session.files
-                handles = session.take_output_handles()
-            else:
-                files = self.files
+            files = self.files if session is None else session.files
             if self._finish_failed_submission(exc, files=files, handles=handles):
                 raise self._exception from exc
             raise
