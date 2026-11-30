@@ -237,9 +237,15 @@ class Run:
     def file_message(self):
         return self._record.file_message
 
-    def _set_file_state(self, state, *, files=None):
+    def _set_file_state(self, file_state, *, files=None, file_failure_phase=None, file_message=None):
+        """Publish classified file progress against the current RunRecord."""
         with self._lock:
-            self._record = self._record.update_files(file_state=state, files=files)
+            self._record = self._record.update_files(
+                files=files, file_state=file_state,
+                file_failure_phase=file_failure_phase, file_message=file_message,
+            )
+            if self._exception is None and self._record.file_state == RunFileState.FAILED:
+                self._exception = OSError(self._record.file_message or "Run file processing failed")
 
     def _record_native(self, status, *, before=None, backend_id=None):
         with self._lock:
@@ -340,10 +346,6 @@ class Run:
                 return
 
             if record.file_state != RunFileState.READY:
-                def publish_progress(**fields):
-                    with self._lock:
-                        self._record = self._record.update_files(**fields)
-
                 # Release application output handles before collecting files.
                 closing, handles = handles, ()
                 close_error = None
@@ -352,7 +354,7 @@ class Run:
                 except Exception as exc:
                     close_error = exc
                 fields, error = await collect_result_files(
-                    record, close_error=close_error, publish_progress=publish_progress,
+                    record, close_error=close_error, publish_progress=self._set_file_state,
                 )
                 completion = fields
                 state = fields["file_state"]
@@ -401,7 +403,7 @@ class Run:
                 raise
             self._exception = exc
             if self.state.is_terminal:
-                # Interrupted collection publishes progress through publish_progress.
+                # Interrupted collection publishes progress before propagating.
                 # Preserve a classified result if its subsequent publication failed.
                 files = completion.get("files") if completion is not None else None
                 transfers = requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem)
@@ -435,7 +437,7 @@ class Run:
                 if record.is_active and completion is not None:
                     try:
                         # Commit before releasing the file reservation.
-                        self._persist_completion(record, **completion)
+                        self._set_file_state(**completion)
                     except BaseException:
                         if record.store is not None:
                             with self._lock:
@@ -634,7 +636,7 @@ class Run:
                         record.execution.target, shared_filesystem=files.shared_filesystem,
                     )
                     fields = skipped_collection_fields(files, transfers_files=transfers)
-                self._persist_completion(self._record, **fields)
+                self._set_file_state(**fields)
             # Otherwise retain the files needed by a possibly live producer.
         return cancelled
 
@@ -665,19 +667,6 @@ class Run:
         self._observation_lock = None
         if lock is not None:
             lock.release()
-
-    def _persist_completion(self, record, *, file_state, files=None,
-                            file_failure_phase=None, file_message=None):
-        """Publish the classified file outcome while the caller owns the reservation."""
-        with self._lock:
-            if record.store is None:
-                record = self._record
-            self._record = record.update_files(
-                files=files, file_state=file_state,
-                file_failure_phase=file_failure_phase, file_message=file_message,
-            )
-        if self._exception is None and self._record.file_state == RunFileState.FAILED:
-            self._exception = OSError(self._record.file_message or "Run file processing failed")
 
     def _result_or_raise(self):
         if self._exception is not None:

@@ -561,6 +561,7 @@ def test_uncertain_submission_preserves_application_files(tmp_path, monkeypatch)
 def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record, preprocessing=True)
+    run._record = record
     path = tmp_path / "out"
     path.write_text("answer")
     manifest = FileManifest(stdout=FileEntry(str(path)))
@@ -573,7 +574,7 @@ def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
     else:
         monkeypatch.setattr(manager.store, "update", fail)
     with pytest.raises(OSError, match="history unavailable"):
-        run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+        run._set_file_state(files=manifest, file_state=RunFileState.DONE)
     assert path.read_text() == "answer"
 
 
@@ -608,11 +609,11 @@ def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_p
     monkeypatch.setattr(FileManifest, "merge_result", counted)
     if tracked:
         with manager.store.observation_lock(record):
-            run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+            run._set_file_state(files=manifest, file_state=RunFileState.DONE)
         assert manager.store.get(record.id) == run.record
         assert run.record.project_id == "new-project"
     else:
-        run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+        run._set_file_state(files=manifest, file_state=RunFileState.DONE)
     assert run.exception is None
     assert len(calls) == 1
     assert run.files.stdout.local_path == str(path)
@@ -628,6 +629,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record, preprocessing=True)
+    run._record = record
     files = FileManifest(outputs=(
         FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
         FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
@@ -649,7 +651,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
         assert fields["files"].outputs[2].availability_state == "skipped"
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     with manager.store.observation_lock(record):
-        run._persist_completion(record, **fields)
+        run._set_file_state(**fields)
     saved = manager.store.get(record.id)
     assert saved.file_state is RunFileState.FAILED
     assert saved.file_failure_phase is FailurePhase.FILES
@@ -662,6 +664,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record, preprocessing=True)
+    run._record = record
     files = FileManifest(stdout=FileEntry(str(tmp_path / "out"), availability_state="skipped"))
     files = capture_result_files(files)
     from dataclasses import replace
@@ -675,7 +678,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     with manager.store.observation_lock(record):
-        run._persist_completion(record, **fields)
+        run._set_file_state(**fields)
     assert run.exception is None
     assert manager.store.get(record.id).file_state is RunFileState.DONE
 
