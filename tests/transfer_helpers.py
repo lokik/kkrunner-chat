@@ -90,7 +90,7 @@ class LoopbackFileTransfer(LocalTarget):
             source.resolve().relative_to(boundary.resolve())
         return await self.put_directory(source, destination)
 
-    async def _transfer_files(self, files, source_directory, destination_directory, transfer):
+    async def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
         source_root = Path(source_directory).expanduser().resolve()
         destination_root = Path(destination_directory).expanduser().resolve()
         pairs = relative_file_pairs(files, source_root, destination_root)
@@ -98,12 +98,17 @@ class LoopbackFileTransfer(LocalTarget):
         for source, destination in pairs:
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, destination, source=False)
-            result[os.fspath(destination)] = await transfer(source, destination)
+            version = await transfer(source, destination)
+            path = os.fspath(destination)
+            result[path] = version
+            if published is not None:
+                published[path] = version
         return result
 
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, self.put_file)
 
-    async def get_files(self, files, source_directory, destination_directory):
-        return await self._transfer_files(files, source_directory, destination_directory, self.get_file)
+    async def get_files(self, files, source_directory, destination_directory, *, published=None):
+        return await self._transfer_files(files, source_directory, destination_directory,
+                                          self.get_file, published=published)
 

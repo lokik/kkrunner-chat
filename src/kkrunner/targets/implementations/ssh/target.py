@@ -383,7 +383,7 @@ class SshTarget(Target):
                               compression, str(int(tree))))
 
     async def _transfer_files(self, files, source_directory, destination_directory, *, upload,
-                              expected_digest=None, overwrite=True):
+                              expected_digest=None, overwrite=True, published=None):
         local = Path(source_directory if upload else destination_directory).expanduser().resolve()
         remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
         source_root, destination_root = (local, remote) if upload else (remote, local)
@@ -414,14 +414,24 @@ class SshTarget(Target):
         # The caller owns publication and the local receiver writes into its
         # staging receipts directly. Only the remote producer needs JSON.
         receipts = {}
+        versions = {} if published is None else published
+
+        @contextmanager
+        def stage(receipt):
+            with staged_local_file(receipt.destination, overwrite=overwrite, receipt=receipt) as temporary:
+                yield temporary
+            # The context has completed atomic publication and verified the
+            # final fingerprint. Extraction alone cannot publish a receipt.
+            versions[os.fspath(receipt.destination)] = FileVersion(
+                receipt.destination, receipt.fingerprint, receipt.digest,
+            )
+
         with ExitStack() as stages:
             for source, target in pairs:
                 destination = transfer_path(destination_root, target, source=False)
                 received = SimpleNamespace(source=source, destination=destination,
                                            fingerprint=None, digest=None)
-                temporary = stages.enter_context(staged_local_file(
-                    destination, overwrite=overwrite, receipt=received,
-                ))
+                temporary = stages.enter_context(stage(received))
                 receipts[temporary.relative_to(destination_root).as_posix()] = received
             command = self._archive_command(send_archive, source_root, compression)
             local = partial(receive_archive, destination_root, compression=compression,
@@ -438,14 +448,14 @@ class SshTarget(Target):
                 received, = receipts.values()
                 if received.digest != expected_digest:
                     raise OSError(f"Historical result files have been overwritten: {received.destination}")
-        return {os.fspath(receipt.destination): FileVersion(
-                    receipt.destination, receipt.fingerprint, receipt.digest,
-                ) for receipt in receipts.values()}
+        return {os.fspath(receipt.destination): versions[os.fspath(receipt.destination)]
+                for receipt in receipts.values()}
 
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, upload=True)
 
-    async def get_files(self, files, source_directory, destination_directory):
-        return await self._transfer_files(files, source_directory, destination_directory, upload=False)
+    async def get_files(self, files, source_directory, destination_directory, *, published=None):
+        return await self._transfer_files(files, source_directory, destination_directory,
+                                          upload=False, published=published)
 
 

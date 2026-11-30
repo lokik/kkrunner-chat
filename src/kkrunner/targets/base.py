@@ -104,8 +104,12 @@ class Target:
     async def put_files(self, files, source_directory, destination_directory):
         raise NotImplementedError
 
-    async def get_files(self, files, source_directory, destination_directory):
-        """Publish exact files and return destination-keyed FileVersions."""
+    async def get_files(self, files, source_directory, destination_directory, *, published=None):
+        """Publish exact files and return destination-keyed FileVersions.
+
+        If supplied, published receives each verified local publication, even
+        when a later publication fails. An invalid archive publishes nothing.
+        """
         raise NotImplementedError
 
     async def query_files(self, sources, *, root=None, digest=False):
