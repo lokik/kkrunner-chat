@@ -254,6 +254,37 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
         assert len(read_attempts) == 1
 
 
+def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkeypatch):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+
+    reported = []
+
+    async def fail_output(self, kind, data):
+        # Both events occur before the worker can handle the stop request.
+        self.request_stop()
+        raise OSError("output unavailable")
+
+    monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
+    monkeypatch.setattr(
+        remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
+    )
+
+    async def check():
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=True, argv=[
+            sys.executable, "-c", "import time; print('payload', flush=True); time.sleep(20)",
+        ])
+        with os.fdopen(rd, "rb") as pipe:
+            await asyncio.wait_for(remote_process_worker._run(spec), 5)
+            assert pipe.read(1) == b"1"
+
+    asyncio.run(check())
+    outcome, = reported
+    assert outcome["state"] == "failed"
+    assert outcome["failure_phase"] == "execution"
+    assert outcome["file_error"] == "Failed to write process output: output unavailable"
+
+
 def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
