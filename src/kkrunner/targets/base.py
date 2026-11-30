@@ -137,11 +137,6 @@ class Target:
                                   root=os.fsdecode(root), grouped=True)
         return {source: checked_files(grouped[source]) for source in sources}
 
-    async def snapshot_file(self, source, *, destination=None, source_directory=None):
-        """Read a changing regular file, optionally confined to a source root."""
-        from kkrunner.files.transport import snapshot_file
-        return await snapshot_file(self, source, destination=destination, source_directory=source_directory)
-
     async def file_digest(self, path):
         """Return the SHA-256 digest of a regular file, or None."""
         item = (await self.query_files([path], digest=True))[0]

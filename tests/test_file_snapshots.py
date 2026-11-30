@@ -11,6 +11,7 @@ from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
+from kkrunner.files import transport as file_transport
 from kkrunner.runs import RunManager
 
 from .test_transport import _LoopbackSshTransport
@@ -122,14 +123,15 @@ def test_snapshot_cache_and_wildcard_concrete_file(tmp_path):
         FileAccess(run.execution.target).snapshot_file(run, "cache.bin", destination=local / "nested" / "other.dat")
 
 
-def test_target_requires_explicit_snapshot_implementation(tmp_path):
+def test_snapshot_requires_generic_stream_support(tmp_path):
     from kkrunner.targets.base import Target
 
+    assert not hasattr(Target, "snapshot_file")
     destination = tmp_path / "existing"
     destination.write_bytes(b"keep")
     for path in (None, destination):
         with pytest.raises(NotImplementedError):
-            asyncio.run(Target().snapshot_file("source", destination=path))
+            asyncio.run(file_transport.snapshot_file(Target(), "source", destination=path))
     assert destination.read_bytes() == b"keep"
 
 
@@ -141,10 +143,10 @@ def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(
 
     async def verify():
         transport = factory()
-        assert await transport.snapshot_file(source) == b"first"
-        assert await transport.snapshot_file(source, destination=target) == target
+        assert await file_transport.snapshot_file(transport, source) == b"first"
+        assert await file_transport.snapshot_file(transport, source, destination=target) == target
         source.write_bytes(b"second")
-        assert await transport.snapshot_file(source, destination=target) == target
+        assert await file_transport.snapshot_file(transport, source, destination=target) == target
 
     asyncio.run(verify())
     assert target.read_bytes() == b"second"
