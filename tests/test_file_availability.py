@@ -598,7 +598,9 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     stream = FileEntry(tmp_path / "out", availability_state="available")
     cache = FileEntry(tmp_path / "cache", "/remote/cache", availability_state="available",
                       remote_baseline=(10, 20))
-    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,))
+    output = FileEntry(tmp_path / "output", availability_state="available")
+    files = FileManifest(stdout=stream, stderr=stream, caches=(cache,),
+                         outputs=(output,)).freeze_outputs()
     assert files.skip_pending_files() is files
     assert files.fail_pending_files("irrelevant") is files
     assert files.retry_failed_files() is files
@@ -607,6 +609,8 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     updated = files.with_file_availabilities({stream.local_path: ("failed", "error")})
     assert updated.stdout.availability_state == updated.stderr.availability_state == "failed"
     assert updated.stdout.availability_message == updated.stderr.availability_message == "error"
+    assert updated.caches is files.caches
+    assert updated.outputs is files.outputs
     assert updated.caches[0] is cache
     assert updated.caches[0].remote_baseline == (10, 20)
     assert files.stdout.availability_state == "available"
@@ -1063,8 +1067,8 @@ def test_resolved_directory_root_is_a_concrete_member(tmp_path):
     assert directory.local_path == str(root)
     # Even if the root needs to be checked again, it cannot select new files.
     (root / "later").write_text("later")
-    pending = replace(resolved, outputs=(replace(directory, availability_state="pending"),
-                                         *(entry for entry in resolved.outputs if entry != directory)))
+    pending = resolved.with_file_availabilities({directory.local_path: ("pending", None)})
+    assert isinstance(pending.outputs, OutputFiles)
     checked = discover_local_files(pending)
     assert checked == resolved
 
@@ -1212,6 +1216,8 @@ def test_output_boundary_rejects_unexpanded_caches(tmp_path):
     files = FileManifest(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),))
     with pytest.raises(ValueError, match="concrete result manifest"):
         files.freeze_outputs()
+    with pytest.raises(ValueError, match="concrete result manifest"):
+        FileManifest(outputs=OutputFiles(), caches=files.caches)
 
 
 

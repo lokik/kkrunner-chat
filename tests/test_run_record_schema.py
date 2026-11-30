@@ -296,3 +296,14 @@ def test_output_membership_round_trips_independently_of_publication(entries):
     assert restored == frozen
     assert restored.freeze_outputs() is restored
     assert type(files.outputs) is tuple
+
+
+
+def test_materialized_output_rejects_unexpanded_cache_on_decode(tmp_path):
+    from dataclasses import asdict
+
+    files = FileManifest(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),))
+    data = asdict(files)
+    data["outputs"] = {"entries": []}
+    with pytest.raises(ValueError, match="concrete result manifest"):
+        FileManifest(**json.loads(json.dumps(data)))

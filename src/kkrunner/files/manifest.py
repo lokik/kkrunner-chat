@@ -455,6 +455,9 @@ class FileManifest:
             normalized = _file_entries(entries)
             if normalized is not entries:
                 object.__setattr__(self, name, normalized)
+        if isinstance(self.outputs, OutputFiles) and any(
+                entry.collect and entry.kind not in ("file", "directory") for entry in self.caches):
+            raise ValueError("File collection requires a concrete result manifest")
         if any(entry.kind not in ("pattern", "tree")
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
@@ -512,8 +515,6 @@ class FileManifest:
 
     def freeze_outputs(self):
         """Commit concrete output and cache membership before collection."""
-        if any(entry.collect and entry.kind not in ("file", "directory") for entry in self.caches):
-            raise ValueError("File collection requires a concrete result manifest")
         if isinstance(self.outputs, OutputFiles):
             return self
         return replace(self, outputs=OutputFiles(self.outputs))
@@ -634,20 +635,23 @@ class FileManifest:
             changed |= result is not entry
             return result
 
+        def mapped_collection(collection, role):
+            materialized = isinstance(collection, (InputFiles, OutputFiles))
+            entries = collection.entries if materialized else collection
+            transformed = tuple(mapped(entry, role) for entry in entries)
+            if all(before is after for before, after in zip(entries, transformed)):
+                return collection
+            return replace(collection, entries=transformed) if materialized else transformed
+
         changes = dict(
             stdout=mapped(self.stdout, "output"), stderr=mapped(self.stderr, "output"),
-            outputs=type(self.outputs)(tuple(mapped(x, "output") for x in self.outputs)),
-            caches=tuple(mapped(x, "cache") for x in self.caches),
+            outputs=mapped_collection(self.outputs, "output"),
+            caches=mapped_collection(self.caches, "cache"),
         )
         if not results_only:
-            inputs = self.inputs
-            entries = inputs.entries if isinstance(inputs, InputFiles) else inputs
-            transformed = tuple(mapped(x, "input") for x in entries)
-            if isinstance(inputs, InputFiles):
-                transformed = inputs if all(a is b for a, b in zip(entries, transformed)) else InputFiles(transformed)
             changes.update(input=mapped(self.input, "input"), stdin=mapped(self.stdin, "input"),
-                           inputs=transformed,
-                           failed_declarations=tuple(mapped(x, "diagnostic") for x in self.failed_declarations))
+                           inputs=mapped_collection(self.inputs, "input"),
+                           failed_declarations=mapped_collection(self.failed_declarations, "diagnostic"))
         if mapping is not None:
             changes["mapping"] = mapping
         return replace(self, **changes) if changed else self
