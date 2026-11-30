@@ -256,7 +256,8 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
 
         output_path = request["output_file"]
         error_path = request["error_file"]
-        for path in (output_path, error_path):
+        channels = stream_paths(output_path, error_path)
+        for path in channels.values():
             if path is not None:
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
         prepare_target_outputs(request)
@@ -279,8 +280,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 "argv": execution["argv"],
                 "directory": os.fspath(directory),
                 "stdin": execution["stdin"],
-                "output_file": output_path,
-                "error_file": error_path,
+                "channels": channels,
                 "receipt_id": receipt_id,
                 "socket_path": socket_path,
                 "detached": request["detached"],
@@ -355,4 +355,4 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 raise SubmissionNotStarted(str(exc)) from exc
             raise
 
-    return {**status_reply(RunState.RUNNING), "remote_id": remote_id}, stream_paths(output_path, error_path)
+    return {**status_reply(RunState.RUNNING), "remote_id": remote_id}, channels

@@ -412,8 +412,7 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
                 "import sys,time; print('stdout', flush=True); print('stderr', file=sys.stderr, flush=True); time.sleep(.1)",
             ],
             "directory": str(tmp_path),
-            "output_file": str(tmp_path / "stdout"),
-            "error_file": str(tmp_path / "stderr"),
+            "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
             "receipt_id": "a" * 32,
             "ready_fd": wr,
             "socket_path": worker_socket_path,
@@ -436,8 +435,8 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
             remote_id,
             out,
             err,
-            stdout_path=spec["output_file"],
-            stderr_path=spec["error_file"],
+            stdout_path=spec["channels"]["out"],
+            stderr_path=spec["channels"]["err"],
         )
         assert terminal["state"] == "finished"
         assert out.getvalue() == b"stdout\n"
@@ -611,8 +610,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
     spec = {
         "argv": ["this-command-must-not-launch"],
         "directory": str(tmp_path),
-        "output_file": None,
-        "error_file": None,
+        "channels": {"out": None, "err": None},
         "receipt_id": receipt,
         "ready_fd": write_fd,
         "socket_path": worker_socket_path,
@@ -717,8 +715,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         "argv": [sys.executable, "-c", "pass"],
         "directory": str(tmp_path),
         "stdin": str(original_input),
-        "output_file": None,
-        "error_file": None,
+        "channels": {"out": None, "err": None},
         "receipt_id": receipt_id,
         "ready_fd": writer,
         "socket_path": worker_socket_path,

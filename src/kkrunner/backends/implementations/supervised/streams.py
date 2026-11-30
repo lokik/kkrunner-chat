@@ -103,9 +103,8 @@ class SupervisorStreams:
     parent directory; never pass a shared directory.
     """
 
-    def __init__(self, stdout_path=None, stderr_path=None):
-        self.channels = {kind: _Channel(path)
-                         for kind, path in stream_paths(stdout_path, stderr_path).items()}
+    def __init__(self, channels):
+        self.channels = {kind: _Channel(path) for kind, path in channels.items()}
         # Explicit cancellation or loss of the attached owner stops execution.
         self.stop_requested = asyncio.Event()
         self._connections = set()

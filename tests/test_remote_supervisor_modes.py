@@ -17,8 +17,7 @@ def _spec(tmp_path, ready_fd, *, detached, argv=None):
     return {
         "argv": argv or [sys.executable, "-c", "import time; time.sleep(20)"],
         "directory": str(tmp_path),
-        "output_file": str(tmp_path / "stdout"),
-        "error_file": str(tmp_path / "stderr"),
+        "channels": {"out": str(tmp_path / "stdout"), "err": str(tmp_path / "stderr")},
         "receipt_id": "a" * 32,
         "ready_fd": ready_fd,
         "socket_path": os.path.join(tempfile.mkdtemp(prefix="kkrunner-test-"), "socket"),
@@ -321,7 +320,7 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
             ],
         )
         if merged:
-            spec["error_file"] = spec["output_file"]
+            del spec["channels"]["err"]
         return_code = await asyncio.wait_for(remote_process_worker._run(spec), 5)
         with os.fdopen(rd, "rb") as pipe:
             assert pipe.read(1) == b"1"
@@ -414,9 +413,9 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
             "from pathlib import Path; import sys; print('first', flush=True); "
             "print('warning', file=sys.stderr, flush=True); Path('started').touch()",
         ])
-        spec["output_file"] = None
+        spec["channels"]["out"] = None
         if not named_stderr:
-            spec["error_file"] = None
+            spec["channels"]["err"] = None
         connection = _initial_connection(spec)
         task = asyncio.create_task(remote_process_worker._run(spec))
         try:
@@ -638,7 +637,7 @@ def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_pat
             "threading.Thread(target=lambda: os.write(2, b'x' * (8 * 1024 * 1024)), daemon=True).start(); "
             "time.sleep(.2); os.write(1, b'fail'); time.sleep(20)",
         ])
-        spec["error_file"] = None
+        spec["channels"]["err"] = None
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         spec["initial_follower_fd"] = supervisor.detach()

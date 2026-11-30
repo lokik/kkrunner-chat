@@ -92,10 +92,7 @@ def _set_active_state(active, facts):
 
 
 async def _run(spec):
-    streams = SupervisorStreams(
-        spec.get("output_file"),
-        spec.get("error_file"),
-    )
+    streams = SupervisorStreams(spec["channels"])
     detached = spec["detached"]
     outcome = status_reply(RunState.FAILED, _LAUNCH_FAILURE_RETURN_CODE,
                            failure_phase=FailurePhase.LAUNCH)
