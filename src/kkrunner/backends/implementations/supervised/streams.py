@@ -99,6 +99,7 @@ class _Connection:
 class SupervisorStreams:
     """One event loop writes the spools and fans out output to followers.
 
+    Output parent directories are prepared by the launcher.
     start() takes ownership of the supplied socket's dedicated temporary
     parent directory; never pass a shared directory.
     """
@@ -117,7 +118,6 @@ class SupervisorStreams:
         try:
             for channel in self.channels.values():
                 if channel.path is not None:
-                    Path(channel.path).parent.mkdir(parents=True, exist_ok=True)
                     channel.spool = open_new_output(channel.path, "w+b", buffering=0)
             self._server = await asyncio.start_unix_server(self._start_connection, self.socket_path)
             os.chmod(self.socket_path, 0o600)

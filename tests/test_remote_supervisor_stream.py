@@ -169,13 +169,18 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
 
     async def check():
         out, err = io.BytesIO(), io.BytesIO()
-        target = tmp_path / "merged"
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        (logs / "stale").write_bytes(b"old")
+        target = logs / "merged"
         reply = await asyncio.wait_for(backend.SupervisedBackend.submit_and_follow(
             {
                 "directory": str(tmp_path),
                 "argv": [sys.executable, "-c", "import os; os.write(1, b'out'); os.write(2, b'err')"],
-                "output_file": "merged",
-                "error_file": str(target) if merged else "stderr",
+                "output_file": "logs/merged",
+                "error_file": str(target) if merged else "logs/stderr",
+                "output_files": ["logs"],
+                "output_directories": ["logs"],
                 "detached": False,
             },
             stdout=out, stderr=err, started=lambda reply: None,
@@ -185,8 +190,11 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
         assert err.getvalue() == (b"" if merged else b"err")
         assert initial_cursors == ([{"out": 0}] if merged else [{"out": 0, "err": 0}])
         assert projections == ([{"out": str(target)}] if merged else
-                               [{"out": str(target), "err": str(tmp_path / "stderr")}])
+                               [{"out": str(target), "err": str(logs / "stderr")}])
+        assert not (logs / "stale").exists()
         assert target.read_bytes() == out.getvalue()
+        if not merged:
+            assert (logs / "stderr").read_bytes() == err.getvalue()
 
     asyncio.run(check())
 
@@ -836,6 +844,7 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
     async def run():
         output = tmp_path / "out"
         error = (tmp_path if same_directory else tmp_path / "nested") / "err"
+        error.parent.mkdir(exist_ok=True)
         streams = _streams(output, error)
         await streams.start(_socket_path())
         events = []
