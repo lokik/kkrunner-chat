@@ -65,14 +65,14 @@ async def receive(reader):
             raise ValueError("Unknown supervisor stream protocol")
         while True:
             code, offset, length = _HEADER.unpack(await reader.readexactly(_HEADER.size))
+            if code != b"T" and code not in _BACK:
+                raise ValueError("Invalid supervisor channel")
             if length > (_MAX_REQUEST if code == b"T" else _CHUNK):
                 raise ValueError("Oversized supervisor frame")
             payload = await reader.readexactly(length)
             if code == b"T":
                 yield "terminal", 0, json.loads(payload)
                 return
-            if code not in _BACK:
-                raise ValueError("Invalid supervisor channel")
             yield _BACK[code], offset, payload
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
