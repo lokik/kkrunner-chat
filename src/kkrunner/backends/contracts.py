@@ -91,8 +91,10 @@ class Backend:
     """Static native operation namespace and common option validation.
 
     Session-bound backends implement asynchronous ``stream(request, **options)``
-    for native execution. Durable backends implement submit, status, cancel,
-    recover and follow. Only backends with ACKNOWLEDGE expose receipt
+    for native execution. Durable backends implement submit, status and cancel,
+    with recover where supported. Slurm's client-side scheduler wait uses a
+    standalone output observation instead of a native follow operation.
+    Only backends with ACKNOWLEDGE expose receipt
     acknowledgement operations.
     Short operations are synchronous and exchange JSON-compatible values.
     ``follow(ref, stdout, stderr, **options)`` is asynchronous and borrows its

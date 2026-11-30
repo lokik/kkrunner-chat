@@ -29,7 +29,7 @@ def test_backend_imports_in_fresh_interpreter(kind):
     elif kind == "psij":
         expected = expected - {"recover"}
     elif kind == "slurm":
-        expected = expected | {"status_many"}
+        expected = (expected - {"follow"}) | {"status_many"}
     assert set(json.loads(result.stdout)) == expected
 
 
@@ -66,9 +66,10 @@ def test_operation_command_dispatches_static_method(kind):
 @pytest.mark.parametrize("kind", ("direct", "kkrunner", "psij", "slurm"))
 def test_backend_operation_reference_is_well_formed(kind):
     backend = backend_class(kind)
-    operation = Operation.for_backend(backend, "follow")
+    method = "status_many" if kind == "slurm" else "follow"
+    operation = Operation.for_backend(backend, method)
     assert operation.backend is backend
-    assert operation.method == "follow"
+    assert operation.method == method
     assert operation.function is None
 
 

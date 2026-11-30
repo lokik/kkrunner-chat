@@ -15,6 +15,8 @@ from kkrunner.backends.implementations.slurm.backend import SlurmBackend
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.client.contracts import OutputSubscription
 from kkrunner.execution import RunState
+from kkrunner.remote.handles import decode_handle
+from kkrunner.support.growing_file_tail import controlled_named_files
 from kkrunner.targets.contracts import Operation
 
 
@@ -124,8 +126,9 @@ async def wait_slurm(target, identity, *, recent_output=None):
             _condition.notify_all()
 
 
-async def follow_slurm(target, operation, identity, on_output, *, subscription=None, **options):
-    """Keep the scheduler wait separate from optional named-file delivery."""
+async def follow_slurm(target, identity, on_output, *, subscription=None, **options):
+    """Keep native scheduler coordination separate from optional file delivery."""
+    decode_handle(identity, expected_kind="slurm")
     if not (options.get("stdout_path") or options.get("stderr_path")):
         return await wait_slurm(target, identity)
     if subscription is None:
@@ -144,7 +147,7 @@ async def follow_slurm(target, operation, identity, on_output, *, subscription=N
     ))
     try:
         return await target.follow(
-            operation, identity, receive, subscription=subscription,
+            Operation.standalone(controlled_named_files), None, receive, subscription=subscription,
             completion=completion, **options,
         )
     finally:

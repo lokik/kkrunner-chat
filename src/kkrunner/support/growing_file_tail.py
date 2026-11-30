@@ -352,8 +352,8 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 
 @portable
 @depends_on(observe_file_subscription)
-async def controlled_named_files(completion, stdout, stderr, *, stdout_path, stderr_path,
-                                 stdout_offset, stderr_offset, poll_interval=0.2,
+async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None, stderr_path=None,
+                                 stdout_offset=0, stderr_offset=0, poll_interval=0.2,
                                  output=True, control=None):
     """Observe named output with pending or already known native completion."""
     facts, drained, error = await observe_file_subscription(

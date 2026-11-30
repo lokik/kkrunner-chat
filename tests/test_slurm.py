@@ -792,3 +792,43 @@ def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, tmp_path, 
         assert "status" not in receipt
     else:
         assert receipt["status"]["state"] == "running"
+
+
+@pytest.mark.parametrize("with_files", [False, True])
+def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch, with_files):
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Invalid identity must not start observation")
+    monkeypatch.setattr(waits, "wait_slurm", unexpected)
+    monkeypatch.setattr(LocalTarget, "follow", unexpected)
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        asyncio.run(follow_native(
+            SlurmBackend, LocalTarget(), "invalid", lambda *_: None,
+            stdout_path="out" if with_files else None,
+        ))
+
+
+def test_slurm_file_observation_is_standalone_portable_rpc(monkeypatch, tmp_path):
+    import sys
+    from kkrunner.targets import SshTarget
+
+    path = tmp_path / "out"
+    path.write_bytes(b"output")
+    monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
+    target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
+    observed = []
+
+    async def wait(actual_target, identity, *, recent_output=None):
+        assert actual_target is target
+        observed.append(identity)
+        return status_reply(RunState.FINISHED, 0)
+
+    monkeypatch.setattr(waits, "wait_slurm", wait)
+    data = []
+    facts = asyncio.run(asyncio.wait_for(follow_native(
+        SlurmBackend, target, handle(), lambda chunk, kind: data.append((kind, chunk)),
+        stdout_path=str(path), subscription=OutputSubscription(True),
+    ), 5))
+    assert observed == [handle()]
+    assert facts["state"] == "finished"
+    assert facts["output_drained"] is True
+    assert data == [("out", b"output")]
