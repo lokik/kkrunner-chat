@@ -639,3 +639,30 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
         assert run._loop is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("first_submit_only", [False, True])
+def test_rejected_competing_submission_does_not_release_active_caller(tmp_path, first_submit_only):
+    execution = _ControlledExecution()
+    client = ExecutionClient()
+    spec = ExecutionSpec(("program",), directory=tmp_path)
+    run = native_run(execution, client.file_session(spec), client=client, spec=spec, detached=True)
+
+    async def scenario():
+        first = asyncio.create_task(run.submit_async() if first_submit_only else run.run_async())
+        try:
+            assert await asyncio.to_thread(execution.entered.wait, 5)
+            with pytest.raises(RuntimeError, match="already submitted"):
+                await run.submit_async()
+            with pytest.raises(RuntimeError, match="already submitted"):
+                await run.run_async()
+            with pytest.raises(RuntimeError, match="Cannot close resources"):
+                run.close()
+        finally:
+            execution.cancelled.set()
+            execution.release.set()
+            await asyncio.wait_for(first, 5)
+        if first_submit_only:
+            await run.wait_async()
+
+    asyncio.run(scenario())

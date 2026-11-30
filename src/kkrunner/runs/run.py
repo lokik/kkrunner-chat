@@ -456,13 +456,9 @@ class Run:
         if not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
-        self._begin_submission()
-        try:
-            await self._submit_impl(validate_inputs, observe=False, on_submitted=on_submitted)
-        finally:
-            self._end_active_call()
+        await self._submit_impl(validate_inputs, observe=False, on_submitted=on_submitted)
 
-    def _begin_submission(self):
+    async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         with self._lock:
             if self._phase is _ClientPhase.CLOSED:
                 raise RuntimeError("Run is closed")
@@ -475,8 +471,6 @@ class Run:
             if self._spec is None:
                 raise SubmissionNotStarted("An observation-only Run cannot submit")
             self._phase = _ClientPhase.ACTIVE
-
-    async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         manager = self.manager
         try:
             if manager is not None:
@@ -567,6 +561,8 @@ class Run:
             if self._finish_failed_submission(exc):
                 raise self._exception from exc
             raise
+        finally:
+            self._end_active_call()
 
     def _finish_failed_submission(self, exc):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
@@ -749,11 +745,7 @@ class Run:
             return self._result_or_raise()
         if self.backend_id is not None:
             return await self.wait_async()
-        self._begin_submission()
-        try:
-            await self._submit_impl(validate_inputs, on_submitted=on_submitted)
-        finally:
-            self._end_active_call()
+        await self._submit_impl(validate_inputs, on_submitted=on_submitted)
         return self._result_or_raise()
 
     def refresh(self):
