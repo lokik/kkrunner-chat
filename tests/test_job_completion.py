@@ -66,12 +66,30 @@ def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
     run = ExecutionClient().create_run(
         ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
     )
+    session = run._file_session
     outcome = run.run()
+    assert run._file_session is None
 
     def unexpected():
         pytest.fail("A settled Run has already released its file session")
 
-    monkeypatch.setattr(run._file_session, "close", unexpected)
+    monkeypatch.setattr(session, "close", unexpected)
     run.close()
     run.close()
     assert run.wait() is outcome
+
+
+@pytest.mark.parametrize("operation", ["close", "cancel", "run"])
+def test_direct_client_drops_file_session_after_last_operation(tmp_path, operation):
+    import weakref
+    from kkrunner.backends import DirectBackend
+
+    spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path)
+    run = ExecutionClient(DirectBackend).create_run(spec)
+    session = weakref.ref(run._file_session)
+    result = getattr(run, operation)()
+    if operation == "cancel":
+        result.result(timeout=5)
+    assert run._file_session is None
+    assert session() is None
+    assert run.spec is spec

@@ -176,18 +176,12 @@ class _Execution:
 class DirectExecution(_Execution):
     """Backend binding for session-owned execution and its native status messages."""
 
-    def __init__(self, backend, transport, *, local_io=None):
-        super().__init__(backend, transport)
-        self._local_io = local_io
-
     def configure_observation(self, *, stream_offsets, stream_paths):
         if any(offset not in (None, 0) for offset in stream_offsets.values()):
             raise ValueError("Session-bound execution requires empty output streams")
         super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
-        # The submission-only callback must not retain the staging session.
-        local_io, self._local_io = self._local_io, None
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
         request = self._submission_request(request)
         try:
             use_stdin = True
@@ -248,7 +242,7 @@ class DirectExecution(_Execution):
 class ManagedExecution(_Execution):
     """Backend binding for independently observable supervisor/scheduler jobs."""
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
         request = self._submission_request(request)
         if not submit_only and BackendCapability.SUBMIT_AND_FOLLOW in self.backend.supports:
             facts = await self._open_call(
@@ -263,12 +257,12 @@ class ManagedExecution(_Execution):
         )
 
 
-def bind_execution(backend, transport, *, local_io=None, attachment=False):
+def bind_execution(backend, transport, *, attachment=False):
     """Choose backend semantics once, outside the generic client Job."""
     mode = backend.implementation.execution_mode
     if mode == "direct":
         if not attachment:
-            return DirectExecution(backend, transport, local_io=local_io)
+            return DirectExecution(backend, transport)
         # A direct attachment observes saved files; it never submits a job.
     elif mode != "managed":
         raise ValueError(f"Unknown backend execution mode: {mode!r}")

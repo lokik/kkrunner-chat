@@ -33,7 +33,7 @@ class _BackendExecution:
         if not isinstance(stream_offsets, dict):
             raise TypeError("stream offsets must be a mapping")
 
-    async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
+    async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None):
         self.submit_calls += 1
         if self.submit_error is not None:
             # A lost reply is not a proof of non-submission.
