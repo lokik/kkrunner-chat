@@ -139,28 +139,37 @@ def _result_availability(kind, entry, state, required, *, remote=False):
     return state, None
 
 
-def bind_cache_baselines(entries):
+def bind_cache_baselines(entries, signatures=None):
     """Attach target observations to named cache entries, retaining unmatched paths.
 
-    At staging, exact declarations and tree roots can already own their
-    observations. At discovery, expanded members can own the remaining ones.
-    Unmatched observations remain remote-only cleanup references.
+    Staging supplies raw signatures; discovery consumes recorded remote-only
+    references. Only unmatched observations need a new cleanup reference.
     """
+    from kkrunner.files.manifest import FileEntry
+
     named = []
     before = {}
     for entry in entries:
         if entry.local_path is None and entry.remote_baseline is not None:
-            before[entry.remote_path] = entry
+            before[entry.remote_path] = (entry.remote_baseline, entry)
         else:
             named.append(entry)
+    if signatures:
+        before.update((path, (signature, None)) for path, signature in signatures.items())
     if not before:
         return tuple(named)
 
     def bind(entry):
         observation = before.pop(entry.remote_path, None) if not entry.is_pattern() else None
-        return entry if observation is None else replace(entry, remote_baseline=observation.remote_baseline)
+        return entry if observation is None else replace(entry, remote_baseline=observation[0])
 
-    return (*map(bind, named), *before.values())
+    return (*map(bind, named), *(
+        reference if reference is not None else FileEntry(
+            remote_path=path, remote_baseline=signature,
+            kind="directory" if signature == ("directory",) else "file",
+        )
+        for path, (signature, reference) in before.items()
+    ))
 
 
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
