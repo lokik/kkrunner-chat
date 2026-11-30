@@ -693,8 +693,6 @@ def test_missing_parent_falls_back_to_polling_and_native_wakeup(tmp_path, source
 
 
 def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_path, monkeypatch):
-    import os
-
     # Count reads on the portable seek/read path as well.
     monkeypatch.delattr(os, "pread", raising=False)
     from kkrunner.support.growing_file_tail import read_output_chunks
@@ -1431,7 +1429,7 @@ def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypat
     asyncio.run(check())
 
 
-@pytest.mark.skipif(not hasattr(__import__("os"), "pread"), reason="POSIX positional reads")
+@pytest.mark.skipif(not hasattr(os, "pread"), reason="POSIX positional reads")
 def test_shared_reader_does_not_move_producer_cursor(tmp_path):
     path = tmp_path / "out"
     offsets = {"out": 0}
