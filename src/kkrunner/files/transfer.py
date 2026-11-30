@@ -5,6 +5,7 @@ import os
 
 from kkrunner.files.staging import _staged_local_file, _staged_directory
 from kkrunner.files.queries import directory_entries
+from kkrunner.files.fingerprints import stat_identity
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -103,7 +104,7 @@ def transfer_path(root, name, *, source):
 
 
 @portable
-@depends_on(transfer_path, directory_entries)
+@depends_on(transfer_path, directory_entries, stat_identity)
 def send_archive(directory, compression="", tree=False):
     """Stream exact pairs or one complete tree with tarfile's native codec."""
     import json
@@ -157,9 +158,7 @@ def send_archive(directory, compression="", tree=False):
                 info.pax_headers["kkrunner.mtime_ns"] = str(before.st_mtime_ns)
                 archive.addfile(info, stream)
                 after = path.stat()
-                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns
-                ):
+                if stat_identity(before) != stat_identity(after):
                     raise RuntimeError(f"File changed while transferring: {path}")
         # A tar EOF by itself is insufficient: closing an archive on an
         # exception can still write a valid trailer.

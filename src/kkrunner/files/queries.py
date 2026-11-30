@@ -6,6 +6,7 @@ import stat
 from pathlib import Path
 
 
+from kkrunner.files.fingerprints import stat_identity
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -45,7 +46,7 @@ def _file_kind(mode):
 
 
 @portable
-@depends_on(_sources, file_digest, _file_kind)
+@depends_on(_sources, file_digest, _file_kind, stat_identity)
 def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
@@ -57,11 +58,6 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
     import glob
     import os
     from pathlib import Path
-
-    def identity(info):
-        # Exclude atime: reading contents may update it.
-        return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
-                info.st_mtime_ns, info.st_ctime_ns)
 
     sources = _sources(sources)
 
@@ -114,7 +110,7 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False):
             item = {"path": path, "status": "ok", "size": info.st_size, "mtime_ns": info.st_mtime_ns, "type": kind}
             if digest and kind == "file":
                 item["digest"] = file_digest(path)
-                if identity(os.stat(path)) != identity(info):
+                if stat_identity(os.stat(path)) != stat_identity(info):
                     raise OSError(errno.EAGAIN, "File changed while observing contents", path)
         except FileNotFoundError:
             item = {"path": path, "status": "missing"}
