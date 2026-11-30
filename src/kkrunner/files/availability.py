@@ -331,5 +331,9 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         result_files,
         output_versions=snapshot_paths(paths, sync=sync, previous=previous,
                                        digest_regular_files=digest_regular_files),
+        # Baselines are needed only until collection succeeds. Keep the
+        # exact cache namespace (including remote-only paths) for deletion.
+        caches=tuple(cache if cache.before is None else replace(cache, before=None)
+                     for cache in result_files.caches),
         captured_at=datetime.now(timezone.utc).isoformat(),
     )
