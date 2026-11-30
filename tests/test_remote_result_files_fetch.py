@@ -93,9 +93,10 @@ async def _download_resolved(access, entry, *, source_directory, expected_digest
 
 
 def _freeze_historical_outputs(record):
+    from kkrunner.execution import ExecutionStatus
+
     session = FileSession.from_attachment(record.execution.target, record.execution, record.files)
-    asyncio.run(session._resolve_result_patterns(False))
-    return session.files
+    return asyncio.run(session.discover_async(ExecutionStatus(RunState.CANCELLED)))
 
 
 def _download_discovered(access, run, paths):
@@ -2232,8 +2233,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
         ),
     ))
     session = FileSession.from_attachment(target, record.execution, record.files)
-    asyncio.run(session._resolve_result_patterns(True))
-    frozen = session.files
+    frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
     assert {entry.local_path for entry in frozen.outputs if not frozen.is_pattern(entry)} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
@@ -2335,8 +2335,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     )
     session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), files,
                           WorkingDirectory(local, remote))
-    asyncio.run(session._resolve_result_patterns(True))
-    frozen = session.files
+    frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert len(frozen.outputs) == 2
     assert all(entry.availability_state == "pending" for entry in frozen.outputs)
     assert all(entry.optional == optional for entry in frozen.outputs)
@@ -2465,3 +2464,33 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     assert partial.stderr.availability_state == "failed"
     assert partial.stderr.version is None
     assert partial.caches[0].version is None
+
+
+def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_name(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner.execution import ExecutionStatus
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    path = "out[1]"
+    (remote / path).write_text("literal output")
+    target = SshTarget("loopback")
+    stream = FileEntry(local / path, remote / path, availability_state="pending")
+    # This declaration has no target-side location and cannot participate in
+    # remote collection. Its spelling is also a literal stdout pathname.
+    declaration = FileEntry(local / path, kind="pattern", availability_state="skipped")
+    record = RunRecord.new(
+        directory=local, remote_directory=remote, target=target,
+        files=FileManifest(stdout=stream, caches=(declaration,),
+                           mapping=FileMapping(local, remote, output_sync="always")),
+    )
+    record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
+                     file_state=RunFileState.COLLECTING)
+    fields, error = asyncio.run(collect_result_files(record))
+    assert error is None
+    files = fields["files"]
+    assert files.stdout.availability_state == "available"
+    assert files.stdout.version.is_current()
+    assert files.caches == (declaration,)
+    assert (local / path).read_text() == "literal output"

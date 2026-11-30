@@ -513,7 +513,7 @@ class FileSession:
                         mark(path, "available" if present else "skipped")
         finally:
             def publish(entry, *, output=False):
-                if entry is None or entry.local_path is None:
+                if entry is None or entry.local_path is None or entry.kind in ("pattern", "tree"):
                     return entry
                 state, message = progress.get(entry.local_path, {}).get(
                     "availability", (entry.availability_state, entry.availability_message),
