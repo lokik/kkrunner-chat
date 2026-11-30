@@ -143,10 +143,12 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
     """Read bounded chunks from the original files, never a replacement path.
 
     A None cursor starts at EOF; numeric cursors cannot silently rewind.
+    A frozen range already has its sources opened by output_sizes().
     """
     import os
 
-    open_output_sources(paths, sources)
+    if max_sizes is None:
+        open_output_sources(paths, sources)
     for kind in paths:
         if kind not in sources:
             continue
