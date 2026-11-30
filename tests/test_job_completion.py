@@ -60,3 +60,18 @@ def test_result_is_not_published_before_completion_callback_finishes(tmp_path, c
         assert "Completion observer failed" in caplog.text
     finally:
         run.close()
+
+
+def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
+    run = ExecutionClient().create_run(
+        ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
+    )
+    outcome = run.run()
+
+    def unexpected():
+        pytest.fail("A settled Run has already released its file session")
+
+    monkeypatch.setattr(run._file_session, "close", unexpected)
+    run.close()
+    run.close()
+    assert run.wait() is outcome

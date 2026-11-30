@@ -368,8 +368,7 @@ class Job:
             before_submission = self.state == RunState.NEW
             if before_submission:
                 try:
-                    self._run._record_native(replace(self.status(), state=RunState.CANCELLED))
-                    idle = self._run._claim_idle_cancellation()
+                    idle = self._run._cancel_before_submission()
                 except BaseException as exc:
                     future.set_exception(exc)
                     return future

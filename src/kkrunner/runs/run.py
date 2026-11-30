@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
+from enum import Enum, auto
 from threading import RLock
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
@@ -23,6 +24,14 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
+
+
+class _ClientPhase(Enum):
+    """Lifetime of this client handle, not the native computation."""
+    IDLE = auto()
+    ACTIVE = auto()
+    SETTLED = auto()
+    CLOSED = auto()
 
 
 class Run:
@@ -58,8 +67,7 @@ class Run:
         if owned_resources is not None and not isinstance(owned_resources, ExecutionResources):
             raise TypeError("owned_resources must be ExecutionResources or None")
         self._owned_resources = owned_resources
-        self._busy = False
-        self._closed = False
+        self._phase = _ClientPhase.IDLE
         self._file_session = file_session
         self.client = client
         self.manager = manager
@@ -71,7 +79,6 @@ class Run:
         self.callback = callback
         self.result = None
         self._exception = None
-        self._settled = False
         # One lock for the client lifecycle and its native operations.
         self._lock = RLock()
         self._observation_lock = observation_lock
@@ -421,7 +428,7 @@ class Run:
                 logging.getLogger(__name__).exception("Completion observer failed")
             finally:
                 with self._lock:
-                    self._settled = True
+                    self._phase = _ClientPhase.SETTLED
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
@@ -438,20 +445,19 @@ class Run:
         try:
             await self._submit_impl(validate_inputs, observe=False, on_submitted=on_submitted)
         finally:
-            with self._lock:
-                self._busy = False
+            self._end_active_call()
 
     def _begin_submission(self):
         with self._lock:
-            if self._closed:
+            if self._phase is _ClientPhase.CLOSED:
                 raise RuntimeError("Run is closed")
-            if self._settled and isinstance(self._exception, asyncio.CancelledError):
+            if self._phase is _ClientPhase.SETTLED and isinstance(self._exception, asyncio.CancelledError):
                 raise self._exception
-            if self._busy or self._settled:
+            if self._phase is not _ClientPhase.IDLE:
                 raise RuntimeError("Run already submitted")
             if self._record.state != RunState.NEW or self._record.file_state != RunFileState.NEW:
                 raise RuntimeError(f"Run is already {self._record.state.value}")
-            self._busy = True
+            self._phase = _ClientPhase.ACTIVE
  
     async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         manager = self.manager
@@ -529,7 +535,7 @@ class Run:
                 self._release_observation()
         except BaseException as exc:
             # Completion owns accepted observations; do not settle them twice.
-            if self._settled:
+            if self._phase is _ClientPhase.SETTLED:
                 raise
             if self._finish_failed_submission(exc):
                 raise self._exception from exc
@@ -565,22 +571,27 @@ class Run:
                 # Otherwise retain the files needed by a possibly live producer.
         finally:
             with self._lock:
-                self._settled = True
+                self._phase = _ClientPhase.SETTLED
         return cancelled
 
-    def _claim_idle_cancellation(self):
-        """Called under the native-operation lock after committing pre-launch cancellation."""
-        if self._busy or self._settled:
+    def _cancel_before_submission(self):
+        """Commit cancellation and claim idle cleanup under the native-operation lock."""
+        if self._phase is _ClientPhase.CLOSED:
+            raise RuntimeError("Run is closed")
+        self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
+        if self._phase is not _ClientPhase.IDLE:
             return False
-        self._busy = True
+        self._phase = _ClientPhase.ACTIVE
         return True
 
     def _finish_idle_cancellation(self):
-        try:
-            self._finish_failed_submission(asyncio.CancelledError("Run was cancelled before submission"))
-        finally:
-            with self._lock:
-                self._busy = False
+        self._finish_failed_submission(asyncio.CancelledError("Run was cancelled before submission"))
+
+    def _end_active_call(self):
+        """Release a non-settling call without reopening a completed handle."""
+        with self._lock:
+            if self._phase is _ClientPhase.ACTIVE:
+                self._phase = _ClientPhase.IDLE
 
     @contextmanager
     def _end_file_ownership(self, *, preserve=True, suppress_errors=False):
@@ -665,21 +676,21 @@ class Run:
     def wait(self):
         """Observe and finalize an already submitted execution in this thread."""
         from kkrunner.support.async_utils import run_coro_sync
-        if self._settled:
+        if self._phase is _ClientPhase.SETTLED:
             return self._result_or_raise()
         return run_coro_sync(self.wait_async())
 
     async def wait_async(self):
         with self._lock:
-            if self._settled:
+            if self._phase is _ClientPhase.SETTLED:
                 return self._result_or_raise()
-            if self._closed:
+            if self._phase is _ClientPhase.CLOSED:
                 raise RuntimeError("Run is closed")
-            if self._busy:
+            if self._phase is _ClientPhase.ACTIVE:
                 raise RuntimeError("Run already has an active caller")
             if self.backend_id is None:
                 raise RuntimeError("Run has not been submitted")
-            self._busy = True
+            self._phase = _ClientPhase.ACTIVE
         try:
             self._claim_observation()
             # A rejected claim has not started an observation and must not
@@ -702,21 +713,28 @@ class Run:
                             self.client.target, self._record.execution, self._record.files,
                         )
                 await self._finish_async()
-            except BaseException:
-                if not self._settled:
-                    with self._end_file_ownership(suppress_errors=True) as close_error:
-                        if close_error is not None:
-                            raise close_error
+            except BaseException as exc:
+                if self._phase is not _ClientPhase.SETTLED:
+                    self._exception = exc
+                    try:
+                        with self._end_file_ownership(suppress_errors=True) as close_error:
+                            if close_error is not None:
+                                import logging
+                                logging.getLogger(__name__).warning(
+                                    "File cleanup after failed observation also failed: %s", close_error,
+                                )
+                    finally:
+                        with self._lock:
+                            self._phase = _ClientPhase.SETTLED
                 raise
         finally:
-            with self._lock:
-                self._busy = False
+            self._end_active_call()
         return self._result_or_raise()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute in the caller's thread, without starting client monitors."""
         from kkrunner.support.async_utils import run_coro_sync
-        if self._settled:
+        if self._phase is _ClientPhase.SETTLED:
             return self._result_or_raise()
         return run_coro_sync(self.run_async(
             validate_inputs=validate_inputs, on_submitted=on_submitted,
@@ -724,7 +742,7 @@ class Run:
 
     async def run_async(self, *, validate_inputs=None, on_submitted=None):
         """Stage, observe and finalize in the caller's asyncio loop."""
-        if self._settled:
+        if self._phase is _ClientPhase.SETTLED:
             return self._result_or_raise()
         if self.backend_id is not None:
             return await self.wait_async()
@@ -732,8 +750,7 @@ class Run:
         try:
             await self._submit_impl(validate_inputs, on_submitted=on_submitted)
         finally:
-            with self._lock:
-                self._busy = False
+            self._end_active_call()
         return self._result_or_raise()
 
     def refresh(self):
@@ -755,11 +772,11 @@ class Run:
     def close(self):
         """Close the client handle after its own work settles, without cancelling the job."""
         with self._lock:
-            if self._closed:
+            if self._phase in (_ClientPhase.CLOSED, _ClientPhase.SETTLED):
                 return
-            if self._busy and not self._settled:
+            if self._phase is _ClientPhase.ACTIVE:
                 raise RuntimeError(f"Cannot close resources while Run is {self.state.value}")
-            self._closed = True
+            self._phase = _ClientPhase.CLOSED
         with self._end_file_ownership(preserve=self.backend_id is not None) as close_error:
             if close_error is not None:
                 raise close_error
