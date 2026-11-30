@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from kkrunner.backends.support.process import stop_process_group
+from kkrunner.backends.support.process import start_piped_process, stop_process_group
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
@@ -89,3 +89,36 @@ def test_stop_without_exit_observer_uses_one_escalation(monkeypatch, missing):
     monkeypatch.setattr(os, "killpg", killpg)
     asyncio.run(stop_process_group(123, timeout=0))
     assert signals == ([signal.SIGTERM] if missing else [signal.SIGTERM, signal.SIGKILL])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
+def test_piped_process_reports_native_exit_before_descendant_closes_pipe(tmp_path):
+    release = tmp_path / "release"
+    descendant = (
+        "import pathlib,time; print('ready', flush=True); "
+        "p=pathlib.Path(" + repr(str(release)) + ")\n"
+        "while not p.exists(): time.sleep(0.01)\n"
+    )
+    leader = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {descendant!r}]); sys.exit(7)"
+
+    async def exercise():
+        exited = asyncio.get_running_loop().create_future()
+        process = await start_piped_process(
+            [sys.executable, "-c", leader], cwd=tmp_path, stdin=subprocess.DEVNULL,
+            exited=exited, merge_stderr=True,
+        )
+        try:
+            assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
+            await asyncio.wait_for(asyncio.shield(exited), 5)
+            assert process.returncode == 7
+            assert process.stderr is None
+            assert not process.stdout.at_eof()
+        finally:
+            release.touch()
+            try:
+                await asyncio.wait_for(process.stdout.read(), 5)
+            finally:
+                await stop_process_group(process.pid, exited, timeout=0.05)
+                await process.wait()
+
+    asyncio.run(exercise())

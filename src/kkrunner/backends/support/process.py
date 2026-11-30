@@ -125,3 +125,25 @@ async def stop_process_group(pid, exited=None, *, timeout=1.0):
         pass
     if exited is not None:
         await exited
+
+
+@portable
+async def start_piped_process(argv, *, cwd, stdin, exited, merge_stderr=False, limit=65536):
+    """Start an owned child and signal native exit independently of pipe EOF."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+
+    class ExitProtocol(asyncio.subprocess.SubprocessStreamProtocol):
+        def process_exited(self):
+            super().process_exited()
+            if not exited.done():
+                exited.set_result(None)
+
+    transport, protocol = await loop.subprocess_exec(
+        lambda: ExitProtocol(limit=limit, loop=loop),
+        *argv, cwd=cwd, stdin=stdin, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT if merge_stderr else asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    return asyncio.subprocess.Process(transport, protocol, loop)
