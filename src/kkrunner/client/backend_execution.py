@@ -90,18 +90,8 @@ class ExecutionBinding:
             )
         else:
             facts = await self.target.call(self._operation("submit"), request)
-        return self._accept_submission(
-            facts, rejection_phase=None if direct else FailurePhase.SUBMISSION,
-            rejected="Backend rejected execution" if direct else "Backend rejected submission",
-            missing=("Execution call ended without acceptance confirmation" if direct
-                     else "Backend accepted no execution identity"),
-        )
-
-    def _operation(self, name):
-        return Operation.for_backend(self.backend.implementation, name)
-
-    def _accept_submission(self, facts, *, rejection_phase=None, rejected, missing):
-        """Accept native identity, or distinguish confirmed rejection from uncertainty."""
+        # An identity confirms acceptance even if execution has already failed.
+        # Without it, only an explicit pre-execution failure proves rejection.
         token = facts.get("remote_id")
         try:
             status = decode_job_status(facts)
@@ -111,11 +101,14 @@ class ExecutionBinding:
             raise
         if token:
             return str(token), status
-        if status.state == RunState.FAILED and (
-            rejection_phase is None or status.failure_phase == rejection_phase
+        if status.state == RunState.FAILED and status.failure_phase in (
+            FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
         ):
-            raise SubmissionNotStarted(status.message or rejected, status=status)
-        raise ObservationUnavailable(missing)
+            raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
+        raise ObservationUnavailable("Backend returned no execution identity")
+
+    def _operation(self, name):
+        return Operation.for_backend(self.backend.implementation, name)
 
     @staticmethod
     def _output_receiver(on_output, follow_options):
