@@ -6,6 +6,7 @@ from kkrunner import RunFileState
 from kkrunner.client import StagingSpec, ExecutionClient, SshTarget
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
+from kkrunner.files.manifest import FileMapping
 
 
 
@@ -107,8 +108,9 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     directory.mkdir()
     root = asyncio.run(context._resolved_remote_root())
     assert root == "/work"
-    assert context._map_path(directory, root) == "/work/calculation"
-    assert context._unmap_path("/work/calculation", root) == directory
+    mapping = FileMapping(context.local_root, root)
+    assert mapping.map_local(directory) == "/work/calculation"
+    assert mapping.map_remote("/work/calculation") == directory
     assert calls == []
 
 
@@ -184,10 +186,9 @@ def test_unmap_rejects_symlink_parent_outside_local_root(tmp_path):
     root.mkdir()
     outside.mkdir()
     (root / "redirect").symlink_to(outside, target_is_directory=True)
-    endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=root, remote_root="/remote"))
+    mapping = FileMapping(root, "/remote")
     with pytest.raises(ValueError, match="outside mapped root"):
-        context._unmap_path("/remote/redirect/output.dat", "/remote")
+        mapping.map_remote("/remote/redirect/output.dat")
 
 
 def test_unmap_preserves_internal_symlink_spelling(tmp_path):
@@ -195,9 +196,8 @@ def test_unmap_preserves_internal_symlink_spelling(tmp_path):
     actual = root / "actual"
     actual.mkdir(parents=True)
     (root / "alias").symlink_to(actual, target_is_directory=True)
-    endpoint = ExecutionClient(target=SshTarget("cluster"))
-    context = FileContext(endpoint.target, StagingSpec(local_root=root, remote_root="/remote"))
-    assert context._unmap_path("/remote/alias/output.dat", "/remote") == root / "alias" / "output.dat"
+    mapping = FileMapping(root, "/remote")
+    assert mapping.map_remote("/remote/alias/output.dat") == root / "alias" / "output.dat"
 
 
 
@@ -212,14 +212,14 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     ))
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
     session = FileSession(context, files, WorkingDirectory(directory))
-    original = context._map_path
+    original = FileMapping.map_local
     calls = []
 
-    def map_path(path, root):
+    def map_path(self, path):
         calls.append(path)
-        return original(path, root)
+        return original(self, path)
 
-    monkeypatch.setattr(context, "_map_path", map_path)
+    monkeypatch.setattr(FileMapping, "map_local", map_path)
     footprint, mapped = asyncio.run(session.submission_footprint_async())
     assert footprint.target == "/remote/work"
     assert mapped.inputs[0].remote_path == footprint.target
@@ -252,14 +252,12 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     assert footprint is session.working_directory
 
 
-def test_file_context_does_not_reresolve_mapping_root_per_path(tmp_path, monkeypatch):
+def test_file_mapping_does_not_reresolve_mapping_root_per_path(tmp_path, monkeypatch):
     from pathlib import Path
 
     root = tmp_path / "workspace"
     root.mkdir()
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=root, remote_root="/remote",
-    ))
+    mapping = FileMapping(root, "/remote").validated()
     resolved = []
     original = Path.resolve
 
@@ -269,25 +267,23 @@ def test_file_context_does_not_reresolve_mapping_root_per_path(tmp_path, monkeyp
 
     monkeypatch.setattr(Path, "resolve", observe)
     for name in ("one", "two"):
-        assert context._map_path(root / name, "/remote") == "/remote/" + name
-        assert context._unmap_path("/remote/" + name, "/remote") == root / name
+        assert mapping.map_local(root / name) == "/remote/" + name
+        assert mapping.map_remote("/remote/" + name) == root / name
     assert resolved == [root / "one", root / "one", root / "two", root / "two"]
 
 
-def test_file_context_rejects_retargeted_canonical_root(tmp_path):
+def test_file_mapping_rejects_retargeted_canonical_root(tmp_path):
     root, outside = tmp_path / "workspace", tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
-    context = FileContext(SshTarget("cluster"), StagingSpec(
-        local_root=root, remote_root="/remote",
-    ))
+    mapping = FileMapping(root, "/remote").validated()
     root.rmdir()
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="outside mapped root"):
-        context._map_path(root / "file", "/remote")
+        mapping.map_local(root / "file")
     for remote in ("/remote/file", "/remote"):
         with pytest.raises(ValueError, match="outside mapped root"):
-            context._unmap_path(remote, "/remote")
+            mapping.map_remote(remote)
 
 
 def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypatch):
@@ -335,3 +331,13 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     assert session.working_directory is None
     # An exact declaration needs no pattern discovery or working directory.
     assert asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0))) is files
+
+
+def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
+    mapping = FileMapping(tmp_path, "/scratch/../remote")
+    resolved = mapping.validated()
+    assert resolved.remote_root == "/remote"
+    assert mapping.remote_root == "/scratch/../remote"
+    assert resolved.validated() is resolved
+    with pytest.raises(ValueError, match="Recorded remote root must be absolute"):
+        FileMapping(tmp_path, "~/remote").validated()

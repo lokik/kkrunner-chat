@@ -5,9 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import chain
+from pathlib import Path, PurePosixPath
+import os
+import posixpath
 from typing import Optional
 
 from kkrunner.files.versions import FileState, FileVersion, directory_state
+from kkrunner.files.paths import relative_local_path
 
 
 class FileAvailabilityState(str, Enum):
@@ -167,11 +171,42 @@ class FileMapping:
     shared_filesystem: bool = False
 
     def __post_init__(self):
-        import os
-
         object.__setattr__(self, "local_root", os.fspath(self.local_root))
         object.__setattr__(self, "remote_root", os.fspath(self.remote_root))
         _normalize_mapping_policy(self)
+
+    def validated(self):
+        """Check an established namespace without adopting a retargeted root."""
+        local = Path(self.local_root)
+        if local.resolve() != local:
+            raise ValueError(f"Recorded local root is no longer canonical: {local}")
+        if not posixpath.isabs(self.remote_root):
+            raise ValueError(f"Recorded remote root must be absolute: {self.remote_root}")
+        remote = posixpath.normpath(self.remote_root)
+        return self if remote == self.remote_root else replace(self, remote_root=remote)
+
+    def map_local(self, path, *, recorded=None):
+        """Validate local containment; preserve an explicitly recorded target name."""
+        relative = relative_local_path(path, Path(self.local_root))
+        return recorded if recorded is not None else posixpath.join(
+            posixpath.normpath(self.remote_root), *relative.parts,
+        )
+
+    def map_remote(self, path):
+        """Map an absolute target name back, preserving its local spelling."""
+        path = posixpath.normpath(os.fspath(path))
+        root = posixpath.normpath(self.remote_root)
+        if not posixpath.isabs(path):
+            raise ValueError(f"Remote path must be absolute: {path}")
+        if not posixpath.isabs(root):
+            raise ValueError(f"Remote path {path} is outside mapped root {root}")
+        relative = posixpath.relpath(path, root)
+        if relative == ".." or relative.startswith("../"):
+            raise ValueError(f"Remote path {path} is outside mapped root {root}")
+        local_root = Path(self.local_root)
+        local = local_root.joinpath(*PurePosixPath(relative).parts)
+        relative_local_path(local, local_root)
+        return local
 
 
 @dataclass(frozen=True)
