@@ -84,7 +84,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
         return fields, None
 
     try:
-        session = FileSession.from_attachment(record.execution.target, record.execution, files)
+        session = FileSession.from_attachment(record.execution.target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
         return collection_fields(
             record, files=files.fail_pending_files(str(exc)), collection_error=exc,

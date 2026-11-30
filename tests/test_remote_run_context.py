@@ -85,15 +85,12 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
     async def status(*args, **kwargs):
         return {"state": "running"}
 
-    runner = FileSession.from_attachment(endpoint.target, run.execution, run.files)
-    try:
-        assert runner.working_directory is run.execution.directory
-        assert runner.files == files
-        assert runner.files.caches[0].remote_baseline is None
-        assert runner.files.initial_caches[0].remote_baseline == (2, 3)
-        assert runner.files.initial_caches[1].remote_baseline == (5, 7)
-    finally:
-        runner.close()
+    runner = FileSession.from_attachment(endpoint.target, run.files)
+    assert runner.working_directory is None
+    assert runner.files is files
+    assert runner.files.caches[0].remote_baseline is None
+    assert runner.files.initial_caches[0].remote_baseline == (2, 3)
+    assert runner.files.initial_caches[1].remote_baseline == (5, 7)
 
 
 def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
@@ -176,7 +173,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         processing_required=True,
     )
 
-    session = FileSession.from_attachment(endpoint.target, run.execution, run.files)
+    session = FileSession.from_attachment(endpoint.target, run.files)
     assert not stdout.exists()
     assert not stderr.exists()
 
@@ -321,3 +318,20 @@ def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
         FileContext(target, mapping)
     # A new staging request may intentionally choose the same alias.
     assert FileContext(target, StagingSpec(local_root=root)).local_root == outside.resolve()
+
+
+def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_path):
+    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.execution import ExecutionStatus, RunState
+
+    target = SshTarget("cluster")
+    files = FileManifest(stdout=FileEntry(tmp_path / "out", "/remote/out"))
+    with pytest.raises(ValueError, match="requires a committed file mapping"):
+        FileSession.from_attachment(target, files)
+    from dataclasses import replace
+
+    files = replace(files, mapping=FileMapping(tmp_path, "/remote"))
+    session = FileSession.from_attachment(target, files)
+    assert session.working_directory is None
+    # An exact declaration needs no pattern discovery or working directory.
+    assert asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0))) is files

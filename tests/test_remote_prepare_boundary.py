@@ -266,14 +266,12 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
 
 def test_observation_session_cannot_stage_a_new_submission(tmp_path):
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import LocalTarget
 
-    target = LocalTarget()
-    execution = ExecutionMetadata(target, WorkingDirectory(str(tmp_path)), backend_id="existing")
-    session = FileSession.from_attachment(target, execution, FileManifest())
-    with pytest.raises(TypeError, match="spec"):
-        asyncio.run(session.prepare_submission_async())
+    session = FileSession.from_attachment(LocalTarget(), FileManifest())
+    spec = ExecutionSpec(("unused",), directory=tmp_path)
+    with pytest.raises(RuntimeError, match="Result collection cannot prepare a submission"):
+        asyncio.run(session.prepare_submission_async(spec=spec))
 
 
 
