@@ -14,6 +14,7 @@ from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState
 from kkrunner.files.transport import requires_file_transfer
+from kkrunner.files import transport
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.records import _changed_record
 
@@ -176,13 +177,27 @@ async def retrieve_result_files(record, *, reserve):
     from contextlib import nullcontext
     scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
     with scope:
-        for entry, expected_digest, aliases in transfers.values():
+        failures = {}
+        if transfers:
+            pairs = [(entry.remote_path, entry.local_path)
+                     for entry, _, _ in transfers.values()]
+            conditions = {path: (False, digest)
+                          for path, (_, digest, _) in transfers.items()}
+            destination_directory = os.path.commonpath(
+                [os.path.dirname(path) for path in transfers]
+            )
             try:
-                await access.download_result_file(
-                    entry, source_directory=source_directory, expected_digest=expected_digest,
+                await transport.get_files(
+                    record.execution.target, pairs,
+                    source_directory=source_directory,
+                    destination_directory=destination_directory,
+                    conditions=conditions, failures=failures,
                 )
             except (OSError, SubprocessError, RuntimeError) as exc:
-                outcome = (FileAvailabilityState.FAILED.value, str(exc))
+                failures = dict.fromkeys(transfers, str(exc))
+        for destination, (_, _, aliases) in transfers.items():
+            if destination in failures:
+                outcome = (FileAvailabilityState.FAILED.value, failures[destination])
             else:
                 outcome = (FileAvailabilityState.AVAILABLE.value, None)
             for path in aliases:

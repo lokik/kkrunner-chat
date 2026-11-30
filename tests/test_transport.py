@@ -20,12 +20,14 @@ from kkrunner.files import transport as file_transport
 from kkrunner.targets import LocalTarget, SshTarget
 
 
-async def _download_one(target, source, destination, *, source_directory=None, **options):
+async def _download_one(target, source, destination, *, source_directory=None,
+                        overwrite=True, expected_digest=None, **options):
     """Exercise a one-member batch and return its sole version."""
     source, destination = Path(source), Path(destination)
     root = Path(source.anchor) if source_directory is None else source_directory
     versions = await file_transport.get_files(
-        target, [(source, destination.name)], root, destination.parent, **options,
+        target, [(source, destination.name)], root, destination.parent,
+        conditions={destination.name: (overwrite, expected_digest)}, **options,
     )
     version, = versions.values()
     return version
@@ -1760,3 +1762,38 @@ def test_archive_member_failures_are_not_reported_from_invalid_archive(tmp_path)
                         names=["valid", "missing"], failures=failures)
     assert not failures
     assert not list(destination.iterdir())
+
+
+def test_get_files_batches_independently_verified_destinations(tmp_path):
+    from .transfer_helpers import LoopbackFileTransfer
+    from kkrunner.files.transfer import send_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "good").write_text("good")
+    (source / "changed").write_text("new")
+    operations = []
+
+    class Target(LoopbackFileTransfer):
+        async def call_stream(self, operation, *args, **kwargs):
+            operations.append(operation.resolve())
+            return await super().call_stream(operation, *args, **kwargs)
+
+    good = destination / "nested" / "good"
+    changed = destination / "changed"
+    missing = destination / "missing"
+    failures = {}
+    versions = asyncio.run(file_transport.get_files(
+        Target(), [("good", good), ("changed", changed), ("missing", missing)],
+        source, destination, conditions={
+            good: (False, file_digest(source / "good")),
+            changed: (False, "old"),
+            missing: (False, None),
+        }, failures=failures,
+    ))
+    assert operations == [send_archive]
+    assert set(versions) == {str(good)}
+    assert versions[str(good)].is_current()
+    assert set(failures) == {str(changed), str(missing)}
+    assert good.read_text() == "good"
+    assert not changed.exists() and not missing.exists()
