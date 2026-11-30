@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from kkrunner.runs.model import WorkingDirectory
+
 from kkrunner import RunFileState
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.backends import SupervisedBackend
@@ -1166,7 +1168,7 @@ def test_target_directory_versions_are_captured_in_one_operation(tmp_path):
     regular.write_bytes(b"file")
     missing = tmp_path / "missing"
     session = FileSession(SimpleNamespace(target=Target(), transfers_files=True), None,
-                          files=FileManifest(), local_directory=tmp_path)
+                          files=FileManifest(), directory=WorkingDirectory(tmp_path))
     paths = {str(path): (str(tmp_path / ("local-" + path.name)), kind)
              for path, kind in ((first, "directory"), (regular, "file"),
                                 (missing, "directory"), (second, "directory"))}
@@ -1215,7 +1217,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     )
     context = SimpleNamespace(target=Target(), transfers_files=True,
                               input_files=FileSyncPolicy.NEVER, output_files=policy)
-    session = FileSession(context, None, files=manifest, local_directory=local)
+    session = FileSession(context, None, files=manifest, directory=WorkingDirectory(local))
     caches, versions = asyncio.run(session._capture_staged_files(manifest, {}, {}, sync=False))
     assert versions == ()
     if policy == FileSyncPolicy.NEVER:
@@ -1323,7 +1325,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
         local_root=tmp_path, remote_root=tmp_path,
         input_sync="always", output_sync="always",
     ))
-    session = FileSession(context, None, files=FileManifest(), local_directory=tmp_path)
+    session = FileSession(context, None, files=FileManifest(), directory=WorkingDirectory(tmp_path))
     with pytest.raises(ValueError, match=f"Local directory {role}"):
         if role == "input":
             asyncio.run(session._stage_directory(

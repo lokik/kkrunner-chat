@@ -84,6 +84,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
 
     runner = FileSession.from_attachment(endpoint.target, run.execution, run.files)
     try:
+        assert runner.working_directory is run.execution.directory
         assert runner.files == files
         assert runner.files.caches[0].before == (2, 3)
         assert runner.files.caches[3].before == (5, 7)
@@ -204,6 +205,7 @@ def test_unmap_preserves_internal_symlink_spelling(tmp_path):
 
 def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_path, monkeypatch):
     from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.runs.model import WorkingDirectory
 
     directory = tmp_path / "work"
     directory.mkdir()
@@ -211,7 +213,7 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
         local_root=tmp_path, remote_root="/remote",
     ))
     files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
-    session = FileSession(context, None, files=files, local_directory=directory)
+    session = FileSession(context, None, files=files, directory=WorkingDirectory(directory))
     original = context._map_path
     calls = []
 
