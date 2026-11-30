@@ -459,7 +459,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         # A collection policy can skip an output even when a local path exists.
         assert not hasattr(run, "_file_session")
         session._files = capture_result_files(
-            session.files.with_file_availabilities({str(output): ("skipped", None)}), require_outputs=False,
+            session.files.publish_results(availability={str(output): ("skipped", None)}), require_outputs=False,
         )
         return session.files
 
@@ -582,7 +582,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     # manifest. The original submitter must not start discovery again.
     with open(original, "w") as stream:
         stream.write("original")
-    manifest = run.record.files.with_file_availabilities({pattern: ("available", None)})
+    manifest = run.record.files.publish_results(availability={pattern: ("available", None)})
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs, FileEntry(original, availability_state="available"),
     )))
@@ -1199,7 +1199,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ).update_files(file_state=RunFileState.COLLECTING)
-    progress = files.with_file_availabilities({str(path): ("available", None)})
+    progress = files.publish_results(availability={str(path): ("available", None)})
     saved = []
 
     def interrupted(session, status, **kwargs):
@@ -1233,7 +1233,7 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     def interrupted(session, status, **kwargs):
         assert not hasattr(run, "_file_session")
         assert status.state is RunState.FINISHED
-        session._files = session.files.with_file_availabilities({str(output): ("available", None)})
+        session._files = session.files.publish_results(availability={str(output): ("available", None)})
         raise asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(FileSession, "finalize", interrupted)

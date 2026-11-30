@@ -413,7 +413,7 @@ class FileSession:
         return regular.values(), directories.values(), observed, local_info
 
     def _collect_regular_files(self, candidates, observed, local_info, *,
-                                     kind, mark, progress, digest_regular_files=True):
+                                     kind, mark, versions, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
         transport = self.target
         compare = kind == "output" or self.output_policy == FileSyncPolicy.NEVER
@@ -449,7 +449,7 @@ class FileSession:
         conditions = {}
         if kind == "output":
             for _, local, destination in downloads:
-                previous = progress.get(os.path.abspath(local), {}).get("version")
+                previous = versions.get(os.path.abspath(local))
                 if previous is not None and previous.digest is not None:
                     conditions[destination] = (True, previous.digest)
         received = {}
@@ -486,21 +486,20 @@ class FileSession:
         """Observe and transfer concrete results once per role."""
         required = required and self.output_policy != FileSyncPolicy.NEVER
         manifest = self._files
-        progress = {path: {"version": version}
-                    for path, version in manifest.normalized_output_versions().items()}
+        versions = manifest.normalized_output_versions()
+        availability = {}
 
         def mark(local, state, message=None, *, version=None):
             if version is not None:
                 path = os.path.abspath(local)
-                evidence = progress.setdefault(path, {})
-                previous = evidence.get("version")
+                previous = versions.get(path)
                 if previous is not None:
                     unchanged = (previous.digest == version.digest if previous.digest is not None
                                  else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
                     if not unchanged:
                         raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-                evidence["version"] = replace(version, path=local)
-            progress.setdefault(local, {})["availability"] = (state, message)
+                versions[path] = replace(version, path=local)
+            availability[local] = state, message
 
         try:
             for kind, entries in manifest.result_entry_groups(remote=True):
@@ -530,7 +529,7 @@ class FileSession:
                     existing = ensure_directories(paths, root=self.local_root, create=create)
                 self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
-                    mark=mark, progress=progress, digest_regular_files=digest_regular_files,
+                    mark=mark, versions=versions, digest_regular_files=digest_regular_files,
                 )
                 # Only absent directories may have been created implicitly by
                 # a selected child or by publishing a regular file.
@@ -540,22 +539,7 @@ class FileSession:
                 for path, present in existing.items():
                     mark(path, "available" if present else "skipped")
         finally:
-            def publish(entry, role):
-                if entry.kind in ("pattern", "tree"):
-                    return entry
-                state, message = progress.get(entry.local_path, {}).get(
-                    "availability", (entry.availability_state, entry.availability_message),
-                )
-                version = entry.version
-                if role == "output" and entry.collect and entry.kind == "file":
-                    version = progress.get(os.path.abspath(entry.local_path), {}).get("version")
-                if (state, message) == (entry.availability_state, entry.availability_message) and version is entry.version:
-                    return entry
-                return replace(entry, availability_state=state, availability_message=message, version=version)
-
-            # Preserve declaration roles and exact availability paths; only
-            # collected regular outputs own the normalized content evidence.
-            self._files = manifest.map_entries(publish, results_only=True)
+            self._files = manifest.publish_results(availability=availability, versions=versions)
 
     def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
                                     sync, digest_inputs=True):
@@ -571,8 +555,7 @@ class FileSession:
                  if entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
             )
-            captured = {os.path.abspath(version.path): version for version in versions}
-            selected = ((entry, captured.get(os.path.abspath(entry.local_path)))
+            selected = ((entry, versions.get(os.path.abspath(entry.local_path)))
                         for entry in inputs.values())
         else:
             capture_caches = bool(manifest.caches) and self.output_policy != FileSyncPolicy.NEVER

@@ -1323,7 +1323,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         mapping=FileMapping(local, remote),
     ), require_outputs=False)
     # Historical availability can fail after a successful provenance capture.
-    files = files.with_file_availabilities({str(local / "stdout"): ("failed", "original failure")})
+    files = files.publish_results(availability={str(local / "stdout"): ("failed", "original failure")})
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
     record = RunManager(RunStore(tmp_path / "runs")).new_record(
@@ -2378,10 +2378,10 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     versions = ()
     if published:
         first.write_text(first.name)
-        versions = (FileVersion.capture(first, require_digest=True),)
-        session._files = frozen.with_file_availabilities({
+        versions = {str(first): FileVersion.capture(first, require_digest=True)}
+        session._files = frozen.publish_results(availability={
             str(first): ("available", None),
-        }).with_output_versions(versions)
+        }, versions=versions)
     else:
         (remote / first.name).unlink()
     (remote / second.name).unlink()
@@ -2483,8 +2483,16 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
         pytest.fail("Collection must publish availability and version together")
 
     monkeypatch.setattr(file_transport, "get_files", download)
-    monkeypatch.setattr(FileManifest, "with_file_availabilities", unexpected)
-    monkeypatch.setattr(FileManifest, "with_output_versions", unexpected)
+    publish = FileManifest.publish_results
+    publications = []
+
+    def observe_publication(self, *, availability=None, versions=None):
+        if versions is not None:
+            assert availability
+            publications.append(True)
+        return publish(self, availability=availability, versions=versions)
+
+    monkeypatch.setattr(FileManifest, "publish_results", observe_publication)
     monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
     # A missing optional diagnostic is normally skipped before transfer.
     # Supply the remote file so failure is injected after the first receipt.
@@ -2499,6 +2507,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     assert partial.stderr.availability_state == "failed"
     assert partial.stderr.version is None
     assert partial.caches[0].version is None
+    assert publications == [True]
 
 
 def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_name(tmp_path, monkeypatch):
