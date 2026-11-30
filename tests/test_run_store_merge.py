@@ -745,7 +745,10 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
         assert refreshed.update_files(files=refreshed.files) is refreshed
 
     # Final capture stays immutable, including on a later stale publication.
-    captured = refreshed.update_files(files=replace(refreshed.files, captured_at="2026-01-01T00:00:00+00:00"))
+    files_to_capture = refreshed.files.freeze_outputs()
+    captured = refreshed.update_files(files=replace(
+        files_to_capture, outputs=replace(files_to_capture.outputs, captured_at="2026-01-01T00:00:00+00:00"),
+    ))
     late = captured.update_files(files=files)
     assert late.updated_at == captured.updated_at
     assert late.files.stdout.version.fingerprint == updated.fingerprint

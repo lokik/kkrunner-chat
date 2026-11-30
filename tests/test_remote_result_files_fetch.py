@@ -1,4 +1,4 @@
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputFiles
 from ._helpers import use_test_client
 
 import asyncio
@@ -287,9 +287,9 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
         (remote / auxiliary.name).write_bytes(b"auxiliary output")
     manifest = FileManifest(
         stdout=FileEntry(str(main), str(remote / main.name), version=versions[1]),
-        outputs=(FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
+        outputs=OutputFiles((FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
+                            captured_at="2026-10-13T08:00:00+00:00"),
         mapping=FileMapping(str(tmp_path), str(remote)),
-        captured_at="2026-10-13T08:00:00+00:00",
     )
     record = RunRecord(
         id="20261013-missing-auxiliary", state=RunState.FINISHED, file_state=RunFileState.DONE,
@@ -382,7 +382,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         files=FileManifest(
             stdout=FileEntry(str(path), str(source), version=version),
             mapping=FileMapping(str(work), str(remote)),
-            captured_at="2026-10-13T08:00:00+00:00",
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00"),
         ),
     ))
     record = save_snapshot(
@@ -754,9 +754,9 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            outputs=tuple(FileEntry(str(v.path), str(remote / v.path.name), version=v)
-                          for v in captured),
-            captured_at="2026-10-13T08:00:00+00:00",
+            outputs=OutputFiles(tuple(FileEntry(str(v.path), str(remote / v.path.name), version=v)
+                                      for v in captured),
+                                captured_at="2026-10-13T08:00:00+00:00"),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -883,7 +883,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         files=FileManifest(
             inputs=(InputFiles((FileEntry(str(source), str(remote / source.name), version=version),))
                     if captured else (FileEntry(str(source), str(remote / source.name)),)),
-            captured_at="2026-10-13T08:00:00+00:00" if captured else None,
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00") if captured else (),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1117,7 +1117,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             stdout=FileEntry(str(output), str(source), version=version),
-            captured_at="2026-10-13T08:00:00+00:00",
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00"),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1786,8 +1786,8 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                        version=version if role in ("output", "captured_without_identity") else None)
     manifest = FileManifest(
         inputs=InputFiles((FileEntry(original, remote / original.name, version=version),)) if role == "input" else (),
-        outputs=() if role == "input" else (member,),
-        captured_at="2026-10-13T08:00:00+00:00" if role in ("output", "captured_without_identity") else None,
+        outputs=OutputFiles((member,), captured_at="2026-10-13T08:00:00+00:00")
+        if role in ("output", "captured_without_identity") else () if role == "input" else (member,),
 
         mapping=FileMapping(local, remote),
     )
@@ -1821,8 +1821,8 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
     (remote / paths[0].name).write_text("original")
     (remote / paths[1].name).write_text("different")
     manifest = FileManifest(
-        outputs=tuple(FileEntry(v.path, version=v) for v in versions),
-        captured_at="2026-10-13T08:00:00+00:00",
+        outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
+                            captured_at="2026-10-13T08:00:00+00:00"),
 
         mapping=FileMapping(local, remote),
     )
@@ -2053,9 +2053,9 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=(FileEntry(path, remote / path.name, version=after),),
+            outputs=OutputFiles((FileEntry(path, remote / path.name, version=after),),
+                                captured_at="2026-10-13T08:00:00+00:00"),
             inputs=InputFiles((FileEntry(path, remote / path.name, version=before),)),
-            captured_at="2026-10-13T08:00:00+00:00",
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -2094,8 +2094,8 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=tuple(FileEntry(v.path, version=v) for v in versions),
-            captured_at="2026-10-13T08:00:00+00:00",
+            outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
+                                captured_at="2026-10-13T08:00:00+00:00"),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -2150,8 +2150,8 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
     if not exists:
         path.unlink()
     files = FileManifest(
-        inputs=InputFiles((FileEntry(path, version=before),)), outputs=(FileEntry(path, version=after),),
-        captured_at="2026-10-13T08:00:00+00:00",
+        inputs=InputFiles((FileEntry(path, version=before),)),
+        outputs=OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00"),
     )
     original_stat = os.stat
     calls = []
@@ -2212,8 +2212,8 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
     result.unlink()
     files = FileManifest(
         inputs=InputFiles((source_entry, FileEntry(unused))),
-        outputs=(result_entry, FileEntry(pending)),
-        captured_at="2026-11-30T12:00:00+00:00" if captured else None,
+        outputs=OutputFiles((result_entry, FileEntry(pending)), captured_at="2026-11-30T12:00:00+00:00")
+        if captured else (result_entry, FileEntry(pending)),
     )
 
     def unexpected(self):
@@ -2235,9 +2235,9 @@ def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path
     monkeypatch.chdir(tmp_path)
     files = FileManifest(
         inputs=InputFiles((FileEntry("input", version=FileVersion.capture("input")),)),
-        outputs=tuple(FileEntry(name, version=FileVersion.capture(name))
-                      for name in ("z", "a")),
-        captured_at="2026-11-30T12:00:00+00:00",
+        outputs=OutputFiles(tuple(FileEntry(name, version=FileVersion.capture(name))
+                                  for name in ("z", "a")),
+                            captured_at="2026-11-30T12:00:00+00:00"),
     )
     assert _missing_result_files(files) == tuple(str(tmp_path / name)
                                                  for name in ("input", "a", "z"))
@@ -2672,7 +2672,7 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
         files=FileManifest(
             stdout=FileEntry(str(path), str(source), version=version),
             mapping=FileMapping(str(work), str(remote)),
-            captured_at="2026-10-13T08:00:00+00:00",
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00"),
         ),
     ))
     record = save_snapshot(

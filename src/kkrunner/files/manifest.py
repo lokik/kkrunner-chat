@@ -297,6 +297,7 @@ class OutputFiles:
     """
 
     entries: tuple[FileEntry, ...] = ()
+    captured_at: Optional[str] = None
 
     def __post_init__(self):
         object.__setattr__(self, "entries", _file_entries(self.entries))
@@ -331,7 +332,6 @@ class FileManifest:
     output_sync: str = FileSyncPolicy.CHANGED.value
     # Terminal expansion diagnostics, never members of the collection plan.
     failed_declarations: tuple[FileEntry, ...] = ()
-    captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
     input: Optional[FileEntry] = None
 
@@ -520,6 +520,11 @@ class FileManifest:
         return replace(self, outputs=OutputFiles(self.outputs))
 
     @property
+    def captured_at(self):
+        """Publication timestamp belongs to the materialized output set."""
+        return self.outputs.captured_at if isinstance(self.outputs, OutputFiles) else None
+
+    @property
     def stream_entries(self):
         return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
 
@@ -620,7 +625,8 @@ class FileManifest:
         outputs, caches = tuple(selected(failed.outputs)), tuple(selected(failed.caches))
         if not diagnostics:
             return failed
-        return replace(failed, outputs=type(failed.outputs)(outputs), caches=caches,
+        return replace(failed, outputs=replace(failed.outputs, entries=outputs)
+                       if isinstance(failed.outputs, OutputFiles) else outputs, caches=caches,
                        failed_declarations=(*failed.failed_declarations, *diagnostics))
 
     def map_entries(self, transform, *, results_only=False, mapping=None):
