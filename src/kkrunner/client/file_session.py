@@ -386,10 +386,10 @@ class FileSession:
         )
 
     async def _observe_regular_results(self, entries, *, kind, changes):
-        """Observe concrete candidates without interpreting their declarations."""
+        """Observe selected concrete paths, hashing only possible local matches."""
         policy = self.context.output_files
         transport = self.context.target
-        candidates = []
+        candidates = {}
         for entry in entries:
             local = entry.local_path
             if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
@@ -397,27 +397,52 @@ class FileSession:
                     and local_file_signature(local) is not None):
                 changes[local] = ("skipped", None)
                 continue
-            candidates.append(entry)
-            changes[local] = ("pending", None)
+            candidates[entry.remote_path] = local
+        if not candidates:
+            return {}, {}
 
-        compare = kind == "output" or policy == FileSyncPolicy.NEVER
+        compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
+
+        def local_stat(path):
+            try:
+                return os.stat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+
+        digest = {}
         if compare:
-            observed, local_info = await self._query_output_candidates(
-                [(entry.local_path, entry.remote_path) for entry in candidates],
-            )
-        else:
-            observed = await file_transport.query_target_files(
-                transport,                 [entry.remote_path for entry in candidates],
-            ) if candidates else ()
-            local_info = {}
-        return {item["path"]: item for item in observed}, local_info
+            for remote, local in candidates.items():
+                info = local_stat(local)
+                if info is not None:
+                    digest[remote] = info.st_size if stat.S_ISREG(info.st_mode) else None
+
+        observed = {item["path"]: item for item in
+                    await file_transport.query_target_files(transport, list(candidates), digest=digest or False)}
+        local_info = {}
+        if compare:
+            while True:
+                # A local copy can appear or change size during a query.
+                # Refresh the local observation and hash only new matches.
+                local_info = {
+                    remote: local_stat(local) for remote, local in candidates.items()
+                    if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
+                }
+                needed = [
+                    remote for remote, info in local_info.items()
+                    if info is not None and "digest" not in observed[remote]
+                    and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["size"])
+                ]
+                if not needed:
+                    break
+                observed.update((item["path"], item) for item in
+                                await file_transport.query_target_files(transport, needed, digest=True))
+        return observed, local_info
 
     async def _collect_regular_files(self, candidates, observed, local_info, *,
                                      kind, before, changes, versions, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
-        policy = self.context.output_files
         transport = self.context.target
-        compare = kind == "output" or policy == FileSyncPolicy.NEVER
+        compare = kind == "output" or self.context.output_files == FileSyncPolicy.NEVER
 
         def record_version(local, version):
             if kind != "output":
@@ -434,7 +459,9 @@ class FileSession:
         downloads = []
         for entry in candidates:
             local, remote = entry.local_path, entry.remote_path
-            item = observed[remote]
+            item = observed.get(remote)
+            if item is None:
+                continue
             if compare:
                 transfer, version = self._output_file_action(
                     local, item, info=local_info.get(remote),
@@ -521,8 +548,7 @@ class FileSession:
                                   if before.get(member.remote_path) != ("directory",)]
                     ensure_directories(paths, root=self.context.local_root, create=create)
                 await self._collect_regular_files(
-                    [member for member in regular if member.remote_path in observed],
-                    observed, local_info, kind=kind, before=before,
+                    regular, observed, local_info, kind=kind, before=before,
                     changes=progress, versions=versions, digest_regular_files=digest_regular_files,
                 )
                 if paths:
@@ -531,49 +557,6 @@ class FileSession:
                         progress[path] = ("available" if present else "skipped", None)
         finally:
             self._files = self._files.with_file_availabilities(progress).with_output_versions(versions.values())
-
-    async def _query_output_candidates(self, candidates):
-        """Hash only outputs that can match a local copy."""
-        policy = self.context.output_files
-        if not candidates:
-            return (), {}
-
-        def local_stat(path):
-            try:
-                return os.stat(path)
-            except (FileNotFoundError, NotADirectoryError):
-                return None
-
-        paths = [remote for _, remote in candidates]
-        digest = {}
-        if policy != FileSyncPolicy.ALWAYS:
-            for local, remote in candidates:
-                info = local_stat(local)
-                if info is not None:
-                    digest[remote] = info.st_size if stat.S_ISREG(info.st_mode) else None
-
-        transport = self.context.target
-        observed = {item["path"]: item for item in
-                    await file_transport.query_target_files(transport, paths, digest=digest or False)}
-        local_info = {}
-        if policy != FileSyncPolicy.ALWAYS:
-            while True:
-                # A local copy can appear or change size during a query.
-                # Refresh the local observation and hash only new matches.
-                local_info = {
-                    remote: local_stat(local) for local, remote in candidates
-                    if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
-                }
-                needed = [
-                    remote for remote, info in local_info.items()
-                    if info is not None and "digest" not in observed[remote]
-                    and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["size"])
-                ]
-                if not needed:
-                    break
-                observed.update((item["path"], item) for item in
-                                await file_transport.query_target_files(transport, needed, digest=True))
-        return tuple(observed[path] for path in paths), local_info
 
     def _output_file_action(self, local, entry, *, info):
         """Return whether to transfer and the identity of a matching retained file."""
