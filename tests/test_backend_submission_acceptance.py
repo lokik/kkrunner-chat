@@ -16,6 +16,11 @@ from kkrunner.client.backend_execution import ExecutionBinding
     {"state": "failed", "failure_phase": "submission", "error": "rejected"},
     {"state": "failed", "failure_phase": "submission"},
     {"state": "failed", "failure_phase": "launch"},
+    {"state": "failed", "failure_phase": "execution"},
+    {"state": "failed", "failure_phase": "output"},
+    {"state": "failed"},
+    {"state": "failed", "remote_id": "accepted", "failure_phase": "launch"},
+    {"state": "failed", "remote_id": "accepted", "failure_phase": "submission"},
     {"state": "unknown"},
 ])
 def test_submission_confirmation_preserves_identity_and_certainty(backend, facts):
@@ -40,13 +45,13 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
             assert not hasattr(binding, "backend_id")
             return
         rejected = facts["state"] == "failed" and (
-            backend == "direct" or facts.get("failure_phase") == "submission"
+            facts.get("failure_phase") in ("launch", "submission")
         )
         if rejected:
             with pytest.raises(SubmissionNotStarted) as exc:
                 await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert exc.value.status == decode_job_status(facts)
-            assert str(exc.value) == facts.get("error", "Backend rejected execution" if backend == "direct" else "Backend rejected submission")
+            assert str(exc.value) == facts.get("error", "Backend rejected submission")
         else:
             with pytest.raises(ObservationUnavailable):
                 await binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
