@@ -58,7 +58,7 @@ processing receives ProcessingPending until it can obtain the application result
 The callback return object is not persisted; historical applications reconstruct
 it from the recorded application metadata and verified files.
 
-Postprocessing claims a per-run filesystem lock, captures/verifies artifacts,
+Postprocessing claims a per-run filesystem lock, captures/verifies files,
 publishes the attempt, calls the processor and commits success/failure before
 releasing ownership. Other clients may monitor but cannot process concurrently.
 OS lock release after process death makes an interrupted POSTPROCESSING attempt
@@ -72,10 +72,10 @@ A native execution binding supplies submission, observation and cancellation ope
 `backend_id` is an opaque identity scoped by the configured backend, rather than a client `run_id`.
 Execution metadata and the file manifest supply the context for reattachment
 without exposing a durable record to a backend. A client `Run` owns submission, observation, cancellation, execution completion
-and optional result processing. Its separate `FileSession` handles staging,
-output persistence, synchronization and verification. The client prepares the
-backend binding and FileSession; `Run` owns both and its RunRecord. `RunManager` coordinates persisted
-lifecycle transitions and file availability in the same store. Native termination and file completion can be
+and optional result processing. The client supplies the native binding; `Run`
+owns the binding and its RunRecord. File preparation and collection operate on
+mapped file data and the target. `RunManager` coordinates persisted lifecycle
+transitions and file availability in the same store. Native termination and file completion can be
 published independently. Live completion and recovery use the same file
 progression rules.
 
@@ -99,8 +99,8 @@ Run accepts an explicit owned_resources=ExecutionResources(...) argument for
 additional application resources. It releases them after output finalization,
 postprocessing and durable completion, or when launch is definitively prevented.
 The same lifecycle handles cancellation during staging and submission; there is
-no outer runner proxy. FileSession retains ownership of its streams and closes
-them before postprocessing. Additional owned resources remain available through
+no outer runner proxy. The active submission owns application stream handles
+and closes them before postprocessing. Additional owned resources remain available through
 postprocessing and survive uncertain execution or pending processing. An unstarted
 Run can be closed explicitly; closing prevents later submission. The resource
 ownership is process-local and is not stored in RunRecord.
@@ -117,7 +117,7 @@ Direct and filesystem operations can be delivered to the remote interpreter by S
 Application-specific preparation and historical result loading stay outside the
 runner. Applications retain their own parser and result-format registries and
 reconstruct results from namespaced metadata and verified files. They must retain
-working directories and artifacts for as long as execution or processing needs
+working directories and files for as long as execution or processing needs
 them. See the application guide for its storage policy and temporary-file rules.
 
 ## Reservations and filesystems
@@ -145,7 +145,7 @@ The API does not infer that different host aliases refer to the same mount.
 Required output files must exist after successful execution. A missing optional
 output is skipped; a missing required local output is an FILES failure.
 A transfer failure remains a DOWNLOAD failure. The backend's return code remains
-an execution fact and is not changed to conceal an artifact/processing failure.
+an execution fact and is not changed to conceal a file/processing failure.
 
 ## Completion callbacks and platform support
 
@@ -183,11 +183,12 @@ the check, and process identities are not cryptographically unique.
 | Package | Responsibility |
 | --- | --- |
 | `kkrunner.runs` | Run contracts, execution identity, immutable metadata, durable records, reservations and processing lifecycle. |
-| `kkrunner.backends` | Flat direct/supervised/PSI-J functional implementations, common process/MPI support, and backend contracts. |
-| `kkrunner.client` | ExecutionClient, backend composition, targets, output observers and FileSession. |
+| `kkrunner.backends` | Direct, supervised, Slurm and PSI/J implementations, common process/MPI support, and backend contracts. |
+| `kkrunner.client` | ExecutionClient, backend composition, output observers and file preparation/collection. |
+| `kkrunner.targets` | Local and SSH invocation and transport ownership. |
 | `kkrunner.remote` | Stateless target protocol service and framed stream delivery; no client execution facade. |
 | `kkrunner.projects` | Project repository, project-bound manager and explicit project-manager resolution. |
-| `kkrunner.files` | FileSpec, manifests, transfer policy, pathname declarations, captured versions and artifact availability. |
+| `kkrunner.files` | FileSpec, manifests, transfer policy, pathname declarations, captured versions and file availability. |
 | `kkrunner.support` | Shared durability, locking, asynchronous and growing-stream utilities. |
 
 The root package exposes common execution entry points, including Run,
@@ -289,9 +290,8 @@ filesystem mutation may affect multiple cached entries.
 
 This is a **local filesystem** abstraction, not a transfer session or a
 replacement for `kkrunner.files.queries` and `LocalTarget`/
-`SshTarget`. Their existing asynchronous metadata queries, SSH
-portability, remote paths, file transfer, cleanup and run lifecycles remain
-unchanged. Decisions about which scientific result owns a file are made by
+`SshTarget`. Their metadata queries, SSH portability, remote paths, file transfer,
+cleanup and run lifecycles remain separate. Decisions about which scientific result owns a file are made by
 the application, not by FileOperations.
 
 ## Portable remote file operations
@@ -386,7 +386,7 @@ Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.
 Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
-`ExecutionClient` creates or reopens the native binding and FileSession.
+`ExecutionClient` creates or reopens the native binding.
 The owning `Run` drives native operations and records their replies; backends
 never manufacture client handles. `Run` also owns client completion and
 exceptions. Its output decoder/listener registry has no lifecycle policy.
@@ -435,9 +435,13 @@ to import time or every SSH call; local operation references do not require
 source delivery.
 `backends.contracts.decode_job_status` decodes native replies for both live
 backend bindings and endpoint-wide queries. Both layers use the same `ExecutionStatus`; identity stays in execution metadata.
-Local short calls invoke the selected method directly; asynchronous methods
-run in the caller's event loop. Synchronous entry points use `asyncio.run`
-only at an independent interpreter/CLI boundary.
+Submission, native-state publication, cancellation, file preparation and
+collection, and result processing use synchronous caller-owned orchestration.
+One-shot target RPCs use synchronous transport, including file metadata,
+cleanup and archive transfer. Asyncio remains internal to live native
+observation, concurrent stream I/O and shared Slurm polling. Explicit Slurm
+status requests join that shared polling mechanism; the public caller does not
+need to construct an event loop.
 
 There is one client Run across direct, supervisor and scheduler modes. Native
 PSI/J objects serve a single target operation and do not duplicate Run lifecycle
@@ -454,10 +458,10 @@ immutable LocalTarget or SshTarget under client/targets; these serialize
 their connection settings directly. ExecutionMetadata.backend is a separate BackendConfig. Persistent custom targets without a supported reconstruction
 are rejected before creating a Run.
 
-FileSession is scoped to one submission or result collection. It stages files
-when needed and updates the FileManifest. The active submission owns application
-stream handles. Local finalization does not copy files. Transfer indexes and
-effective policies are derived from the committed manifest; the pending
+File preparation resolves declarations and returns the native request and
+captured input membership; collection works with the mapped result files.
+Neither operation owns a separate run lifecycle. Local finalization does not
+copy files. Effective transfer policies use the committed manifest; the pending
 mapping is discarded when the resolved mapping is committed. FileMapping contains only
 the filesystem namespace (roots, filesystem identity and shared-filesystem
 flag). Input and output synchronization policies are separate fields of the
@@ -465,8 +469,8 @@ calculation's manifest, persisted alongside the mapping for later collection.
 
 RunManager composes a RunFiles service with the same RunStore.
 The service checks captured versions, reads live snapshots, restores missing
-historical files with digest verification, and persists artifact availability.
-FileAccess and FileSession operate directly on a Target, without constructing
+historical files with digest verification, and persists file availability.
+FileAccess and file preparation/collection operate directly on a Target, without constructing
 an execution backend. Target home-directory lookup belongs to the target.
 Historical operations use the committed FileMapping, never a new staging
 declaration. Stateless
