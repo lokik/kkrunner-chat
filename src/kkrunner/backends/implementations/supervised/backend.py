@@ -49,7 +49,7 @@ class SupervisedBackend(Backend):
     supports = frozenset({
         BackendCapability.REATTACH, BackendCapability.RECOVER,
         BackendCapability.INDEPENDENT_OUTCOME,
-        BackendCapability.CANCEL, BackendCapability.ACKNOWLEDGE,
+        BackendCapability.CANCEL,
         BackendCapability.FLEXIBLE_DETACHMENT,
     })
 
