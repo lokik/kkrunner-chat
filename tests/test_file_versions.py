@@ -351,3 +351,24 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
         captured = snapshot_result_files(files, sync=False)
         assert captured.captured_at is not None
         assert captured.output_versions[0] is version
+
+
+def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, monkeypatch):
+    from kkrunner.files import FileManifest
+
+    source = tmp_path / "input.dat"
+    source.write_bytes(b"first")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    first = FileVersion.capture(sub / ".." / source.name, require_digest=True)
+    source.write_bytes(b"second")
+    second = FileVersion.capture(source, require_digest=True)
+    alias = tmp_path / "alias.dat"
+    alias.symlink_to(source)
+    files = FileManifest(input_versions=(first, second))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
+        assert files.input_version(name) is first
+    assert files.input_version(alias) is None
+    assert files.input_version(tmp_path / "missing.dat") is None
