@@ -590,8 +590,10 @@ class _FakeFollowerTransport:
     def __init__(self, buffered=0):
         self.buffered = buffered
         self.aborted = False
+        self.buffer_checks = 0
 
     def get_write_buffer_size(self):
+        self.buffer_checks += 1
         return self.buffered
 
     def abort(self):
@@ -651,6 +653,7 @@ def test_publish_backpressure_before_and_after_write(spooled, replaying, already
             assert not writer.transport.aborted
         else:
             assert writer.transport.aborted
+        assert writer.transport.buffer_checks == (1 if spooled or already_full else 2)
 
     asyncio.run(check())
 
