@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -10,7 +11,8 @@ import sys
 from pathlib import Path
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
-from kkrunner.backends.implementations.supervised.mailbox import publish_outcome
+from kkrunner.backends.implementations.supervised.mailbox import publish_outcome, publish_submission
+from kkrunner.remote.handles import decode_handle
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
 
@@ -104,7 +106,13 @@ async def _run(spec):
                     initial_socket, owner=not detached, output=spec.get("initial_output", True),
                 )
                 initial_socket = None  # The asyncio stream now owns the socket.
-            os.write(int(spec["handshake_fd"]), b"1")
+            try:
+                os.write(int(spec["handshake_fd"]), b"1")
+            except (BrokenPipeError, ConnectionResetError):
+                if not detached:
+                    raise
+                # Release already transferred ownership. A detached calculation
+                # must not depend on the launcher receiving its acknowledgement.
         finally:
             # Closing the handshake FD also wakes a waiting parent when the
             # supervisor cannot create its FOLLOW socket.
@@ -230,10 +238,25 @@ def main():
     spec = json.loads(raw)
     fd = spec["handshake_fd"]
     try:
-        if os.read(fd, 1) != b"1":
+        with os.fdopen(fd, "rb", closefd=False) as release:
+            line = release.readline()
+        if not line.endswith(b"\n"):
             raise RuntimeError("Remote supervisor launch was not released by parent")
+        remote_id = line[:-1].decode("ascii")
+        handle = decode_handle(remote_id, expected_kind="kkrunner")
+        if handle["receipt_id"] != spec["receipt_id"] or handle["socket_path"] != spec["socket_path"]:
+            raise ValueError("Release identity does not match supervisor")
+        if spec["submission_key"] is not None:
+            try:
+                publish_submission(spec["submission_key"], remote_id)
+            except Exception as exc:
+                # The producer has not started: explicitly reject submission.
+                with os.fdopen(fd, "wb", closefd=False) as response:
+                    response.write(b"0" + str(exc).encode("utf-8", errors="replace"))
+                raise
     except BaseException:
         os.close(fd)
+        shutil.rmtree(Path(spec["socket_path"]).parent, ignore_errors=True)
         raise
     # The worker closes the same endpoint after reporting readiness.
     return asyncio.run(_run(spec))

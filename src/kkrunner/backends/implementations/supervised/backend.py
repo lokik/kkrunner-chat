@@ -270,7 +270,6 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     receipt_id = uuid4().hex
     socket_dir = None
     process = None
-    committed = False
     with ExitStack() as parent_fds:
         try:
             # IPC creation belongs inside the launch cleanup boundary.
@@ -284,6 +283,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 "receipt_id": receipt_id,
                 "socket_path": socket_path,
                 "detached": request["detached"],
+                "submission_key": submission_key if request["detached"] else None,
             }
             if initial_follower is not None:
                 worker_spec["initial_follower_fd"] = initial_follower.fileno()
@@ -325,26 +325,27 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
                 }
             )
 
-            # Only a caller with a submission key can recover a lost acceptance
-            # reply. The backend handle and outcome receipt do not depend on it.
-            if request.get("detached") and submission_key is not None:
-                mailbox.publish_submission(run_id, remote_id)
-                committed = True
-
-            launcher.sendall(b"1")
-            committed = True
-            if launcher.recv(1) != b"1":
-                raise RuntimeError("Remote supervisor did not create its follow socket")
         except BaseException as exc:
-            if not committed and process is not None:
+            if process is not None:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-            if not committed and socket_dir is not None:
+            if socket_dir is not None:
                 shutil.rmtree(socket_dir, ignore_errors=True)
-            if isinstance(exc, OSError) and not committed:
+            if isinstance(exc, OSError):
                 raise SubmissionNotStarted(str(exc)) from exc
             raise
+
+        # The verified identity is the release message. From here the
+        # supervisor owns submission publication and startup. A lost reply
+        # cannot establish non-submission, except for an explicit rejection.
+        launcher.sendall(remote_id.encode("ascii") + b"\n")
+        with launcher.makefile("rb") as response:
+            ready = response.read(1)
+            if ready == b"0":
+                raise SubmissionNotStarted(response.read().decode("utf-8", errors="replace"))
+            if ready != b"1":
+                raise RuntimeError("Remote supervisor did not create its follow socket")
 
     return {**status_reply(RunState.RUNNING), "remote_id": remote_id}, channels
