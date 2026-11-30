@@ -142,15 +142,11 @@ class ExecutionBinding:
                 self._output_receiver(on_output, follow_options), **follow_options,
                 subscription=output_requested,
             )
-        elif output_requested is None or (
-            not detached and hasattr(self.backend.implementation, "stream")
-        ):
-            # A live attached Direct call delivers native pipes, not optional
-            # named-file output. Do not send subscription controls or replay.
-            output_requested = None
-            facts = await self._call.wait()
         else:
-            facts = await self._call.wait_with_output(output_requested)
+            if not detached and hasattr(self.backend.implementation, "stream"):
+                # Attached Direct delivers native pipes, not named-file output.
+                output_requested = None
+            facts = await self._call.wait(output_requested)
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
             return status, OSError(facts["output_error"])

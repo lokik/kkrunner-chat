@@ -44,9 +44,6 @@ class _Call:
             return self._accepted.result()
         return self._task.result()
 
-    async def wait(self):
-        return await asyncio.shield(self._task)
-
     async def close(self):
         """Retire the owned invocation task, without interpreting its outcome."""
         if not self._task.done():
@@ -62,8 +59,10 @@ class _Call:
         await self._send_control(b"follow" if enabled else b"unfollow")
         self._output_enabled = enabled
 
-    async def wait_with_output(self, subscription, *, completion=None):
-        """Forward subscription and optional completion from a client coroutine factory."""
+    async def wait(self, subscription=None, *, completion=None):
+        """Await native facts, optionally forwarding subscription and completion."""
+        if subscription is None and completion is None:
+            return await asyncio.shield(self._task)
         import json
 
         async def forward_output():
@@ -81,7 +80,9 @@ class _Call:
             await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
 
         waiting = self._task
-        tasks = [asyncio.create_task(forward_output())]
+        tasks = []
+        if subscription is not None:
+            tasks.append(asyncio.create_task(forward_output()))
         if completion is not None:
             tasks.append(asyncio.create_task(notify()))
         try:
@@ -102,6 +103,6 @@ class _Call:
     async def observe(self, subscription, completion=None):
         """Own one observation's wait and release its invocation resources."""
         try:
-            return await self.wait_with_output(subscription, completion=completion)
+            return await self.wait(subscription, completion=completion)
         finally:
             await self.close()
