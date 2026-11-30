@@ -2128,6 +2128,31 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
     assert calls == [path]
 
 
+@pytest.mark.parametrize("exists", [False, True])
+def test_historical_declared_paths_observed_once_across_distinct_entries(tmp_path, monkeypatch, exists):
+    import os
+    from kkrunner.runs.files import _missing_result_files
+
+    path = tmp_path / "stdout[1].log"
+    if exists:
+        path.write_text("result")
+    files = FileManifest(
+        stdout=FileEntry(path, "/remote/stdout"),
+        stderr=FileEntry(path, "/remote/stderr"),
+        outputs=(FileEntry(path, optional=True),),
+    )
+    original = os.path.isfile
+    calls = []
+
+    def observe(value):
+        calls.append(value)
+        return original(value)
+
+    monkeypatch.setattr(os.path, "isfile", observe)
+    assert _missing_result_files(files) == (() if exists else (str(path),))
+    assert calls == [str(path)]
+
+
 def test_frozen_overlapping_patterns_retain_observed_membership_across_reload(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunStore
