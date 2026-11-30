@@ -76,8 +76,10 @@ class Run:
         self.callback = callback
         self.result = None
         self._exception = None
-        # Synchronize native facts and concurrent control requests.
+        # Record transactions may block on the store; observer control must
+        # not wait for them. The submission boundary still serializes both.
         self._lock = RLock()
+        self._control_lock = RLock()
         self._observation_lock = observation_lock
         self._binding = execution
         self._loop = None
@@ -803,21 +805,33 @@ class Run:
                     submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                 )
             except SubmissionNotStarted as exc:
-                self._record_native(exc.status or ExecutionStatus(
+                await finish_blocking(self._record_native, exc.status or ExecutionStatus(
                     RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
                 ))
                 raise
             except ObservationUnavailable as exc:
-                self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
+                await finish_blocking(self._observation_lost, str(exc), before=before, backend_id=exc.backend_id)
                 raise
             except BaseException as exc:
-                self._observation_lost(str(exc), before=before)
+                await finish_blocking(self._observation_lost, str(exc), before=before)
                 raise
-            self._record_native(status, before=before, backend_id=identity)
-            if on_submitted is not None:
-                await on_submitted()
+            _, interrupted = await finish_blocking(
+                self._record_native, status, before=before, backend_id=identity,
+            )
+            # The backend accepted submission. Publish that fact and notify
+            # its owner even if the caller cancelled during the store write.
+            try:
+                if on_submitted is not None:
+                    await on_submitted()
+                if interrupted is not None:
+                    raise interrupted
+            except BaseException:
+                # Acceptance is known. A queued native cancellation must
+                # still be dispatched before binding cleanup.
+                self._ensure_cancel_task(starting=True)
+                raise
         before = self.record
-        with self._lock:
+        with self._control_lock:
             # Dispatch queued cancellation and register the observer atomically.
             # A detached or submit-only call still dispatches queued requests.
             self._ensure_cancel_task(starting=True)
@@ -830,15 +844,15 @@ class Run:
                     follow_options=follow_options, detached=before.detached,
                 ))
         if detached:
-            self._observation_lost("Observation detached", before=before)
+            await run_blocking(self._observation_lost, "Observation detached", before=before)
             return
         try:
             status, output_error = await self._observer
         except asyncio.CancelledError as exc:
             if not self._observation_stopped.is_set():
-                self._observation_lost(str(exc), before=before)
+                await finish_blocking(self._observation_lost, str(exc), before=before)
                 raise
-            self._observation_lost("Observation detached", before=before)
+            await run_blocking(self._observation_lost, "Observation detached", before=before)
             return
         except Exception as exc:
             self._output_error = self._output_error or exc
@@ -851,24 +865,24 @@ class Run:
                 except Exception:
                     status = None
                 if status is not None and (status.state.is_terminal or status.file_error is not None):
-                    self._record_native(status, before=queried)
-            self._observation_lost(str(exc), before=before)
+                    await run_blocking(self._record_native, status, before=queried)
+            await finish_blocking(self._observation_lost, str(exc), before=before)
             return
         except BaseException as exc:
-            self._observation_lost(str(exc), before=before)
+            await finish_blocking(self._observation_lost, str(exc), before=before)
             raise
         self._output_error = self._output_error or output_error
         if not status.state.is_terminal and not self.state.is_terminal:
             status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                              message=status.message or "Observation ended without terminal backend status")
-        self._record_native(status, before=before)
+        await run_blocking(self._record_native, status, before=before)
 
     async def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Submit or observe, committing native facts to the owning RunRecord."""
         if submit_only and not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
-        with self._lock:
+        with self._control_lock, self._lock:
             if self._loop is not None:
                 raise RuntimeError("Run already has an active caller")
             if submit_only or request is not None or self.backend_id is None:
@@ -891,7 +905,7 @@ class Run:
                 await self._monitor_native(request, on_submitted, submit_only=submit_only,
                                            local_io=local_io, follow_options=follow_options)
             finally:
-                with self._lock:
+                with self._control_lock:
                     self._observer = None
                     self._output_requested = None
                     # Only dispatched requests may be awaited here. A queued
@@ -923,7 +937,7 @@ class Run:
                         self._output_observers.finish_bytes()
                 except BaseException as exc:
                     self._output_error = self._output_error or exc
-            with self._lock:
+            with self._control_lock:
                 self._loop = None
                 future = self._cancel_future if self._cancel_task is None else None
                 terminal = self.state.is_terminal
@@ -936,7 +950,7 @@ class Run:
                     ))
 
     def _ensure_cancel_task(self, *, starting=False):
-        with self._lock:
+        with self._control_lock:
             future = self._cancel_future
             record = self.record
             if (future is None or future.done() or self._cancel_task is not None
@@ -961,7 +975,7 @@ class Run:
         finally:
             # Release the task at its own completion, not at observer teardown.
             # A Future callback may already have installed another request.
-            with self._lock:
+            with self._control_lock:
                 if self._cancel_future is future:
                     self._cancel_task = None
 
@@ -971,15 +985,18 @@ class Run:
             return None
         status = await self._binding.cancel(before.execution.backend_id, detached=before.detached)
         if status is not None:
-            with self._lock:
-                record = self._record_native(status, before=before)
-                if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
-                    self._record = self.manager._apply_file_observation(record)
+            await run_blocking(self._publish_cancellation, status, before)
         return status
+
+    def _publish_cancellation(self, status, before):
+        with self._lock:
+            record = self._record_native(status, before=before)
+            if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
+                self._record = self.manager._apply_file_observation(record)
 
     def cancel(self):
         """Cancel in the active caller loop, or synchronously when idle."""
-        with self._lock:
+        with self._control_lock:
             future = self._cancel_future
             if future is not None and not future.done():
                 return future
@@ -1017,12 +1034,12 @@ class Run:
             except BaseException as exc:
                 future.set_exception(exc)
             finally:
-                with self._lock:
+                with self._control_lock:
                     if self._cancel_future is future:
                         self._cancel_task = None
         else:
             task = loop.create_task(self._cancel_and_publish())
-            with self._lock:
+            with self._control_lock:
                 self._cancel_task = task
             task.add_done_callback(lambda task: self._cancel_completed(task, future))
         return future
@@ -1042,7 +1059,7 @@ class Run:
 
     def stop_observation(self):
         """Stop listeners; interrupt observation only if the execution survives."""
-        with self._lock:
+        with self._control_lock:
             if self._observation_stopped.is_set():
                 return
             self._observation_stopped.set()
