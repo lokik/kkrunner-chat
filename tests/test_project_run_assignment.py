@@ -3,6 +3,8 @@
 from kkrunner import FilePlan
 from types import SimpleNamespace
 
+from tests._helpers import NativeBinding
+
 import pytest
 
 from kkrunner.backends import SupervisedBackend
@@ -11,10 +13,11 @@ from kkrunner.client import ExecutionClient
 from kkrunner.projects import ProjectRepository
 from kkrunner import ExecutionSpec, RunManager, RunState
 
-class _Runner:
+class _Runner(NativeBinding):
     can_stop_observation = True
 
     def __init__(self):
+        super().__init__()
         self.state = RunState.NEW
         self.result = SimpleNamespace(return_code=0)
         self.exception = None
@@ -44,7 +47,7 @@ class _Runner:
         self.state = RunState.CANCELLED
         return self.status(backend_id)
 
-    async def observe(self, backend_id, on_output, **options):
+    async def _observe(self, backend_id, on_output, **options):
         return self.status(backend_id), None
 
     def close(self):

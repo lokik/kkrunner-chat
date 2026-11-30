@@ -2,6 +2,28 @@
 
 import asyncio
 
+from kkrunner.client.backend_execution import ExecutionBinding
+from kkrunner.client.contracts import OutputSubscription
+
+
+class NativeBinding(ExecutionBinding):
+    """Use the real live observation boundary with injected native operations."""
+
+    def __init__(self):
+        super().__init__(None, None)
+
+
+class MutableSubscription(OutputSubscription):
+    """Explicit test-side subscription source for isolated transport tests."""
+
+    def __init__(self, enabled):
+        self.requested = enabled
+        super().__init__(lambda: self.requested)
+
+    def set(self, enabled):
+        self.requested = enabled
+        self.changed()
+
 
 def live_cancel(function):
     """Test double for a process-owning live cancellation operation."""
