@@ -500,71 +500,68 @@ class FileSession:
                   if cache.file.remote_path is not None and cache.file.source_pattern is None}
         progress = {}
         versions = {os.path.abspath(version.path): version for version in manifest.output_versions}
-        available = {entry.local_path for entry in manifest.result_files
-                     if entry.availability_state == "available"}
+        initially_available = {entry.local_path for entry in manifest.result_files
+                               if entry.availability_state == "available"}
+
+        def available(path):
+            if path in progress:
+                return progress[path][0] == "available"
+            return path in initially_available
+
         try:
             for kind, entries in self._remote_result_entries():
                 concrete = {}
                 patterns = []
-                seen = set()
                 for entry in entries:
                     if manifest.is_pattern(entry):
                         patterns.append(entry)
                     else:
                         concrete[entry.local_path] = entry
-                async def collect(entries, *, mandatory, declaration=None):
+                membership = {pattern: members for role, pattern, members in manifest.result_pattern_members
+                              if role == kind}
+                seen = set()
+                # Exact declarations take precedence. A pattern is only a
+                # group of already frozen members, never a new discovery.
+                for entry in (*concrete.values(), *patterns):
+                    if entry.source_pattern is not None:
+                        continue
+                    declaration = entry if manifest.is_pattern(entry) else None
+                    members = ((entry,) if declaration is None else
+                               tuple(concrete[path] for path in membership[entry.local_path]))
+                    mandatory = required and kind == "output" and not entry.optional
                     candidates = []
-                    for entry in entries:
-                        if entry.remote_path in seen:
+                    for member in members:
+                        if member.remote_path in seen:
                             continue
-                        seen.add(entry.remote_path)
-                        if self._published_locally(entry) or (
-                            declaration is not None and entry.availability_state == "skipped"
+                        seen.add(member.remote_path)
+                        if self._published_locally(member) or (
+                            declaration is not None and member.availability_state == "skipped"
                         ):
                             continue
-                        candidates.append(entry)
+                        candidates.append(member)
                     if declaration is None and not candidates:
-                        return
-                    changes = {}
+                        continue
                     try:
                         if candidates and candidates[0].kind == "directory":
-                            entry = candidates[0]
+                            member = candidates[0]
                             published = await self._collect_directory(
-                                entry, kind=kind, required=mandatory, before=before,
+                                member, kind=kind, required=mandatory, before=before,
                             )
-                            changes[entry.local_path] = ("available" if published else "skipped", None)
+                            progress[member.local_path] = ("available" if published else "skipped", None)
                         else:
-                            # Required-pattern disappearance applies only when all
-                            # its members still need work, as on first collection.
                             await self._collect_regular_files(
-                                candidates, kind=kind, before=before, changes=changes,
+                                candidates, kind=kind, before=before, changes=progress,
                                 required=mandatory, declaration=declaration,
-                                all_members=len(candidates) == len(entries), versions=versions,
+                                all_members=len(candidates) == len(members), versions=versions,
                             )
-                        available.difference_update(changes)
-                        available.update(path for path, (state, _) in changes.items() if state == "available")
                         if declaration is not None:
-                            changes[declaration.local_path] = (
-                                "available" if any(entry.local_path in available for entry in entries)
+                            progress[entry.local_path] = (
+                                "available" if any(available(member.local_path) for member in members)
                                 else "skipped", None,
                             )
                     except Exception as exc:
-                        path = declaration.local_path if declaration is not None else entries[0].local_path
-                        changes[path] = ("failed", str(exc))
+                        progress[entry.local_path] = ("failed", str(exc))
                         raise
-                    finally:
-                        progress.update(changes)
-    
-                # Explicit paths take precedence over wildcard groups.
-                for entry in concrete.values():
-                    if entry.source_pattern is None:
-                        await collect((entry,), mandatory=required and kind == "output" and not entry.optional)
-                membership = {pattern: members for role, pattern, members in manifest.result_pattern_members
-                              if role == kind}
-                for declaration in patterns:
-                    members = tuple(concrete[path] for path in membership[declaration.local_path])
-                    await collect(members, mandatory=required and kind == "output" and not declaration.optional,
-                                  declaration=declaration)
         finally:
             # Persist the identities of already published regular outputs
             # alongside partial availability, including when a later transfer fails.

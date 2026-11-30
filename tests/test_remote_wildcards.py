@@ -189,7 +189,10 @@ def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
 
 @pytest.mark.parametrize("optional_first", [True, False])
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
-def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_path, optional_first, policy):
+@pytest.mark.parametrize("explicit_member", [False, True])
+def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
+    tmp_path, optional_first, policy, explicit_member,
+):
     """Distinct wildcard requirements must share one concrete-transfer set."""
     from kkrunner import FileSpec
 
@@ -200,6 +203,9 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_pat
     optional = FileSpec(workdir / "part-*.dat", optional=True)
     required = FileSpec(workdir / "part-a*.dat")
     declarations = (optional, required) if optional_first else (required, optional)
+    if explicit_member:
+        # Exact paths must take precedence even when declared after globs.
+        declarations += (workdir / "part-a.dat",)
     if policy == FileSyncPolicy.MISSING:
         workdir.mkdir(parents=True)
         (workdir / "part-a.dat").write_text("stale local copy")
@@ -219,6 +225,8 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(tmp_pat
     entries = {item.local_path: item for item in runner.files.outputs}
     assert entries[str(optional)].availability_state == "available"
     assert entries[str(required)].availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
+    assert entries[str(workdir / "part-a.dat")].availability_state == entries[str(required)].availability_state
+    assert entries[str(workdir / "part-b.dat")].availability_state == "available"
 
 
 def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
