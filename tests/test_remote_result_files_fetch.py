@@ -2025,7 +2025,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
 
 @pytest.mark.parametrize("exists", [False, True])
 def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monkeypatch, exists):
-    from pathlib import Path
+    import os
     from kkrunner.runs.files import _missing_result_files
 
     path = tmp_path / "result.dat"
@@ -2039,40 +2039,46 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
         input_versions=(before,), output_versions=(after,),
         captured_at="2026-10-13T08:00:00+00:00",
     )
-    original_stat = Path.stat
+    original_stat = os.stat
     calls = []
 
-    def stat(self, *args, **kwargs):
-        if self == path:
-            calls.append(self)
-        return original_stat(self, *args, **kwargs)
+    def stat(value, *args, **kwargs):
+        if value == str(path):
+            calls.append(value)
+        return original_stat(value, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(os, "stat", stat)
     assert _missing_result_files(files) == (() if exists else (str(path),))
-    assert calls == [path]
+    assert calls == [str(path)]
 
 
 @pytest.mark.parametrize("exists", [False, True])
-def test_historical_declared_paths_observed_once_across_distinct_entries(tmp_path, monkeypatch, exists):
+@pytest.mark.parametrize("captured_input", [False, True])
+def test_historical_declared_paths_observed_once_across_distinct_entries(
+    tmp_path, monkeypatch, exists, captured_input,
+):
     import os
     from kkrunner.runs.files import _missing_result_files
 
     path = tmp_path / "stdout[1].log"
-    if exists:
-        path.write_text("result")
+    path.write_text("result")
+    versions = (FileVersion.capture(path),) if captured_input else ()
+    if not exists:
+        path.unlink()
     files = FileManifest(
+        input_versions=versions,
         stdout=FileEntry(path, "/remote/stdout"),
         stderr=FileEntry(path, "/remote/stderr"),
         outputs=(FileEntry(path, optional=True),),
     )
-    original = os.path.isfile
+    original = os.stat
     calls = []
 
-    def observe(value):
+    def observe(value, *args, **kwargs):
         calls.append(value)
-        return original(value)
+        return original(value, *args, **kwargs)
 
-    monkeypatch.setattr(os.path, "isfile", observe)
+    monkeypatch.setattr(os, "stat", observe)
     assert _missing_result_files(files) == (() if exists else (str(path),))
     assert calls == [str(path)]
 
