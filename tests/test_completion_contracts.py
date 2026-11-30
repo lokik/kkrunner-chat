@@ -545,7 +545,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
-    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda record: None))
+    monkeypatch.setattr(client, "acknowledge", lambda execution: None)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,
         process_result=process_result,
@@ -1364,7 +1364,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
         receipt = run._complete_collection(dict(files=captured, file_state=RunFileState.READY), None)
         assert receipt is run.record
 
-    async def acknowledge(current, **kwargs):
+    def acknowledge(current, **kwargs):
         assert current == manager.store.get(run.id)
         assert owner.acquire(blocking=False)
         owner.release()
@@ -1376,7 +1376,8 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
         owner.release()
         notified.append(result)
 
-    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
+    monkeypatch.setattr(run_module, "receipt_acknowledgements", lambda *args, **kwargs: (False, True))
+    monkeypatch.setattr(run_module, "acknowledge_selected_receipts", acknowledge)
     run.callback = notify
     run._settle(receipt, pending=pending)
 
@@ -1408,12 +1409,12 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
             raise failure
         return updated
 
-    async def acknowledge(*args, **kwargs):
-        if kwargs.get("result"):
-            acknowledged.append(args)
+    def acknowledge(*args, **kwargs):
+        acknowledged.append(args)
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
+    monkeypatch.setattr(run_module, "receipt_acknowledgements", lambda *args, **kwargs: (False, True))
+    monkeypatch.setattr(run_module, "acknowledge_selected_receipts", acknowledge)
     with pytest.raises(OSError) as caught:
         run.run()
     assert caught.value is failure
