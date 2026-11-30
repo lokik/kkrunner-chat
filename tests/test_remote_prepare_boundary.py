@@ -137,15 +137,15 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = ExecutionClient("kkrunner", target=NoTransferTransport("cluster"))
     staging_directory, session = client.file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = session.prepare_submission(staging_directory, spec=spec)
     assert request["output_declarations"] == [
         [str(remote / "work" / "one.dat"), "file"],
         [str(remote / "work" / "cut-*.dat"), "pattern"],
     ]
     assert request["protected_files"] == [str(remote / "work" / "restart.dat")]
     assert request["protected_patterns"] == [str(remote / "work" / "checkpoint-*.dat")]
-    assert [[entry.remote_path, entry.kind] for entry in session.files.outputs] == request["output_declarations"]
-    assert [cache.remote_path for cache in session.files.caches] == [
+    assert [[entry.remote_path, entry.kind] for entry in staged_files.outputs] == request["output_declarations"]
+    assert [cache.remote_path for cache in staged_files.caches] == [
         *request["protected_files"], *request["protected_patterns"],
     ]
 
@@ -395,8 +395,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
     def prepare(session, directory, **kwargs):
-        session._files = session.files.fail_pending_files("existing file failure")
-        return {"directory": directory.target}
+        return {"directory": directory.target}, session.files.fail_pending_files("existing file failure")
 
     def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")
@@ -487,7 +486,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     staging_directory, session = client.file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec)
+    request, _ = session.prepare_submission(staging_directory, spec=spec)
     assert request["directory"] == "/home/user"
     assert commands == [("sh", "-c", 'printf "%s" "$HOME"'),
                         ("mkdir", "-p", "--", "/home/user")]

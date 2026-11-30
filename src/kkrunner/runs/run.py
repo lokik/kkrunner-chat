@@ -507,7 +507,7 @@ class Run:
             raise RuntimeError("Run has no submission declaration")
         self._submission_mapping = None
         manager = self.manager
-        session = None
+        files = None
         handles = ()
         try:
             if self.state == RunState.CANCELLED:
@@ -516,6 +516,7 @@ class Run:
 
             directory = self.execution.directory
             session = FileSession(self.client.target, self.files)
+            files = session.files
             if manager is not None:
                 directory, files = session.map_submission(directory, mapping)
                 record = self._record
@@ -545,11 +546,11 @@ class Run:
             )
             if manager is None and not self.client.target.is_local and directory.remote is None:
                 try:
-                    directory, _ = session.map_submission(directory, mapping)
+                    directory, files = session.map_submission(directory, mapping)
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
-            request = session.prepare_submission(
+            request, files = session.prepare_submission(
                 directory, spec=self._spec,
                 allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
                 sync=self._record.durable,
@@ -560,13 +561,13 @@ class Run:
                     self._record = replace(self._record, execution=replace(
                         self._record.execution, directory=directory,
                     ))
-            self._set_file_state(RunFileState.PREPROCESSING, files=session.files)
+            self._set_file_state(RunFileState.PREPROCESSING, files=files)
+            files = None
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
                 local_io = None
-                session = None
                 if not self.client.target.is_local:
                     # Remote producers never borrow client output handles.
                     closing, handles = handles, ()
@@ -608,7 +609,6 @@ class Run:
                 if self._observation_lock is not None:
                     self._release_observation()
         except BaseException as exc:
-            files = self.files if session is None else session.files
             if self._finish_failed_submission(exc, files=files, handles=handles):
                 raise self._exception from exc
             raise

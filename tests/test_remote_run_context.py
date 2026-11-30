@@ -233,11 +233,11 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     ),
     )
     staging_directory, session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
-    request = session.prepare_submission(staging_directory, spec=spec)
+    request, staged_files = session.prepare_submission(staging_directory, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]
-    assert session.files.mapping is None
+    assert staged_files.mapping is None
     assert not hasattr(session, "_mapping")
     assert staging_directory.remote is None
     assert staging_directory.target == str(directory)

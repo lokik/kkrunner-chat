@@ -93,9 +93,11 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
             cache_files=(cache,),
         ),
         )
-        part_files = ExecutionClient(DirectBackend).file_session(spec.file_plan)
-        part_files.prepare_submission(spec=spec, allow_live_streams=True)
-        before = part_files.files
+        from kkrunner.client.file_session import FileSession
+
+        directory, staging = ExecutionClient(DirectBackend).file_session(spec.file_plan)
+        _, before = staging.prepare_submission(directory, spec=spec, allow_live_streams=True)
+        part_files = FileSession.from_attachment(staging.target, before)
         assert source.read_text() == "launch input"
         assert before.input_version(source).digest == file_digest(source)
     assert before.input_version(tau / "mesh").is_current()

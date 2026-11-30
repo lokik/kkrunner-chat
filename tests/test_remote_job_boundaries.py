@@ -228,10 +228,10 @@ class _Files:
         self.events.append("stage")
         return {"directory": "."}
 
-    async def discover_async(self, status):
+    def discover(self, status):
         return self.files
 
-    async def finalize_async(self, status, *, sync=True, digest_regular_files=True):
+    def finalize(self, status, *, sync=True, digest_regular_files=True):
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         if self.error is not None:
@@ -269,7 +269,7 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
         spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
 
         def prepare(session, directory, **kwargs):
-            return files.prepare_submission(**kwargs)
+            return files.prepare_submission(**kwargs), files.files
 
         monkeypatch.setattr(FileSession, "prepare_submission", prepare)
     return native_run(job, (directory, files), client=client, initial_status=initial_status,
@@ -317,10 +317,10 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 def _restore_fake_files(monkeypatch, run, staging, tmp_path):
     from kkrunner.client.file_session import FileSession
 
-    def restore(cls, target, execution, manifest):
+    def restore(cls, target, manifest):
         assert not hasattr(run, "_file_session")
         assert target is run.execution.target
-        assert execution.directory == staging.working_directory
+        assert run.execution.directory == staging.working_directory
         assert manifest == run.record.files
         assert manifest == staging.files
         collected = _Files(tmp_path, staging.events, error=staging.error)
