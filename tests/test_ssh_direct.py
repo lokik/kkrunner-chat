@@ -118,7 +118,7 @@ def test_direct_ssh_cancellation_stops_remote_process(tmp_path):
         try:
             assert ready.wait(8)
         finally:
-            run.cancel().result(timeout=8)
+            run.cancel()
         observation.result(timeout=10)
     assert run.state == RunState.CANCELLED
 

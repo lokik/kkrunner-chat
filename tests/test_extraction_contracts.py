@@ -75,36 +75,24 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
     assert manager.store.get(run.id).state == RunState.FINISHED
 
 
-def test_cancel_and_failed_submit_do_not_deadlock():
-    from .test_cancellation import _controlled_job
-
-    job, execution = _controlled_job(fail_submit=True)
-    errors, finished = [], Event()
-
-    def submit():
-        try:
-            job.run()
-        except BaseException as exc:
-            errors.append(exc)
-        finally:
-            finished.set()
-
-    submitting = Thread(target=submit, daemon=True)
-    submitting.start()
-    try:
-        assert execution.entered.wait(3)
-        future = job.cancel()
-    finally:
-        execution.release.set()
-    assert finished.wait(3), "submission deadlocked with cancellation"
-    submitting.join(3)
-    assert not submitting.is_alive()
-    assert len(errors) == 1
+def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from .test_cancellation import _controlled_job, _queued_cancel
+    from tests._helpers import drive_native
     from kkrunner.backends.contracts import SubmissionNotStarted
-    assert isinstance(errors[0], SubmissionNotStarted)
-    assert str(errors[0]) == "submission rejected"
-    # The backend proved that there is no native job to cancel.
-    assert future.result(timeout=3) is None
+
+    job, execution, request = _controlled_job(fail_submit=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        submission = pool.submit(drive_native, job, request=request, submit_only=True)
+        try:
+            assert execution.entered.wait(5)
+            cancellation = _queued_cancel(pool, job, monkeypatch)
+        finally:
+            execution.release.set()
+        with pytest.raises(SubmissionNotStarted, match="submission rejected"):
+            submission.result(timeout=5)
+        # The backend proved that there is no native job to cancel.
+        assert cancellation.result(timeout=5) is None
     assert job.state == RunState.FAILED
     assert execution.cancel_calls == 0
 

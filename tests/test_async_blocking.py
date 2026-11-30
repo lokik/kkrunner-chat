@@ -112,7 +112,7 @@ def test_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             owner = manager.store.observation_lock(run.record)
-            await asyncio.wrap_future(run.cancel())
+            await asyncio.to_thread(run.cancel)
             assert not task.done()
             assert not owner.acquire(blocking=False)
         finally:
@@ -205,7 +205,7 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
         task = asyncio.create_task(asyncio.to_thread(run.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            await asyncio.wrap_future(run.cancel())
+            await asyncio.to_thread(run.cancel)
             await asyncio.sleep(0)
             assert not task.done()
         finally:
@@ -360,7 +360,11 @@ def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_pat
         task = asyncio.create_task(asyncio.to_thread(first.run))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            cancellation = first.cancel()
+            cancellation = asyncio.create_task(asyncio.to_thread(first.cancel))
+            async def registered():
+                while first._cancel_future is None:
+                    await asyncio.sleep(0)
+            await asyncio.wait_for(registered(), 5)
             assert not cancellation.done()
             assert not task.done()
             assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
@@ -368,7 +372,7 @@ def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_pat
         finally:
             release.set()
         await asyncio.wait_for(task, 5)
-        await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
+        await asyncio.wait_for(cancellation, 5)
         record = manager.store.get(first.id)
         assert record.state == RunState.CANCELLED
         assert not record.is_active

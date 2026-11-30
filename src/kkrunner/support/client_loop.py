@@ -111,16 +111,20 @@ def _submit(loop, function, args, kwargs):
     return completion, lambda: loop.call_soon_threadsafe(cancel)
 
 
-def wait_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs):
-    """Wait for actual native completion, retaining its result or error and any caller interrupt."""
-    loop = _client_loop()
+def require_sync_caller():
+    """Reject blocking client calls on the shared loop without starting it."""
     try:
         current = asyncio.get_running_loop()
     except RuntimeError:
-        current = None
-    if current is loop:
-        raise RuntimeError("Use the async API inside the KKRunner client loop")
-    future, cancel = _submit(loop, function, args, kwargs)
+        return
+    if current is _loop:
+        raise RuntimeError("Blocking KKRunner operations cannot run on the client loop")
+
+
+def wait_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs):
+    """Wait for actual native completion, retaining its result or error and any caller interrupt."""
+    require_sync_caller()
+    future, cancel = _submit(_client_loop(), function, args, kwargs)
     interrupted = None
     try:
         future.exception()

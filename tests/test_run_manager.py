@@ -165,7 +165,7 @@ def test_cancelled_run_collects_without_postprocessing(tmp_path):
     )
     run.submit()
     (tmp_path / "case.out").write_text("partial result")
-    run.cancel().result(timeout=5)
+    run.cancel()
 
     result = run.wait()
 

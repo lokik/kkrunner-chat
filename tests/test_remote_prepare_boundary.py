@@ -365,7 +365,7 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
     assert run.files.mapping is None
-    run.cancel().result(timeout=5)
+    run.cancel()
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.NEW
     with pytest.raises(asyncio.CancelledError):
