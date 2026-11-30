@@ -515,9 +515,9 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
     seen = []
 
     def subscription(enabled):
-        assert not enabled
-        # The snapshot has already been taken; the listener update must
-        # reach the newly registered owner loop.
+        assert not enabled()
+        # Registration during construction is visible without a snapshot
+        # refresh or scheduling anything on a client loop.
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(run.add_output_listener, lambda *_: None).result(timeout=5)
         return OutputSubscription(enabled)
@@ -525,12 +525,14 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
     original = execution.submit
 
     def submit(*args, **kwargs):
-        async def inspect():
-            seen.append(run._output_requested.enabled)
-
-        run_on_client_loop_sync(inspect)
+        seen.append(run._output_requested.enabled)
+        listener = lambda *_: None
+        run.add_output_listener(listener)
+        run.remove_output_listener(listener)
         return original(*args, **kwargs)
 
+    monkeypatch.setattr(run_module, "schedule_on_client_loop",
+                        lambda *a, **k: pytest.fail("No subscription waiter exists"))
     monkeypatch.setattr(run_module, "OutputSubscription", subscription)
     monkeypatch.setattr(execution, "submit", submit)
     execution.release.set()

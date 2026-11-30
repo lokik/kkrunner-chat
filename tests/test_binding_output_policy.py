@@ -20,7 +20,8 @@ from threading import get_ident
 ])
 def test_live_call_uses_subscription_only_for_named_output(backend, detached):
     def exercise():
-        subscription = OutputSubscription(False)
+        enabled = False
+        subscription = OutputSubscription(lambda: enabled)
         calls = []
         attached_pipe = backend == "direct" and not detached
 
@@ -54,7 +55,8 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
             {}, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
         )
-        subscription.set(True)
+        enabled = True
+        subscription.notify()
         status, error = run_on_client_loop_sync(
             binding.observe, identity, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
@@ -204,7 +206,7 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure(transp
 def test_existing_call_ownership_drives_observation_and_cancellation(observe_only):
     """The live invocation, not the backend's methods, owns these decisions."""
     async def exercise():
-        subscription = OutputSubscription(True)
+        subscription = OutputSubscription(lambda: True)
         calls = []
 
         class Call:

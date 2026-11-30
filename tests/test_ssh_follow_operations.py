@@ -63,7 +63,7 @@ def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
             finally:
                 await call.close()
         else:
-            subscription = None if mode == "follow" else OutputSubscription(output)
+            subscription = None if mode == "follow" else OutputSubscription(lambda: output)
             facts = await target.follow(operation, argument, lambda *_: None,
                                         subscription=subscription, stdout_offset=7)
         assert facts == {

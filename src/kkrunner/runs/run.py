@@ -756,12 +756,9 @@ class Run:
         self._output_observers.remove(callback)
 
     def _output_listeners_changed(self):
-        if self._output_requested is not None:
-            schedule_on_client_loop(self._update_output_subscription, immediate=True)
-
-    def _update_output_subscription(self):
-        if self._output_requested is not None:
-            self._output_requested.set(self._has_output_listeners)
+        subscription = self._output_requested
+        if subscription is not None:
+            subscription.notify()
 
     def _observed_output(self, data, kind):
         if not self._observation_stopped.is_set():
@@ -782,7 +779,6 @@ class Run:
             if self._observation_stopped.is_set() and self._can_stop_observation():
                 return None
             self._observer = asyncio.current_task()
-        self._update_output_subscription()
         return await self._binding.observe(
             before.execution.backend_id, self._observed_output,
             output_requested=self._output_requested, follow_options=follow_options,
@@ -794,11 +790,6 @@ class Run:
         if request is not None:
             interrupted = None
             try:
-                # Refresh a subscription registered during scope initialization
-                # on its owning loop before a live invocation reads it.
-                if (self._output_requested is not None
-                        and self._output_requested.enabled != self._has_output_listeners):
-                    self._output_listeners_changed()
                 identity, status, interrupted = self._binding.submit(
                     dict(request, submission_key=before.execution.submission_key),
                     self._observed_output, detached=before.detached,
@@ -940,7 +931,7 @@ class Run:
                     ))
                     raise
             with self._control_lock:
-                self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
+                self._output_requested = None if submit_only else OutputSubscription(lambda: self._has_output_listeners)
             completed = False
             try:
                 try:
