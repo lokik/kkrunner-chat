@@ -59,7 +59,8 @@ def test_stop_group_preserves_native_exit_future(monkeypatch, leader_exits, grou
                 exited.set_result(None)
 
         monkeypatch.setattr(remote_process_worker.os, "killpg", killpg)
-        await remote_process_worker._stop_process_group(123, exited, timeout=0)
+        from kkrunner.backends.support.process import stop_process_group
+        await stop_process_group(123, exited, timeout=0)
         assert exited.done() and not exited.cancelled()
         assert signals == [
             signal.SIGTERM,

@@ -99,3 +99,29 @@ def prepare_mpi(request):
         prepared["stdin"] = None
         result["use_stdin"] = False
     return result
+
+
+@portable
+async def stop_process_group(pid, exited=None, *, timeout=1.0):
+    """Stop an owned process group; retain an optional independent exit observer."""
+    import asyncio
+    import os
+    import signal
+
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        if exited is None:
+            await asyncio.sleep(timeout)
+        else:
+            deadline = asyncio.get_running_loop().time() + timeout
+            done, _ = await asyncio.wait((exited,), timeout=timeout)
+            if done:
+                # The leader may exit before its descendants. Preserve the
+                # grace period unless the entire group has disappeared.
+                os.killpg(pid, 0)
+                await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    if exited is not None:
+        await exited
