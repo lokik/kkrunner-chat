@@ -819,6 +819,12 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     files = FileManifest(stdout=stream, stderr=stream, outputs=(duplicate, remote, skipped),
                          caches=(CacheEntry(cache),))
     assert files.collected_output_entries == (stream, stream, duplicate, remote)
+    assert files.result_entry_groups() == (
+        ("output", (stream, stream, duplicate, remote)), ("cache", (cache,)),
+    )
+    assert files.result_entry_groups(include_streams=False) == (
+        ("output", (duplicate, remote)), ("cache", (cache,)),
+    )
     assert files.output_files == (stream.local_path,)
     assert files.result_files == (duplicate, cache)
     assert matching_file(files, stream.local_path) is stream

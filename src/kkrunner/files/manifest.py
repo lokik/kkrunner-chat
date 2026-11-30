@@ -319,13 +319,18 @@ class FileManifest:
         return (*tuple(entry for entry in (self.stdout, self.stderr) if entry is not None),
                 *(entry for entry in self.outputs if entry.collect))
 
+    def result_entry_groups(self, *, include_streams=True):
+        """Result roles in discovery order, retaining every declaration and cache baseline path."""
+        outputs = (self.collected_output_entries if include_streams
+                   else tuple(entry for entry in self.outputs if entry.collect))
+        return (("output", outputs), ("cache", tuple(cache.file for cache in self.caches)))
+
     @property
     def result_files(self):
         """Output streams, declared outputs and caches (one status per local file)."""
-        unique = {}
-        for entry in chain(self.collected_output_entries, (x.file for x in self.caches)):
-            if entry.local_path is not None:
-                unique[entry.local_path] = entry
+        unique = {entry.local_path: entry
+                  for _, entries in self.result_entry_groups() for entry in entries
+                  if entry.local_path is not None}
         return tuple(unique.values())
 
     @property

@@ -14,10 +14,7 @@ from kkrunner.files.paths import declaration_matches, file_path, has_file_magic,
 def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
-    candidates = chain(
-        manifest.collected_output_entries,
-        (cache.file for cache in manifest.caches),
-    )
+    candidates = chain.from_iterable(entries for _, entries in manifest.result_entry_groups())
     for entry in candidates:
         if entry.local_path is not None and os.path.abspath(entry.local_path) == path:
             return entry

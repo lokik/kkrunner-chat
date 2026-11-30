@@ -144,10 +144,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     known = {entry.local_path: entry.availability_state for entry in files.result_files}
     concrete = {
         (kind, entry.local_path): entry.remote_path if remote else entry.local_path
-        for kind, entries in (
-            ("output", files.collected_output_entries),
-            ("cache", (cache.file for cache in files.caches)),
-        )
+        for kind, entries in files.result_entry_groups()
         for entry in entries
         if entry.collect and entry.kind == "file"
         and entry.local_path is not None and (not remote or entry.remote_path is not None)
@@ -208,15 +205,12 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
 
 def discover_local_files(files, *, include_streams=True, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
-    outputs = files.collected_output_entries if include_streams else files.outputs
-    declarations = [("output", entry) for entry in outputs]
-    declarations.extend(("cache", item.file) for item in files.caches)
-
     exact, patterns = [], []
-    for kind, entry in declarations:
-        if (entry.collect and entry.local_path is not None
-                and entry.source_pattern is None and entry.availability_state in (None, "pending")):
-            (patterns if files.is_pattern(entry) else exact).append((kind, entry))
+    for kind, entries in files.result_entry_groups(include_streams=include_streams):
+        for entry in entries:
+            if (entry.collect and entry.local_path is not None
+                    and entry.source_pattern is None and entry.availability_state in (None, "pending")):
+                (patterns if files.is_pattern(entry) else exact).append((kind, entry))
 
     @cache
     def exists(path, kind):
