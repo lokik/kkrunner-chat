@@ -343,7 +343,7 @@ def test_transport_run_cancellation_reaps_subprocess(tmp_path, factory):
             "-c",
             f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)",
         )
-        task = asyncio.create_task(factory().run(command))
+        task = asyncio.create_task(factory().run_async(command))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -399,7 +399,7 @@ def test_ssh_archive_cancellation_reaps_remote_and_joins_worker(tmp_path):
 
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
 @pytest.mark.parametrize("method", ["download", "snapshot_file"])
-def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path, method):
+def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path, method, monkeypatch):
     pid_file = tmp_path / "download.pid"
     source = tmp_path / "source"
     destination = tmp_path / "downloaded"
@@ -419,7 +419,7 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
             return super()._command(argv, cwd)
 
     async def check():
-        task = asyncio.create_task((_download_one if method == "download" else file_transport.snapshot_file)(SlowDownloadTransport(compression=None), source, destination=destination))
+        task = asyncio.create_task(file_transport.snapshot_file(SlowDownloadTransport(compression=None), source, destination=destination))
         pid = None
         try:
             pid = await _wait_for_command_pid(pid_file)
@@ -434,7 +434,44 @@ def test_ssh_file_download_cancellation_reaps_process_and_removes_temp(tmp_path,
                 except ProcessLookupError:
                     pass
 
-    asyncio.run(check())
+    if method == "download":
+        # Interrupt the synchronous wait only after the actual remote process
+        # starts. The real bridge must cancel and join its stream operation.
+        from kkrunner.support import client_loop
+        from time import monotonic, sleep
+
+        submit = client_loop._submit
+
+        def interrupt_wait(*args, **kwargs):
+            future, cancel = submit(*args, **kwargs)
+
+            class InterruptedWait:
+                interrupted = False
+
+                def done(self):
+                    return future.done()
+
+                def result(self):
+                    if not self.interrupted:
+                        self.interrupted = True
+                        deadline = monotonic() + 5
+                        while not pid_file.exists() or not pid_file.read_text().strip():
+                            if future.done() or monotonic() >= deadline:
+                                cancel()
+                                pytest.fail("Remote producer did not start")
+                            sleep(0.01)
+                        raise KeyboardInterrupt
+                    return future.result()
+
+            return InterruptedWait(), cancel
+
+        monkeypatch.setattr(client_loop, "_submit", interrupt_wait)
+        with pytest.raises(KeyboardInterrupt):
+            _download_one(SlowDownloadTransport(compression=None), source, destination)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
+    else:
+        asyncio.run(check())
     assert destination.read_bytes() == b"old destination"
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
 
@@ -455,7 +492,11 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
             return super()._command(argv, cwd)
 
     with pytest.raises(OSError, match="exit status 17.*download failed") as failure:
-        asyncio.run((_download_one if method == "download" else file_transport.snapshot_file)(FailingDownloadTransport(compression=None), source, destination=destination))
+        target = FailingDownloadTransport(compression=None)
+        if method == "download":
+            _download_one(target, source, destination)
+        else:
+            asyncio.run(file_transport.snapshot_file(target, source, destination=destination))
     assert isinstance(failure.value.__cause__, subprocess.CalledProcessError)
     assert not destination.exists()
     assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
