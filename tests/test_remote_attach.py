@@ -248,7 +248,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
     with pytest.raises(TypeError, match="spec"):
         asyncio.run(part_files.prepare_submission_async())
     assert part_files.files == run.files
-    assert part_files.observation()["stream_offsets"]["out"] == 0
+    assert part_files.observation()["stdout_offset"] == 0
     part_files.close()
     assert local_output.read_bytes() == b"partial"
 
@@ -274,10 +274,10 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
         assert files.stream_paths(remote=True) == expected_paths
         assert files.stream_paths() == (None, None)
         assert session.observation() == {
-            "stream_paths": expected_paths,
-            "stream_offsets": {
-                key: 0 if key == kind else None for key in ("out", "err")
-            },
+            "stdout_path": expected_paths[0],
+            "stderr_path": expected_paths[1],
+            "stdout_offset": 0 if kind == "out" else None,
+            "stderr_offset": 0 if kind == "err" else None,
         }
     finally:
         session.close()

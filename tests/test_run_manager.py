@@ -43,9 +43,6 @@ class _RawRunner:
         self.state = RunState.QUEUED
         return "native-1", await self.status("native-1")
 
-    def configure_observation(self, **observation):
-        pass
-
     async def observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
         return await self.status(backend_id), None

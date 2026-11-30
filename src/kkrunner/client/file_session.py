@@ -871,14 +871,13 @@ class FileSession:
         return self._files.stream_paths(remote=not self.is_local)
 
     def observation(self, *, starting=False):
-        """Replay named streams; unnamed streams have no recoverable history."""
-        paths = self.stream_paths
+        """Create a fresh replay cursor for the native observation."""
+        stdout, stderr = self.stream_paths
         return {
-            "stream_offsets": {
-                kind: 0 if starting or path is not None else None
-                for kind, path in zip(("out", "err"), paths)
-            },
-            "stream_paths": paths,
+            "stdout_path": stdout,
+            "stderr_path": stderr,
+            "stdout_offset": 0 if starting or stdout is not None else None,
+            "stderr_offset": 0 if starting or stderr is not None else None,
         }
 
     async def finalize_async(self, status, *, on_resolved=None, sync=True, digest_regular_files=True):

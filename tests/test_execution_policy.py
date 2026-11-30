@@ -89,9 +89,6 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
 class _UnknownExecution:
 
 
-    def configure_observation(self, **options):
-        pass
-
     async def submit(self, request, on_output, **options):
         from kkrunner.execution import ExecutionStatus
         return "native", ExecutionStatus(RunState.QUEUED)

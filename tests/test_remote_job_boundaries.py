@@ -31,10 +31,6 @@ class _BackendExecution:
         self.status_calls = 0
         self.native_status = ExecutionStatus(RunState.NEW)
 
-    def configure_observation(self, *, stream_offsets, stream_paths):
-        if not isinstance(stream_offsets, dict):
-            raise TypeError("stream offsets must be a mapping")
-
     async def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         self.submit_calls += 1
         if self.submit_error is not None:
@@ -160,11 +156,9 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     assert observations == [True]
 
 
-def test_pre_submit_configuration_failure_does_not_publish_submission(tmp_path):
+def test_unprepared_run_does_not_publish_submission(tmp_path):
     execution = _BackendExecution()
     job = native_run(execution, detached=True)
-    with pytest.raises(TypeError):
-        job._binding.configure_observation(stream_offsets=None, stream_paths=(None, None))
     assert job.state == RunState.NEW
     with pytest.raises(RuntimeError, match="prepared"):
         drive_native(job, submit_only=True)
@@ -183,9 +177,6 @@ class _FinishedExecution:
         self.failure_phase = None
         self.failure_message = None
         self.submitted = False
-
-    def configure_observation(self, **observation):
-        self.events.append("configure")
 
     async def submit(self, request, on_output, **options):
         self.events.append("submit")
@@ -222,8 +213,7 @@ class _Files:
         return {"directory": "."}
 
     def observation(self, *, starting=False):
-        return {"stream_offsets": {},
-                "stream_paths": (None, None)}
+        return dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
 
     async def finalize_async(self, status, *, on_resolved=None, sync=True):
         self.events.append("sync")
@@ -274,7 +264,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
                                               file_message="files abandoned")
     decisions, configured = [], []
     original = run._needs_native_observation
-    configure = execution.configure_observation
+    configure = files.observation
 
     def decide(record):
         decisions.append(record)
@@ -285,7 +275,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
         return configure(**kwargs)
 
     monkeypatch.setattr(run, "_needs_native_observation", decide)
-    monkeypatch.setattr(execution, "configure_observation", configuration)
+    monkeypatch.setattr(files, "observation", configuration)
     if finalized:
         with pytest.raises(RuntimeError, match="files abandoned"):
             run.wait()
@@ -333,7 +323,7 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path):
     job = _FinishedExecution(events)
     def fail_preparation(*args, **kwargs):
         raise ValueError("invalid mapped files")
-    job.configure_observation = fail_preparation
+    files.observation = fail_preparation
     run = _run_with_job(job, files)
     with pytest.raises(SubmissionNotStarted, match="invalid mapped files"):
         run.run()
@@ -380,7 +370,7 @@ def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow
     run.wait()
     assert run.state is RunState.FINISHED
     assert run.failure_phase is None
-    assert observed == ["configure", "wait", "processed"]
+    assert observed == ["wait", "processed"]
 
 
 def test_incomplete_local_follow_still_collects_backend_files(tmp_path):
@@ -528,8 +518,8 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
     async def exercise():
         binding = ManagedExecution(BackendConfig("psij"), Target())
         for _ in range(2):
-            options = binding.configure_observation(stream_offsets={"out": 0, "err": None},
-                                                    stream_paths=(str(path), None))
+            options = dict(stdout_offset=0, stderr_offset=None,
+                           stdout_path=str(path), stderr_path=None)
             seen = []
             status, error = await binding.observe(
                 "test", lambda data, kind: seen.append((kind, data)),
@@ -887,7 +877,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 return {"state": "finished", "return_code": 0}
 
         execution = bind_execution(configured_backend(backend_name), Transport())
-        options = execution.configure_observation(stream_offsets={}, stream_paths=(None, None))
+        options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         status, error = await execution.observe("accepted", lambda *_: None, follow_options=options, detached=True)
         assert error is None
         assert not hasattr(execution, "output_error")
@@ -935,8 +925,8 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
 
         binding = bind_execution(BackendConfig("direct"), Transport())
         assert isinstance(binding, DirectExecution)
-        options = binding.configure_observation(stream_offsets={"out": 2, "err": None},
-                                                stream_paths=("out", None))
+        options = dict(stdout_offset=2, stderr_offset=None,
+                       stdout_path="out", stderr_path=None)
         status, error = await binding.observe(
             "saved", lambda data, kind: received.append((data, kind)),
             detached=detached, follow_options=options, output_requested=subscription,
@@ -959,8 +949,8 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
                 pytest.fail("A new Direct producer must start at the beginning of its streams")
 
         binding = bind_execution(BackendConfig("direct"), Transport())
-        options = binding.configure_observation(stream_offsets={"out": 2, "err": None},
-                                                stream_paths=("out", None))
+        options = dict(stdout_offset=2, stderr_offset=None,
+                       stdout_path="out", stderr_path=None)
         with pytest.raises(SubmissionNotStarted, match="requires empty output streams"):
             await binding.submit({}, lambda *_: None, detached=False, follow_options=options)
 

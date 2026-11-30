@@ -679,8 +679,12 @@ def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
     assert session.files is files
     assert session.working_directory is directory
     assert not hasattr(session, "spec")
-    assert session.observation(starting=True)["stream_offsets"] == {"out": 0, "err": 0}
-    assert session.observation()["stream_offsets"] == {"out": 0, "err": None}
+    starting = session.observation(starting=True)
+    replay = session.observation()
+    assert (starting["stdout_offset"], starting["stderr_offset"]) == (0, 0)
+    assert (replay["stdout_offset"], replay["stderr_offset"]) == (0, None)
+    replay["stdout_offset"] = 5
+    assert session.observation()["stdout_offset"] == 0
 
 
 @pytest.mark.parametrize("remote", [False, True])
