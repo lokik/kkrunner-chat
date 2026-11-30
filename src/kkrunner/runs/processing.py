@@ -144,7 +144,7 @@ def verify_processing_files(record):
     manifest = record.files
     if failed := manifest.failed_files:
         raise OSError(failed[0].availability_message or "Output artifacts unavailable")
-    if any(v.state() is not FileState.CURRENT for v in manifest.output_versions):
+    if manifest.state is not FileState.CURRENT:
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
@@ -207,7 +207,7 @@ def process_captured_outcome(record, process_result):
 
     try:
         result = process_result(captured_outcome(record.files, record))
-        if any(v.state() is not FileState.CURRENT for v in record.files.output_versions):
+        if record.files.state is not FileState.CURRENT:
             raise RuntimeError("Historical artifacts changed during postprocessing")
     except BaseException as exc:
         return None, dict(file_state=RunFileState.FAILED,
