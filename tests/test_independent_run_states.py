@@ -502,6 +502,25 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     assert completed.files.output_versions[0].is_current()
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+def test_detached_submission_releases_staging_session(tmp_path, tracked):
+    import weakref
+
+    manager = RunManager(MemoryRunStore()) if tracked else False
+    spec = ExecutionSpec((sys.executable, "-c", "print('output')"), directory=tmp_path,
+                         output_file="out")
+    run = ExecutionClient(DirectBackend).create_run(spec, tracked=manager, detached=True)
+    session = weakref.ref(run._file_session)
+    run.submit()
+    assert run._file_session is None
+    assert run._job.execution._local_io is None
+    assert session() is None
+    assert run.spec is spec
+    assert run.wait().return_code == 0
+    assert (tmp_path / "out").read_text() == "output\n"
+    assert run.spec is spec
+
+
 def test_wait_resumes_latest_collection_manifest(tmp_path):
     from kkrunner.files import FileEntry, FileSpec
 
@@ -528,7 +547,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path):
         run.record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.COLLECTING, files=manifest,
     )
-    assert saved.files != run._file_session.files
+    assert run._file_session is None
     with open(unrelated, "w") as stream:
         stream.write("not part of this collection")
     run.wait()

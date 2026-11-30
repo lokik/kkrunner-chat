@@ -186,6 +186,8 @@ class DirectExecution(_Execution):
         super().configure_observation(stream_offsets=stream_offsets, stream_paths=stream_paths)
 
     async def submit(self, request, on_output, *, output_requested=None, submit_only=False):
+        # The submission-only callback must not retain the staging session.
+        local_io, self._local_io = self._local_io, None
         request = self._submission_request(request)
         try:
             use_stdin = True
@@ -204,8 +206,8 @@ class DirectExecution(_Execution):
             )
             facts = await self._open_call(
                 "stream", request, on_output, output=output,
-                local_io=None if self._local_io is None else partial(
-                    self._local_io, self._detached, use_stdin=use_stdin,
+                local_io=None if local_io is None else partial(
+                    local_io, self._detached, use_stdin=use_stdin,
                 ),
             )
         except BaseException as exc:

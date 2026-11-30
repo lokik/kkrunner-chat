@@ -803,7 +803,7 @@ class FileSession:
             value.flush()
 
     @classmethod
-    def from_attachment(cls, target, execution, files):
+    def from_attachment(cls, target, execution, files, *, spec=None):
         """Restore file declarations and their mapping without target I/O."""
         from kkrunner.client.file_context import FileContext
         if not target.is_local and execution.directory.remote is None:
@@ -811,7 +811,7 @@ class FileSession:
         directory = execution.directory
         if target.is_local and directory.remote is not None:
             directory = replace(directory, remote=None)
-        return cls(FileContext(target, files.mapping), None, files=files, directory=directory)
+        return cls(FileContext(target, files.mapping), spec, files=files, directory=directory)
 
     @property
     def working_directory(self):

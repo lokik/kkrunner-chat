@@ -358,12 +358,14 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     async def unexpected(*args, **kwargs):
         pytest.fail("A published terminal Run must not be observed or finalized again")
 
-    def unexpected_configuration(**kwargs):
-        pytest.fail("A published terminal Run needs no observation configuration")
+    def unexpected_configuration(*args, **kwargs):
+        pytest.fail("A published terminal Run needs no observation configuration or file session")
 
     monkeypatch.setattr(run._job, "configure_observation", unexpected_configuration)
     monkeypatch.setattr(run._job.execution, "observe", unexpected)
-    monkeypatch.setattr(run._file_session, "finalize_async", unexpected)
+    from kkrunner.client.file_session import FileSession
+    monkeypatch.setattr(FileSession, "from_attachment", unexpected_configuration)
+    monkeypatch.setattr(FileSession, "finalize_async", unexpected)
     if processed:
         with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()
