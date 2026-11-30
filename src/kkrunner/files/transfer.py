@@ -162,7 +162,7 @@ def discard_archive(receipts):
 
 
 @portable
-@depends_on(transfer_path, _temporary_path, discard_archive, archive_reader, stat_identity)
+@depends_on(transfer_path, _temporary_path, _discard_temporary, discard_archive, archive_reader, stat_identity)
 def receive_archive(directory, compression="", *, stream, names, digest=True, failures=None):
     """Receive and verify an archive, returning private staged files.
 
@@ -180,6 +180,7 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
         digest = set(digest)
     expected = set(names)
     receipts = {}
+    local_failures = {}
     root = Path(directory).resolve()
 
     try:
@@ -205,6 +206,7 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
                             raise ValueError("Invalid archive member failures")
                         if rejected and failures is None:
                             raise ValueError("Unexpected archive member failures")
+                        rejected.update(local_failures)
                         if receipts.keys() | rejected.keys() != expected:
                             raise ValueError("Missing expected files")
                         # A source can change after its TAR member was written.
@@ -216,29 +218,47 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, fa
                     name = member.name
                     if name not in expected:
                         raise ValueError(f"Unexpected member in file transfer: {name}")
-                    if name in receipts:
+                    if name in receipts or name in local_failures:
                         raise ValueError(f"Duplicate transfer destination: {name}")
                     if not member.isreg():
                         raise ValueError(f"Not a regular archive member: {name}")
-                    destination = transfer_path(root, name, source=False)
-                    temporary = _temporary_path(destination)
-                    hasher = hashlib.sha256() if (digest is True or (
-                        digest is not False and name in digest
-                    )) else None
-                    with temporary.open("xb") as output:
-                        receipts[name] = (temporary, destination, None, None)
-                        with archive.extractfile(member) as incoming:
-                            while chunk := incoming.read(1024 * 1024):
-                                output.write(chunk)
-                                if hasher is not None:
-                                    hasher.update(chunk)
-                    timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
-                    os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
-                    os.chmod(temporary, member.mode & 0o777)
-                    receipts[name] = (
-                        temporary, destination, stat_identity(temporary.stat()),
-                        hasher.hexdigest() if hasher is not None else None,
-                    )
+                    # Archive read errors invalidate the entire stream.
+                    # Local staging errors can reject just this member; tarfile
+                    # skips its unread payload before parsing the next header.
+                    reading = False
+                    try:
+                        destination = transfer_path(root, name, source=False)
+                        temporary = _temporary_path(destination)
+                        hasher = hashlib.sha256() if (digest is True or (
+                            digest is not False and name in digest
+                        )) else None
+                        with temporary.open("xb") as output:
+                            receipts[name] = (temporary, destination, None, None)
+                            reading = True
+                            with archive.extractfile(member) as incoming:
+                                while True:
+                                    reading = True
+                                    chunk = incoming.read(1024 * 1024)
+                                    reading = False
+                                    if not chunk:
+                                        break
+                                    output.write(chunk)
+                                    if hasher is not None:
+                                        hasher.update(chunk)
+                        timestamp = int(member.pax_headers["kkrunner.mtime_ns"])
+                        os.utime(temporary, ns=(temporary.stat().st_atime_ns, timestamp))
+                        os.chmod(temporary, member.mode & 0o777)
+                        receipts[name] = (
+                            temporary, destination, stat_identity(temporary.stat()),
+                            hasher.hexdigest() if hasher is not None else None,
+                        )
+                    except OSError as exc:
+                        if reading or failures is None:
+                            raise
+                        receipt = receipts.pop(name, None)
+                        if receipt is not None:
+                            _discard_temporary(receipt[0])
+                        local_failures[name] = str(exc)
                 else:
                     raise RuntimeError("Incomplete file transfer")
     except BaseException:
