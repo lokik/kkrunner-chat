@@ -576,3 +576,87 @@ def test_directory_and_glob_reservations_are_symmetric(tmp_path, name, pattern, 
         outputs=OutputDeclarations((FileEntry(tmp_path / pattern, kind="pattern"),))))
     assert submission_conflicts(directory, wildcard) == expected
     assert submission_conflicts(wildcard, directory) == expected
+
+
+def test_scoped_remote_restore_reserves_source_reads_and_destination_writes(tmp_path, monkeypatch):
+    from kkrunner.files import FileMapping
+    from kkrunner.runs import files as run_files
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    mapping = FileMapping(str(tmp_path), "/work", filesystem_id="cluster-files")
+    target = SshTarget("cluster")
+    source = "/work/source[1]"
+    destination = tmp_path / "restored[1]"
+    historical = manager.reserve(manager.new_record(
+        directory=tmp_path, remote_directory="/work", target=target,
+        files=FileManifest(mapping=mapping),
+    ))
+    def candidate(*, remote=False, write=False, same_namespace=True):
+        entry = FileEntry(remote_path=source) if remote else FileEntry(local_path=destination)
+        files = FileManifest(
+            inputs=() if write else (entry,),
+            outputs=OutputDeclarations((entry,) if write else ()),
+            mapping=(mapping if same_namespace else FileMapping(str(tmp_path), "/work", filesystem_id="other"))
+            if remote else None,
+        )
+        return manager.new_record(
+            directory=tmp_path, remote_directory="/work" if remote else None,
+            target=target if remote else None, files=files,
+        )
+
+    def restore(record, *, reserve):
+        with reserve(record, (FileEntry(destination, source),)):
+            assert not manager.conflicts(candidate(remote=True))
+            assert not manager.conflicts(candidate(remote=True, write=True, same_namespace=False))
+            for remote, write, access in ((True, True, "read"), (False, False, "write"), (False, True, "write")):
+                ((scope, details),) = manager.conflicts(candidate(remote=remote, write=write), all_details=True)
+                assert {detail.second_access for detail in details} == {access}
+                assert scope not in manager.file_reference_records()
+        assert not manager.conflicts(candidate(write=True))
+        return record
+
+    monkeypatch.setattr(run_files, "retrieve_result_files", restore)
+    manager.retrieve_result_files(historical)
+
+
+def test_scoped_mutation_resolves_local_aliases_at_each_conflict_scan(tmp_path):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    alias = tmp_path / "alias"
+    alias.symlink_to(first)
+
+    def reader(path):
+        return manager.new_record(directory=tmp_path, files=FileManifest(inputs=(FileEntry(path),)))
+
+    with manager.file_mutation((FileEntry(alias),)):
+        assert manager.conflicts(reader(first))
+        assert not manager.conflicts(reader(second))
+        alias.unlink()
+        alias.symlink_to(second)
+        assert not manager.conflicts(reader(first))
+        assert manager.conflicts(reader(second))
+    assert not manager.conflicts(reader(second))
+
+
+def test_scoped_remote_directory_mutation_uses_recorded_namespace(tmp_path):
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+
+    def record(host, namespace, *, path=None):
+        return manager.new_record(
+            directory=tmp_path, remote_directory="/work", target=SshTarget(host),
+            files=FileManifest(
+                inputs=() if path is None else (FileEntry(remote_path=path),),
+                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=namespace),
+            ),
+        )
+
+    historical = record("cluster", "shared")
+    with manager.file_mutation((FileEntry(remote_path="tree[1]", kind="directory"),), remote_of=historical):
+        assert manager.conflicts(record("alias-host", "shared", path="/work/tree[1]/child"))
+        assert not manager.conflicts(record("cluster", "different", path="/work/tree[1]/child"))
+        assert not manager.conflicts(record("cluster", "shared", path="/work/tree1/child"))
