@@ -230,20 +230,26 @@ class RunRecord:
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None):
         """Publish only file progress while the caller owns the file lifecycle."""
-        def update(latest):
-            changes = {}
-            if files is not None:
-                changes["files"] = latest.files.merge_result(files)
-            if file_state is not None:
-                changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
-                               file_message=file_message)
-                if not file_state.is_terminal:
-                    changes["finished_at"] = None
-                elif latest.is_active:
-                    changes["finished_at"] = _now()
-            return _changed_record(latest, **changes)
+        return self.update(lambda latest: latest._with_file_progress(
+            files=None if files is None else latest.files.merge_result(files),
+            file_state=file_state, file_failure_phase=file_failure_phase,
+            file_message=file_message,
+        ))
 
-        return self.update(update)
+    def _with_file_progress(self, *, files=None, file_state=None, file_failure_phase=None,
+                            file_message=None):
+        """Apply already reconciled file progress to this authoritative record."""
+        changes = {}
+        if files is not None:
+            changes["files"] = files
+        if file_state is not None:
+            changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
+                           file_message=file_message)
+            if not file_state.is_terminal:
+                changes["finished_at"] = None
+            elif self.is_active:
+                changes["finished_at"] = _now()
+        return _changed_record(self, **changes)
 
     def begin_submission(self):
         """Publish the irreversible submission boundary, locally or in history."""

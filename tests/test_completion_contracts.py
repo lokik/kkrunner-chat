@@ -526,6 +526,58 @@ def test_completion_failure_relinquishes_handles_without_removing_evidence(tmp_p
     assert path.read_text() == "answer"
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+def test_completion_merges_owned_manifest_once_and_retains_native_progress(tmp_path, monkeypatch, tracked):
+    from kkrunner import ExecutionSpec
+    from kkrunner.runs.base import ExecutionResources
+
+    if tracked:
+        run, manager = _tracked_test_run(tmp_path, monkeypatch)
+        record = manager.reserve(run.record, preprocessing=True)
+        record = save_snapshot(record, state=RunState.FINISHED,
+                               file_state=RunFileState.COLLECTING)
+    else:
+        run = ExecutionClient().create_run(
+            ExecutionSpec(("true",), directory=tmp_path),
+        )
+        record = run.record.update_native(ExecutionStatus(RunState.FINISHED))
+    run._record = record
+    path = tmp_path / "out"
+    path.write_text("answer")
+    manifest = FileManifest(stdout=FileEntry(str(path)))
+    calls = []
+    merge = FileManifest.merge_result
+
+    def counted(self, requested):
+        calls.append(requested)
+        return merge(self, requested)
+
+    def cleanup():
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        if tracked:
+            manager.store.reassign_project(record.id, "new-project", expected_project_id=None)
+
+    class Resource:
+        def close(self):
+            cleanup()
+
+    run._owned_resources = (ExecutionResources(on_detach=cleanup) if tracked
+                            else ExecutionResources(Resource()))
+    monkeypatch.setattr(FileManifest, "merge_result", counted)
+    if tracked:
+        with manager.store.observation_lock(record):
+            error = run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+        assert manager.store.get(record.id) == run.record
+        assert run.record.project_id == "new-project"
+    else:
+        error = run._persist_completion(record, files=manifest, file_state=RunFileState.DONE)
+    assert error is None
+    assert len(calls) == 1
+    assert run.files.stdout.local_path == str(path)
+    assert run.return_code == 0
+    assert run.file_state == RunFileState.DONE
+
+
 @pytest.mark.parametrize("message", [None, "first failure"])
 def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, message):
     from kkrunner.execution import FailurePhase
