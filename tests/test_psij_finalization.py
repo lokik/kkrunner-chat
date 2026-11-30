@@ -2,12 +2,12 @@ from tests._helpers import native_run, native_observation
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunState
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client.backend_execution import ManagedExecution
+from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.targets import LocalTarget
 
 
 def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
-    execution = ManagedExecution(BackendConfig("psij"), LocalTarget())
+    execution = ExecutionBinding(BackendConfig("psij"), LocalTarget())
     job = native_run(execution, backend_id="native-job", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
     import asyncio

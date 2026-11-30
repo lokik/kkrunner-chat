@@ -12,7 +12,7 @@ from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient
-from kkrunner.client.backend_execution import ManagedExecution
+from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -46,7 +46,7 @@ def replay_observer(monkeypatch):
         await asyncio.sleep(0)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(ManagedExecution, "observe", observe)
+    monkeypatch.setattr(ExecutionBinding, "observe", observe)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

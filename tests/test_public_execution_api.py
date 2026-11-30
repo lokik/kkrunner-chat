@@ -246,16 +246,16 @@ def test_caller_driven_run_does_not_create_monitor_threads(tmp_path, asynchronou
 
 
 def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
-    from kkrunner.client.backend_execution import ManagedExecution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
-    original = ManagedExecution.observe
+    original = ExecutionBinding.observe
     observations = []
 
     async def observe(self, backend_id, *args, **kwargs):
         observations.append(backend_id)
         return await original(self, backend_id, *args, **kwargs)
 
-    monkeypatch.setattr(ManagedExecution, "observe", observe)
+    monkeypatch.setattr(ExecutionBinding, "observe", observe)
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="out"),
     )
@@ -285,10 +285,9 @@ def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
 
 @pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
 def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
-    from kkrunner.client.backend_execution import DirectExecution, ManagedExecution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
-    binding = DirectExecution if backend is DirectBackend else ManagedExecution
-    launch = binding.submit
+    launch = ExecutionBinding.submit
     calls = []
     run = None
 
@@ -303,7 +302,7 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
         return await launch(self, request, on_output, output_requested=output_requested,
                             submit_only=submit_only, local_io=local_io, follow_options=follow_options, detached=detached)
 
-    monkeypatch.setattr(binding, "submit", submit)
+    monkeypatch.setattr(ExecutionBinding, "submit", submit)
     client = ExecutionClient(backend)
     seen = []
     for submit_only in (False, True):
