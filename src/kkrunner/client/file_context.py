@@ -100,9 +100,10 @@ class FileContext:
                               reject_file_aliases=True, grouped=True)
         return {
             pattern: tuple(
-                replace(entries[pattern], local_path=item["path"], remote_path=posixpath.join(
-                    remote_root, *Path(item["path"]).relative_to(self.local_root).parts,
-                ))
+                replace(entries[pattern], local_path=item["path"],
+                        source_pattern=entries[pattern].local_path, remote_path=posixpath.join(
+                            remote_root, *Path(item["path"]).relative_to(self.local_root).parts,
+                        ))
                 for item in checked_files(grouped[source])
                 if item["status"] == "ok" and item["type"] == "file"
             )

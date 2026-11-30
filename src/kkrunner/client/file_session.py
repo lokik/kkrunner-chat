@@ -86,7 +86,8 @@ class FileSession:
             is_file = cache(os.path.isfile)
             expanded = {
                 path: tuple(
-                    replace(entry, local_path=member, availability_state="available")
+                    replace(entry, local_path=member, availability_state="available",
+                            source_pattern=entry.local_path)
                     for member in expand_local_candidates(path) if is_file(member)
                 )
                 for path, entry in patterns.items()
@@ -819,7 +820,7 @@ class FileSession:
                      if not manifest.is_pattern(entry)}
             members = tuple(replace(entry, availability_state="available")
                             for path, entry in selected.items()
-                            if entry.source_pattern is not None and path not in known)
+                            if path not in known)
             self._files = replace(manifest, input=presence(manifest.input), stdin=presence(manifest.stdin),
                                   inputs=(*map(presence, manifest.inputs), *members),
                                   caches=caches, input_versions=versions)

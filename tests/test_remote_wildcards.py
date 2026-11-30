@@ -574,7 +574,12 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
         local_root=root, remote_root="/remote",
     ))
     pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat")
-    matches = context.expand_input(pattern, "/remote")
+    def expand():
+        return context.expand_inputs({pattern.remote_path: pattern}, "/remote")[pattern.remote_path]
+
+    matches = expand()
+    assert matches[0].source_pattern == pattern.local_path
+    assert not matches[0].is_pattern()
     assert [(entry.local_path, entry.remote_path) for entry in matches] == [
         (str(source), "/remote/nested/file[1].dat"),
     ]
@@ -582,13 +587,13 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     alias = directory / "alias.dat"
     alias.symlink_to(source)
     with pytest.raises(ValueError, match="symbolic-link alias"):
-        context.expand_input(pattern, "/remote")
+        expand()
     alias.unlink()
     outside = tmp_path / "outside.dat"
     outside.write_text("outside")
     alias.symlink_to(outside)
     with pytest.raises(ValueError, match="outside source root"):
-        context.expand_input(pattern, "/remote")
+        expand()
 
 
 def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
@@ -843,5 +848,38 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
             asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
         assert session.files.captured_at is None
         assert not tuple(local.iterdir())
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
+    from kkrunner import ExecutionSpec
+    from kkrunner.client import ExecutionClient, LocalTarget, StagingSpec
+    from .test_remote import _OperationLoopbackTransport
+
+    local = tmp_path / "local"
+    local.mkdir()
+    source = local / "file[1].dat"
+    source.write_text("input")
+    pattern = local / "file*.dat"
+    target = _OperationLoopbackTransport() if remote else LocalTarget()
+    spec = ExecutionSpec(
+        argv=("ignored",), directory=local, input_files=(pattern,),
+        staging=StagingSpec(local_root=local, remote_root=tmp_path / "remote"),
+    )
+    session = ExecutionClient(target=target).file_session(spec)
+    try:
+        asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
+        files = session.files
+        members = [entry for entry in files.inputs if entry.local_path == str(source)]
+        assert len(members) == 1
+        member, = members
+        assert member.source_pattern == str(pattern)
+        assert member.availability_state == "available"
+        assert not files.is_pattern(member)
+        assert all(version.digest is None for version in files.input_versions)
+        if remote:
+            assert member.remote_path == str(tmp_path / "remote" / source.name)
     finally:
         session.close()
