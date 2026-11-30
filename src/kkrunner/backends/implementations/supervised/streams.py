@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from kkrunner.files.streams import deliver_output, open_new_output
+from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output
 from kkrunner.support.durability import fsync_directory
 
 MAGIC = b"A2SFOLL1"
@@ -365,9 +365,7 @@ class SupervisorStreams:
         await asyncio.gather(*self._connections.values(), return_exceptions=True)
         if self._server is not None:
             await self._server.wait_closed()
-        for channel in self.channels.values():
-            if channel.spool is not None:
-                channel.spool.close()
+        _close_distinct(channel.spool for channel in self.channels.values())
 
 
 async def follow_socket(path, offsets, stdout, stderr, *, live_only=(),

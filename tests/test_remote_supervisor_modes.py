@@ -289,6 +289,41 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
         assert len(read_attempts) == 1
 
 
+def test_output_error_survives_native_state_publication_failure(tmp_path, monkeypatch, _spec):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+
+    reported = []
+    original = remote_process_worker._set_active_state
+
+    async def fail_output(self, kind, data):
+        raise OSError("output unavailable")
+
+    def fail_state(active, facts):
+        if facts.get("output_pending"):
+            raise OSError("cannot publish native state")
+        original(active, facts)
+
+    monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
+    monkeypatch.setattr(remote_process_worker, "_set_active_state", fail_state)
+    monkeypatch.setattr(remote_process_worker, "publish_outcome",
+                        lambda _, outcome: reported.append(outcome))
+
+    async def check():
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=True, argv=[
+            sys.executable, "-c", "import time; print('payload', flush=True); time.sleep(20)",
+        ])
+        with os.fdopen(rd, "rb") as pipe:
+            await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
+            assert json.load(pipe)["remote_id"] == "test-identity"
+
+    asyncio.run(check())
+    outcome, = reported
+    assert outcome["state"] == "failed"
+    assert outcome["error"] == "cannot publish native state"
+    assert outcome["file_error"] == "Failed to write process output: output unavailable"
+
+
 def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkeypatch, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 

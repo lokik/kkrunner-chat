@@ -733,6 +733,30 @@ def test_supervisor_streams_never_remove_caller_owned_directory(_socket_path):
     asyncio.run(check())
 
 
+def test_finish_closes_other_spool_when_first_close_fails(tmp_path, _socket_path):
+    async def check():
+        streams = _streams(tmp_path / "out", tmp_path / "err")
+        await streams.start(_socket_path())
+        first = streams.channels["out"].spool
+        second = streams.channels["err"].spool
+
+        class FailingClose:
+            def close(self):
+                first.close()
+                raise OSError("close failed")
+
+        streams.channels["out"].spool = FailingClose()
+        try:
+            with pytest.raises(OSError, match="close failed"):
+                await streams.finish()
+            assert first.closed and second.closed
+        finally:
+            first.close()
+            second.close()
+
+    asyncio.run(check())
+
+
 def test_finish_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path):
 
     async def check():
