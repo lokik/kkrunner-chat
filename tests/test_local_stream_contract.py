@@ -173,3 +173,35 @@ def test_named_direct_output_preserves_previous_hardlinked_artifact(tmp_path):
     assert path.read_bytes() == b"new output\n"
     assert alias.read_bytes() == b"old output"
     assert not os.path.samefile(path, alias)
+
+
+def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
+    path = tmp_path / "out"
+    delivered = bytearray()
+
+    class Sink:
+        async def write(self, data):
+            assert path.read_bytes() == bytes(delivered) + data
+            await asyncio.sleep(0)
+            delivered.extend(data)
+
+        def flush(self):
+            assert path.read_bytes() == bytes(delivered)
+
+    async def check():
+        import io
+
+        facts = await DirectBackend.stream(
+            {
+                "directory": str(tmp_path),
+                "argv": [sys.executable, "-c", "print('output')"],
+                "output_file": str(path),
+                "detached": False,
+            },
+            stdout=Sink(), stderr=io.BytesIO(), control=asyncio.StreamReader(),
+        )
+        assert facts["state"] == "finished", facts
+        assert facts["return_code"] == 0
+        assert bytes(delivered) == path.read_bytes() == b"output\n"
+
+    asyncio.run(check())

@@ -9,7 +9,7 @@ from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
 from kkrunner.backends.support.process import prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
-from kkrunner.files.streams import open_new_output
+from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files, observe_file_subscription
 
@@ -141,7 +141,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, start_piped_process, stop_process_group)
+    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, status_reply, start_piped_process, stop_process_group, deliver_output)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -255,10 +255,7 @@ class DirectBackend(Backend):
                         if target is not None:
                             target.write(data)
                             target.flush()
-                        pending = sink.write(data)
-                        if inspect.isawaitable(pending):
-                            await pending
-                        sink.flush()
+                        await deliver_output(sink, data)
 
                 async def feed_input():
                     # Only attached execution can depend on the caller's feeder.
