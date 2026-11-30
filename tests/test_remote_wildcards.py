@@ -345,8 +345,8 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
 
 
 def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
-    from kkrunner import ExecutionSpec, RunState
-    from kkrunner.client import StagingSpec
+    from kkrunner import RunState
+    from kkrunner.runs.model import WorkingDirectory
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
@@ -376,11 +376,10 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
                                  (str(stale), str(local / "result-new.dat"))),),
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
-    staging = StagingSpec.from_mapping(files.mapping)
-    context = FileContext(_OperationLoopbackTransport(), staging)
+    context = FileContext(_OperationLoopbackTransport(), files.mapping)
     session = FileSession(
-        context, ExecutionSpec(argv=None, directory=local, staging=staging),
-        files=files, remote_directory=str(remote),
+        context, None,
+        files=files, directory=WorkingDirectory(local, remote),
     )
     try:
         files = asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
@@ -600,7 +599,7 @@ def test_wildcard_output_hashes_only_when_batch_needs_comparison(tmp_path, polic
 
 @pytest.mark.parametrize("present", [True, False])
 def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, present):
-    from kkrunner.client import StagingSpec
+    from kkrunner.runs.model import WorkingDirectory
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
@@ -625,8 +624,8 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     files = FileManifest(outputs=tuple(FileEntry(path, pattern, optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations)),
                          mapping=FileMapping(str(local), str(remote)))
-    context = FileContext(Observed(), StagingSpec.from_mapping(files.mapping))
-    session = FileSession(context, None, files=files, local_directory=str(local), remote_directory=str(remote))
+    context = FileContext(Observed(), files.mapping)
+    session = FileSession(context, None, files=files, directory=WorkingDirectory(local, remote))
     try:
         if not present:
             with pytest.raises(FileNotFoundError, match="did not match any files"):
@@ -688,7 +687,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
 
 
 def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
-    from kkrunner.client import StagingSpec
+    from kkrunner.runs.model import WorkingDirectory
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
@@ -705,8 +704,8 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
         FileEntry(local / "unmapped-*.dat"),
     ), caches=(CacheEntry(cache), CacheEntry(FileEntry(remote_path=remote / "cache-old.dat"))),
         mapping=FileMapping(local, remote))
-    context = FileContext(_OperationLoopbackTransport(), StagingSpec.from_mapping(files.mapping))
-    session = FileSession(context, None, files=files, local_directory=str(local), remote_directory=str(remote))
+    context = FileContext(_OperationLoopbackTransport(), files.mapping)
+    session = FileSession(context, None, files=files, directory=WorkingDirectory(local, remote))
     try:
         assert tuple(session._remote_result_entries()) == (
             ("output", (stream, stream, output)), ("cache", (cache,)),
@@ -719,8 +718,8 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
 @pytest.mark.parametrize("invalid", ["missing-pattern", "missing-member", "directory-member",
                                      "duplicate-pattern", "undeclared-pattern"])
 def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, monkeypatch, invalid):
-    from kkrunner import ExecutionSpec, RunState
-    from kkrunner.client import StagingSpec
+    from kkrunner import RunState
+    from kkrunner.runs.model import WorkingDirectory
     from kkrunner.client.file_context import FileContext
     from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
@@ -752,7 +751,6 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
         remote_patterns_resolved=True,
         result_pattern_members=records,
     )
-    staging = StagingSpec.from_mapping(files.mapping)
     target = _OperationLoopbackTransport()
 
     async def unexpected(*args, **kwargs):
@@ -762,8 +760,8 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
     monkeypatch.setattr(type(target), "get_file", unexpected)
     monkeypatch.setattr(type(target), "get_files", unexpected)
     session = FileSession(
-        FileContext(target, staging), ExecutionSpec(argv=None, directory=local, staging=staging),
-        files=files, remote_directory=str(remote),
+        FileContext(target, files.mapping), None,
+        files=files, directory=WorkingDirectory(local, remote),
     )
     try:
         with pytest.raises(ValueError, match="[Ff]rozen result"):

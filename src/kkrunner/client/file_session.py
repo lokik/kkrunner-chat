@@ -41,20 +41,23 @@ class FileSession:
     """Own mapped files and local streams for exactly one client Run."""
 
     def __init__(
-        self, context, spec, *, files=None, local_directory=None, remote_directory=None,
+        self, context, spec, *, files=None, directory=None,
         allow_live_streams=False,
     ):
         self.context = context
         self.spec = spec
         self._allow_live_streams = allow_live_streams
-        if spec is None:
-            if files is None or local_directory is None:
-                raise ValueError("An observation session requires saved files and working directory")
-        else:
-            local_directory = spec.directory
         from kkrunner.runs.model import WorkingDirectory
 
-        self._directory = WorkingDirectory(os.path.abspath(local_directory), remote_directory)
+        if spec is None and (files is None or directory is None):
+            raise ValueError("An observation session requires saved files and working directory")
+        if directory is None:
+            directory = WorkingDirectory(os.path.abspath(spec.directory))
+        else:
+            local = os.path.abspath(directory.local)
+            if local != directory.local:
+                directory = replace(directory, local=local)
+        self._directory = directory
         self._files = FileManifest.from_spec(spec) if files is None else files
         self._streams = None
         if spec is not None and not context.target.is_local:
@@ -709,9 +712,10 @@ class FileSession:
         from kkrunner.client.file_context import FileContext
         if not target.is_local and execution.directory.remote is None:
             raise ValueError("Remote run lacks working directory")
-        context = FileContext(target, files.mapping)
-        return cls(context, None, files=files, local_directory=execution.directory.local,
-                   remote_directory=None if target.is_local else execution.directory.remote)
+        directory = execution.directory
+        if target.is_local and directory.remote is not None:
+            directory = replace(directory, remote=None)
+        return cls(FileContext(target, files.mapping), None, files=files, directory=directory)
 
     @property
     def working_directory(self):

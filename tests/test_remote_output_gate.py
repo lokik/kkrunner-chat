@@ -17,6 +17,7 @@ from kkrunner.client.file_session import FileSession
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.runs.base import FailurePhase
+from kkrunner.runs.model import WorkingDirectory
 
 from .transfer_helpers import LoopbackFileTransfer
 
@@ -70,7 +71,7 @@ def _session(tmp_path, transport, spec, *, files=None):
                             output_sync=FileSyncPolicy.CHANGED),
     )
     return client, FileSession(
-        context, spec, files=files, remote_directory=str(tmp_path),
+        context, spec, files=files, directory=WorkingDirectory(spec.directory, tmp_path),
     )
 
 
@@ -221,8 +222,8 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     context = FileContext(client.target, StagingSpec(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ))
-    files = asyncio.run(context.map_manifest(FileManifest.from_spec(spec)))
-    session = FileSession(context, spec, files=files)
+    session = FileSession(context, spec)
+    asyncio.run(session.submission_footprint_async())
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
