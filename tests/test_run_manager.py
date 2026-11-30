@@ -23,7 +23,6 @@ class _RawRunner:
     def __init__(self, on_submit=None):
         self.on_submit = on_submit
         self.state = RunState.NEW
-        self.backend_id = None
         self.result = ExecutionOutcome(return_code=None)
         self.exception = None
         self.output_error = None
@@ -38,23 +37,22 @@ class _RawRunner:
     def configure_detached(self, detached):
         pass
 
-    async def status(self):
+    async def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
     async def submit(self, request, on_output, **options):
         if self.on_submit:
             self.on_submit()
-        self.backend_id = "native-1"
         self.state = RunState.QUEUED
-        return await self.status()
+        return "native-1", await self.status("native-1")
 
     def configure_observation(self, **observation):
         pass
 
-    async def observe(self, on_output, **options):
+    async def observe(self, backend_id, on_output, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return await self.status()
+        return await self.status(backend_id)
 
     async def close(self):
         pass
@@ -71,10 +69,10 @@ class _RawRunner:
             self.failure_message = f"process exited with {return_code}"
         self._done.set()
 
-    async def cancel(self):
+    async def cancel(self, backend_id):
         self.state = RunState.CANCELLED
         self._done.set()
-        return await self.status()
+        return await self.status(backend_id)
 
 class _Executor(ExecutionClient):
     def __init__(self):
@@ -126,7 +124,7 @@ def test_submit_persists_submitting_before_backend_call(tmp_path):
     stored = manager.store.get(run.id)
     assert stored.state == RunState.QUEUED
     assert stored.finished_at is None
-    assert stored.execution.backend_id == executor.runners[0].backend_id
+    assert stored.execution.backend_id == run.backend_id == "native-1"
     assert stored.metadata["test"]["task"] == "ARPES"
     assert stored.metadata["test"]["dataset"] == "case"
 

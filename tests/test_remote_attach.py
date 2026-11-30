@@ -48,7 +48,7 @@ def _record(runner):
     )
 
 
-def _processed(raw, client, *, output_listener=None):
+def _processed(raw, client, *, backend_id, output_listener=None):
 
     def process(outcome):
         return SimpleNamespace(
@@ -59,7 +59,7 @@ def _processed(raw, client, *, output_listener=None):
 
     binding, files, status = raw
     return Run(binding, files, client=client, process_result=process,
-               initial_status=status, output_listener=output_listener)
+               initial_status=status, backend_id=backend_id, output_listener=output_listener)
 
 
 def _wait_for_state(runner, expected, timeout=5):
@@ -118,7 +118,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
             attached_parts = asyncio.run(executor.open_run_parts_async(
                 run.execution, run.files,
             ))
-            attached = _processed(attached_parts, executor,
+            attached = _processed(attached_parts, executor, backend_id=run.execution.backend_id,
                                   output_listener=lambda text, kind: attached_ready.set() if "ready" in text else None)
             attached_result = pool.submit(attached.wait)
             assert attached_ready.wait(5)
@@ -139,7 +139,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     assert (workdir / "cache.dat").read_text() == "after"
     executor = _executor()
     finished_parts = asyncio.run(executor.open_run_parts_async(run.execution, run.files))
-    finished_attached = _processed(finished_parts, executor)
+    finished_attached = _processed(finished_parts, executor, backend_id=run.execution.backend_id)
     finished_result = finished_attached.wait()
     assert finished_attached.state == RunState.FINISHED
     assert finished_attached.backend_id == run.execution.backend_id
@@ -174,7 +174,7 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     assert run.execution.backend_id is not None
     executor = _executor()
     attached_parts = asyncio.run(executor.open_run_parts_async(run.execution, run.files))
-    attached = _processed(attached_parts, executor)
+    attached = _processed(attached_parts, executor, backend_id=run.execution.backend_id)
     result = attached.wait()
     assert attached.state == RunState.FINISHED
     assert result.return_code == 0

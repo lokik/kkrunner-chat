@@ -28,7 +28,6 @@ class _ControlledExecution:
     """Minimal backend binding with a controlled asynchronous submit boundary."""
 
     def __init__(self, *, fail_submit=False, already_running=False):
-        self.backend_id = "job-1" if already_running else None
         self.native_status = ExecutionStatus(RunState.RUNNING if already_running else RunState.NEW)
         self.output_error = None
         self.fail_submit = fail_submit
@@ -53,19 +52,18 @@ class _ControlledExecution:
             raise OSError("submit reply lost")
         if self.fail_submit:
             raise SubmissionNotStarted("submission rejected")
-        self.backend_id = "job-1"
-        return ExecutionStatus(RunState.QUEUED)
+        return "job-1", ExecutionStatus(RunState.QUEUED)
 
-    async def observe(self, on_output, *, output_requested=None):
+    async def observe(self, backend_id, on_output, *, output_requested=None):
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
         return ExecutionStatus(RunState.CANCELLED)
 
-    async def status(self):
+    async def status(self, backend_id):
         return self.native_status
 
-    async def cancel(self):
+    async def cancel(self, backend_id):
         self.cancel_calls += 1
         self.cancelled.set()
 
@@ -78,7 +76,8 @@ class _ControlledExecution:
 
 def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, **options):
     execution = _ControlledExecution(fail_submit=fail_submit, already_running=already_running)
-    job = native_job(execution, initial_status=execution.native_status, **options)
+    job = native_job(execution, initial_status=execution.native_status,
+                     backend_id="job-1" if already_running else None, **options)
     if not already_running and prepare:
         prepare_native_submission(job,
             {"argv": ["program"]}, stream_offsets={}, stream_paths={},
@@ -155,7 +154,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails):
     job, execution = _controlled_job(already_running=True)
     entered, release = Event(), Event()
 
-    async def cancel():
+    async def cancel(backend_id):
         execution.cancel_calls += 1
         if execution.cancel_calls == 1:
             entered.set()
@@ -204,7 +203,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     job, execution = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()
 
-    async def observe(on_output, *, output_requested=None):
+    async def observe(backend_id, on_output, *, output_requested=None):
         return ExecutionStatus(RunState.UNKNOWN)
 
     async def close():
@@ -296,12 +295,12 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
         entered, release, observed = asyncio.Event(), asyncio.Event(), asyncio.Event()
         closed = []
 
-        async def cancel():
+        async def cancel(backend_id):
             entered.set()
             await release.wait()
             return ExecutionStatus(RunState.CANCELLED)
 
-        async def observe(on_output, *, output_requested=None):
+        async def observe(backend_id, on_output, *, output_requested=None):
             observed.set()
             return ExecutionStatus(RunState.CANCELLED)
 

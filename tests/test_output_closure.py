@@ -70,9 +70,9 @@ def _managed_job():
     client = ExecutionClient(SupervisedBackend)
     binding = bind_execution(
         client.backend, client.target,
-        backend_id="job-1",
+        attachment=True,
     )
-    return native_job(binding, client=client, initial_status=ExecutionStatus(RunState.RUNNING))
+    return native_job(binding, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
 
 
 def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path, monkeypatch):
@@ -85,7 +85,7 @@ def test_unknown_backend_monitor_leaves_stream_closure_to_file_session(tmp_path,
     async def disconnected(_on_output, *, output_requested=None):
         raise ConnectionError("remote FOLLOW interrupted")
 
-    async def unavailable():
+    async def unavailable(backend_id):
         raise ConnectionError("remote STATUS unavailable")
 
     monkeypatch.setattr(job.execution, "observe", disconnected)
@@ -162,8 +162,8 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     files = client.file_session(spec)
     asyncio.run(files.prepare_submission_async())
     from kkrunner.client.backend_execution import bind_execution
-    binding = bind_execution(client.backend, client.target, backend_id="job-1")
-    run = Run(binding, files, client=client, initial_status=ExecutionStatus(RunState.RUNNING))
+    binding = bind_execution(client.backend, client.target, attachment=True)
+    run = Run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
     job = run._job
 
     async def finished(*args, **kwargs):

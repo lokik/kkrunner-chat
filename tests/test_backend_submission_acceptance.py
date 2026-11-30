@@ -33,8 +33,10 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
     async def exercise():
         binding = bind_execution(configured_backend(backend), Target())
         if "remote_id" in facts:
-            assert await binding.submit({}, lambda *_: None, submit_only=True) == decode_job_status(facts)
-            assert binding.backend_id == "accepted"
+            identity, status = await binding.submit({}, lambda *_: None, submit_only=True)
+            assert identity == "accepted"
+            assert status == decode_job_status(facts)
+            assert not hasattr(binding, "backend_id")
             return
         rejected = facts["state"] == "failed" and (
             backend == "direct" or facts.get("failure_phase") == "submission"
@@ -47,6 +49,6 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         else:
             with pytest.raises(ObservationUnavailable):
                 await binding.submit({}, lambda *_: None, submit_only=True)
-        assert binding.backend_id is None
+        assert not hasattr(binding, "backend_id")
 
     asyncio.run(exercise())

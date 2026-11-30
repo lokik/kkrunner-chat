@@ -7,8 +7,8 @@ from kkrunner.targets import LocalTarget
 
 
 def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure():
-    execution = ManagedExecution(BackendConfig("psij"), LocalTarget(), backend_id="native-job")
-    job = native_job(execution, initial_status=ExecutionStatus(RunState.RUNNING))
+    execution = ManagedExecution(BackendConfig("psij"), LocalTarget(), attachment=True)
+    job = native_job(execution, backend_id="native-job", initial_status=ExecutionStatus(RunState.RUNNING))
 
     import asyncio
 

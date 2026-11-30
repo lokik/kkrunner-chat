@@ -51,7 +51,6 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
             execution=record.execution.submitted("backend-job"),
         )
     binding, part_files = client.create_run_parts(spec)
-    binding.backend_id = record.execution.backend_id
     run = Run(binding, part_files, client=client, manager=manager, record=record, callback=callback,
               initial_status=ExecutionStatus(RunState.RUNNING))
     job = run._job
@@ -162,7 +161,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     assert run.files.captured_at is not None
     assert run.files == run.record.files
 
-    async def unexpected_cancel():
+    async def unexpected_cancel(backend_id):
         pytest.fail("Native execution already finished")
 
     monkeypatch.setattr(job.execution, "cancel", unexpected_cancel)

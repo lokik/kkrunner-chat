@@ -47,7 +47,7 @@ class Run:
         self, execution, file_session, *, client, manager=None, record=None,
         process_result=None, callback=None, owned_resources=None,
         preprocess=None, detached=False, observation_lock=None,
-        initial_status=None, output_listener=None,
+        initial_status=None, output_listener=None, backend_id=None,
     ):
         from kkrunner.client.job import Job
 
@@ -60,10 +60,13 @@ class Run:
                 target=client.target, backend=client.backend, files=file_session.files,
                 detached=detached, processing_required=process_result is not None,
             )
-            if execution.backend_id is not None:
-                record = _changed_record(record, file_state=RunFileState.WAITING)
+            if backend_id is not None:
+                record = _changed_record(record, file_state=RunFileState.WAITING,
+                                         execution=record.execution.submitted(backend_id))
                 if initial_status is None:
                     initial_status = ExecutionStatus(RunState.UNKNOWN)
+        elif backend_id is not None:
+            raise ValueError("An existing RunRecord already specifies the native identity")
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
@@ -655,7 +658,6 @@ class Run:
                 if self._record.store is not None:
                     with self._lock:
                         self._record = resolve_record(self._record, self._record.store)
-                        self._job.adopt_identity(self._record)
                     if self._record.is_active and (
                         self._record.files != self._file_session.files
                         or self._record.execution.directory != self._file_session.working_directory
@@ -720,7 +722,6 @@ class Run:
             with self._lock:
                 self._record = (refreshed if self._record is record else
                                 resolve_record(record, record.store))
-                self._job.adopt_identity(self._record)
         elif self.backend_id is not None:
             self._job.refresh_status()
         return self.state

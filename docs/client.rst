@@ -101,7 +101,9 @@ A terminal native status can arrive while files are still waiting for
 publication. Refreshing an untracked Run updates native facts. The caller
 drives the untracked Run's completion with ``run()`` or ``wait()``.
 
-Job identities are opaque backend references; Job never reads or serializes
+Native identities are opaque references stored only in RunRecord.
+Submission returns the identity and status; native observation, status queries
+and cancellation consume that identity explicitly. Job never reads or serializes
 a PID. STATUS, REATTACH and RECOVER are explicit capabilities. Recording a
 direct process identity allows output-only reattachment from saved files,
 not resubmission or recovery of the original exit code. Linux identities also

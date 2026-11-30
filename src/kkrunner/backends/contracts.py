@@ -63,6 +63,11 @@ class UnsupportedCapability(NotImplementedError):
 class ObservationUnavailable(OSError):
     """Observation was lost; this is not a terminal backend failure."""
 
+    def __init__(self, message, *, backend_id=None):
+        super().__init__(message)
+        # A submission reply may establish identity even if its status is invalid.
+        self.backend_id = backend_id
+
 
 class ByteSink(Protocol):
     """Borrowed binary output; write/flush complete before returning."""

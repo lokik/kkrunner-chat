@@ -362,8 +362,9 @@ A backend accepts a serializable execution request or an opaque job handle.
 The same handle is used locally and over SSH, including PSI/J; the client does
 not unpack it into a scheduler ID and reconstruct it from transport options.
 A `Run` exposes its committed `backend_id` from RunRecord without interpreting
-the handle. A native binding can temporarily know a newly accepted handle before
-the record commit. Native scheduler IDs remain native backend facts.
+the handle. A native binding does not store a copy: submission returns the
+handle with its status, and observe/status/cancel receive the committed handle
+as an argument. Native scheduler IDs remain native backend facts.
 
 Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.
