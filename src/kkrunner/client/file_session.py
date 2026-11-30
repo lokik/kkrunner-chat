@@ -1,7 +1,7 @@
 """Client-side staging and terminal result-file synchronization.
 
-This session works on file declarations and materialized paths. It borrows
-application handles for staging but never owns their lifetime.
+Staging consumes declarations and materializes inputs without holding state.
+Result collection retains partial file progress until the owner publishes it.
 """
 
 from __future__ import annotations
@@ -156,7 +156,7 @@ def _resolve_inputs(endpoint, manifest):
         if entry.kind == "tree" and separate:
             remote_requests[entry.remote_path, entry.kind] = None
     local = dict(zip(local_requests, discover_members(
-        local_requests, root=None if is_local else local_root,
+        local_requests, root=local_root,
         reject_file_aliases=not is_local,
     ))) if local_requests else {}
     remote = dict(zip(remote_requests, endpoint.call(
