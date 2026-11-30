@@ -84,14 +84,18 @@ class SshTarget(Target):
         call = SshCall(process, on_output, observe_only=True, output=enabled)
         return await call.observe(subscription, completion)
 
-    def call(self, operation: Operation, *args, **kwargs):
+    def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if self.pool_size and type(self) is SshTarget:
             from .sessions import call_pooled
-            return call_pooled(self, operation, *args, **kwargs)
+            return call_pooled(self, operation, *args, rpc_timeout=rpc_timeout, **kwargs)
         payload = operation_payload(args, kwargs).encode("utf-8")
         command = operation_command(operation, python=self.python_command)
         with _transport_errors("operation"):
-            result = self.run(command, input=payload)
+            try:
+                options = {} if rpc_timeout is None else {"timeout": rpc_timeout}
+                result = self.run(command, input=payload, **options)
+            except subprocess.TimeoutExpired as exc:
+                raise TimeoutError("SSH operation timed out") from exc
         return operation_result(result.stdout)
 
     async def call_async(self, operation: Operation, *args, **kwargs):
@@ -178,9 +182,9 @@ class SshTarget(Target):
             stderr=asyncio.subprocess.PIPE,
         )
 
-    def run(self, argv, *, cwd=None, input=None, check=True):
+    def run(self, argv, *, cwd=None, input=None, check=True, timeout=None):
         return subprocess.run(tuple(self._command(argv, cwd)), input=input,
-                              capture_output=True, check=check)
+                              capture_output=True, check=check, timeout=timeout)
 
     def _stream_command(self, operation, *, input_stream):
         return self._command(operation_command(operation, python=self.python_command,

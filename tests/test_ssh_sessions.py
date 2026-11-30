@@ -784,3 +784,18 @@ def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_s
         assert target.call(operation, "success") == {"value": [1, 2]}
     finally:
         target.close()
+
+
+@pytest.mark.parametrize("pool_size", [0, 2])
+def test_synchronous_rpc_timeout_retires_blocked_transport(loopback, pool_size):
+    from dataclasses import replace
+
+    target = replace(loopback, pool_size=pool_size)
+    pid = Operation.standalone(_remote_pid)
+    try:
+        first = target.call(pid)
+        with pytest.raises(TimeoutError):
+            target.call(pid, 30, rpc_timeout=0.1)
+        assert target.call(pid, rpc_timeout=5) != first
+    finally:
+        target.close()

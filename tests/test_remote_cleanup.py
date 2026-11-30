@@ -453,12 +453,12 @@ def test_empty_remote_cleanup_does_not_contact_target(monkeypatch):
     from kkrunner.targets import SshTarget
 
     class Offline(SshTarget):
-        async def call_async(self, *args, **kwargs):
+        def call(self, *args, **kwargs):
             raise ConnectionError("offline")
 
     transport = Offline("unreachable")
     access = FileAccess(transport)
-    monkeypatch.setattr("kkrunner.client.file_access.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Empty cleanup needs no event loop"))
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=FileManifest())
     assert access.inspect_remote_files(record, iter(())) == ()
@@ -492,7 +492,7 @@ def test_remote_cleanup_rejects_missing_remote_identity(tmp_path, monkeypatch):
         execution=SimpleNamespace(target=transport),
         files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "local-only")),)),
     )
-    monkeypatch.setattr("kkrunner.client.file_access.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Invalid cleanup needs no event loop"))
     with pytest.raises(ValueError, match="declared remote manifest"):
         FileAccess(transport).inspect_remote_files(record, (None,))
@@ -598,3 +598,30 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
         record, {item["path"]: _identity(item) for item in review},
     ))
     assert not any(path.exists() for path in (stream, scratch, cache))
+
+
+def test_remote_cleanup_uses_synchronous_transport_timeout(tmp_path, monkeypatch):
+    transport = LoopbackSshTransport()
+    path = tmp_path / "result.out"
+    path.write_text("result")
+    record = SimpleNamespace(
+        execution=SimpleNamespace(target=transport),
+        files=FileManifest(outputs=(FileEntry(remote_path=str(path)),)),
+    )
+    from kkrunner.support import client_loop
+
+    original = transport.call
+    timeouts = []
+
+    def call(self, operation, *args, rpc_timeout=None, **kwargs):
+        timeouts.append(rpc_timeout)
+        return original(operation, *args, rpc_timeout=rpc_timeout, **kwargs)
+
+    monkeypatch.setattr(LoopbackSshTransport, "call", call)
+    monkeypatch.setattr(client_loop, "_client_loop",
+                        lambda: pytest.fail("Cleanup must not start the client loop"))
+    access = FileAccess(transport)
+    preview, = access.inspect_remote_files(record, (str(path),))
+    deleted, = access.delete_remote_files(record, {str(path): _identity(preview)})
+    assert deleted["status"] == "deleted"
+    assert timeouts == [15, 45]
