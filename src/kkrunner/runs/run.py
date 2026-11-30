@@ -153,7 +153,7 @@ class Run:
             raise ValueError("A result callback requires processing_required=True")
 
         submission_key = uuid4().hex if manager is not None else None
-        execution, file_session = client.create_run_parts(spec, submission_key=submission_key)
+        execution, file_session = client.create_run_parts(spec)
         record = RunRecord.new(
             files=file_session.files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,

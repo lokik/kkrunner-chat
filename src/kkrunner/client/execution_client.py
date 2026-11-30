@@ -247,11 +247,10 @@ class ExecutionClient:
         return FileSession(FileContext(self.target, spec.staging), spec,
                            allow_live_streams=self.backend.implementation.execution_mode == "direct")
 
-    def create_run_parts(self, spec, *, submission_key=None):
+    def create_run_parts(self, spec):
         files = self.file_session(spec)
         execution = bind_execution(
             self.backend, self.target, local_io=files.local_call_io,
-            submission_key=submission_key,
         )
         return execution, files
 

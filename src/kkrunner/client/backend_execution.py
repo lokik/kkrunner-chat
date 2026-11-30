@@ -53,10 +53,9 @@ async def follow_native(backend, target, backend_id, on_output, *, subscription=
 
 
 class _Execution:
-    def __init__(self, backend, transport, *, attachment=False, submission_key=None):
+    def __init__(self, backend, transport, *, attachment=False):
         self.backend = backend
         self.target = transport
-        self._submission_key = submission_key
         # An observer of an existing job does not own its lifetime.
         self._detached = attachment or backend.implementation.default_detached
         self.output_error = None
@@ -68,10 +67,10 @@ class _Execution:
 
     def _submission_request(self, prepared):
         """Add the selected native execution configuration to staged files."""
-        return dict(
-            prepared, submission_key=self._submission_key,
-            backend_options=dict(self.backend.options), detached=self._detached,
-        )
+        return {
+            "submission_key": None, **prepared,
+            "backend_options": dict(self.backend.options), "detached": self._detached,
+        }
 
     def _operation(self, name):
         return Operation.for_backend(self.backend.implementation, name)
@@ -179,8 +178,8 @@ class _Execution:
 class DirectExecution(_Execution):
     """Backend binding for session-owned execution and its native status messages."""
 
-    def __init__(self, backend, transport, *, local_io=None, submission_key=None):
-        super().__init__(backend, transport, submission_key=submission_key)
+    def __init__(self, backend, transport, *, local_io=None):
+        super().__init__(backend, transport)
         self._local_io = local_io
 
     def configure_observation(self, *, stream_offsets, stream_paths):
@@ -264,14 +263,13 @@ class ManagedExecution(_Execution):
         )
 
 
-def bind_execution(backend, transport, *, local_io=None, attachment=False, submission_key=None):
+def bind_execution(backend, transport, *, local_io=None, attachment=False):
     """Choose backend semantics once, outside the generic client Job."""
     mode = backend.implementation.execution_mode
     if mode == "direct":
         if not attachment:
-            return DirectExecution(backend, transport, local_io=local_io, submission_key=submission_key)
+            return DirectExecution(backend, transport, local_io=local_io)
         # A direct attachment observes saved files; it never submits a job.
-        submission_key = None
     elif mode != "managed":
         raise ValueError(f"Unknown backend execution mode: {mode!r}")
-    return ManagedExecution(backend, transport, attachment=attachment, submission_key=submission_key)
+    return ManagedExecution(backend, transport, attachment=attachment)

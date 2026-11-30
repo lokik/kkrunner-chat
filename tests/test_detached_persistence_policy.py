@@ -34,8 +34,9 @@ def test_explicit_persistence(tmp_path):
     # A backend's natural recovery capability never forces tracked records.
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)
     assert untracked_supervised.record.store is None
-    assert untracked_supervised._job.execution._submission_request({})["submission_key"] is None
-    assert tracked._job.execution._submission_request({})["submission_key"] == tracked.record.execution.submission_key
+    assert untracked_supervised.record.execution.submission_key is None
+    assert not hasattr(untracked_supervised._job.execution, "_submission_key")
+    assert not hasattr(tracked._job.execution, "_submission_key")
 
 
 def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
