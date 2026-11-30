@@ -852,8 +852,7 @@ class Run:
                         status = None
                     if status is not None and (status.state.is_terminal or status.file_error is not None):
                         publication_interrupt = self._record_received(status, before=queried)
-                        if publication_interrupt is not None:
-                            raise publication_interrupt
+                        interrupted = interrupted or publication_interrupt
             if not self.state.is_terminal:
                 self._observation_lost("Observation detached" if stopped else str(exc), before=before)
             elif recover:
@@ -875,8 +874,7 @@ class Run:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
             publication_interrupt = self._record_received(status, before=before)
-            if publication_interrupt is not None:
-                raise publication_interrupt
+            interrupted = interrupted or publication_interrupt
         if interrupted is not None:
             raise interrupted
 
