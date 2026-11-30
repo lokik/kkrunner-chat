@@ -4,16 +4,17 @@ import asyncio
 import os
 import posixpath
 import shutil
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.queries import _sources, checked_files, query_files
 from kkrunner.files.snapshots import local_snapshot, snapshot_destination, stream_snapshot
-from kkrunner.files.staging import staged_local_file
-from kkrunner.files.transfer import archive_compressions, relative_file_pairs, send_archive, receive_archive, transfer_path
+from kkrunner.files.transfer import (
+    archive_compressions, relative_file_pairs, send_archive, receive_archive,
+    publish_archive, discard_archive, receive_and_publish_archive,
+)
 from kkrunner.files.versions import FileVersion
 
 
@@ -108,24 +109,25 @@ async def _transfer_files(target, files, source_directory, destination_directory
         raise ValueError("Verified or exclusive publication requires one local destination")
     if not pairs:
         return {}
+    names = tuple(name for _, name in pairs)
+    expected = set(names)
+    hashed = (expected if digest else set()) if isinstance(digest, bool) else {
+        name for _, name in relative_file_pairs(
+            digest, destination_root, destination_root,
+            source_path=destination_path, destination_path=destination_path,
+        )
+    }
+    if not hashed <= expected:
+        raise ValueError("Digest requested for a file outside the transfer")
+    selection = True if hashed == expected else sorted(hashed)
     compression = await archive_compression(target)
     if upload:
-        names = {name for _, name in pairs}
-        if isinstance(digest, bool):
-            hashed = names if digest else set()
-        else:
-            hashed = {name for _, name in relative_file_pairs(
-                digest, destination_root, destination_root,
-                source_path=PurePosixPath, destination_path=PurePosixPath,
-            )}
-            if not hashed <= names:
-                raise ValueError("Digest requested for a file outside the upload")
         digests = await target.call_stream(
-            Operation.standalone(receive_archive), os.fspath(destination_root), compression,
-            digest=True if hashed == names else sorted(hashed),
+            Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
+            names=names, digest=selection,
             stream_from=partial(send_archive, source_root, compression=compression, files=pairs),
         )
-        if not isinstance(digests, dict) or digests.keys() != names:
+        if not isinstance(digests, dict) or digests.keys() != expected:
             raise OSError("Incomplete file transfer receipt")
         for name, value in digests.items():
             if name in hashed:
@@ -137,38 +139,30 @@ async def _transfer_files(target, files, source_directory, destination_directory
         return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
                 for _, target in pairs}
 
-    # The caller owns publication and the local receiver writes into its
-    # staging receipts directly. Only the remote producer needs JSON.
-    receipts = {}
     versions = {} if published is None else published
+    receipts = {}
+    completed = {}
 
-    @contextmanager
-    def stage(receipt):
-        with staged_local_file(receipt.destination, overwrite=overwrite, receipt=receipt) as temporary:
-            yield temporary
-        versions[os.fspath(receipt.destination)] = FileVersion(
-            receipt.destination, receipt.fingerprint, receipt.digest,
-        )
+    def receive(*, stream):
+        # Keep ownership even if the RPC fails after the callback returns.
+        receipts.update(receive_archive(destination_root, compression, stream=stream,
+                                        names=names, digest=selection))
 
-    with ExitStack() as stages:
-        for source, name in pairs:
-            destination = transfer_path(destination_root, name, source=False)
-            receipt = SimpleNamespace(source=source, destination=destination,
-                                      fingerprint=None, digest=None)
-            temporary = stages.enter_context(stage(receipt))
-            receipts[temporary.relative_to(destination_root).as_posix()] = receipt
+    try:
         await target.call_stream(
             Operation.standalone(send_archive), os.fspath(source_root), compression,
-            files=[(receipt.source, name) for name, receipt in receipts.items()],
-            stream_to=partial(receive_archive, destination_root, compression=compression,
-                              publish=False, staged_receipts=receipts, digest=digest),
+            files=pairs, stream_to=receive,
         )
-        if expected_digest is not None:
-            receipt, = receipts.values()
-            if receipt.digest != expected_digest:
-                raise OSError(f"Historical result files have been overwritten: {receipt.destination}")
-    return {os.fspath(receipt.destination): versions[os.fspath(receipt.destination)]
-            for receipt in receipts.values()}
+        publish_archive(receipts, overwrite=overwrite, expected_digest=expected_digest,
+                        published=completed)
+    finally:
+        # Only an RPC failure can leave stages here; publication consumes them.
+        discard_archive(receipts)
+        for name, (fingerprint, digest) in completed.items():
+            path = destination_root / name
+            versions[os.fspath(path)] = FileVersion(path, fingerprint, digest)
+    paths = (os.fspath(destination_root / name) for name in names)
+    return {path: versions[path] for path in paths}
 
 
 async def put_files(target, files, source_directory, destination_directory, *, digest=True):
