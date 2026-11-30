@@ -266,7 +266,8 @@ def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monk
     assert (tmp_path / "stdout").read_bytes() == b"payload\n"
 
 
-def test_supervisor_pumps_both_binary_channels_to_separate_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("merged", [False, True])
+def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
     reported = []
     monkeypatch.setattr(
         remote_process_worker, "publish_outcome", lambda _receipt, outcome: reported.append(outcome)
@@ -284,14 +285,21 @@ def test_supervisor_pumps_both_binary_channels_to_separate_files(tmp_path, monke
                 "import sys; sys.stdout.buffer.write(b'A' * 65536 + bytes([0, 255])); sys.stdout.buffer.flush(); sys.stderr.buffer.write(b'B' * 65536 + bytes([1, 254])); sys.stderr.buffer.flush()",
             ],
         )
+        if merged:
+            spec["error_file"] = spec["output_file"]
         return_code = await asyncio.wait_for(remote_process_worker._run(spec), 5)
         with os.fdopen(rd, "rb") as pipe:
             assert pipe.readline()
         return return_code
 
     assert asyncio.run(run()) == 0
-    assert (tmp_path / "stdout").read_bytes() == b"A" * 65536 + bytes([0, 255])
-    assert (tmp_path / "stderr").read_bytes() == b"B" * 65536 + bytes([1, 254])
+    out = b"A" * 65536 + bytes([0, 255])
+    err = b"B" * 65536 + bytes([1, 254])
+    assert (tmp_path / "stdout").read_bytes() == (out + err if merged else out)
+    if merged:
+        assert not (tmp_path / "stderr").exists()
+    else:
+        assert (tmp_path / "stderr").read_bytes() == err
     assert reported[0]["state"] == "finished"
 
 

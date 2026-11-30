@@ -133,8 +133,6 @@ class SupervisorStreams:
     async def publish(self, kind, data):
         if self._terminal is not None:
             raise RuntimeError("Output published after termination")
-        if self.merged and kind == "err":
-            kind = "out"
         if not data:
             return
         data = bytes(data)

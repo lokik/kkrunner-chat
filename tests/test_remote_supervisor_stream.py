@@ -72,7 +72,7 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path):
         await streams.start()
         try:
             await streams.publish("out", b"stdout")
-            await streams.publish("err", b"stderr")
+            await streams.publish("out", b"stderr")
             got = []
             follower = asyncio.create_task(
                 follow_socket(streams.socket_path, {"out": 0}, lambda *args: got.append(args))
@@ -105,7 +105,7 @@ def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monke
         monkeypatch.setattr(backend, "_status", lambda handle: facts)
         try:
             await streams.publish("out", b"stdout")
-            await streams.publish("err", b"stderr")
+            await streams.publish("out", b"stderr")
             streams.terminal(facts)
             if finished:
                 await streams.finish()
