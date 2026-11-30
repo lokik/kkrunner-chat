@@ -144,20 +144,27 @@ async def _run(spec):
         cancelled = False
         output_error = asyncio.get_running_loop().create_future()
 
+        def report_output_error(exc):
+            if not output_error.done():
+                output_error.set_result(exc)
+
         async def pump(source, kind):
+            discard = False
             try:
                 while data := await source.read(_CHUNK):
-                    await streams.publish(kind, data)
+                    if discard:
+                        continue
+                    try:
+                        await streams.publish(kind, data)
+                    except Exception as exc:
+                        report_output_error(exc)
+                        # Keep draining this pipe while the process group stops.
+                        discard = True
             except (Exception, asyncio.CancelledError) as exc:
-                if not output_error.done():
-                    output_error.set_result(exc)
+                # A failed read cannot be drained by retrying the same reader.
+                report_output_error(exc)
                 if isinstance(exc, asyncio.CancelledError):
                     raise
-                # Discard this failed channel while the independent native
-                # exit observer stops the process group. A subsequent read
-                # failure cannot replace the original diagnostic.
-                while await source.read(_CHUNK):
-                    pass
 
         pumps = [asyncio.create_task(pump(process.stdout, "out"))]
         if process.stderr is not None:
