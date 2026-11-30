@@ -57,6 +57,8 @@ class FileEntry:
                 availability = FileAvailabilityState(self.availability_state)
             except ValueError as exc:
                 raise ValueError("Invalid per-file availability state") from exc
+            if availability == FileAvailabilityState.AVAILABLE and self.kind in ("pattern", "tree"):
+                raise ValueError("Only concrete file entries can be available")
             # Persist JSON-compatible strings, not implementation-specific enums.
             object.__setattr__(self, "availability_state", availability.value)
         if self.availability_message is not None and self.availability_state != FileAvailabilityState.FAILED:
@@ -396,11 +398,8 @@ class FileManifest:
     @property
     def availability_state(self):
         """Derived summary for callers; never stored independently."""
-        results = self.result_files
-        # A successfully resolved wildcard has no local contents of its own.
-        statuses = {x.availability_state for x in results
-                    if not (self.is_pattern(x) and x.availability_state == "available")}
-        if not statuses and (results or self.captured_at is not None):
+        statuses = {entry.availability_state for entry in self.result_files}
+        if not statuses and self.captured_at is not None:
             return "skipped"
         if self.failed_files:
             return "failed"
@@ -474,12 +473,12 @@ class FileManifest:
         return self if all(getattr(self, name) == value for name, value in changes.items()) else replace(self, **changes)
 
     def with_file_availabilities(self, changes):
-        """Update known file paths together in one manifest pass."""
+        """Update concrete file paths, never unresolved declarations."""
         if not changes:
             return self
 
         def update(entry):
-            if entry.local_path not in changes:
+            if entry.kind in ("pattern", "tree") or entry.local_path not in changes:
                 return entry
             state, message = changes[entry.local_path]
             if (state, message) == (entry.availability_state, entry.availability_message):

@@ -33,22 +33,22 @@ def test_result_file_retrieval_is_target_only():
 def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path):
     """An old local match is not an output version of the new remote run."""
     from kkrunner.files import FileEntry
-    from kkrunner.files.availability import capture_result_files
+    from kkrunner.files.availability import capture_result_files, discover_local_files
 
     stale = tmp_path / "artifact-old.dat"
     current = tmp_path / "artifact-new.dat"
     wildcard = tmp_path / "artifact-*.dat"
-    stale.write_text("older run")
     current.write_text("new run")
-    manifest = FileManifest(outputs=(
-        FileEntry(local_path=str(wildcard), kind="pattern", availability_state="available"),
+    manifest = discover_local_files(FileManifest(outputs=(
+        FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
-        FileEntry(local_path=str(current), availability_state="available"),
-    ))
+    )))
+    # A new match after discovery must not enter the frozen result set.
+    stale.write_text("older run")
     captured = capture_result_files(manifest)
     assert tuple(str(version.path) for version in captured.output_versions) == (str(current),)
-    assert captured.outputs[1].availability_state == "skipped"
-    assert captured.outputs[2].availability_state == "available"
+    assert captured.outputs[0].availability_state == "skipped"
+    assert captured.outputs[1].availability_state == "available"
 
 
 def test_capture_still_discovers_pending_local_outputs(tmp_path):

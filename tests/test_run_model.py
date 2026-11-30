@@ -116,7 +116,7 @@ def test_merged_stdout_stderr_has_only_one_file_status():
     assert FileManifest(**asdict(manifest)) == manifest
 
 
-def test_wildcard_parent_remains_pending_until_completion():
+def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),))
     manifest = replace(manifest, outputs=(
         *manifest.outputs, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
@@ -128,22 +128,32 @@ def test_wildcard_parent_remains_pending_until_completion():
     manifest = replace(manifest, outputs=(
         *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
     ))
-    manifest = manifest.with_file_availabilities({"/local/*.dat": ("failed", "transfer failed")})
+    manifest = manifest.fail_pending_files("transfer failed")
     assert [entry.availability_state for entry in manifest.outputs] == ["failed", "available", "failed"]
     assert FileManifest(**asdict(manifest)) == manifest
 
 
-def test_wildcard_parent_completed_after_all_files():
-    manifest = FileManifest(outputs=(FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),))
-    for item in ("one", "two"):
-        manifest = replace(manifest, outputs=(
-            *manifest.outputs, FileEntry(f"/local/{item}.dat", f"/remote/{item}.dat", "pending"),
-        ))
-        manifest = manifest.with_file_availabilities({f"/local/{item}.dat": ("available", None)})
-        assert manifest.outputs[0].availability_state == "pending"
-    manifest = manifest.with_file_availabilities({"/local/*.dat": ("available", None)})
+def test_successful_pattern_is_replaced_before_collection():
+    from kkrunner.files.availability import record_result_patterns
+
+    declaration = FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern")
+    manifest = FileManifest(outputs=(declaration,))
+    manifest = record_result_patterns(
+        manifest, (("output", declaration, (("/remote/one.dat", "file"), ("/remote/two.dat", "file"))),),
+        remote_to_local=lambda path: path.replace("/remote/", "/local/", 1),
+    )
+    assert [entry.local_path for entry in manifest.outputs] == ["/local/one.dat", "/local/two.dat"]
+    assert manifest.availability_state == "pending"
+    manifest = manifest.with_file_availabilities({
+        "/local/one.dat": ("available", None), "/local/two.dat": ("available", None),
+    })
     assert manifest.availability_state == "available"
-    assert len(manifest.outputs) == 3
+
+
+@pytest.mark.parametrize("kind", ["pattern", "tree"])
+def test_unresolved_declarations_cannot_be_available(kind):
+    with pytest.raises(ValueError, match="Only concrete file entries"):
+        FileEntry("/local/result", kind=kind, availability_state="available")
 
 
 def test_recovered_stream_paths_update_only_declared_stream_locations():

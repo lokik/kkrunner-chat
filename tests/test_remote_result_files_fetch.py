@@ -1766,8 +1766,6 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     (local / "result1.dat").write_text("keep local")
     (remote / "result1.dat").write_text("original")
     (remote / original.name).write_text("original")
-    declaration = FileEntry(local / "result*.dat", remote / "result*.dat", kind="pattern",
-                            availability_state="available")
     member = FileEntry(original, remote / original.name,
                        availability_state="available",
                        version=version if role in ("output", "captured_without_identity") else None)
