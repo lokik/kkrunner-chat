@@ -61,7 +61,7 @@ class Run:
     """
 
     def __init__(
-        self, execution, file_session, *, client, record, manager=None, spec=None,
+        self, execution, *, client, record, manager=None, spec=None,
         process_result=None, callback=None, owned_resources=None,
         preprocess=None, observation_lock=None,
         initial_status=None, output_listener=None, staging_context=None,
@@ -74,7 +74,7 @@ class Run:
             raise TypeError("owned_resources must be ExecutionResources or None")
         self._owned_resources = owned_resources
         self._phase = _ClientPhase.IDLE
-        self._file_session = file_session
+        self._file_session = None
         self._staging_context = staging_context
         self._spec = spec
         self.client = client
@@ -179,7 +179,7 @@ class Run:
             detached=detached,
         )
         return cls(
-            execution, None, client=client, manager=manager, record=record, spec=spec,
+            execution, client=client, manager=manager, record=record, spec=spec,
             staging_context=context,
             process_result=process_result, callback=callback,
             owned_resources=owned_resources, preprocess=preprocess,
@@ -381,11 +381,9 @@ class Run:
                 raise
             self._exception = exc
             if self.state.is_terminal:
-                # An interrupted collection may have uncommitted file progress.
-                # Processing and already captured results use the record alone.
+                # Collection publishes interrupted progress through persist_plan.
+                # Preserve a classified result if its subsequent publication failed.
                 files = completion.get("files") if completion is not None else None
-                if files is None and self.file_state == RunFileState.COLLECTING and self._file_session is not None:
-                    files = self._file_session.files
                 transfers = requires_file_transfer(self.execution.target, shared_filesystem=self.files.shared_filesystem)
                 completion = self._failed_files(collection_failure_phase(transfers), exc)
                 if files is not None:

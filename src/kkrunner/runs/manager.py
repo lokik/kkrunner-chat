@@ -766,7 +766,7 @@ class RunManager:
             client = self.client_for(record) if client is None else client
             binding, status = await client.open_execution_async(record.execution)
             attached = Run(
-                binding, None, client=client, manager=self, record=record,
+                binding, client=client, manager=self, record=record,
                 process_result=process_result, callback=callback, owned_resources=owned_resources,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )
