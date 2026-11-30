@@ -2,9 +2,9 @@ API reference
 =============
 
 The root package provides common execution entry points. Execution
-technology lives in :mod:`kkrunner.backends`; local/SSH transport
-and remote file synchronization belong to :mod:`kkrunner.client`. The remote
-service protocol does not expose a client execution facade.
+technology lives in :mod:`kkrunner.backends`; local/SSH transport belongs
+to :mod:`kkrunner.targets` and file synchronization to :mod:`kkrunner.client`.
+The remote service protocol does not expose a client execution facade.
 
 Common entry points
 -------------------
@@ -48,7 +48,7 @@ Execution and durable records
    WorkingDirectory
 
 File declarations and materialized membership
---------------------------------------------
+---------------------------------------------
 
 .. currentmodule:: kkrunner.files
 
@@ -94,7 +94,7 @@ Backends and their execution contracts
    UnsupportedCapability
 
 Clients and targets
----------------------------------------
+-------------------
 
 .. currentmodule:: kkrunner.client
 
