@@ -735,12 +735,14 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
         outputs=(FileEntry(pattern, kind="pattern", optional=not required, availability_state="pending"),),
     )
     found = discover_local_files(manifest)
+    assert found.outputs == ()
     if expected == "failed":
-        assert len(found.outputs) == 1
-        assert found.outputs[0].availability_state == expected
-        assert found.outputs[0].availability_message is not None
+        failed, = found.failed_declarations
+        assert failed.availability_state == expected
+        assert failed.availability_message is not None
+        assert found.result_files == (failed,)
     else:
-        assert found.outputs == ()
+        assert not found.failed_declarations
     if excluded:
         assert path.read_bytes() == b"input"
 
@@ -1025,7 +1027,8 @@ def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path)
     failed, = found.failed_files
     assert found.is_pattern(failed)
     assert failed.local_path == str(literal)
-    member, = (entry for entry in found.outputs if not found.is_pattern(entry))
+    assert found.failed_declarations == (failed,)
+    member, = found.outputs
     assert member.local_path == str(literal)
     assert member.availability_state == "available"
     assert set(found.result_files) == {failed, member}
@@ -1097,12 +1100,15 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
     )
     found = local_manifest(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert found.stdout.availability_state == "available"
-    output, = found.outputs
     if matched:
+        output, = found.outputs
+        assert not found.failed_declarations
         assert output.local_path == str(member)
         assert output.kind == "file"
         assert found.availability_state == "available"
     else:
+        assert not found.outputs
+        output, = found.failed_declarations
         assert output.kind == "pattern"
         assert output.availability_state == "failed"
         assert found.availability_state == "failed"
@@ -1121,3 +1127,27 @@ def test_exact_cache_baseline_is_consumed_without_expansion(tmp_path):
     result = record_result_patterns(files, (), remote_to_local=lambda path: tmp_path / "cache.dat")
     assert result.initial_caches == ()
     assert result.caches == (replace(declaration, remote_baseline=initial.remote_baseline),)
+
+
+@pytest.mark.parametrize("kind", ["pattern", "tree"])
+def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, monkeypatch, kind):
+    from dataclasses import asdict
+    from kkrunner.files import availability
+
+    path = tmp_path / ("result-*.dat" if kind == "pattern" else "tree")
+    files = FileManifest(outputs=(FileEntry(path, kind=kind),))
+    failed = discover_local_files(files)
+    diagnostic, = failed.failed_declarations
+    assert diagnostic.kind == kind
+    assert diagnostic.local_path == str(path)
+    assert diagnostic.availability_state == "failed"
+    assert failed.failed_files == (diagnostic,)
+    assert failed.result_files == (diagnostic,)
+    assert not failed.outputs
+    assert not failed.entries
+    assert failed.retry_failed_files() is failed
+    assert FileManifest(**asdict(failed)) == failed
+    def unexpected(*args, **kwargs):
+        pytest.fail("A failed expansion is not a new discovery request")
+    monkeypatch.setattr(availability, "discover_members", unexpected)
+    assert discover_local_files(failed) is failed

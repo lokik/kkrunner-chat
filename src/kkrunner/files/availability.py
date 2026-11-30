@@ -145,7 +145,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     Successful wildcard declarations are replaced by their concrete members.
     Directory roots remain concrete entries, and absent roots are never created.
     Required declarations promote every selected member to required, independent
-    of declaration order. Failed local declarations are retained for diagnostics;
+    of declaration order. Failed local expansions produce separate diagnostics;
     a failed remote discovery rejects the entire plan before publication.
     """
     remote = remote_to_local is not None
@@ -165,6 +165,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     exclude = None
     members = {"output": [], "cache": []}
     replacements = {}
+    diagnostics = []
     required_paths = set()
 
     def declaration_key(role, entry):
@@ -219,15 +220,19 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             if remote and result[0] == "failed":
                 raise FileNotFoundError(result[1])
 
-        # Each declaration has exactly one disposition: a concrete root,
-        # a failed diagnostic, or removal in favor of its selected members.
-        replacement = replace(declaration, kind="directory") if is_directory else None
-        if result is not None:
-            if is_directory or result[0] == "failed":
-                replacement = replace(replacement or declaration,
-                                      availability_state=result[0], availability_message=result[1])
-            if is_directory and not remote:
-                known[pattern] = replacement
+        # Retire the expansion. Missing required roots and patterns are
+        # diagnostics, not concrete members to be observed again or removed.
+        if result is not None and result[0] == "failed":
+            diagnostics.append(replace(declaration, availability_state="failed",
+                                       availability_message=result[1]))
+            replacement = None
+        else:
+            replacement = replace(declaration, kind="directory") if is_directory else None
+            if is_directory and result is not None:
+                replacement = replace(replacement, availability_state=result[0],
+                                      availability_message=result[1])
+                if not remote:
+                    known[pattern] = replacement
         replacements[declaration_key(kind, declaration)] = replacement
 
     def resolved_entries(role, entries):
@@ -250,7 +255,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
 
         caches = (*map(with_baseline, caches), *initial.values())
     return replace(files, outputs=tuple(resolved_entries("output", files.outputs)),
-                   caches=caches, initial_caches=() if remote else files.initial_caches)
+                   caches=caches, initial_caches=() if remote else files.initial_caches,
+                   failed_declarations=(*files.failed_declarations, *diagnostics))
 
 
 def result_discovery_plan(files, *, remote=False, include_streams=True):

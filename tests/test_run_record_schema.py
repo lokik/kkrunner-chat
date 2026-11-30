@@ -12,7 +12,7 @@ from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
-@pytest.mark.parametrize("schema_version", [0, 1, 2, 3, 4, 5])
+@pytest.mark.parametrize("schema_version", [0, 1, 2, 3, 4, 5, 6])
 def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
@@ -75,7 +75,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 6
+    assert loaded.schema_version == 7
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (
@@ -246,3 +246,14 @@ def test_noop_mutation_finishes_interrupted_history_move(tmp_path, operation):
     assert mutate() == record
     assert destination.stat().st_ino == before.st_ino
     assert destination.stat().st_mtime_ns == before.st_mtime_ns
+
+
+def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
+    declaration = FileEntry(tmp_path / "*.out", kind="pattern",
+                            availability_state="failed", availability_message="not created")
+    manifest = FileManifest(failed_declarations=(declaration,))
+    from dataclasses import asdict
+    restored = FileManifest(**json.loads(json.dumps(asdict(manifest))))
+    assert restored == manifest
+    assert restored.failed_files == (declaration,)
+    assert not restored.entries

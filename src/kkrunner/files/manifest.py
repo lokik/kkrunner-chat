@@ -189,6 +189,8 @@ class FileManifest:
     # Concrete target cache observations made before the producer starts.
     # Consumed when result discovery commits its concrete cache members.
     initial_caches: tuple[FileEntry, ...] = ()
+    # Terminal expansion diagnostics, never members of the collection plan.
+    failed_declarations: tuple[FileEntry, ...] = ()
     captured_at: Optional[str] = None
     stdin: Optional[FileEntry] = None
     input: Optional[FileEntry] = None
@@ -303,7 +305,7 @@ class FileManifest:
     def __post_init__(self):
         for name, cls in (
             ("inputs", FileEntry), ("outputs", FileEntry), ("caches", FileEntry),
-            ("initial_caches", FileEntry),
+            ("initial_caches", FileEntry), ("failed_declarations", FileEntry),
         ):
             items = getattr(self, name)
             if type(items) is tuple and all(isinstance(item, cls) for item in items):
@@ -326,6 +328,10 @@ class FileManifest:
                or entry.kind not in ("file", "directory") or entry.remote_baseline is None
                for entry in self.initial_caches):
             raise ValueError("Initial cache observations require concrete target paths and baselines")
+        if any(entry.kind not in ("pattern", "tree")
+               or entry.availability_state != "failed" or not entry.collect
+               for entry in self.failed_declarations):
+            raise ValueError("Failed declarations require failed collectable expansions")
         for name in ("input", "stdout", "stderr", "stdin"):
             item = getattr(self, name)
             if isinstance(item, dict):
@@ -402,14 +408,17 @@ class FileManifest:
         unique = {entry._local_identity(): entry
                   for _, entries in self.result_entry_groups() for entry in entries
                   if entry.local_path is not None}
-        return tuple(unique.values())
+        # A failed expression is a diagnostic, not a pathname. In
+        # particular it must not replace a literal result of the same spelling.
+        return (*unique.values(), *self.failed_declarations)
 
     @property
     def failed_files(self):
-        return tuple(dict.fromkeys(
-            entry for _, entries in self.result_entry_groups() for entry in entries
-            if entry.local_path is not None and entry.availability_state == "failed"
-        ))
+        return tuple(dict.fromkeys(chain(
+            (entry for _, entries in self.result_entry_groups() for entry in entries
+             if entry.local_path is not None and entry.availability_state == "failed"),
+            self.failed_declarations,
+        )))
 
     @property
     def availability_state(self):
@@ -463,11 +472,25 @@ class FileManifest:
 
     def fail_pending_files(self, message):
         """Mark unresolved files failed without retracting published files."""
-        return self.map_entries(
+        failed = self.map_entries(
             lambda item: replace(item, availability_state="failed", availability_message=message)
             if item.availability_state in (None, "pending") else item,
             results_only=True,
         )
+        diagnostics = []
+        def selected(entries):
+            for entry in entries:
+                if (entry.collect and entry.kind in ("pattern", "tree")
+                        and entry.availability_state == "failed"):
+                    diagnostics.append(entry)
+                else:
+                    yield entry
+
+        outputs, caches = tuple(selected(failed.outputs)), tuple(selected(failed.caches))
+        if not diagnostics:
+            return failed
+        return replace(failed, outputs=outputs, caches=caches,
+                       failed_declarations=(*failed.failed_declarations, *diagnostics))
 
     def map_entries(self, transform, *, results_only=False, mapping=None):
         """Transform entries without losing their roles or cache baselines."""
@@ -483,7 +506,8 @@ class FileManifest:
             changes.update(input=mapped(self.input), stdin=mapped(self.stdin),
                            inputs=tuple(mapped(x) for x in self.inputs),
                            input_members=None if self.input_members is None else
-                           tuple(mapped(x) for x in self.input_members))
+                           tuple(mapped(x) for x in self.input_members),
+                           failed_declarations=tuple(mapped(x) for x in self.failed_declarations))
         if mapping is not None:
             changes["mapping"] = mapping
         return self if all(getattr(self, name) == value for name, value in changes.items()) else replace(self, **changes)
