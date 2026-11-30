@@ -1223,7 +1223,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
             outputs=(
                 FileEntry(pattern, remote / "*.dat", availability_state="failed"),
                 FileEntry(local / "missing.dat", remote / "missing.dat",
-                          source_pattern=pattern, availability_state="failed"),
+                          discovered=True, availability_state="failed"),
             ),
             mapping=FileMapping(local, remote),
             remote_patterns_resolved=True,
@@ -1260,7 +1260,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
                          availability_state="skipped"),
         outputs=(
             FileEntry(pattern, remote / "*.dat", availability_state="available"),
-            FileEntry(output, remote / output.name, source_pattern=pattern,
+            FileEntry(output, remote / output.name, discovered=True,
                       availability_state="available"),
         ),
         mapping=FileMapping(local, remote),
@@ -1519,7 +1519,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert files.remote_patterns_resolved is False
     assert len(queries) == 2
     assert not tuple(local.iterdir())
-    assert all(entry.source_pattern is None for entry in files.result_files)
+    assert all(not entry.discovered for entry in files.result_files)
 
     (remote / "bad-new.dat").write_text("new")
     fields, error = asyncio.run(collect_result_files(replace(record, files=files), status))
@@ -1567,7 +1567,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     async def fail_first(self, source, destination, **kwargs):
         saved = manager.store.get(record.id)
         assert saved.files.remote_patterns_resolved is True
-        assert {entry.local_path for entry in saved.files.outputs if entry.source_pattern} == {
+        assert {entry.local_path for entry in saved.files.outputs if entry.discovered} == {
             str(local / "first.dat"), str(local / "second.dat"),
         }
         raise OSError("connection lost")
@@ -1624,7 +1624,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
                                 execution=record.execution.submitted("native-job"))
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=(
-        *declared.outputs, FileEntry(concrete, remote / concrete.name, "pending", source_pattern=pattern),
+        *declared.outputs, FileEntry(concrete, remote / concrete.name, "pending", discovered=True),
     ), remote_patterns_resolved=True,
         result_pattern_members=(("output", str(pattern), (str(concrete),)),))
     stale = record
@@ -1711,7 +1711,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     declaration = FileEntry(local / "result*.dat", remote / "result*.dat",
                             availability_state="available")
     member = FileEntry(original, remote / original.name,
-                       source_pattern=declaration.local_path,
+                       discovered=True,
                        availability_state="available")
     manifest = FileManifest(
         inputs=(declaration,) if role == "input" else (),
@@ -2242,9 +2242,9 @@ def test_required_frozen_pattern_disappearance_respects_published_members(tmp_pa
         outputs=(
             *preceding,
             FileEntry(pattern, remote / pattern.name, availability_state="pending"),
-            FileEntry(first, remote / first.name, source_pattern=pattern,
+            FileEntry(first, remote / first.name, discovered=True,
                       availability_state="available" if published else "pending"),
-            FileEntry(second, remote / second.name, source_pattern=pattern, availability_state="pending"),
+            FileEntry(second, remote / second.name, discovered=True, availability_state="pending"),
         ),
         mapping=FileMapping(local, remote, output_sync="always"),
         remote_patterns_resolved=True,

@@ -100,10 +100,14 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path):
         path = workdir / name
         assert path.read_text() == expected
         assert entries[str(path)].availability_state == "available"
-        assert entries[str(path)].source_pattern == str(pattern)
+        assert entries[str(path)].discovered
     assert entries[str(exact)].availability_state == "available"
     assert entries[str(overlap)].availability_state == "available"
+    assert not entries[str(overlap)].discovered
     assert entries[str(pattern)].availability_state == "available"
+    assert runner.files.result_pattern_members == (
+        ("output", str(pattern), tuple(str(workdir / f"part-{name}.dat") for name in "abc")),
+    )
     remote_workdir = remote_root / "calculation"
     for name in ("bands.dat", "part-a.dat", "part-b.dat", "part-c.dat"):
         assert sum((src == remote_workdir / name for src, _ in transport.downloads)) == 1
@@ -189,7 +193,7 @@ def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
     assert entries[str(pattern)].availability_state == "available"
     new_entry = entries[str(workdir / "generated-new.dat")]
     assert new_entry.availability_state == "available"
-    assert new_entry.source_pattern == str(pattern)
+    assert new_entry.discovered
 
 
 def test_remote_executor_tolerates_unmatched_optional_cache_wildcard(tmp_path):
@@ -435,9 +439,9 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     files = FileManifest(
         outputs=(
             FileEntry(str(pattern), str(remote / pattern.name), availability_state="pending"),
-            FileEntry(str(stale), str(remote / stale.name), source_pattern=str(pattern), availability_state="pending"),
+            FileEntry(str(stale), str(remote / stale.name), discovered=True, availability_state="pending"),
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"),
-                      source_pattern=str(pattern), availability_state="pending"),
+                      discovered=True, availability_state="pending"),
         ),
         mapping=FileMapping(str(local), str(remote)), remote_patterns_resolved=True,
         result_pattern_members=(("output", str(pattern),
@@ -477,7 +481,7 @@ def test_mapped_wildcard_retains_original_declaration(tmp_path, kind):
     assert declared[str(pattern)].availability_state == "available"
     assert str(workdir / "part-*.dat") not in declared
     concrete = workdir / "part-one.dat"
-    assert declared[str(concrete)].source_pattern == str(pattern)
+    assert declared[str(concrete)].discovered
     assert concrete.read_text() == "result"
 
 
@@ -572,6 +576,7 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     from kkrunner.client import SshTarget, StagingSpec
     from kkrunner.client.file_context import FileContext
     from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.queries import discover_members
 
     root = tmp_path.resolve() / "local"
     directory = root / "nested"
@@ -583,10 +588,13 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     ))
     pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat")
     def expand():
-        return context.expand_inputs({pattern.remote_path: pattern}, "/remote")[pattern.remote_path]
+        members, = discover_members([(pattern.local_path, "pattern")],
+                                    root=root, reject_file_aliases=True)
+        return tuple(pattern.discovered_member(path, kind, map_other=lambda value:
+                     context._map_path(value, "/remote")) for path, kind in members)
 
     matches = expand()
-    assert matches[0].source_pattern == pattern.local_path
+    assert matches[0].discovered
     assert not matches[0].is_pattern()
     assert [(entry.local_path, entry.remote_path) for entry in matches] == [
         (str(source), "/remote/nested/file[1].dat"),
@@ -839,7 +847,7 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
         outputs=(FileEntry(local / "result.dat", remote / "result.dat", availability_state="pending"),),
         caches=(
             CacheEntry(FileEntry(pattern, remote / pattern.name, availability_state="pending")),
-            CacheEntry(FileEntry(child, remote / child.name, source_pattern=pattern,
+            CacheEntry(FileEntry(child, remote / child.name, discovered=True,
                                  kind="directory" if invalid == "directory-member" else "file",
                                  availability_state="pending")),
         ),
@@ -890,7 +898,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         members = [entry for entry in files.inputs if entry.local_path == str(source)]
         assert len(members) == 1
         member, = members
-        assert member.source_pattern == str(pattern)
+        assert member.discovered
         assert member.availability_state == "available"
         assert not files.is_pattern(member)
         assert all(version.digest is None for version in files.input_versions)

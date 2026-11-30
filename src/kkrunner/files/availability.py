@@ -223,7 +223,7 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
     frozen = {(role, path) for role, path, _ in files.result_pattern_members}
     for kind, entries in files.result_entry_groups(include_streams=include_streams):
         for entry in entries:
-            if not entry.collect or entry.local_path is None or entry.source_pattern is not None:
+            if not entry.collect or entry.local_path is None or entry.discovered:
                 continue
             tree = entry.kind == "directory"
             if tree and (kind, entry.local_path) not in frozen and entry.availability_state == "available":

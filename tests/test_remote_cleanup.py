@@ -422,7 +422,7 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
     transport = LoopbackSshTransport()
     access = FileAccess(transport)
     declaration = FileEntry(local / pattern.name, pattern)
-    concrete = FileEntry(local / member.name, member, source_pattern=declaration.local_path)
+    concrete = FileEntry(local / member.name, member, discovered=True)
     record = SimpleNamespace(
         execution=SimpleNamespace(
             target=transport,

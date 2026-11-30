@@ -309,7 +309,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
     with pytest.raises(ValueError, match="concrete file"):
         FileAccess(run.execution.target).snapshot_file(run, name)
     member = FileEntry(local / name, source_root / name if remote else None,
-                       source_pattern=declaration.local_path)
+                       discovered=True)
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=(declaration, member)),
     ))
@@ -330,7 +330,7 @@ def test_discovered_member_is_not_a_snapshot_declaration(tmp_path):
     from kkrunner.files.snapshots import matching_file
 
     member = FileEntry(tmp_path / "result[1].dat",
-                       source_pattern=tmp_path / "result*.dat")
+                       discovered=True)
     manifest = FileManifest(outputs=(member,))
     assert matching_file(manifest, member.local_path) == member
     assert matching_file(manifest, tmp_path / "result1.dat") is None

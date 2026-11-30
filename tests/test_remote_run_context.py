@@ -54,14 +54,14 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         outputs=(
             entry("exact.out"),
             entry("data-*.out"),
-            entry("data-a.out", source_pattern=str(local / "data-*.out")),
+            entry("data-a.out", discovered=True),
             FileEntry(str(local / "local-only.out")),
         ),
         mapping=FileMapping(str(local), str(remote)),
         caches=(
             CacheEntry(entry("cache.dat"), (2, 3)),
             CacheEntry(entry("restart-*.pot")),
-            CacheEntry(entry("restart-a.pot", source_pattern=str(local / "restart-*.pot"))),
+            CacheEntry(entry("restart-a.pot", discovered=True)),
             CacheEntry(FileEntry(remote_path=str(remote / "remote-only.dat")), (5, 7)),
             CacheEntry(FileEntry(str(local / "local-only-cache.dat"))),
         ),

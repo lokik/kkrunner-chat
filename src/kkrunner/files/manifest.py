@@ -27,7 +27,8 @@ class FileEntry:
     remote_path: Optional[str] = None
     availability_state: Optional[str] = None
     availability_message: Optional[str] = None
-    source_pattern: Optional[str] = None
+    # A discovered member is a literal path, not an independent declaration.
+    discovered: bool = False
     optional: bool = False
     kind: str = "file"
     collect: bool = True
@@ -36,8 +37,8 @@ class FileEntry:
     def __post_init__(self):
         import os
 
-        if self.source_pattern is not None:
-            object.__setattr__(self, "source_pattern", os.fspath(self.source_pattern))
+        if type(self.discovered) is not bool:
+            raise TypeError("FileEntry.discovered must be a bool")
 
         for name in ("local_path", "remote_path"):
             value = getattr(self, name)
@@ -68,12 +69,12 @@ class FileEntry:
         """Whether the entry itself declares a glob, independently of its role."""
         from kkrunner.files.paths import has_file_magic
 
-        return (self.local_path is not None and self.source_pattern is None
+        return (self.local_path is not None and not self.discovered
                 and self.kind == "file" and has_file_magic(self.local_path))
 
 
     def discovered_member(self, path, kind, *, remote=False, map_other=None):
-        """Map one discovered member, retaining literal names and provenance.
+        """Map one discovered member, retaining literal names and declaration semantics.
 
         Directory members follow their declaration's two roots, even if the
         directory has a different recorded name on the other filesystem.
@@ -85,14 +86,13 @@ class FileEntry:
 
         path = os.fspath(path)
         root = self.remote_path if remote else self.local_path
-        source = self.local_path
+        discovered = True
         if self.kind == "directory":
             path_type = PurePosixPath if remote else Path
             relative = path_type(path).relative_to(root)
             if ".." in relative.parts:
                 raise ValueError(f"Directory member outside declaration: {path}")
-            if not relative.parts:
-                source = None
+            discovered = bool(relative.parts)
             if map_other is not None:
                 other_root = self.local_path if remote else self.remote_path
                 other_type = Path if remote else PurePosixPath
@@ -103,7 +103,7 @@ class FileEntry:
             other = map_other(path) if map_other is not None else None
         local, target = (other, path) if remote else (path, other)
         return replace(self, local_path=local, remote_path=target,
-                       kind=kind, source_pattern=source)
+                       kind=kind, discovered=discovered)
 
 
 @dataclass(frozen=True)

@@ -704,7 +704,7 @@ def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
     assert (member.local_path, member.remote_path) == (
         local + "/nested/data[1].dat", target + "/nested/data[1].dat",
     )
-    assert member.source_pattern == local
+    assert member.discovered
     assert not member.is_pattern()
     assert member.optional and member.write
     assert declaration.discovered_member(root, "directory", remote=remote, map_other=unexpected) == declaration
@@ -725,6 +725,27 @@ def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
     local = declaration.discovered_member(path, "file", map_other=lambda _: target)
     remote = declaration.discovered_member(target, "file", remote=True, map_other=lambda _: path)
     assert local == remote
-    assert local.source_pattern == declaration.local_path
+    assert local.discovered
     assert not local.is_pattern()
     assert declaration.discovered_member(path, "file").remote_path is None
+
+
+@pytest.mark.parametrize("explicit_first", [False, True])
+def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
+    from kkrunner import FileSpec
+    from kkrunner.client import ExecutionClient
+    from kkrunner.targets import LocalTarget
+
+    path = tmp_path / "part-a.dat"
+    path.touch()
+    declarations = (FileSpec("part-*.dat", optional=True), FileSpec(path, write=True))
+    if explicit_first:
+        declarations = declarations[::-1]
+    session = ExecutionClient(target=LocalTarget()).file_session(ExecutionSpec(
+        ("program",), directory=tmp_path, input_files=declarations,
+    ))
+    plan = asyncio.run(session._resolve_inputs(session.files))
+    item = plan[str(path)]
+    assert item.required
+    assert not item.entry.discovered
+    assert item.entry.write
