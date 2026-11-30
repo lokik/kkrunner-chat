@@ -12,7 +12,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.client.file_context import FileContext
 from kkrunner.client.file_session import FileSession
 from kkrunner.client.staging import StagingSpec
-from kkrunner.support.client_loop import run_on_client_loop_sync
+from kkrunner.support.client_loop import run_on_client_loop, run_on_client_loop_sync
 
 
 class ExecutionClient:
@@ -137,7 +137,7 @@ class ExecutionClient:
 
     async def _invoke(self, name, *args, **kwargs):
         operation = Operation.for_backend(self.backend.implementation, name)
-        return await self.target.call(operation, *args, **kwargs)
+        return await run_on_client_loop(self.target.call, operation, *args, **kwargs)
 
     def _validate_execution(self, execution):
         if (execution.target != self.target
@@ -185,7 +185,7 @@ class ExecutionClient:
         Return backend facts, not a synthetic terminal cancellation status.
         """
         self._validate_execution(execution)
-        return await cancel_native(self.backend, self.target, execution.backend_id)
+        return await run_on_client_loop(cancel_native, self.backend, self.target, execution.backend_id)
 
     async def recover_submission_async(self, execution, *, submitted_at=None):
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""
