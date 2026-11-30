@@ -62,15 +62,15 @@ def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
     run = ExecutionClient().create_run(
         ExecutionSpec([sys.executable, "-c", "pass"], directory=tmp_path),
     )
-    from kkrunner.client.file_session import FileSession
+    from kkrunner.runs import run as run_module
 
     outcome = run.run()
     assert not hasattr(run, "_file_session")
 
     def unexpected(*args):
-        pytest.fail("A settled Run has already released its file session")
+        pytest.fail("Closing an inactive Run must not invoke stream cleanup")
 
-    monkeypatch.setattr(FileSession, "close", unexpected)
+    monkeypatch.setattr(run_module, "_close_distinct", unexpected)
     run.close()
     run.close()
     assert run.result is outcome

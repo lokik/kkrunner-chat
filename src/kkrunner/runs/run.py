@@ -297,12 +297,7 @@ class Run:
                     follow_options = self._configure_observation()
             except BaseException as exc:
                 self._exception = exc
-                with self._end_file_ownership(suppress_errors=True) as close_error:
-                    if close_error is not None:
-                        import logging
-                        logging.getLogger(__name__).warning(
-                            "File cleanup after failed observation also failed: %s", close_error,
-                        )
+                self._release_file_ownership(suppress_errors=True)
                 raise
         else:
             record = self._record
@@ -415,7 +410,7 @@ class Run:
         """Release resources, publish completion, and then release file ownership."""
         receipt = None
         try:
-            with self._end_file_ownership(handles=handles, suppress_errors=True) as close_error:
+            with self._end_file_ownership(handles) as close_error:
                 if close_error is not None:
                     if self._exception is None:
                         self._exception = close_error
@@ -614,7 +609,7 @@ class Run:
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
         if files is None:
             files = record.files
-        with self._end_file_ownership(handles=handles, suppress_errors=True) as close_error:
+        with self._end_file_ownership(handles) as close_error:
             if close_error is not None:
                 import logging
                 logging.getLogger(__name__).warning(
@@ -640,7 +635,7 @@ class Run:
         return cancelled
 
     @contextmanager
-    def _end_file_ownership(self, *, handles=(), preserve=True, suppress_errors=False):
+    def _end_file_ownership(self, handles):
         """Close streams, allow a final record commit, then release resources and ownership.
 
         The caller decides how a stream-close failure affects its operation.
@@ -655,11 +650,14 @@ class Run:
                 close_error = None
             yield close_error
         finally:
-            self._staging_context = None
-            try:
-                self._release_resources(preserve=preserve, suppress_errors=suppress_errors)
-            finally:
-                self._release_observation()
+            self._release_file_ownership(suppress_errors=True)
+
+    def _release_file_ownership(self, *, preserve=True, suppress_errors=False):
+        self._staging_context = None
+        try:
+            self._release_resources(preserve=preserve, suppress_errors=suppress_errors)
+        finally:
+            self._release_observation()
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
@@ -751,9 +749,7 @@ class Run:
 
     def close(self):
         """Release unused client resources; the caller owns operation lifetime."""
-        with self._end_file_ownership(preserve=self.backend_id is not None) as close_error:
-            if close_error is not None:
-                raise close_error
+        self._release_file_ownership(preserve=self.backend_id is not None)
 
     @property
     def _has_output_listeners(self):
