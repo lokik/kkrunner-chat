@@ -7,28 +7,24 @@ import pytest
 from kkrunner.backends import (
     DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, backend_class, configured_backend,
 )
-from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability
+from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 
-MANAGED = frozenset({BackendCapability.REATTACH,
-                     BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME})
-
-
-def test_capabilities_are_immutable_and_backend_specific():
-    assert BackendConfig("direct").supports == frozenset({BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
-    assert BackendConfig("kkrunner").supports == MANAGED | {BackendCapability.FLEXIBLE_DETACHMENT}
-    assert BackendConfig("slurm").supports == MANAGED
-    assert BackendConfig("psij").supports == MANAGED
-    assert BackendConfig("psij", {"executor_name": "SLURM"}).supports == MANAGED
-    for name in ("pbs", "local", "flux"):
-        assert BackendConfig("psij", {"executor_name": name}).supports == MANAGED
-    assert BackendConfig("psij", {"executor_name": "slurm", "url": "ssh://scheduler"}).supports is PsijBackend.supports
-    assert BackendConfig("psij", {"executor_name": "pbs"}).supports is PsijBackend.supports
-    assert not BackendConfig("unavailable").supports
+@pytest.mark.parametrize("kind, independent, flexible", [
+    ("direct", False, True),
+    ("kkrunner", True, True),
+    ("psij", True, False),
+    ("slurm", True, False),
+])
+def test_backend_execution_guarantees(kind, independent, flexible):
+    backend = BackendConfig(kind).implementation
+    assert backend.independent_outcome is independent
+    assert backend.flexible_detachment is flexible
+    assert not hasattr(backend, "supports")
 
 
 def test_backend_owns_its_options_without_a_second_endpoint_copy():
@@ -41,7 +37,7 @@ def test_backend_owns_its_options_without_a_second_endpoint_copy():
         assert not hasattr(endpoint, "backend_options")
         assert not hasattr(endpoint, "supports_reattachment")
         assert not hasattr(endpoint, "requires_backend_identity")
-        assert endpoint.backend.supports == MANAGED
+        assert endpoint.backend.implementation is PsijBackend
         assert dict(endpoint.backend.options) == {"executor_name": "pbs", "url": None}
     assert not hasattr(ExecutionClient, "supports_reattachment")
     with pytest.raises(TypeError):
@@ -87,7 +83,6 @@ def test_configuration_roundtrip_preserves_capabilities(location, executor_name,
     assert restored.backend == backend_config
     assert hasattr(restored.backend.implementation, "recover") is recover
     assert backend_config == BackendConfig(backend_config.name, backend_config.options)
-    assert backend_config.supports == backend.supports
 
 
 @pytest.mark.parametrize("location", ("local", "ssh"))
@@ -166,11 +161,10 @@ def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("configuration must not construct a backend")
 
-    expected = backend.supports
     monkeypatch.setattr(backend, "__new__", unexpected)
     config = BackendConfig(backend.name)
     assert dict(config.options) == backend.validate_options()
-    assert config.supports is expected
+    assert config.implementation is backend
     assert ExecutionClient(config).backend is config
 
 
@@ -210,7 +204,7 @@ def test_saved_psij_options_are_validated(options):
 ])
 def test_direct_cancel_reference_check_agrees_with_native_validation(identity, exception):
     config = BackendConfig("direct")
-    assert config.reference_unavailable_reason(BackendCapability.CANCEL, identity)
+    assert config.cancel_unavailable_reason(identity)
     with pytest.raises(exception):
         DirectBackend.cancel(identity)
 
@@ -223,15 +217,15 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     monkeypatch.setattr(Backend, "__new__", forbidden)
     direct = BackendConfig("direct")
     native = "direct:42:137:00000000-0000-0000-0000-000000000000"
-    assert direct.reference_unavailable_reason(BackendCapability.CANCEL, native) is None
-    assert direct.reference_unavailable_reason(BackendCapability.REATTACH, native)
-    assert direct.reference_unavailable_reason(
-        BackendCapability.REATTACH, "opaque-session", stream_paths=(None, "/work/stderr"),
+    assert direct.cancel_unavailable_reason(native) is None
+    assert direct.reattach_unavailable_reason(native)
+    assert direct.reattach_unavailable_reason(
+        "opaque-session", stream_paths=(None, "/work/stderr"),
     ) is None
     managed = BackendConfig("psij", {"executor_name": "slurm"})
-    assert managed.reference_unavailable_reason(BackendCapability.REATTACH, "opaque-id") is None
-    assert managed.reference_unavailable_reason(BackendCapability.CANCEL, None)
-    assert BackendConfig("unavailable").reference_unavailable_reason(BackendCapability.CANCEL, "id")
+    assert managed.reattach_unavailable_reason("opaque-id") is None
+    assert managed.cancel_unavailable_reason(None)
+    assert BackendConfig("unavailable").cancel_unavailable_reason("id")
 
 
 @pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend])

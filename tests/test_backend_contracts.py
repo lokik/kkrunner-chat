@@ -7,7 +7,6 @@ import pytest
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
 
 from kkrunner.backends.contracts import (
-    BackendCapability,
     decode_job_status,
 )
 
@@ -84,8 +83,8 @@ def test_direct_reattachment_does_not_imply_submission_recovery():
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
 
-    capabilities = ExecutionClient(DirectBackend).backend.supports
-    assert BackendCapability.REATTACH in capabilities
+    backend = ExecutionClient(DirectBackend).backend
+    assert backend.reattach_unavailable_reason("opaque", stream_paths=("out",)) is None
     assert not hasattr(DirectBackend, "recover")
 
 

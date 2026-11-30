@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kkrunner.backends.contracts import Backend, BackendCapability
+from kkrunner.backends.contracts import Backend
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.messages import collect_statuses
 from kkrunner.backends.support.process import prepare_mpi
@@ -26,7 +26,7 @@ class DirectBackend(Backend):
 
     name = "direct"
 
-    supports = frozenset({BackendCapability.CANCEL, BackendCapability.REATTACH, BackendCapability.FLEXIBLE_DETACHMENT})
+    flexible_detachment = True
 
     @staticmethod
     @portable
@@ -66,16 +66,19 @@ class DirectBackend(Backend):
         )
 
     @classmethod
-    def reference_unavailable_reason(cls, capability, backend_id, *, stream_paths=()):
-        if capability == BackendCapability.REATTACH and not any(stream_paths):
+    def reattach_unavailable_reason(cls, stream_paths):
+        if not any(stream_paths):
             return "Direct execution has no saved output or error file to monitor."
-        if capability == BackendCapability.CANCEL:
-            try:
-                parse_cancel_identity(backend_id)
-            except NotImplementedError:
-                return "This direct run has no verified PID/start-time identity."
-            except ValueError as exc:
-                return str(exc)
+        return None
+
+    @classmethod
+    def cancel_unavailable_reason(cls, backend_id):
+        try:
+            parse_cancel_identity(backend_id)
+        except NotImplementedError:
+            return "This direct run has no verified PID/start-time identity."
+        except ValueError as exc:
+            return str(exc)
         return None
 
     @staticmethod

@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager, contextmanager, ExitStack
 from dataclasses import replace
 from threading import RLock
 
-from kkrunner.backends.contracts import BackendCapability, UnsupportedCapability, decode_job_status
+from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
@@ -337,7 +337,7 @@ class RunManager:
             return True
         if record.execution.backend_id is None:
             return False
-        return BackendCapability.INDEPENDENT_OUTCOME not in record.execution.backend.supports
+        return not record.execution.backend.implementation.independent_outcome
 
     async def _reserve_recovering(self, attempt):
         """Explicit higher-level policy: recover abandoned conflicts outside reservation locks."""

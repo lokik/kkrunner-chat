@@ -141,9 +141,8 @@ class Run:
             detached = client.default_detached
         if type(detached) is not bool:
             raise TypeError("detached must be None or bool")
-        from kkrunner.backends.contracts import BackendCapability
         if (detached != client.default_detached
-                and BackendCapability.FLEXIBLE_DETACHMENT not in client.backend.supports):
+                and not client.backend.implementation.flexible_detachment):
             raise ValueError("Detached policy is fixed by the selected backend")
 
         if manager is not None:

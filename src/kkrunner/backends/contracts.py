@@ -7,22 +7,11 @@ operation, because the caller may have lost the submit reply and job identity.
 
 from __future__ import annotations
 
-from enum import Enum
 from typing import (
     Awaitable, ClassVar, Optional, Protocol,
 )
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-
-
-class BackendCapability(str, Enum):
-    """Native backend guarantees, independent of client transport."""
-
-    REATTACH = "reattach"
-    # Native terminal outcome is independent of the original live observer.
-    INDEPENDENT_OUTCOME = "independent_outcome"
-    CANCEL = "cancel"
-    FLEXIBLE_DETACHMENT = "flexible_detachment"
 
 
 class SubmissionNotStarted(RuntimeError):
@@ -101,7 +90,8 @@ class Backend:
     """
 
     name: ClassVar[str] = ""
-    supports: ClassVar[frozenset[BackendCapability]] = frozenset()
+    independent_outcome = False
+    flexible_detachment = False
     default_detached = False
 
     @classmethod
@@ -112,12 +102,13 @@ class Backend:
         return {}
 
     @classmethod
-    def reference_unavailable_reason(cls, capability, backend_id, *, stream_paths=()):
-        """Additional backend-specific restrictions on a saved job reference.
+    def cancel_unavailable_reason(cls, backend_id):
+        """Additional native identity restrictions; no target I/O."""
+        return None
 
-        Pure client-side eligibility check; no target I/O or liveness assertion.
-        Stream paths describe saved output available for reattachment.
-        """
+    @classmethod
+    def reattach_unavailable_reason(cls, stream_paths):
+        """Additional observation restrictions; no target I/O."""
         return None
 
     def __new__(cls, *args, **kwargs):
@@ -126,7 +117,7 @@ class Backend:
 
 
 __all__ = [
-    "Backend", "BackendCapability", "ByteSink", "AsyncByteSink", "ControlReader",
+    "Backend", "ByteSink", "AsyncByteSink", "ControlReader",
     "ObservationUnavailable",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
 ]

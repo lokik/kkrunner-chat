@@ -227,14 +227,15 @@ Close explicitly owned pools when their application scope ends.
 Recovery capabilities
 -----------------------
 
-All supported backends implement the native batch status operation. A configured
-backend exposes an immutable set of additional capabilities through
-``client.backend.supports``. ``REATTACH`` means reconnecting with a known
-job ID is supported. The optional native ``recover()`` operation provides submission
-discovery without a known job ID. Slurm and Supervised implement it; PSI/J and Direct do not. ``INDEPENDENT_OUTCOME`` distinguishes
-backends that can report the terminal execution outcome independently of the
-original observer from liveness-only status (Direct). Backend capabilities describe
-available operations, not guaranteed success or retention of scheduler records.
+All supported backends implement native batch status, cancellation and reattachment.
+The optional native ``recover()`` operation provides submission discovery without a
+known job ID. Slurm and Supervised implement it; PSI/J and Direct do not.
+The backend implementation's ``independent_outcome`` property distinguishes
+backends with terminal outcomes independent of the original observer from
+liveness-only status (Direct). ``flexible_detachment`` permits changing the default
+detachment policy. Use ``BackendConfig.cancel_unavailable_reason()`` and
+``BackendConfig.reattach_unavailable_reason()`` for advisory eligibility of a saved
+identity; neither checks target liveness or guarantees success.
 
 
 Reconnecting with a stored backend ID and recovering an interrupted submission

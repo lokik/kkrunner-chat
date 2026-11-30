@@ -7,7 +7,7 @@ import shlex
 import subprocess
 from uuid import uuid4
 
-from kkrunner.backends.contracts import Backend, BackendCapability, SubmissionNotStarted
+from kkrunner.backends.contracts import Backend, SubmissionNotStarted
 from kkrunner.backends.support.messages import normalize_request, status_reply, validate_status_ids
 from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
@@ -63,10 +63,7 @@ class SlurmBackend(Backend):
 
     name = "slurm"
     default_detached = True
-    supports = frozenset({
-        BackendCapability.REATTACH,
-        BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME,
-    })
+    independent_outcome = True
 
     @classmethod
     def validate_options(cls, *, cluster=None, **options):
