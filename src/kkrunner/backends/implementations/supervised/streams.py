@@ -80,11 +80,12 @@ async def receive(reader):
 
 
 @dataclass(eq=False)
-class _Follower:
+class _Connection:
     writer: asyncio.StreamWriter
-    offsets: dict
+    offsets: dict | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     enabled: bool = True
+    task: asyncio.Task | None = None
 
 
 class SupervisorStreams:
@@ -102,7 +103,6 @@ class SupervisorStreams:
         self._session_follower = None
         self._spools = {}
         self._sizes = {kind: 0 for kind in self.paths}
-        self._followers = set()
         self._connections = {}
         self._server = None
         self._terminal = None
@@ -143,9 +143,9 @@ class SupervisorStreams:
         wire = None
         drain_writer = None
         named = self.paths[kind] is not None
-        for follower in self._followers:
+        for follower in self._connections.values():
             writer = follower.writer
-            if not follower.enabled or writer.is_closing():
+            if follower.offsets is None or not follower.enabled or writer.is_closing():
                 continue
             # A lagging named channel catches up from its original file.
             if named and follower.offsets[kind] < offset:
@@ -188,10 +188,11 @@ class SupervisorStreams:
 
     def terminal(self, outcome):
         self._terminal = dict(outcome)
-        for follower in tuple(self._followers):
-            follower.wake.set()
+        for connection in self._connections.values():
+            if connection.offsets is not None:
+                connection.wake.set()
 
-    def _register_follower(self, writer, offsets, *, output=True):
+    def _register_follower(self, connection, offsets, *, output=True):
         if offsets is None:
             offsets = dict.fromkeys(self.paths, 0)
             output = False
@@ -207,18 +208,18 @@ class SupervisorStreams:
             if output and self.paths[kind] is None and offset != self._sizes[kind]:
                 raise ValueError("Requested live-only output is no longer available")
             cursors[kind] = offset
-        writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
-        follower = _Follower(writer, cursors, enabled=output)
-        writer.write(MAGIC)
-        self._followers.add(follower)
-        return follower
+        connection.writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
+        connection.writer.write(MAGIC)
+        connection.offsets = cursors
+        connection.enabled = output
 
     async def attach_initial(self, connection, *, output=True):
         """Install the inherited connection before the calculation can launch."""
         reader, writer = await asyncio.open_unix_connection(sock=connection)
+        follower = _Connection(writer)
         try:
-            follower = self._register_follower(
-                writer, dict.fromkeys(self.paths, 0), output=output,
+            self._register_follower(
+                follower, dict.fromkeys(self.paths, 0), output=output,
             )
         except BaseException:
             writer.close()
@@ -227,16 +228,19 @@ class SupervisorStreams:
             self._session_follower = follower
             if reader.at_eof() or writer.is_closing():
                 self.stop_requested.set()
-        self._start_connection(reader, writer, follower=follower)
+        self._start_connection(reader, writer, connection=follower)
 
-    def _start_connection(self, reader, writer, *, follower=None):
+    def _start_connection(self, reader, writer, *, connection=None):
         # A connection accepted just before server.close() can arrive here
         # after finish() has taken its snapshot. Do not start another handler.
-        if follower is None and self._server is not None and not self._server.is_serving():
-            writer.transport.abort()
-            return
-        task = asyncio.create_task(self._connect(reader, writer, follower=follower))
-        self._connections[writer] = task
+        if connection is None:
+            if self._server is not None and not self._server.is_serving():
+                writer.transport.abort()
+                return
+            connection = _Connection(writer)
+        task = asyncio.create_task(self._connect(reader, writer, connection=connection))
+        connection.task = task
+        self._connections[writer] = connection
 
         def completed(task):
             self._connections.pop(writer)
@@ -249,10 +253,11 @@ class SupervisorStreams:
 
         task.add_done_callback(completed)
 
-    async def _connect(self, reader, writer, *, follower=None):
+    async def _connect(self, reader, writer, *, connection):
+        follower = connection
         disconnect_watch = None
         try:
-            if follower is None:
+            if follower.offsets is None:
                 if not self._server.is_serving():
                     return
                 raw = await reader.readline()
@@ -267,14 +272,14 @@ class SupervisorStreams:
                     await writer.drain()
                     return
                 if request.get("command") == "wait":
-                    follower = self._register_follower(writer, request.get("offsets"), output=False)
+                    self._register_follower(follower, request.get("offsets"), output=False)
                 elif request.get("command") == "follow" and isinstance(request.get("offsets"), dict):
-                    follower = self._register_follower(writer, request["offsets"])
+                    self._register_follower(follower, request["offsets"])
                 else:
                     raise ValueError("Unknown supervisor command or invalid offsets")
             # Detached clients can disconnect while a calculation is silent.
             # Observe EOF for *every* follower so an idle socket does not
-            # remain in _followers until the next output or terminal event.
+            # remain registered until the next output or terminal event.
             async def read_control():
                 while line := await reader.readline():
                     command = line.strip()
@@ -341,7 +346,7 @@ class SupervisorStreams:
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, asyncio.IncompleteReadError):
             pass
         finally:
-            if follower is self._session_follower and follower is not None and self._terminal is None:
+            if follower is self._session_follower and self._terminal is None:
                 self.stop_requested.set()
             if disconnect_watch is not None:
                 disconnect_watch.cancel()
@@ -351,9 +356,6 @@ class SupervisorStreams:
                 await writer.wait_closed()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
-            finally:
-                if follower is not None:
-                    self._followers.discard(follower)
 
     def stop_accepting(self):
         """Retire the execution endpoint without closing existing followers."""
@@ -367,10 +369,11 @@ class SupervisorStreams:
         # Only registered followers of a completed calculation can drain.
         # All handlers (including the inherited connection) have one task
         # which owns their cleanup and serves as their completion signal.
-        draining = {f.writer for f in self._followers} if self._terminal is not None else set()
-        for writer in self._connections.keys() - draining:
-            writer.transport.abort()
-        await asyncio.gather(*self._connections.values(), return_exceptions=True)
+        for connection in self._connections.values():
+            if self._terminal is None or connection.offsets is None:
+                connection.writer.transport.abort()
+        await asyncio.gather(*(connection.task for connection in self._connections.values()),
+                             return_exceptions=True)
         if self._server is not None:
             await self._server.wait_closed()
         for spool in self._spools.values():
