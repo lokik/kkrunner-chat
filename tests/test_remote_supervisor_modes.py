@@ -32,6 +32,38 @@ def _initial_connection(spec):
     return client
 
 
+@pytest.mark.parametrize("leader_exits, group_survives", [
+    (True, False), (True, True), (False, True),
+])
+def test_stop_group_preserves_native_exit_future(monkeypatch, leader_exits, group_survives):
+    import signal
+
+    async def check():
+        exited = asyncio.get_running_loop().create_future()
+        signals = []
+
+        def killpg(pid, sig):
+            assert pid == 123
+            signals.append(sig)
+            if sig == signal.SIGTERM and leader_exits:
+                exited.set_result(None)
+            elif sig == 0 and not group_survives:
+                raise ProcessLookupError
+            elif sig == signal.SIGKILL and not exited.done():
+                exited.set_result(None)
+
+        monkeypatch.setattr(remote_process_worker.os, "killpg", killpg)
+        await remote_process_worker._stop_process_group(123, exited, timeout=0)
+        assert exited.done() and not exited.cancelled()
+        assert signals == [
+            signal.SIGTERM,
+            *([0] if leader_exits else []),
+            *([signal.SIGKILL] if group_survives else []),
+        ]
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("output", [False, True])
 def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, output):
 

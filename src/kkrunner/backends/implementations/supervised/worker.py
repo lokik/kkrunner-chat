@@ -64,11 +64,8 @@ async def _stop_process_group(pid, exited, *, timeout=1.0):
         return
 
     deadline = asyncio.get_running_loop().time() + timeout
-    try:
-        await asyncio.wait_for(asyncio.shield(exited), timeout)
-    except asyncio.TimeoutError:
-        pass
-    else:
+    done, _ = await asyncio.wait((exited,), timeout=timeout)
+    if done:
         # The group may outlive its leader. Give surviving children the
         # remaining grace period before sending SIGKILL.
         try:
