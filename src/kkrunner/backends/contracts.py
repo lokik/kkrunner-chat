@@ -8,9 +8,8 @@ operation, because the caller may have lost the submit reply and job identity.
 from __future__ import annotations
 
 from enum import Enum
-import json
 from typing import (
-    Awaitable, ClassVar, Optional, Protocol, Tuple,
+    Awaitable, ClassVar, Optional, Protocol,
 )
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
@@ -107,7 +106,6 @@ class Backend:
     """
 
     name: ClassVar[str] = ""
-    default_options: ClassVar[Tuple[Tuple[str, Optional[str]], ...]] = ()
     execution_mode = "direct"
     supports: ClassVar[frozenset[BackendCapability]] = frozenset()
     default_detached = False
@@ -115,16 +113,9 @@ class Backend:
     @classmethod
     def validate_options(cls, **options):
         """Normalize and validate option values without constructing a backend."""
-        defaults = dict(cls.default_options)
-        unexpected = options.keys() - defaults.keys()
-        if unexpected:
-            raise ValueError(f"Unknown {cls.name} backend options: {sorted(unexpected)}")
-        defaults.update(options)
-        if any(not isinstance(key, str) or not isinstance(value, (str, int, float, bool, type(None)))
-               for key, value in defaults.items()):
-            raise TypeError("Backend options require string keys and scalar JSON values")
-        json.dumps(defaults, allow_nan=False)
-        return defaults
+        if options:
+            raise ValueError(f"Unknown {cls.name} backend options: {sorted(options)}")
+        return {}
 
     @classmethod
     def reference_unavailable_reason(cls, capability, backend_id, *, stream_paths=()):

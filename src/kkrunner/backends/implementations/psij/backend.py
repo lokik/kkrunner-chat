@@ -81,19 +81,16 @@ class PsijBackend(Backend):
     """Native target operations, independent of endpoints and transport."""
 
     name = "psij"
-    default_options = (("executor_name", "slurm"), ("url", None))
     execution_mode = "managed"
     default_detached = True
     @classmethod
-    def validate_options(cls, **options):
-        options = super().validate_options(**options)
-        executor_name = options["executor_name"]
-        url = options["url"]
+    def validate_options(cls, *, executor_name="slurm", url=None, **options):
+        super().validate_options(**options)
         if not isinstance(executor_name, str) or not executor_name.strip():
             raise ValueError("PSI/J executor_name must be a nonempty string")
         if url is not None and (not isinstance(url, str) or not url):
             raise ValueError("PSI/J url must be a nonempty string or None")
-        return options
+        return {"executor_name": executor_name, "url": url}
 
     supports = frozenset({BackendCapability.REATTACH, BackendCapability.STATUS, BackendCapability.CANCEL,
                            BackendCapability.INDEPENDENT_OUTCOME})

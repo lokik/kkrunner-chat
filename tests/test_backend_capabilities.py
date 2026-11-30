@@ -126,6 +126,21 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
     assert request["submission_key"] == "id"
 
 
+@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
+def test_backend_rejects_unknown_options(backend):
+    with pytest.raises(ValueError, match="Unknown .* backend options"):
+        BackendConfig(backend.name, {"unexpected": True})
+
+
+@pytest.mark.parametrize("kind,key", [
+    ("psij", "executor_name"), ("psij", "url"), ("slurm", "cluster"),
+])
+@pytest.mark.parametrize("value", [[], {}, float("nan"), 42])
+def test_backend_options_reject_non_string_values(kind, key, value):
+    with pytest.raises(ValueError):
+        BackendConfig(kind, {key: value})
+
+
 def test_psij_configuration_validates_options():
     with pytest.raises(ValueError, match="nonempty"):
         BackendConfig("psij", {"executor_name": ""})

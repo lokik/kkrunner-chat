@@ -62,7 +62,6 @@ class SlurmBackend(Backend):
     """Native batch jobs on one Slurm cluster per execution target."""
 
     name = "slurm"
-    default_options = (("cluster", None),)
     execution_mode = "managed"
     default_detached = True
     supports = frozenset({
@@ -72,14 +71,13 @@ class SlurmBackend(Backend):
     })
 
     @classmethod
-    def validate_options(cls, **options):
-        options = super().validate_options(**options)
-        cluster = options["cluster"]
+    def validate_options(cls, *, cluster=None, **options):
+        super().validate_options(**options)
         if cluster is not None and (
             not isinstance(cluster, str) or re.fullmatch(r"[A-Za-z0-9_.-]+", cluster) is None
         ):
             raise ValueError("Select exactly one Slurm cluster")
-        return options
+        return {"cluster": cluster}
 
     @staticmethod
     def submit(request):
