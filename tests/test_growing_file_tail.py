@@ -860,3 +860,38 @@ def test_terminal_drain_respects_stop_during_size_snapshot():
         lambda: "finished", lambda: pytest.fail("Unexpected wait"),
         active=lambda: not stopped,
     )) == ("finished", False)
+
+
+@pytest.mark.parametrize("notifications", [False, True])
+@pytest.mark.parametrize("reason", ["timeout", "wakeup", "stop", "cancel", "file"])
+def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
+    if reason == "file" and not notifications:
+        pytest.skip("No file notification source")
+
+    async def check():
+        tail = GrowingFileTail({}, poll_interval=0.01 if reason == "timeout" else 30)
+        # Exercise the wait itself without requiring a platform-specific watcher.
+        tail._fd = 0 if notifications else None
+        loop = asyncio.get_running_loop()
+        wakeup, stop = loop.create_future(), loop.create_future()
+        task = asyncio.create_task(tail.wait_for_change(wakeup=wakeup, stop=stop))
+        await asyncio.sleep(0)
+        if reason == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            if reason == "wakeup":
+                wakeup.set_result(None)
+            elif reason == "stop":
+                stop.set_result(None)
+            elif reason == "file":
+                tail._changed.set()
+            await asyncio.wait_for(task, 1)
+        assert not wakeup.cancelled() and not stop.cancelled()
+        assert wakeup.done() == (reason == "wakeup")
+        assert stop.done() == (reason == "stop")
+        assert not tail._changed._waiters
+        assert not tail._changed.is_set()
+
+    asyncio.run(check())
