@@ -102,36 +102,29 @@ class SupervisorStreams:
         channel.size += len(data)
         wire = None
         drain_writer = None
-        named = channel.path is not None
         for follower in self._connections:
             writer = follower.writer
             if follower.offsets is None or not follower.enabled or writer.is_closing():
                 continue
-            blocking = follower.owner and not named
+            if channel.path is not None:
+                # The open file is the sole source of named output. The
+                # follower drains it independently of the producer.
+                follower.wake.set()
+                continue
             try:
-                if not blocking and (
-                    (named and follower.offsets[kind] < offset)
-                    or writer.transport.get_write_buffer_size() >= _HIGH
-                ):
-                    if named:
-                        # Catch up from the original file.
-                        follower.wake.set()
-                    else:
-                        writer.transport.abort()
+                if not follower.owner and writer.transport.get_write_buffer_size() >= _HIGH:
+                    writer.transport.abort()
                     continue
                 if wire is None:
                     wire = encode_frame(kind, data, offset=offset)
                 writer.write(wire)
                 follower.offsets[kind] += len(data)
-                # Named output is now current; only live-only output needs
-                # a post-write buffer check.
-                if not named and writer.transport.get_write_buffer_size() >= _HIGH:
-                    if blocking:
+                if writer.transport.get_write_buffer_size() >= _HIGH:
+                    if follower.owner:
                         drain_writer = writer
                     else:
                         writer.transport.abort()
             except (ConnectionError, OSError):
-                # Failure of an observer is not failure of the output file.
                 if follower.owner:
                     self.request_stop()
                 writer.transport.abort()
