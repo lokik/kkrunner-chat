@@ -43,7 +43,7 @@ def test_direct_failed_launch_retains_launch_failure(tmp_path):
         file_plan=FilePlan(directory=str(tmp_path)),
     )
     part_job, part_files = create_native_run_parts(ExecutionClient(DirectBackend), spec)
-    request = part_files.prepare_submission(spec=spec)
+    request = part_files.prepare_submission(part_job.execution.directory, spec=spec)
     prepare_native_submission(part_job, request)
     job = part_job
     with pytest.raises(SubmissionNotStarted):

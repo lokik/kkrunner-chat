@@ -43,8 +43,8 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     assert first.record.execution.directory.remote is None
     assert first.record.files.stdout.remote_path is None
     assert calls == []
-    with_session = client.file_session(spec.file_plan)
-    directory, files = with_session.working_directory, with_session.files
+    staging_directory, with_session = client.file_session(spec.file_plan)
+    directory, files = staging_directory, with_session.files
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     manager.reserve(resolved)
 

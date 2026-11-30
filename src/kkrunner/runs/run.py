@@ -514,10 +514,10 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             from kkrunner.client.file_session import FileSession
 
-            session = FileSession(self.client.target, self.files, self.execution.directory)
+            directory = self.execution.directory
+            session = FileSession(self.client.target, self.files)
             if manager is not None:
-                directory, files = session.map_submission(mapping)
-                mapping = None
+                directory, files = session.map_submission(directory, mapping)
                 record = self._record
                 if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -543,9 +543,14 @@ class Run:
                 value for value in (self._spec.file_plan.output_file, self._spec.file_plan.error_file)
                 if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
+            if manager is None and not self.client.target.is_local and directory.remote is None:
+                try:
+                    directory, _ = session.map_submission(directory, mapping)
+                except Exception as exc:
+                    raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
             request = session.prepare_submission(
-                spec=self._spec, mapping=mapping,
+                directory, spec=self._spec,
                 allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
@@ -553,7 +558,7 @@ class Run:
             if self._record.store is None:
                 with self._lock:
                     self._record = replace(self._record, execution=replace(
-                        self._record.execution, directory=session.working_directory,
+                        self._record.execution, directory=directory,
                     ))
             self._set_file_state(RunFileState.PREPROCESSING, files=session.files)
 

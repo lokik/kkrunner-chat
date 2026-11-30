@@ -517,14 +517,13 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     monkeypatch.chdir(second)
     opened = []
 
-    def prepare(session, **kwargs):
-        assert session.working_directory is directory
-        assert session.files is files
+    def prepare(session, mapped, **kwargs):
+        assert mapped.local == directory.local
+        assert not hasattr(session, "_directory")
         assert not hasattr(session, "_mapping")
-        assert kwargs["mapping"].local_root == str(first.resolve())
-        mapped, manifest = session.map_submission(kwargs["mapping"])
+        assert session.files.mapping.local_root == str(first.resolve())
         assert mapped.remote == "/remote/work"
-        assert manifest.stdout.remote_path == "/remote/work/out"
+        assert session.files.stdout.remote_path == "/remote/work/out"
         opened.append(session)
         raise ValueError("stop before submission")
 

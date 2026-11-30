@@ -20,8 +20,7 @@ def _runner(tmp_path):
         mapping=FileMapping(tmp_path, tmp_path),
     )
     runner = FileSession(
-        _OperationLoopbackTransport(), manifest, WorkingDirectory(tmp_path, tmp_path),
-    )
+        _OperationLoopbackTransport(), manifest)
     return (runner, local)
 
 

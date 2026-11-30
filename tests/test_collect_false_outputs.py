@@ -114,8 +114,7 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     )))
     session = FileSession(
         LoopbackFileTransfer(),
-        files, WorkingDirectory(tmp_path, remote_root),
-    )
+        files)
     final = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert not (tmp_path / "unused.dos").exists()
     assert (tmp_path / "result.dat").read_text() == "result.dat"

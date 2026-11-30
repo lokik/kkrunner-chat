@@ -374,8 +374,8 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
     ),
     )
-    session = ExecutionClient().file_session(spec.file_plan)
-    session.prepare_submission(spec=spec, sync=False)
+    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec, sync=False)
     assert tuple(version.path for version in session.files.input_versions) == (literal,)
 
 
@@ -400,8 +400,8 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         ("true",),
         file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
     )
-    session = ExecutionClient().file_session(spec.file_plan)
-    session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec)
     assert tuple(version.path for version in session.files.input_versions) == (original,)
     assert synced == [str(original)]
     assert later.exists()
@@ -486,8 +486,8 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     source.write_text("input")
     (tmp_path / "input1.dat").write_text("unrelated")
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
-    session = ExecutionClient().file_session(spec.file_plan)
-    session.prepare_submission(spec=spec)
+    staging_directory, session = ExecutionClient().file_session(spec.file_plan)
+    session.prepare_submission(staging_directory, spec=spec)
     assert tuple(version.path for version in session.files.input_versions) == (source,)
 
 
