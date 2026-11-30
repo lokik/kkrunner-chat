@@ -86,27 +86,36 @@ class Target:
     async def start(self, argv, *, cwd=None, stdin=None) -> Process:
         raise NotImplementedError
 
-    async def put_file(self, source, destination):
+    async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
+        """Invoke a remote operation with one binary stream."""
         raise NotImplementedError
 
+    # File operations delegate to the file layer, not a transport implementation.
+    async def put_file(self, source, destination):
+        from kkrunner.files.transport import put_file
+        return await put_file(self, source, destination)
 
     async def get_file(self, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
                        digest=True):
         """Publish a regular file, optionally confined to source_directory."""
-        raise NotImplementedError
+        from kkrunner.files.transport import get_file
+        return await get_file(self, source, destination, source_directory=source_directory,
+                              expected_digest=expected_digest, overwrite=overwrite, digest=digest)
 
     async def put_files(self, files, source_directory, destination_directory):
-        raise NotImplementedError
+        from kkrunner.files.transport import put_files
+        return await put_files(self, files, source_directory, destination_directory)
 
     async def get_files(self, files, source_directory, destination_directory, *, published=None, digest=True):
         """Publish exact files and return destination-keyed FileVersions.
 
         With digest=False, receipts contain only metadata identity.
-
         If supplied, published receives each verified local publication, even
         when a later publication fails. An invalid archive publishes nothing.
         """
-        raise NotImplementedError
+        from kkrunner.files.transport import get_files
+        return await get_files(self, files, source_directory, destination_directory,
+                               published=published, digest=digest)
 
     async def query_files(self, sources, *, root=None, digest=False):
         """Query literal paths or root-confined patterns; raise OSError for I/O errors.
@@ -115,7 +124,8 @@ class Target:
         digest is a boolean or a mapping of exact path strings to expected
         sizes (None requests an unconditional digest for that path).
         """
-        raise NotImplementedError
+        from kkrunner.files.transport import query_target_files
+        return await query_target_files(self, sources, root=root, digest=digest)
 
     async def query_file_groups(self, sources, *, root):
         """Observe rooted patterns together, retaining membership per source."""
@@ -128,7 +138,8 @@ class Target:
 
     async def snapshot_file(self, source, *, destination=None, source_directory=None):
         """Read a changing regular file, optionally confined to a source root."""
-        raise NotImplementedError
+        from kkrunner.files.transport import snapshot_file
+        return await snapshot_file(self, source, destination=destination, source_directory=source_directory)
 
     async def file_digest(self, path):
         """Return the SHA-256 digest of a regular file, or None."""

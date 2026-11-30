@@ -216,3 +216,18 @@ def test_installed_class_helper_source_never_contains_supervisor_implementation(
     assert "from kkrunner.backends.implementations.supervised.backend import SupervisedBackend" in script
     assert "_local_submit" not in script
     assert "class SupervisorStreams" not in script
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_local_operation_receives_and_returns_native_python_objects(asynchronous):
+    value = object()
+
+    def sync(argument):
+        assert argument is value
+        return argument
+
+    async def async_call(argument):
+        return sync(argument)
+
+    operation = Operation.standalone(async_call if asynchronous else sync)
+    assert asyncio.run(LocalTarget().call(operation, value)) is value

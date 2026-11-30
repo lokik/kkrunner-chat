@@ -53,6 +53,33 @@ def _json_call(function):
 
 
 @portable
+def _stream_call(function, direction):
+    """Call a function with a binary stream, independently of its meaning.
+
+    The first line is the ordinary JSON argument payload. For input calls,
+    the remaining stdin is the binary stream and stdout is the JSON result.
+    Output calls write binary data to stdout and must return None.
+    """
+    import asyncio
+    import inspect
+    import json
+    import sys
+    from contextlib import redirect_stdout
+
+    payload = json.loads(sys.stdin.buffer.readline())
+    output = sys.stdout
+    stream = sys.stdin.buffer if direction == "input" else output.buffer
+    with redirect_stdout(sys.stderr):
+        result = function(*payload["args"], stream=stream, **payload["kwargs"])
+        if inspect.isawaitable(result):
+            result = asyncio.run(result)
+    if direction == "input":
+        json.dump(result, output, allow_nan=False)
+    elif result is not None:
+        raise TypeError("An output-stream operation must return None")
+
+
+@portable
 def _framed_call(function, protocol_factory, mode):
     """Portable invocation carrying accepted identity, output and backend status."""
     import asyncio

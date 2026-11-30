@@ -1,22 +1,14 @@
-"""Direct Python invocation and local file transport."""
+"""Direct local Python invocation and process execution."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from dataclasses import dataclass
 from typing import Literal
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.queries import (
-    checked_files,
-    query_files,
-)
-from kkrunner.files.snapshots import local_snapshot
-
 from ...base import Target, _completed_process
-from ...rpc import operation_payload
 
 
 @dataclass(frozen=True)
@@ -55,19 +47,13 @@ class LocalTarget(Target):
         return await call.observe(subscription, completion)
 
     async def call(self, operation: Operation, *args, **kwargs):
-        # Local calls execute directly; argument payloads must still
-        # be serializable to uphold the same contract as remote execution.
         import inspect
 
-        encoded = operation_payload(args, kwargs)
-        request = json.loads(encoded)
         function = operation.resolve()
         if inspect.iscoroutinefunction(function):
-            result = await function(*request["args"], **request["kwargs"])
-        else:
-            result = await asyncio.to_thread(function, *request["args"], **request["kwargs"])
-        # Verify portability of the response, including local-only execution.
-        return json.loads(json.dumps(result, allow_nan=False))
+            return await function(*args, **kwargs)
+        result = await asyncio.to_thread(function, *args, **kwargs)
+        return await result if inspect.isawaitable(result) else result
 
     async def start(self, argv, *, cwd=None, stdin=None):
         return await asyncio.create_subprocess_exec(
@@ -86,11 +72,3 @@ class LocalTarget(Target):
             stdin=asyncio.subprocess.PIPE if input is not None else None,
         )
         return await _completed_process(process, argv, input=input, check=check)
-
-    async def query_files(self, sources, *, root=None, digest=False):
-        return checked_files(await asyncio.to_thread(query_files, sources, root=root, digest=digest))
-
-    async def snapshot_file(self, source, *, destination=None, source_directory=None):
-        return await asyncio.to_thread(local_snapshot, source, destination=destination,
-                                       source_directory=source_directory)
-

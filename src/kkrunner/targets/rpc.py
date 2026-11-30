@@ -1,6 +1,6 @@
 """Build remote Python calls and decode their JSON replies.
 
-Both local and remote calls share the same JSON value contract.
+JSON encoding is a wire concern; local functions receive native values.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ class RemoteOperationError(RuntimeError):
     """The target ran the operation and reported an application failure."""
 
 def operation_payload(args, kwargs):
-    """Encode arguments using the same JSON contract for both targets."""
+    """Encode arguments for a remote invocation."""
     return json.dumps({"args": args, "kwargs": kwargs}, allow_nan=False)
 
 
