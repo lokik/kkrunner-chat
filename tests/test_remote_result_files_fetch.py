@@ -1509,11 +1509,19 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
 
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
-    client = ExecutionClient(target=target)
+    failures = []
+    fail_pending = FileManifest.fail_pending_files
+
+    def mark_failure(manifest, message):
+        failures.append(message)
+        return fail_pending(manifest, message)
+
+    monkeypatch.setattr(FileManifest, "fail_pending_files", mark_failure)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     fields, error = asyncio.run(collect_result_files(record.update_native(status)))
     files = fields["files"]
     assert isinstance(error, PermissionError)
+    assert failures == ["cannot expand source"]
     assert fields["file_failure_phase"].value == "discovery"
     assert len(queries) == 2
     assert not tuple(local.iterdir())
