@@ -73,6 +73,70 @@ def test_completion_callback_receives_finished_result(tmp_path):
     assert results == [run.result]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_postprocessing_completion_does_not_merge_session_manifest(tmp_path, monkeypatch, fails):
+    from kkrunner import ExecutionSpec
+
+    def unexpected(*args):
+        pytest.fail("Postprocessing completion must not merge a file session manifest")
+
+    def process(outcome):
+        assert outcome.return_code == 0
+        # The captured manifest is already committed before processing starts.
+        monkeypatch.setattr(FileManifest, "merge_result", unexpected)
+        if fails:
+            raise ValueError("parser failed")
+        return "parsed"
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(("true",), directory=tmp_path),
+        tracked=manager, process_result=process,
+    )
+    if fails:
+        with pytest.raises(ValueError, match="parser failed"):
+            run.run()
+    else:
+        assert run.run() == "parsed"
+    assert run.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
+    assert run.files.captured_at is not None
+    assert manager.store.get(run.id).files == run.files
+
+
+def test_completion_close_failure_keeps_collected_manifest(tmp_path, monkeypatch):
+    from kkrunner.runs import run as run_module
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    path = tmp_path / "out"
+    path.write_text("answer")
+    manifest = capture_result_files(FileManifest(
+        stdout=FileEntry(str(path), availability_state="available"),
+    ))
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    def fail_close():
+        raise OSError("close failed")
+
+    async def collect(record, **kwargs):
+        monkeypatch.setattr(run._file_session, "close", fail_close)
+        return dict(files=manifest, file_state=RunFileState.DONE), None
+
+    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run_module, "collect_result_files", collect)
+    with pytest.raises(OSError, match="close failed"):
+        run.run()
+    saved = manager.store.get(run.id)
+    assert saved.file_state == RunFileState.FAILED
+    assert saved.files == manifest
+    assert saved.return_code == 0
+
+
 def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monkeypatch):
     run, _ = _tracked_test_run(tmp_path, monkeypatch)
 
