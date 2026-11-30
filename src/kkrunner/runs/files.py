@@ -13,6 +13,7 @@ from subprocess import SubprocessError
 from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState
+from kkrunner.files.versions import FileVersion
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files import transport
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
@@ -177,7 +178,7 @@ async def retrieve_result_files(record, *, reserve):
     from contextlib import nullcontext
     scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
     with scope:
-        failures = {}
+        results = {}
         if transfers:
             pairs = [(entry.remote_path, entry.local_path)
                      for entry, _, _ in transfers.values()]
@@ -191,15 +192,17 @@ async def retrieve_result_files(record, *, reserve):
                     record.execution.target, pairs,
                     source_directory=source_directory,
                     destination_directory=destination_directory,
-                    conditions=conditions, failures=failures,
+                    conditions=conditions, results=results, best_effort=True,
                 )
             except (OSError, SubprocessError, RuntimeError) as exc:
-                failures = dict.fromkeys(transfers, str(exc))
+                for destination in transfers:
+                    results.setdefault(destination, str(exc))
         for destination, (_, _, aliases) in transfers.items():
-            if destination in failures:
-                outcome = (FileAvailabilityState.FAILED.value, failures[destination])
-            else:
+            result = results[destination]
+            if isinstance(result, FileVersion):
                 outcome = (FileAvailabilityState.AVAILABLE.value, None)
+            else:
+                outcome = (FileAvailabilityState.FAILED.value, result)
             for path in aliases:
                 if path in result_paths:
                     updates[path] = outcome

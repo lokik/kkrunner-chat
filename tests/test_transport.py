@@ -1533,7 +1533,7 @@ def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch,
     published = {}
     with pytest.raises(OSError):
         asyncio.run(file_transport.get_files(_LoopbackSshTransport(compression=None),
-            names, source, destination, published=published,
+            names, source, destination, results=published,
         ))
     # The complete archive is checked before any stage is published.
     # Publication preserves reverse order and stops at the first failure.
@@ -1782,19 +1782,21 @@ def test_get_files_batches_independently_verified_destinations(tmp_path):
     good = destination / "nested" / "good"
     changed = destination / "changed"
     missing = destination / "missing"
-    failures = {}
-    versions = asyncio.run(file_transport.get_files(
+    results = {}
+    returned = asyncio.run(file_transport.get_files(
         Target(), [("good", good), ("changed", changed), ("missing", missing)],
         source, destination, conditions={
             good: (False, file_digest(source / "good")),
             changed: (False, "old"),
             missing: (False, None),
-        }, failures=failures,
+        }, results=results, best_effort=True,
     ))
     assert operations == [send_archive]
-    assert set(versions) == {str(good)}
-    assert versions[str(good)].is_current()
-    assert set(failures) == {str(changed), str(missing)}
+    assert returned is results
+    assert list(results) == [str(good), str(changed), str(missing)]
+    assert results[str(good)].is_current()
+    assert "overwritten" in results[str(changed)]
+    assert "not retrieved" in results[str(missing)]
     assert good.read_text() == "good"
     assert not changed.exists() and not missing.exists()
 
