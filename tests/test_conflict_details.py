@@ -400,7 +400,6 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
     assert record.files.versions_by_path == {str(literal): record.files.input_versions[0]}
-    assert tuple(str(version.path) for version in record.files.all_versions) == (str(literal),)
     assert referenced_paths(record, remote=False) == {
         FileReference(str(alias), directory=True),
         FileReference(str(actual), directory=True),

@@ -129,8 +129,8 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 def _version_references(files):
     """Project captured local identities without sorting or expanding patterns."""
     return {FileReference(identity)
-            for version in files.versions_by_path.values()
-            for identity in local_path_identities(version.path)}
+            for path in files.versions_by_path
+            for identity in local_path_identities(path)}
 
 
 def _reservation_accesses(record, *, remote=None):
