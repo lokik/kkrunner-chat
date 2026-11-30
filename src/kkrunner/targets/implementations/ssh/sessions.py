@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, wait
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
@@ -24,7 +24,7 @@ from .helpers import ssh_function
 
 
 class _Session:
-    def __init__(self, transport, cancelled=None):
+    def __init__(self, transport):
         self.loaded = set()
         self.diagnostics = bytearray()
         self.process = subprocess.Popen(
@@ -32,29 +32,25 @@ class _Session:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=-1,
         )
+
+    def handshake(self):
+        """Read the greeting after the process has become a cancellable lease."""
+        handshake = Future()
+
+        def read_handshake():
+            try:
+                handshake.set_result(self.process.stdout.readline())
+            except BaseException as exc:
+                handshake.set_exception(exc)
+
+        threading.Thread(target=self._drain_stderr, daemon=True).start()
+        threading.Thread(target=read_handshake, daemon=True).start()
         try:
-            handshake = Future()
-
-            def read_handshake():
-                try:
-                    greeting = self.process.stdout.readline()
-                except BaseException as exc:
-                    greeting = exc
-                handshake.set_result(greeting)
-
-            threading.Thread(target=self._drain_stderr, daemon=True).start()
-            threading.Thread(target=read_handshake, daemon=True).start()
-            deadline = time.monotonic() + 60
-            while not wait((handshake,), timeout=0.1).done:
-                if cancelled is not None and cancelled.is_set():
-                    raise CancelledError()
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("Timed out starting remote Python session")
-            if handshake.result() != b"KKRUNNER_SESSION_1\n":
-                raise ConnectionError("Remote Python session did not start: " + self.error_text())
-        except BaseException:
-            self.close()
-            raise
+            greeting = handshake.result(timeout=60)
+        except TimeoutError as exc:
+            raise TimeoutError("Timed out starting remote Python session") from exc
+        if greeting != b"KKRUNNER_SESSION_1\n":
+            raise ConnectionError("Remote Python session did not start: " + self.error_text())
 
     def _drain_stderr(self):
         try:
@@ -90,7 +86,7 @@ class _Session:
     def abort(self):
         """Interrupt a blocked request; never reuse this interpreter."""
         try:
-            self.process.terminate()
+            self.process.kill()
         except ProcessLookupError:
             pass
 
@@ -105,11 +101,7 @@ class _Session:
                 process.wait(timeout=0.5)
             except subprocess.TimeoutExpired:
                 self.abort()
-                try:
-                    process.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                process.wait()
         else:
             process.wait()
         for stream in (process.stdin, process.stdout, process.stderr):
@@ -148,13 +140,22 @@ class SshSessionPool:
                 _CHANGED.notify()
                 return session
 
-        session = _Session(self.target, cancelled)
-        with _CHANGED:
-            if not cancelled.is_set():
+        session = _Session(self.target)
+        try:
+            with _CHANGED:
+                if cancelled.is_set():
+                    session.abort()
+                    raise CancelledError()
                 self._pending[cancelled] = session
-                return session
-        session.close()
-        raise CancelledError()
+            session.handshake()
+            return session
+        except BaseException as exc:
+            with _CHANGED:
+                self._pending[cancelled] = None
+            session.close()
+            if cancelled.is_set() and isinstance(exc, Exception):
+                raise CancelledError() from exc
+            raise
 
     def _invoke(self, operation, args, kwargs, cancelled):
         function = ssh_function(operation)
