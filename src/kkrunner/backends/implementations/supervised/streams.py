@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output
+from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output, validate_offsets
 from kkrunner.support.durability import fsync_directory
 
 MAGIC = b"A2SFOLL1"
@@ -20,15 +20,6 @@ _CHUNK = 65536
 _HIGH = 512 * 1024
 _LOW = 128 * 1024
 _MAX_REQUEST = 4096
-
-
-def validate_offsets(paths, offsets):
-    """Validate the FOLLOW cursor shape independently of available bytes."""
-    if not isinstance(offsets, dict) or offsets.keys() != paths.keys():
-        raise ValueError("Invalid stream offsets")
-    for kind, offset in offsets.items():
-        if offset is not None and (type(offset) is not int or offset < 0):
-            raise ValueError(f"Invalid {kind} output offset")
 
 
 def frame(kind, offset, data):

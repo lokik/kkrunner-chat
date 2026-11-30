@@ -6,6 +6,16 @@ from kkrunner.support.decorators import portable
 
 
 @portable
+def validate_offsets(paths, offsets):
+    """Validate the FOLLOW cursor shape independently of available bytes."""
+    if not isinstance(offsets, dict) or offsets.keys() != paths.keys():
+        raise ValueError("Invalid stream offsets")
+    for kind, offset in offsets.items():
+        if offset is not None and (type(offset) is not int or offset < 0):
+            raise ValueError(f"Invalid {kind} output offset")
+
+
+@portable
 def select_stream_paths(paths, *, include_unnamed=False):
     """Select distinct named channels in declaration order.
 

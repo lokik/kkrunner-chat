@@ -1254,3 +1254,34 @@ def test_stream_projection_keeps_independent_unnamed_channels_and_first_named_ro
     assert select_stream_paths({"out": None, "err": None}, include_unnamed=True) == {
         "out": None, "err": None,
     }
+
+
+@pytest.mark.parametrize("offset", [-1, True, 1.5, "0"])
+@pytest.mark.parametrize("output", [False, True])
+def test_named_observation_rejects_invalid_cursor_before_native_wait(tmp_path, offset, output):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def completion():
+        pytest.fail("An invalid cursor must not start native observation")
+
+    async def check():
+        with pytest.raises(ValueError, match="Invalid out output offset"):
+            await controlled_named_files(
+                completion(), io.BytesIO(), None, stdout_path=tmp_path / "output",
+                stdout_offset=offset, output=output,
+            )
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("offsets", [None, {}, {"out": 0, "err": 0}])
+def test_file_subscription_rejects_incomplete_or_extra_cursor_map(offsets):
+    import io
+    from kkrunner.support.growing_file_tail import observe_file_subscription
+
+    with pytest.raises(ValueError, match="Invalid stream offsets"):
+        asyncio.run(observe_file_subscription(
+            {"state": "finished"}, {"out": None}, {"out": io.BytesIO()},
+            offsets, None, output=False, poll_interval=.2,
+        ))

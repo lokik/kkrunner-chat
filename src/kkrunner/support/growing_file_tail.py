@@ -7,7 +7,7 @@ filesystems). Ordinary file EOF is not a waitable event, even under asyncio.
 
 from __future__ import annotations
 
-from kkrunner.files.streams import deliver_output, select_stream_paths
+from kkrunner.files.streams import deliver_output, select_stream_paths, validate_offsets
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -229,7 +229,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
 
 @portable
-@depends_on(follow_growing_files, close_output_sources, deliver_output)
+@depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
                                     output, poll_interval, cancel=None):
     """Wait for native completion independently of an optional file reader.
@@ -276,6 +276,9 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         ))
 
     try:
+        # Validate before reading or waiting for the native operation. The
+        # finally block also retires a supplied completion coroutine on error.
+        validate_offsets(paths, offsets)
         if output:
             start()
         if control is not None:

@@ -22,7 +22,6 @@ from kkrunner.backends.implementations.supervised.streams import (
     CANCEL_ACK,
     SupervisorConnectionError,
     follow_socket,
-    validate_offsets,
 )
 from kkrunner.backends.implementations.supervised.worker import _SPEC_ENV
 from kkrunner.backends.support.messages import (
@@ -36,7 +35,7 @@ from kkrunner.backends.support.messages import (
 )
 from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 from kkrunner.files.availability import prepare_target_outputs
-from kkrunner.files.streams import select_stream_paths
+from kkrunner.files.streams import select_stream_paths, validate_offsets
 from kkrunner.remote.handles import decode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 
