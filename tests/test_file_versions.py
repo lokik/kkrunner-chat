@@ -324,3 +324,30 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
     calls.clear()
     assert original.state() is FileState.OVERWRITTEN
     assert calls == [path]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch, changed):
+    from kkrunner.files import FileEntry, FileManifest, versions
+    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.files.versions import FileVersionCaptureError
+
+    path = tmp_path / "output.dat"
+    path.write_bytes(b"published")
+    version = FileVersion.capture(path, require_digest=True)
+    files = FileManifest(stdout=FileEntry(path, availability_state="available"),
+                         output_versions=(version,))
+    if changed:
+        path.write_bytes(b"replaced after publication")
+        with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
+            snapshot_result_files(files, sync=False)
+        assert files.captured_at is None
+        assert files.output_versions == (version,)
+    else:
+        def unexpected_digest(path):
+            pytest.fail("Unchanged published file should not be hashed again")
+
+        monkeypatch.setattr(versions, "file_digest", unexpected_digest)
+        captured = snapshot_result_files(files, sync=False)
+        assert captured.captured_at is not None
+        assert captured.output_versions[0] is version

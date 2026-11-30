@@ -315,7 +315,7 @@ def capture_result_files(result_files, *, require_outputs=True):
     return snapshot_result_files(result_files)
 
 
-def snapshot_result_files(result_files, *, sync=True, previous=None):
+def snapshot_result_files(result_files, *, sync=True):
     """Capture resolved files without discovering declarations again."""
     if result_files.captured_at is not None or result_files.failed_files:
         return result_files
@@ -328,8 +328,7 @@ def snapshot_result_files(result_files, *, sync=True, previous=None):
         and entry.collect and entry.availability_state == "available"
         and not result_files.is_pattern(entry)
     }
-    if previous is None:
-        previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
+    previous = {os.path.abspath(version.path): version for version in result_files.output_versions}
     return replace(
         result_files,
         output_versions=snapshot_paths(paths, sync=sync, previous=previous),
