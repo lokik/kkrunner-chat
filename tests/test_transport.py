@@ -1497,3 +1497,54 @@ def test_ssh_verified_download_cannot_disable_digest(tmp_path):
             tmp_path / "source", tmp_path / "destination",
             expected_digest="0" * 64, digest=False,
         ))
+
+
+@pytest.mark.parametrize("selection", [False, True, "subset"])
+def test_upload_hashes_only_requested_destinations(tmp_path, selection):
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+
+    class Target(_LoopbackSshTransport):
+        async def call_stream(self, operation, *args, **kwargs):
+            from kkrunner.files.transfer import receive_archive
+            if operation.resolve() is receive_archive:
+                assert kwargs["digest"] == (
+                    ["second"] if selection == "subset" else True if selection else []
+                )
+            return await super().call_stream(operation, *args, **kwargs)
+
+    requested = [destination / "second"] if selection == "subset" else selection
+    result = asyncio.run(Target(compression=None).put_files(
+        (("file", "first"), ("file", "second")), source, destination, digest=requested,
+    ))
+    expected = hashlib.sha256(b"payload").hexdigest()
+    assert result == {
+        str(destination / "first"): expected if selection is True else None,
+        str(destination / "second"): expected if selection else None,
+    }
+    assert (destination / "first").read_bytes() == (destination / "second").read_bytes() == b"payload"
+
+
+def test_archive_receiver_does_not_hash_unselected_uploads(tmp_path, monkeypatch):
+    from io import BytesIO
+    from kkrunner.files.transfer import send_archive, receive_archive
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    destination.mkdir()
+    (source / "file").write_bytes(b"payload")
+    archive = BytesIO()
+    send_archive(source, files=(("file", "first"), ("file", "second")), stream=archive)
+    archive.seek(0)
+    original = hashlib.sha256
+    hashes = []
+
+    def observe(*args, **kwargs):
+        hashes.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(hashlib, "sha256", observe)
+    result = receive_archive(destination, stream=archive, digest=["second"])
+    assert result == {"first": None, "second": original(b"payload").hexdigest()}
+    assert hashes == [True]

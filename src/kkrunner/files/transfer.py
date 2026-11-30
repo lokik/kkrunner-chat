@@ -143,7 +143,8 @@ def receive_archive(directory, compression="", *, stream, publish=True, staged_r
 
     The destination owner supplies private stages and their receipts when
     publish is false. Remote regular-file uploads return only published
-    digests; local downloads fill their caller-owned receipts in place.
+    digests (None for unrequested members); local downloads fill their
+    caller-owned receipts in place.
     """
     import hashlib
     import os
@@ -152,8 +153,10 @@ def receive_archive(directory, compression="", *, stream, publish=True, staged_r
     from pathlib import Path
     from types import SimpleNamespace
 
-    if not digest and publish:
-        raise ValueError("Metadata-only receipt requires a staged regular file download")
+    # The caller selects content identity independently of publication.
+    # A sequence names only the archive members whose contents need hashing.
+    if not isinstance(digest, bool):
+        digest = set(digest)
     if (staged_receipts is not None) != (not publish):
         raise ValueError("Staging receipts are required for client-owned regular files")
 
@@ -198,7 +201,9 @@ def receive_archive(directory, compression="", *, stream, publish=True, staged_r
                     else:
                         receipt = receipts[member.name]
                         temporary = destination
-                    hasher = hashlib.sha256() if digest else None
+                    hasher = hashlib.sha256() if (digest is True or (
+                        digest is not False and member.name in digest
+                    )) else None
                     mode = "wb" if publish else "xb"
                     with archive.extractfile(member) as incoming, temporary.open(mode) as output:
                         while chunk := incoming.read(1024 * 1024):

@@ -35,9 +35,9 @@ class _SpyTransport(_OperationLoopbackTransport):
         self.uploads = []
         self.downloads = []
 
-    async def put_file(self, source, destination):
+    async def put_file(self, source, destination, **kwargs):
         self.uploads.append((Path(source), Path(destination)))
-        return await super().put_file(source, destination)
+        return await super().put_file(source, destination, **kwargs)
 
     async def get_file(self, source, destination, **kwargs):
         self.downloads.append((Path(source), Path(destination)))
@@ -815,8 +815,8 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             self.queries.append((tuple(sources), digest, tuple(self.uploads)))
             return await super().query_files(sources, root=root, digest=digest)
 
-        async def put_file(self, source, destination):
-            digest = await super().put_file(source, destination)
+        async def put_file(self, source, destination, **kwargs):
+            digest = await super().put_file(source, destination, **kwargs)
             self.uploads.append(Path(destination).name)
             return digest
 
@@ -1783,10 +1783,9 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
     assert run.files.input_version(local / remote_only) is None
     if policy in (FileSyncPolicy.CHANGED, FileSyncPolicy.ALWAYS):
         assert (remote / auxiliary).read_text() == "new"
-        assert run.files.input_version(local / auxiliary).digest == original(remote / auxiliary)
     else:
         assert (remote / auxiliary).read_text() == "old"
-        assert run.files.input_version(local / auxiliary) is None
+    assert run.files.input_version(local / auxiliary) is None
     assert sorted(hashed) == sorted({
         FileSyncPolicy.ALWAYS: [],
         FileSyncPolicy.CHANGED: [primary, auxiliary],

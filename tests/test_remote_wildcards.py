@@ -353,9 +353,10 @@ def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path):
     batches = []
 
     class Observed(_OperationLoopbackTransport):
-        async def put_files(self, files, source_directory, destination_directory):
+        async def put_files(self, files, source_directory, destination_directory, *, digest=True):
+            assert not any(Path(path).name.startswith("tau-") for path in digest)
             batches.append(("put", tuple(files)))
-            return await super().put_files(files, source_directory, destination_directory)
+            return await super().put_files(files, source_directory, destination_directory, digest=digest)
 
         async def get_files(self, files, source_directory, destination_directory, *, digest=True, published=None):
             batches.append(("output" if digest else "cache", tuple(files)))
