@@ -543,7 +543,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     """Use real Run/FileSession, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(side_effect=lambda key, execution: None))
+    monkeypatch.setattr(client, "acknowledge_submission_async", AsyncMock(return_value=None))
     monkeypatch.setattr(client, "acknowledge", lambda execution: None)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,

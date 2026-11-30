@@ -384,10 +384,9 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     assert (tmp_path / "out").read_text() == "42\n"
 
 
-def test_tracked_async_receipts_use_internal_loop(tmp_path, monkeypatch):
+def test_tracked_receipts_use_native_loop_only_for_live_submission(tmp_path, monkeypatch):
     import asyncio
     import threading
-
 
     client = ExecutionClient(SupervisedBackend)
     manager = RunManager(MemoryRunStore())
@@ -398,29 +397,39 @@ def test_tracked_async_receipts_use_internal_loop(tmp_path, monkeypatch):
         ),
         tracked=manager,
     )
-    original = client._invoke
-    caller = threading.current_thread()
+    target_type = type(client.target)
+    original_async = target_type.call_async
+    original_sync = target_type.call
     receipts = []
+    caller = []
+
+    async def invoke_async(target, operation, *args, **kwargs):
+        if operation.method in ("acknowledge_submission", "acknowledge"):
+            assert operation.method == "acknowledge_submission"
+            assert threading.get_ident() != caller[0]
+            record = manager.store.get(run.id)
+            assert record.execution.backend_id is not None
+            receipts.append(operation.method)
+        return await original_async(target, operation, *args, **kwargs)
+
+    def invoke_sync(target, operation, *args, **kwargs):
+        if operation.method in ("acknowledge_submission", "acknowledge"):
+            assert operation.method == "acknowledge"
+            assert threading.get_ident() == caller[0]
+            record = manager.store.get(run.id)
+            assert record.state == kkrunner.RunState.FINISHED
+            receipts.append(operation.method)
+        return original_sync(target, operation, *args, **kwargs)
+
+    def execute():
+        caller.append(threading.get_ident())
+        return run.run()
 
     async def exercise():
-        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(execute)
 
-        async def invoke(name, *args, **kwargs):
-            if name in ("acknowledge_submission", "acknowledge"):
-                assert asyncio.get_running_loop() is not loop
-                assert threading.current_thread() is not caller
-                record = manager.store.get(run.id)
-                assert record.execution.backend_id is not None
-                if name == "acknowledge":
-                    assert record.state == kkrunner.RunState.FINISHED
-                else:
-                    assert not record.state.is_terminal
-                receipts.append(name)
-            return await original(name, *args, **kwargs)
-
-        monkeypatch.setattr(client, "_invoke", invoke)
-        return await asyncio.to_thread(run.run)
-
+    monkeypatch.setattr(target_type, "call_async", invoke_async)
+    monkeypatch.setattr(target_type, "call", invoke_sync)
     assert asyncio.run(exercise()).return_code == 0
     assert receipts == ["acknowledge_submission", "acknowledge"]
 

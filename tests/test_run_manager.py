@@ -83,7 +83,7 @@ class _Executor(ExecutionClient):
         run._binding = runner
         return run
 
-    async def acknowledge_submission_async(self, key, execution):
+    async def acknowledge_submission_async(self, execution):
         pass
 
     def acknowledge(self, record):

@@ -65,7 +65,7 @@ class _Executor(ExecutionClient):
     async def acknowledge_submission_async(self, record):
         pass
 
-    async def acknowledge_async(self, record):
+    def acknowledge(self, record):
         pass
 
     def create_run(self, spec, **kwargs):

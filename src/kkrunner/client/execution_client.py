@@ -142,10 +142,6 @@ class ExecutionClient:
     def default_detached(self):
         return self.backend.implementation.default_detached
 
-    async def _invoke(self, name, *args, **kwargs):
-        operation = Operation.for_backend(self.backend.implementation, name)
-        return await run_on_client_loop(self.target.call_async, operation, *args, **kwargs)
-
     def _validate_execution(self, execution):
         if (execution.target != self.target
                 or execution.backend != self.backend):
@@ -170,18 +166,13 @@ class ExecutionClient:
         """Release a delivered receipt for an accepted native execution."""
         return self._acknowledge(execution, "acknowledge", execution.backend_id)
 
-    async def _acknowledge_async(self, execution, operation, identity):
-        if not self._can_acknowledge(execution, operation, identity):
-            return False
-        return await self._invoke(operation, identity)
-
     async def acknowledge_submission_async(self, execution):
-        """Release the receipt identified by the original execution metadata."""
-        return await self._acknowledge_async(execution, "acknowledge_submission", execution.submission_key)
-
-    async def acknowledge_async(self, execution):
-        """Release a delivered receipt for an accepted native execution."""
-        return await self._acknowledge_async(execution, "acknowledge", execution.backend_id)
+        """Release the submission receipt without blocking live observation."""
+        identity = execution.submission_key
+        if not self._can_acknowledge(execution, "acknowledge_submission", identity):
+            return False
+        operation = Operation.for_backend(self.backend.implementation, "acknowledge_submission")
+        return await run_on_client_loop(self.target.call_async, operation, identity)
 
     def _status_identities(self, executions):
         for execution in executions:

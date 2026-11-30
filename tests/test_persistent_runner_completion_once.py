@@ -33,14 +33,10 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
         def acknowledge(execution):
             acknowledgements.append(execution.backend_id)
 
-        async def acknowledge_async(execution):
-            acknowledge(execution)
-
-        async def acknowledge_submission(key, execution):
+        async def acknowledge_submission(execution):
             pass
 
         client.acknowledge = acknowledge
-        client.acknowledge_async = acknowledge_async
         client.acknowledge_submission_async = acknowledge_submission
     use_test_client(manager, client)
 
