@@ -118,7 +118,7 @@ Direct SSH execution
 ``ExecutionClient`` with ``backend=DirectBackend`` creates a client ``Run``. No
 supervisor runs on the target; a minimal one-shot
 Python worker provides separate live stdout/stderr, cancellation and target-side
-file writing. File staging and synchronization still use ``FileSession``.
+file writing. File staging and synchronization are separate client-side operations.
 Both directions of transfer use SSH; portable file metadata queries and
 atomic upload publication execute source-transferred, stdlib-only Python functions.
 The same ``Run`` uses a transport-bound backend execution interface
@@ -357,11 +357,9 @@ Runtime ownership and immutable declarations
 
 The public ``Run.spec`` is the original execution declaration, not a scratch
 space for active file streams or transport resources. For direct processes the
-``Run`` retains the original specification and the binding acquires runtime
-output streams from its FileSession and invokes the backend MPI preflight
-immediately before launching the process.
-For all runs, ``FileSession`` owns client-side stream handles and
-transfer offsets, without replacing the immutable specification.
+``Run`` retains the original specification. The active submission owns
+application output handles; the native binding uses the runtime I/O required
+by the backend without replacing the immutable specification.
 
 Native backend identifiers belong to the ``RunRecord``, whether or not a
 ``RunManager`` stores it. The native binding owns live process/connection
