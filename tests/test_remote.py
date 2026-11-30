@@ -1348,6 +1348,37 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     )
 
 
+def test_cache_tree_baselines_follow_path_components_and_overlap(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files.fingerprints import file_fingerprint
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    for name in ("tree", "tree/nested", "tree-other"):
+        (remote / name).mkdir(parents=True, exist_ok=True)
+        (remote / name / "data").write_text(name)
+    spec = ExecutionSpec(
+        ("unused",),
+        file_plan=FilePlan(
+            directory=local,
+            input_files=(FileSpec("tree", kind="directory"), FileSpec("tree-other", kind="directory")),
+            cache_files=(FileSpec("tree", kind="directory"), FileSpec("tree/nested", kind="directory")),
+            **_launch(local, remote, input_files=FileSyncPolicy.NEVER),
+        ),
+    )
+    directory, session = _executor(_OperationLoopbackTransport()).file_session(spec.file_plan)
+    _, captured = session.prepare_submission(directory, spec=spec, sync=False)
+    assert {entry.remote_path: entry.remote_baseline for entry in captured.caches
+            if entry.remote_baseline is not None} == {
+        **{str(remote / name): ("directory",) for name in ("tree", "tree/nested")},
+        **{str(remote / name / "data"): tuple(file_fingerprint(remote / name / "data"))
+           for name in ("tree", "tree/nested")},
+    }
+    assert {entry.remote_path for entry in captured.inputs.entries if entry.kind == "file"} == {
+        str(remote / name / "data") for name in ("tree", "tree/nested", "tree-other")
+    }
+
+
 def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
     from kkrunner.files.queries import file_digest, query_files
     from kkrunner.files.fingerprints import file_fingerprint

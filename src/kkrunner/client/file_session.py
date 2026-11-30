@@ -312,10 +312,12 @@ class FileSession:
                 if entry.kind == "tree":
                     trees.add(PurePosixPath(entry.remote_path))
 
-            tree_members = {target: entry.kind for target, entry in plan.items()
-                            if any(
-                                PurePosixPath(target).is_relative_to(tree) for tree in trees
-                            )}
+            tree_members = {}
+            if trees:
+                for target, entry in plan.items():
+                    path = PurePosixPath(target)
+                    if path in trees or not trees.isdisjoint(path.parents):
+                        tree_members[target] = entry.kind
             cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
                                           for path in (*exact, *tree_members))))
             sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
