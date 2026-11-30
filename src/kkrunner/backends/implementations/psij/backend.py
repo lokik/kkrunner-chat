@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+
 from kkrunner.backends.contracts import (
     Backend,
     BackendCapability,
@@ -16,14 +19,53 @@ from kkrunner.backends.support.messages import (
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
 
-from kkrunner.backends.support.scheduler import prepare_outputs
+from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_status
+from kkrunner.execution import ExecutionStatus, RunState
+from kkrunner.support.growing_file_tail import follow_growing_files, controlled_named_files
 from .submission import prepare_job
-from .support import (
-    _attach_job,
-    _create_executor,
-    _follow_scheduler,
-    psij_status,
-)
+
+
+_STATE_MAP = {
+    "NEW": RunState.NEW,
+    "STAGE_IN": RunState.QUEUED,
+    "QUEUED": RunState.QUEUED,
+    "ACTIVE": RunState.RUNNING,
+    "STAGE_OUT": RunState.RUNNING,
+    "COMPLETED": RunState.FINISHED,
+    "FAILED": RunState.FAILED,
+    "CANCELED": RunState.CANCELLED,
+}
+
+def psij_status(status, *, attached=False):
+    """Interpret native PSI/J job facts consistently across all observers.
+
+    A newly attached job reports NEW before PSI/J has received its real
+    scheduler status. That is UNKNOWN, not evidence of a new submission.
+    A completed job with a nonzero exit code is an execution failure.
+    """
+    if status is None:
+        return ExecutionStatus(RunState.UNKNOWN)
+    state = _STATE_MAP.get(status.state.name, RunState.UNKNOWN)
+    if attached and state == RunState.NEW:
+        state = RunState.UNKNOWN
+    return scheduler_status(state, status.exit_code, status.message)
+
+
+def _create_executor(options):
+    try:
+        import psij
+    except ImportError as exc:
+        raise ImportError("PSI/J requires the optional 'psij-python' package") from exc
+    executor = psij.JobExecutor.get_instance(options["executor_name"], url=options.get("url"))
+    return psij, executor
+
+
+def _attach_job(remote_id):
+    handle = decode_handle(remote_id, expected_kind="psij")
+    psij, executor = _create_executor(handle)
+    job = psij.Job()
+    executor.attach(job, handle["native_id"])
+    return job
 
 
 def _job_handle(options, native_id):
@@ -81,14 +123,12 @@ class PsijBackend(Backend):
 
     @staticmethod
     def status(remote_id: str) -> StatusReply:
-        handle = decode_handle(remote_id, expected_kind="psij")
-        facts = psij_status(_attach_job(handle).status, attached=True)
+        facts = psij_status(_attach_job(remote_id).status, attached=True)
         return native_status_reply(facts)
 
     @staticmethod
     def cancel(remote_id: str) -> StatusReply:
-        handle = decode_handle(remote_id, expected_kind="psij")
-        job = _attach_job(handle)
+        job = _attach_job(remote_id)
         job.cancel()
         facts = psij_status(job.status, attached=True)
         return native_status_reply(facts)
@@ -98,10 +138,38 @@ class PsijBackend(Backend):
         remote_id, stdout, stderr, *, stdout_offset=0, stderr_offset=0,
         poll_interval=0.1, stdout_path=None, stderr_path=None, output=True, control=None,
     ):
-        handle = decode_handle(remote_id, expected_kind="psij")
-        offsets = {"out": stdout_offset, "err": stderr_offset}
-        paths = {"out": stdout_path, "err": stderr_path}
-        streams = {"out": stdout, "err": stderr}
-        return await _follow_scheduler(
-            handle, streams, paths, offsets, poll_interval, output=output, control=control,
-        )
+        """Follow scheduler-owned files while PSI/J waits for completion."""
+        job = _attach_job(remote_id)
+
+        loop = asyncio.get_running_loop()
+        finished = loop.create_future()
+
+        def deliver(status):
+            if not finished.done():
+                finished.set_result(native_status_reply(status))
+
+        def status_changed(_job, status):
+            facts = psij_status(status, attached=True)
+            if not facts.state.is_terminal:
+                return
+            try:
+                loop.call_soon_threadsafe(deliver, facts)
+            except RuntimeError:
+                pass  # Observation has already closed its event loop.
+
+        try:
+            job.set_job_status_callback(status_changed)
+            status_changed(job, job.status)
+            return await controlled_named_files(
+                {"out": stdout_path, "err": stderr_path}, {"out": stdout, "err": stderr},
+                {"out": stdout_offset, "err": stderr_offset}, finished, max(poll_interval, 1.0),
+                output=output, control=control, reader=follow_growing_files,
+            )
+        finally:
+            finished.cancel()
+            # PSI/J versions that wrap None as a callback require a callable.
+            # Release the observer closure without cancelling the scheduler job.
+            try:
+                job.set_job_status_callback(lambda _job, _status: None)
+            except Exception:
+                logging.getLogger(__name__).exception("Failed to release PSI/J observation callback")
