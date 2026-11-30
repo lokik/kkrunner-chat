@@ -81,77 +81,55 @@ def test_public_run_latches_cancel_before_submit(tmp_path):
     run = job
     run.cancel().result(timeout=3)
     assert run.state is RunState.CANCELLED
-    assert resource.closed
+    assert not resource.closed
     assert not execution.entered.is_set()
     with pytest.raises(asyncio.CancelledError):
         run.run()
+    assert resource.closed
+    assert not execution.entered.is_set()
 
 
-def test_idle_cancellation_does_not_settle_before_resource_cleanup(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-    from kkrunner import RunFileState
-
-    entered, release = Event(), Event()
-
-    class Resource:
-        def close(self):
-            entered.set()
-            assert release.wait(5)
-
+def test_prelaunch_cancellation_leaves_cleanup_to_close(tmp_path):
+    resource = _Resource()
     run = ExecutionClient().create_run(
         ExecutionSpec(("true",), directory=tmp_path),
-        owned_resources=ExecutionResources(Resource()),
+        owned_resources=ExecutionResources(resource),
+    )
+    assert run.cancel().result(timeout=5) is None
+    assert run.state is RunState.CANCELLED
+    assert not resource.closed
+    run.close()
+    assert resource.closed
+
+
+def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = Event(), Event()
+    resource = _Resource()
+
+    def preprocess():
+        entered.set()
+        assert release.wait(5)
+        assert not resource.closed
+
+    run = ExecutionClient().create_run(
+        ExecutionSpec(("true",), directory=tmp_path), preprocess=preprocess,
+        owned_resources=ExecutionResources(resource),
     )
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(run.cancel)
+        outcome = pool.submit(run.run)
         try:
             assert entered.wait(5)
-            pending = run.cancel()
-            assert not pending.done()
+            assert run.cancel().result(timeout=5) is None
             assert run.state is RunState.CANCELLED
-            with pytest.raises(RuntimeError, match="active caller"):
-                run.wait()
-            with pytest.raises(RuntimeError, match="Cannot close resources"):
-                run.close()
+            assert not resource.closed
         finally:
             release.set()
-        assert first.result(timeout=5) is pending
-        assert pending.result(timeout=5) is None
-
-    assert run.file_state == RunFileState.DONE
-    with pytest.raises(asyncio.CancelledError):
-        run.wait()
-
-
-def test_close_excludes_prelaunch_cancellation_cleanup(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-
-    entered, release = Event(), Event()
-    calls = []
-
-    class Resource:
-        def close(self):
-            calls.append("close")
-            entered.set()
-            assert release.wait(5)
-
-    run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), directory=tmp_path),
-        owned_resources=ExecutionResources(Resource()),
-    )
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        closing = pool.submit(run.close)
-        try:
-            assert entered.wait(5)
-            with pytest.raises(RuntimeError, match="Run is closed"):
-                run.cancel().result(timeout=5)
-            with pytest.raises(RuntimeError, match="Run is closed"):
-                run.run()
-            assert run.state is RunState.NEW
-        finally:
-            release.set()
-        closing.result(timeout=5)
-    assert calls == ["close"]
+        with pytest.raises(asyncio.CancelledError):
+            outcome.result(timeout=5)
+    assert resource.closed
+    assert run.backend_id is None
 
 
 @pytest.mark.parametrize("submit_only", [False, True])
@@ -207,7 +185,7 @@ def test_attached_job_observes_only_in_the_caller():
     run = job
     result = run.wait()
     assert result.state == RunState.CANCELLED
-    assert run.wait() is result
+    assert run.result is result
     assert execution.observation_calls == 1
 
 
@@ -526,9 +504,11 @@ def test_prelaunch_cancellation_does_not_repeat_failed_resource_cleanup(tmp_path
     # than replacing it with a secondary resource cleanup error.
     assert run.cancel().result(timeout=5) is None
     assert run.state is RunState.CANCELLED
+    assert calls == []
     with pytest.raises(asyncio.CancelledError):
-        run.wait()
+        run.run()
     assert run.cancel().result(timeout=5) is None
+    run.close()
     assert calls == ["close"]
 
 
@@ -640,29 +620,3 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
 
     asyncio.run(scenario())
 
-
-@pytest.mark.parametrize("first_submit_only", [False, True])
-def test_rejected_competing_submission_does_not_release_active_caller(tmp_path, first_submit_only):
-    execution = _ControlledExecution()
-    client = ExecutionClient()
-    spec = ExecutionSpec(("program",), directory=tmp_path)
-    run = native_run(execution, client.file_session(spec), client=client, spec=spec, detached=True)
-
-    async def scenario():
-        first = asyncio.create_task(run.submit_async() if first_submit_only else run.run_async())
-        try:
-            assert await asyncio.to_thread(execution.entered.wait, 5)
-            with pytest.raises(RuntimeError, match="already submitted"):
-                await run.submit_async()
-            with pytest.raises(RuntimeError, match="already submitted"):
-                await run.run_async()
-            with pytest.raises(RuntimeError, match="Cannot close resources"):
-                run.close()
-        finally:
-            execution.cancelled.set()
-            execution.release.set()
-            await asyncio.wait_for(first, 5)
-        if first_submit_only:
-            await run.wait_async()
-
-    asyncio.run(scenario())

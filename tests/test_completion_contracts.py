@@ -211,9 +211,8 @@ def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_p
     owner = manager.store.observation_lock(run.record)
     assert owner.acquire(blocking=False)
     owner.release()
-    with pytest.raises(OSError) as second:
-        run.wait()
-    assert second.value is failure
+    assert run.exception is failure
+    run.close()
     assert released == [True]
 
 
@@ -236,9 +235,7 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
     monkeypatch.setattr(run._binding, "observe", observe)
     with pytest.raises(ProcessingPending, match="still being published") as first:
         run.run()
-    with pytest.raises(ProcessingPending) as second:
-        run.wait()
-    assert first.value is second.value is run.exception
+    assert first.value is run.exception
     assert run.state == manager.store.get(run.id).state == RunState.FINISHED
     assert run.file_state == RunFileState.WAITING
     assert "Completion observer failed" in caplog.text

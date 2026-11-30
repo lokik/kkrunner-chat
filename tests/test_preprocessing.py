@@ -353,8 +353,7 @@ def test_cleanup_error_is_visible_to_completion_callback(tmp_path):
         run.run()
     assert done.is_set()
     assert seen == [(RunState.FINISHED, RunFileState.FAILED, FailurePhase.FILES)]
-    with pytest.raises(OSError, match="cleanup error"):
-        run.wait()
+    assert str(run.exception) == "cleanup error"
 
 
 def test_memory_run_can_delete_owned_temporary_files_on_completion(tmp_path):

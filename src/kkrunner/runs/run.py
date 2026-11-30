@@ -10,7 +10,6 @@ import asyncio
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import replace
-from enum import Enum, auto
 from functools import partial
 from threading import Event, RLock
 
@@ -34,19 +33,14 @@ from kkrunner.runs.stores import resolve_record
 from kkrunner.support.async_utils import run_coro_sync
 
 
-class _ClientPhase(Enum):
-    """Lifetime of this client handle, not the native computation."""
-    IDLE = auto()
-    ACTIVE = auto()
-    SETTLED = auto()
-    CLOSED = auto()
-
-
 class Run:
     """Client-side execution with one completion and processing state machine.
 
     Every Run owns a RunRecord. Only tracked runs register it in a store.
     Native execution, observation and file completion share one owner.
+    The caller serializes run(), submit(), wait() and close() and consumes
+    the result once. Use a fresh handle for another observation or retry.
+    cancel(), stop_observation() and listener changes may run concurrently.
     The backend binding supplies backend-specific operations.
 
     preprocess is an optional zero-argument client callback, invoked before
@@ -73,7 +67,6 @@ class Run:
         if owned_resources is not None and not isinstance(owned_resources, ExecutionResources):
             raise TypeError("owned_resources must be ExecutionResources or None")
         self._owned_resources = owned_resources
-        self._phase = _ClientPhase.IDLE
         self._file_session = None
         self._staging_context = staging_context
         self._spec = spec
@@ -87,7 +80,7 @@ class Run:
         self.callback = callback
         self.result = None
         self._exception = None
-        # One lock for the client lifecycle and its native operations.
+        # Synchronize native facts and concurrent control requests.
         self._lock = RLock()
         self._observation_lock = observation_lock
         self._binding = execution
@@ -290,11 +283,29 @@ class Run:
         completion = None
         pending = None
         accepted = request is None
-        record = self._record
-        observe = request is not None or (record.is_active and self._needs_native_observation(record))
-        if request is None and observe:
-            # Configuration failures remain outside the completion transaction.
-            follow_options = self._configure_observation()
+        if accepted:
+            # A failed observation setup must release the claimed files without
+            # classifying an unobserved producer or notifying completion.
+            try:
+                if self._record.store is not None:
+                    with self._lock:
+                        self._record = resolve_record(self._record, self._record.store)
+                record = self._record
+                observe = record.is_active and self._needs_native_observation(record)
+                if observe:
+                    follow_options = self._configure_observation()
+            except BaseException as exc:
+                self._exception = exc
+                with self._end_file_ownership(suppress_errors=True) as close_error:
+                    if close_error is not None:
+                        import logging
+                        logging.getLogger(__name__).warning(
+                            "File cleanup after failed observation also failed: %s", close_error,
+                        )
+                raise
+        else:
+            record = self._record
+            observe = True
 
         async def mark_accepted():
             nonlocal accepted
@@ -384,6 +395,8 @@ class Run:
                 self._exception = error
         except BaseException as exc:
             if not accepted:
+                if self._finish_failed_submission(exc):
+                    raise self._exception from exc
                 raise
             self._exception = exc
             if self.state.is_terminal:
@@ -459,9 +472,6 @@ class Run:
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception("Completion observer failed")
-            finally:
-                with self._lock:
-                    self._phase = _ClientPhase.SETTLED
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
@@ -477,19 +487,17 @@ class Run:
 
     async def _submit_impl(self, validate_inputs=None, *, observe=True, on_submitted=None):
         with self._lock:
-            if self._phase is _ClientPhase.CLOSED:
-                raise RuntimeError("Run is closed")
-            if self._phase is _ClientPhase.SETTLED and isinstance(self._exception, asyncio.CancelledError):
-                raise self._exception
-            if self._phase is not _ClientPhase.IDLE:
-                raise RuntimeError("Run already submitted")
-            if self._record.state != RunState.NEW or self._record.file_state != RunFileState.NEW:
-                raise RuntimeError(f"Run is already {self._record.state.value}")
             if self._spec is None:
                 raise SubmissionNotStarted("An observation-only Run cannot submit")
-            self._phase = _ClientPhase.ACTIVE
+            if (self.state not in (RunState.NEW, RunState.CANCELLED)
+                    or self.file_state != RunFileState.NEW or self.backend_id is not None):
+                raise RuntimeError(f"Run is already {self.state.value}")
+            if self._staging_context is None and self._file_session is None:
+                raise RuntimeError("Run has no submission context")
         manager = self.manager
         try:
+            if self.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before submission")
             if self._file_session is None:
                 from kkrunner.client.file_session import FileSession
 
@@ -569,10 +577,7 @@ class Run:
                         import logging
                         logging.getLogger(__name__).exception("Submission observer failed")
 
-            if observe:
-                await self._finish_async(request=request, on_submitted=accepted,
-                                         local_io=local_io, follow_options=follow_options)
-            else:
+            if not observe:
                 await self._execute_native(
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
@@ -582,14 +587,14 @@ class Run:
                     session.close()
                 self._release_observation()
         except BaseException as exc:
-            # Completion owns accepted observations; do not settle them twice.
-            if self._phase is _ClientPhase.SETTLED:
-                raise
             if self._finish_failed_submission(exc):
                 raise self._exception from exc
             raise
-        finally:
-            self._end_active_call()
+        if observe:
+            # From here the observation owns cleanup, including a rejected
+            # native submission. Do not catch its errors as staging failures.
+            await self._finish_async(request=request, on_submitted=accepted,
+                                     local_io=local_io, follow_options=follow_options)
 
     def _finish_failed_submission(self, exc):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
@@ -600,44 +605,34 @@ class Run:
         definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
         cancelled = definitely_absent and record.state == RunState.CANCELLED
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
-        try:
-            with self._end_file_ownership(suppress_errors=True) as close_error:
-                if close_error is not None:
-                    import logging
-                    logging.getLogger(__name__).warning(
-                        "File cleanup after failed submission also failed: %s", close_error,
+        with self._end_file_ownership(suppress_errors=True) as close_error:
+            if close_error is not None:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "File cleanup after failed submission also failed: %s", close_error,
+                )
+            if definitely_absent:
+                session = self._file_session
+                files = record.files if session is None else session.files
+                if not submitted and not cancelled:
+                    fields = dict(
+                        files=files.skip_pending_files(),
+                        file_state=RunFileState.FAILED,
+                        file_failure_phase=FailurePhase.PREPROCESSING,
+                        file_message=str(exc),
                     )
-                if definitely_absent:
-                    session = self._file_session
-                    files = record.files if session is None else session.files
-                    if not submitted and not cancelled:
-                        fields = dict(
-                            files=files.skip_pending_files(),
-                            file_state=RunFileState.FAILED,
-                            file_failure_phase=FailurePhase.PREPROCESSING,
-                            file_message=str(exc),
-                        )
-                    else:
-                        # Only existing file failures need a collection phase.
-                        # Unmapped declarations have no such failures.
-                        transfers = requires_file_transfer(
-                            record.execution.target, shared_filesystem=files.shared_filesystem,
-                        )
-                        fields = skipped_collection_fields(files, transfers_files=transfers)
-                    cleanup_error = self._persist_completion(self._record, **fields)
-                    if cleanup_error is not None:
-                        raise cleanup_error
-                # Otherwise retain the files needed by a possibly live producer.
-        finally:
-            with self._lock:
-                self._phase = _ClientPhase.SETTLED
+                else:
+                    # Only existing file failures need a collection phase.
+                    # Unmapped declarations have no such failures.
+                    transfers = requires_file_transfer(
+                        record.execution.target, shared_filesystem=files.shared_filesystem,
+                    )
+                    fields = skipped_collection_fields(files, transfers_files=transfers)
+                cleanup_error = self._persist_completion(self._record, **fields)
+                if cleanup_error is not None:
+                    raise cleanup_error
+            # Otherwise retain the files needed by a possibly live producer.
         return cancelled
-
-    def _end_active_call(self):
-        """Release a non-settling call without reopening a completed handle."""
-        with self._lock:
-            if self._phase is _ClientPhase.ACTIVE:
-                self._phase = _ClientPhase.IDLE
 
     @contextmanager
     def _end_file_ownership(self, *, preserve=True, suppress_errors=False):
@@ -713,60 +708,25 @@ class Run:
 
     def wait(self):
         """Observe and finalize an already submitted execution in this thread."""
-        if self._phase is _ClientPhase.SETTLED:
-            return self._result_or_raise()
         return run_coro_sync(self.wait_async())
 
     async def wait_async(self):
-        with self._lock:
-            if self._phase is _ClientPhase.SETTLED:
-                return self._result_or_raise()
-            if self._phase is _ClientPhase.CLOSED:
-                raise RuntimeError("Run is closed")
-            if self._phase is _ClientPhase.ACTIVE:
-                raise RuntimeError("Run already has an active caller")
-            if self.backend_id is None:
-                raise RuntimeError("Run has not been submitted")
-            self._phase = _ClientPhase.ACTIVE
-        try:
-            self._claim_observation()
-            # A rejected claim has not started an observation and must not
-            # consume this handle's resources. Only the owner may proceed.
-            try:
-                if self._record.store is not None:
-                    with self._lock:
-                        self._record = resolve_record(self._record, self._record.store)
-                await self._finish_async()
-            except BaseException as exc:
-                if self._phase is not _ClientPhase.SETTLED:
-                    self._exception = exc
-                    try:
-                        with self._end_file_ownership(suppress_errors=True) as close_error:
-                            if close_error is not None:
-                                import logging
-                                logging.getLogger(__name__).warning(
-                                    "File cleanup after failed observation also failed: %s", close_error,
-                                )
-                    finally:
-                        with self._lock:
-                            self._phase = _ClientPhase.SETTLED
-                raise
-        finally:
-            self._end_active_call()
+        if self.backend_id is None:
+            raise RuntimeError("Run has not been submitted")
+        # A rejected claim has not started an observation and must not consume
+        # this handle's resources. Only the owner may proceed.
+        self._claim_observation()
+        await self._finish_async()
         return self._result_or_raise()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute in the caller's thread, without starting client monitors."""
-        if self._phase is _ClientPhase.SETTLED:
-            return self._result_or_raise()
         return run_coro_sync(self.run_async(
             validate_inputs=validate_inputs, on_submitted=on_submitted,
         ))
 
     async def run_async(self, *, validate_inputs=None, on_submitted=None):
         """Stage, observe and finalize in the caller's asyncio loop."""
-        if self._phase is _ClientPhase.SETTLED:
-            return self._result_or_raise()
         if self.backend_id is not None:
             return await self.wait_async()
         await self._submit_impl(validate_inputs, on_submitted=on_submitted)
@@ -789,13 +749,7 @@ class Run:
         return self.state
 
     def close(self):
-        """Close the client handle after its own work settles, without cancelling the job."""
-        with self._lock:
-            if self._phase in (_ClientPhase.CLOSED, _ClientPhase.SETTLED):
-                return
-            if self._phase is _ClientPhase.ACTIVE:
-                raise RuntimeError(f"Cannot close resources while Run is {self.state.value}")
-            self._phase = _ClientPhase.CLOSED
+        """Release unused client resources; the caller owns operation lifetime."""
         with self._end_file_ownership(preserve=self.backend_id is not None) as close_error:
             if close_error is not None:
                 raise close_error
@@ -1040,38 +994,25 @@ class Run:
                 return future
             self._cancel_future = future
             self._cancel_task = None
-            before_submission = self.state == RunState.NEW
-            if before_submission:
+            if self.state == RunState.NEW:
+                # A prelaunch cancellation only latches the native decision.
+                # Submission (or the caller's close()) owns resource cleanup.
                 try:
-                    if self._phase is _ClientPhase.CLOSED:
-                        raise RuntimeError("Run is closed")
-                    self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
-                    # Claim cleanup only when no active caller already owns it.
-                    idle = self._phase is _ClientPhase.IDLE
-                    if idle:
-                        self._phase = _ClientPhase.ACTIVE
+                    if not self.file_state.is_terminal:
+                        self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
                 except BaseException as exc:
                     future.set_exception(exc)
-                    return future
-            else:
-                if self._loop is not None:
-                    self._schedule(self._ensure_cancel_task)
-                    return future
-                if self.backend_id is None:
-                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
-                    return future
-                self._cancel_task = future  # dispatched outside the observation loop
-                backend_id = self.backend_id
-
-        if before_submission:
-            try:
-                if idle:
-                    self._finish_failed_submission(asyncio.CancelledError("Run was cancelled before submission"))
-            except BaseException as exc:
-                future.set_exception(exc)
-            else:
-                future.set_result(None)
-            return future
+                else:
+                    future.set_result(None)
+                return future
+            if self._loop is not None:
+                self._schedule(self._ensure_cancel_task)
+                return future
+            if self.backend_id is None:
+                future.set_exception(RuntimeError("No execution reference available for cancellation"))
+                return future
+            self._cancel_task = future  # dispatched outside the observation loop
+            backend_id = self.backend_id
 
         try:
             loop = asyncio.get_running_loop()

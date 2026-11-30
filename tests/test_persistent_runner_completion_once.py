@@ -91,7 +91,7 @@ def test_reading_state_does_not_write_to_store(tmp_path, monkeypatch):
     assert run.record.state == RunState.RUNNING
 
 
-def test_finalization_is_once_even_when_wait_is_repeated(tmp_path):
+def test_finalization_publishes_one_result_and_releases_resources(tmp_path):
     completed = []
     run, job, manager, client = _run(tmp_path, callback=completed.append)
     job.finish(RunState.FINISHED)
@@ -99,7 +99,7 @@ def test_finalization_is_once_even_when_wait_is_repeated(tmp_path):
     saved = manager.store.get(run.id)
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.DONE
-    assert run.wait() is result
+    assert run.result is result
     assert manager.store.get(run.id) == saved
     assert completed == [result]
     assert client._test_acknowledgements == [run.backend_id]
