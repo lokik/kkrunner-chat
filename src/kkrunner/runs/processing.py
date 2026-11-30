@@ -147,7 +147,7 @@ def captured_outcome(files, status):
         if files.captured_at is None and not files.input_versions:
             current = os.path.isfile(path)
         else:
-            version = next((v for v in files.input_versions if os.path.abspath(v.path) == path), None)
+            version = files.input_version(path)
             current = version is not None and version.is_current()
         if not current:
             outcome.input_file = None

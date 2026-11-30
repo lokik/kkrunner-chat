@@ -488,11 +488,12 @@ class FileManifest:
         return tuple(dict.fromkeys(entry.local_path for entry in self.input_entries if entry.local_path is not None))
 
     def input_version(self, path):
-        """Return the version observed before launch for a local manifest path."""
-        from pathlib import Path
+        """Return the first pre-launch version matching a normalized local pathname."""
+        import os
 
-        normalized = Path(path).expanduser().absolute()
-        return next((item for item in self.input_versions if item.path == normalized), None)
+        normalized = os.path.abspath(os.path.expanduser(path))
+        return next((item for item in self.input_versions
+                     if os.path.abspath(item.path) == normalized), None)
 
     @property
     def output_files(self):
