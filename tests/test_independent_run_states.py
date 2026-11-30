@@ -1002,10 +1002,10 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
     monkeypatch.setattr(DirectBackend, "_supports", DirectBackend._supports - {BackendCapability.STATUS})
     monkeypatch.setattr(manager, "client_for", lambda _: client)
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("Unsupported status query reached the target")
 
-    monkeypatch.setattr(client, "_invoke", unexpected)
+    monkeypatch.setattr(type(client.target), "call", unexpected)
     with pytest.raises(UnsupportedCapability, match="no independent status query"):
         client.status(records[0].execution)
 
