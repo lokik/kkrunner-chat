@@ -179,10 +179,10 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     concrete = {}
     for role, entries in files.result_entry_groups():
         for entry in entries:
-            if entry.local_path is None or entry.kind == "pattern":
+            if entry.kind == "pattern":
                 continue
             known[entry.local_path] = entry
-            if entry.collect and (not remote or entry.remote_path is not None):
+            if not remote or entry.remote_path is not None:
                 concrete[role, entry.local_path] = entry.remote_path if remote else entry.local_path
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
@@ -282,13 +282,11 @@ def result_discovery_plan(files, *, remote=False, include_streams=True):
     pending literal files and directories.
     """
     exact, expansions = [], []
-    for role, entries in files.result_entry_groups(include_streams=include_streams):
+    for role, entries in files.result_entry_groups(include_streams=include_streams, remote=remote):
         for entry in entries:
-            if not entry.collect or entry.local_path is None:
-                continue
             expanded = entry.kind in ("pattern", "tree")
             if remote:
-                if not expanded or entry.remote_path is None:
+                if not expanded:
                     continue
                 path = entry.remote_path
             else:

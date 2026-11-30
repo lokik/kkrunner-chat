@@ -383,12 +383,6 @@ class FileSession:
                 signatures[path] = ("directory",)
         return signatures, present
 
-    def _remote_result_entries(self):
-        """Group transferable declarations, excluding remote-only cache observations."""
-        for kind, entries in self._files.result_entry_groups():
-            yield kind, tuple(entry for entry in entries if entry.collect
-                              and entry.local_path is not None and entry.remote_path is not None)
-
     @staticmethod
     def _published_locally(entry):
         """A previous collection already published this concrete file."""
@@ -507,7 +501,7 @@ class FileSession:
             progress.setdefault(local, {})["availability"] = (state, message)
 
         try:
-            for kind, entries in self._remote_result_entries():
+            for kind, entries in manifest.result_entry_groups(remote=True):
                 # The committed result set contains only concrete paths.
                 candidates = {}
                 for entry in entries:
@@ -551,7 +545,7 @@ class FileSession:
                         mark(path, "available" if present else "skipped")
         finally:
             def publish(entry, role):
-                if entry.local_path is None or entry.kind in ("pattern", "tree"):
+                if entry.kind in ("pattern", "tree"):
                     return entry
                 state, message = progress.get(entry.local_path, {}).get(
                     "availability", (entry.availability_state, entry.availability_message),
