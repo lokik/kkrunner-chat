@@ -97,6 +97,49 @@ def test_directory_members_observe_each_exact_path_once(tmp_path, monkeypatch):
     assert observed == [str(first), str(second)]
 
 
+@pytest.mark.parametrize("inner_first", [False, True])
+def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, monkeypatch, inner_first):
+    outer = tmp_path / "outer"
+    inner = outer / "nested"
+    empty = inner / "empty"
+    empty.mkdir(parents=True)
+    (inner / ".hidden").write_text("data")
+    (outer / "other").write_text("outside inner")
+    missing = inner / "missing"
+    walks = []
+    original = queries.directory_entries
+
+    def observe(path):
+        walks.append(path)
+        yield from original(path)
+
+    monkeypatch.setattr(queries, "directory_entries", observe)
+    paths = [inner, outer] if inner_first else [outer, inner]
+    paths.extend([empty, missing, inner])
+    result = queries.directory_members(map(str, paths), root=tmp_path)
+    assert list(result) == list(dict.fromkeys(map(str, paths)))
+    assert walks == [outer]
+    assert result[str(inner)] == [
+        (str(member), kind) for member, kind in (
+            (inner, "directory"), (inner / ".hidden", "file"), (empty, "directory")
+        )
+    ]
+    assert result[str(empty)] == [(str(empty), "directory")]
+    assert result[str(missing)] == []
+    assert (str(outer / "other"), "file") in result[str(outer)]
+
+
+def test_overlapping_directory_members_reject_wrong_kind(tmp_path):
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    member = outer / "file"
+    member.write_text("data")
+    with pytest.raises(ValueError, match="not a directory"):
+        queries.directory_members([str(member), str(outer)])
+    with pytest.raises(NotADirectoryError):
+        queries.directory_members([str(member / "nested"), str(outer)])
+
+
 def test_directory_members_portable_over_ssh(tmp_path):
     from kkrunner.targets.contracts import Operation
 

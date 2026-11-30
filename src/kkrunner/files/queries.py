@@ -166,34 +166,53 @@ def directory_entries(root):
 @portable
 @depends_on(directory_entries)
 def directory_members(paths, *, root=None):
-    """Discover literal trees once, including empty directories and hidden files."""
+    """Discover each outermost literal tree once, preserving requested membership."""
+    import errno
     import os
     import stat
     from pathlib import Path
 
     boundary = None if root is None else Path(root).absolute()
     resolved_boundary = None if boundary is None else boundary.resolve()
-    result = {}
-    for value in dict.fromkeys(paths):
-        path = Path(value).absolute()
+    requested = {value: Path(value).absolute() for value in dict.fromkeys(paths)}
+    for path in requested.values():
         if boundary is not None:
-            if '..' in path.relative_to(boundary).parts:
+            if ".." in path.relative_to(boundary).parts:
                 raise ValueError(f"Directory outside source root: {path}")
             path.resolve().relative_to(resolved_boundary)
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            result[value] = []
-            continue
-        if not stat.S_ISDIR(info.st_mode):
-            raise ValueError(f"Declared directory is not a directory: {path}")
-        members = [(os.fspath(path), "directory")]
-        for relative, kind, _ in directory_entries(path):
-            if kind not in ("file", "directory"):
-                raise ValueError(f"Invalid directory member: {path / relative}")
-            members.append((os.fspath(path / relative), kind))
-        result[value] = members
-    return result
+
+    # A containing declaration already supplies the complete observation
+    # of its descendants. Preserve lexical paths: aliases are not merged.
+    trees = {}
+    for path in sorted(set(requested.values()), key=lambda path: (len(path.parts), path)):
+        parent = next((p for p in path.parents if p in trees), None)
+        if parent is not None and ".." not in path.parts:
+            outer = trees[parent]
+            members = [(member, kind) for member, kind in outer
+                       if member.is_relative_to(path)]
+            if members and members[0][1] != "directory":
+                raise ValueError(f"Declared directory is not a directory: {path}")
+            if not members and any(kind == "file" and member in path.parents
+                                   for member, kind in outer):
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fspath(path))
+        else:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                trees[path] = []
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError(f"Declared directory is not a directory: {path}")
+            members = [(path, "directory")]
+            for relative, kind, _ in directory_entries(path):
+                member = path / relative
+                if kind not in ("file", "directory"):
+                    raise ValueError(f"Invalid directory member: {member}")
+                members.append((member, kind))
+        trees[path] = members
+
+    return {value: [(os.fspath(member), kind) for member, kind in trees[path]]
+            for value, path in requested.items()}
 
 
 @portable
