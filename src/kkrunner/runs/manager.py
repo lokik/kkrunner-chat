@@ -230,7 +230,7 @@ class RunManager:
             locks.enter_context(_RESERVATION_LOCK)
             yield
 
-    def _conflict_candidates(self, record, stores):
+    def _conflict_candidates(self, record, stores, temporary):
         key = record.key
         if isinstance(record, RunRecord) and record.store is None and self.store is not None:
             key = (self.store.lock_key, record.id)
@@ -238,25 +238,26 @@ class RunManager:
             for other in store.runs(active=True):
                 if other.key != key:
                     yield other
-        for other in _TEMPORARY_RESERVATIONS.values():
+        for other in temporary:
             if other.key != key:
                 yield other
 
     def _check_conflicts(self, record, stores):
         conflicts = tuple(conflicting_runs(
-            record, self._conflict_candidates(record, stores), all_details=True,
+            record, self._conflict_candidates(record, stores, _TEMPORARY_RESERVATIONS.values()), all_details=True,
         ))
         if conflicts:
             raise DuplicateSubmissionError(record, conflicts)
 
     def conflicts(self, record, *, all_details=False):
-        """Inspect active reservations, optionally returning collision details."""
+        """Inspect observed reservations; a reservation transaction makes the atomic decision."""
         stores = self._reservation_stores(record=record)
-        with self._reservation_locks(stores):
-            conflicts = conflicting_runs(
-                record, self._conflict_candidates(record, stores), all_details=all_details,
-            )
-            return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
+        with _RESERVATION_LOCK:
+            temporary = tuple(_TEMPORARY_RESERVATIONS.values())
+        conflicts = conflicting_runs(
+            record, self._conflict_candidates(record, stores, temporary), all_details=all_details,
+        )
+        return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
 
     def reserve(self, record, *, preprocessing=False, recover_conflicts=False):
         """Reserve atomically; optionally request a separate conflict recovery first."""

@@ -842,3 +842,33 @@ def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_err
             pytest.fail("Missing record reached caller")
     assert lock.acquire(blocking=False)
     lock.release()
+
+
+def test_conflict_inspection_does_not_block_independent_reservation(tmp_path, monkeypatch):
+    from threading import Event
+
+    first = RunManager(RunStore(tmp_path / "first"))
+    second = RunManager(MemoryRunStore())
+    first_record = first.new_record(directory=tmp_path, files=FileManifest(
+        stdout=FileEntry(str(tmp_path / "first.out")),
+    ))
+    second_record = second.new_record(directory=tmp_path, files=FileManifest(
+        stdout=FileEntry(str(tmp_path / "second.out")),
+    ))
+    entered, release = Event(), Event()
+    original = first.store.runs
+
+    def slow_history(**kwargs):
+        entered.set()
+        assert release.wait(timeout=10)
+        return original(**kwargs)
+
+    monkeypatch.setattr(first.store, "runs", slow_history)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        inspection = pool.submit(first.conflicts, first_record)
+        try:
+            assert entered.wait(timeout=5)
+            assert pool.submit(second.reserve, second_record).result(timeout=5).id == second_record.id
+        finally:
+            release.set()
+        assert inspection.result(timeout=5) == ()
