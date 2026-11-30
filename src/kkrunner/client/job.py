@@ -137,15 +137,15 @@ class Job:
 
     def refresh_status(self):
         with self._lock:
-            before = self.status()
             record = self._run.record
+            before = record.observed_status()
             if before.state.is_terminal and before.return_code is not None and not before.output_pending:
                 return before
-        observed = _run_sync(self.execution.status(self.backend_id))
+        observed = _run_sync(self.execution.status(record.execution.backend_id))
         with self._lock:
             if observed is not None:
                 self._apply_status(observed, before=record)
-            return self.status()
+            return self._run.record.observed_status()
 
     def _apply_status(self, status, *, before=None, backend_id=None):
         self._run._record_native(status, before=before, backend_id=backend_id)
