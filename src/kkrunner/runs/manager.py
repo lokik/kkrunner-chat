@@ -712,25 +712,15 @@ class RunManager:
         record = resolve_record(run, self.store)
         if record.state.is_terminal:
             return record
-        return run_on_client_loop_sync(self._cancel_record_async, record)
-
-    async def cancel_async(self, run):
-        """Request native cancellation and record its facts, without collecting files."""
-        record = await run_blocking(resolve_record, run, self.store)
-        if record.state.is_terminal:
-            return record
-        return await self._cancel_record_async(record)
-
-    async def _cancel_record_async(self, record):
         # The live observer retains its file ownership. Without one, confirmed
         # publication makes collection available as a separate operation.
         execution = record.execution
         if not execution.available:
             raise ValueError("Unsupported backend or transport; only local history is available")
-        from kkrunner.client.backend_execution import cancel_native_async
+        from kkrunner.client.backend_execution import cancel_native
 
-        status = await cancel_native_async(execution.backend, execution.target, execution.backend_id)
-        return await run_blocking(lambda: self._apply_file_observation(record.update_native(status)))
+        status = cancel_native(execution.backend, execution.target, execution.backend_id)
+        return self._apply_file_observation(record.update_native(status))
 
     def attach(
         self, run, *, process_result=None, client=None,
