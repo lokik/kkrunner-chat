@@ -490,7 +490,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     acknowledgements = []
     client = ExecutionClient(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_async", AsyncMock(side_effect=lambda execution: acknowledgements.append(execution.backend_id)))
+    monkeypatch.setattr(client, "acknowledge", lambda execution: acknowledgements.append(execution.backend_id) or True)
     use_test_client(manager, client)
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(
@@ -1499,5 +1499,35 @@ def test_complete_without_confirmed_publication_is_synchronous(tmp_path, monkeyp
     assert result.file_state == RunFileState.WAITING
     assert writes == [record.id]
     assert store.get(record.id) == result
+    assert owner.acquire(blocking=False)
+    owner.release()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_collect_files_without_pending_collection_never_enters_loop(tmp_path, monkeypatch, memory):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                            file_state=RunFileState.DONE, files=capture_result_files(record.files))
+    owner = store.observation_lock(record)
+    caller = get_ident()
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        assert get_ident() == caller
+        assert not owner.acquire(blocking=False)
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("No collection or receipt operation needed"))
+    assert manager.collect_files(record) == current
+    assert reads == [record.id]
     assert owner.acquire(blocking=False)
     owner.release()

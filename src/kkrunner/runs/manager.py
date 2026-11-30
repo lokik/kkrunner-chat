@@ -516,7 +516,7 @@ class RunManager:
         with self._reservation_locks(stores):
             return record.update(update)
 
-    async def _reopen_download_owned_async(self, current):
+    def _reopen_download_owned(self, current):
         """Restore the reservation under the existing file ownership lock."""
         if current.file_failure_phase == FailurePhase.DISCOVERY:
             raise ValueError("Result discovery failed; there is no download plan to retry")
@@ -526,7 +526,7 @@ class RunManager:
                 or current.files.captured_at is not None):
             raise ValueError("Only failed downloads of ended jobs can be retried")
         # File ownership keeps the manifest stable while reserving.
-        return await self._reserve_recovering(partial(
+        return self._reserve_sync(partial(
             self._reactivate_file_reservation,
             current, RunFileState.COLLECTING, files=current.files.retry_failed_files(),
         ))
@@ -537,21 +537,24 @@ class RunManager:
         Only the filesystem target is required for collection. Native execution
         is never restarted or observed; postprocessing is a separate operation.
         """
-        return run_on_client_loop_sync(self.collect_files_async, run)
-
-    async def collect_files_async(self, run):
-        async with self._try_file_ownership_async(run, required=True) as (current, _):
+        with self._try_file_ownership(run, required=True) as (current, _):
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
             if (not current.state.is_terminal
                     or not current.execution.target.available and current.file_failure_phase != FailurePhase.OUTPUT):
                 raise ValueError("File collection requires a confirmed exit and an available target")
             if current.file_state == RunFileState.FAILED:
-                current = await self._reopen_download_owned_async(current)
+                current = self._reopen_download_owned(current)
             if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            current = await self._collect_observed_files_owned(current, retrieve_ended=True)
-        await run_files.acknowledge_receipts(current, result=True, client_for=self.client_for)
+            current = run_on_client_loop_sync(
+                self._collect_observed_files_owned, current, retrieve_ended=True,
+            )
+        _, result = run_files.receipt_acknowledgements(current, result=True)
+        if result:
+            run_files.acknowledge_selected_receipts(
+                current, submission=False, result=result, client_for=self.client_for,
+            )
         return current
 
     def retry_postprocessing(self, run, process_result):

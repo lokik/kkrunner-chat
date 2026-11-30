@@ -57,7 +57,7 @@ def test_cancelled_history_lookup_releases_acquired_file_ownership(tmp_path, mon
     monkeypatch.setattr(store, "get", get)
 
     async def scenario():
-        task = asyncio.create_task(manager.collect_files_async(record))
+        task = asyncio.create_task(manager.retrieve_result_files_async(record))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             assert not owner.acquire(blocking=False)
