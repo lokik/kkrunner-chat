@@ -52,9 +52,10 @@ class FileSession:
                 raise ValueError("An observation session requires saved files and working directory")
         else:
             local_directory = spec.directory
-        self._local_directory = local_directory
+        from kkrunner.runs.model import WorkingDirectory
+
+        self._directory = WorkingDirectory(os.path.abspath(local_directory), remote_directory)
         self._files = FileManifest.from_spec(spec) if files is None else files
-        self._remote_directory = remote_directory
         self._streams = None
         if spec is not None and not context.target.is_local:
             require_named_files(spec, self._files, message="Remote execution requires named files")
@@ -62,10 +63,6 @@ class FileSession:
     @property
     def files(self):
         return self._files
-
-    @property
-    def remote_directory(self):
-        return self._remote_directory
 
     @property
     def is_local(self):
@@ -749,19 +746,17 @@ class FileSession:
             raise ValueError("Remote run lacks working directory")
         context = FileContext(target, files.mapping)
         return cls(context, None, files=files, local_directory=execution.directory.local,
-                   remote_directory=execution.directory.target)
+                   remote_directory=None if target.is_local else execution.directory.remote)
 
     @property
     def working_directory(self):
-        from kkrunner.runs.model import WorkingDirectory
-        return WorkingDirectory(os.path.abspath(self._local_directory),
-                                None if self.is_local else self._remote_directory)
+        return self._directory
 
     async def submission_footprint_async(self):
         """Resolve names once, without creating or transferring files."""
-        if self._remote_directory is None:
-            self._files, self._remote_directory = await self.context.map_footprint(
-                self._files, self._local_directory,
+        if not self.is_local and self._directory.remote is None:
+            self._files, self._directory = await self.context.map_footprint(
+                self._files, self._directory,
             )
         return self.working_directory, self._files
 

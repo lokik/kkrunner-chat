@@ -172,7 +172,7 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     # An untracked loopback transport is intentionally not persistable;
     # inspect the runtime binding and mapped workspace, not a RunRecord.
     assert runner._job.execution.target is executor.target
-    assert Path(runner._file_session.remote_directory) == remote_root
+    assert Path(runner._file_session.working_directory.remote) == remote_root
 
 
 def test_remote_input_file_and_stdin_staged_only_once(tmp_path):
